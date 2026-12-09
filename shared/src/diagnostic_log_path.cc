@@ -6,6 +6,8 @@
 
 #include <cxxime/data_path.h>
 
+#ifdef _WIN32
+
 #include <windows.h>
 #include <shlobj.h>
 
@@ -103,3 +105,36 @@ bool diagnostic_log_directory_is_packaged() {
 }
 
 } // namespace cxxime
+
+#else  // !_WIN32
+
+// macOS has no packaged hosts: every log is in ~/Library/Logs/ZhiyiIME (zhiyi/paths.h), wherever
+// the user data is. set_user_data_dir() moves the logs to <that directory>/logs.
+
+#include <zhiyi/file.h>
+#include <zhiyi/paths.h>
+#include <zhiyi/unicode.h>
+
+#include "data_path_internal.h"
+
+namespace cxxime {
+
+namespace platform = ::zhiyi::platform;
+
+// Without a trailing '/'; empty when it cannot be made. Not cached, so it follows the overrides.
+std::wstring diagnostic_log_directory() {
+    const std::string user_dir = internal::user_data_dir_override();
+    if (!user_dir.empty()) {
+        const std::string logs = user_dir + "logs";
+        return platform::create_directory(logs) ? platform::utf8_to_wide(logs) : std::wstring();
+    }
+    std::string logs = platform::directory(platform::Directory::kLogs);
+    while (logs.size() > 1 && logs.back() == '/') logs.pop_back();
+    return platform::utf8_to_wide(logs);
+}
+
+bool diagnostic_log_directory_is_packaged() { return false; }
+
+} // namespace cxxime
+
+#endif  // _WIN32

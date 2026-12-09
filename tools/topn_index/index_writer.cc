@@ -13,7 +13,11 @@
 #include <utility>
 #include <vector>
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <zhiyi/file.h>
+#endif
 
 #include <darts.h>
 
@@ -84,6 +88,7 @@ bool write_vector(std::ofstream* output, const std::vector<T>& items) {
 
 bool replace_file(const std::string& temporary_path, const std::string& path,
                   std::string* error) {
+#ifdef _WIN32
     if (MoveFileExA(temporary_path.c_str(), path.c_str(),
                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         return true;
@@ -92,6 +97,15 @@ bool replace_file(const std::string& temporary_path, const std::string& path,
         std::to_string(GetLastError()));
     DeleteFileA(temporary_path.c_str());
     return false;
+#else
+    int code = 0;
+    if (zhiyi::platform::atomic_replace(temporary_path, path, &code)) {
+        return true;
+    }
+    set_error(error, "failed to replace output file: " + zhiyi::platform::error_text(code));
+    std::remove(temporary_path.c_str());
+    return false;
+#endif
 }
 
 bool validate_source(const Source& source, std::string* error) {
@@ -271,7 +285,11 @@ bool write_index(const Source& source, CandidateStoreView store,
     written = written && write_vector(&output, postings);
     output.close();
     if (!written || !output) {
+#ifdef _WIN32
         DeleteFileA(temporary_path.c_str());
+#else
+        std::remove(temporary_path.c_str());
+#endif
         set_error(error, "failed to write output file");
         return false;
     }

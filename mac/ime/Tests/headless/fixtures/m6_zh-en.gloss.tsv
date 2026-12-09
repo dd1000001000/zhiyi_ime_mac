@@ -1,0 +1,15 @@
+# A few entries for key_checklist_m6.txt (made for the tests; format: make_gloss.py).
+# 屎 and most words have none on purpose.
+pack	zh	en
+苹果	ping:guo	n:apple	n:iPhone
+你好	ni:hao	:hello	:how do you do
+是	shi	v:be	:yes
+时	shi	n:time
+事	shi	n:matter
+实	shi	adj:solid
+十	shi	num:ten
+师	shi	n:teacher
+使	shi	v:make
+世	shi	n:world
+始	shi	v:begin
+失	shi	v:lose

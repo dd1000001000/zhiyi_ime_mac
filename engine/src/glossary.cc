@@ -2,7 +2,12 @@
 
 #include <cxxime/glossary.h>
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <zhiyi/file.h>
+#include <zhiyi/system.h>
+#endif
 
 #include <algorithm>
 #include <cstring>
@@ -13,6 +18,7 @@
 namespace cxxime {
 namespace {
 
+#ifdef _WIN32
 std::wstring to_wide(const std::string& text) {
     if (text.empty()) return {};
     const int length =
@@ -22,6 +28,7 @@ std::wstring to_wide(const std::string& text) {
                         length);
     return wide;
 }
+#endif
 
 constexpr char kMagic[8] = {'Z', 'Y', 'G', 'L', 'O', 'S', 'S', '\0'};
 constexpr std::size_t kHeaderSize = 96;
@@ -204,10 +211,15 @@ std::vector<GlossSense> GlossaryStore::lookup(const std::string& source, const s
     if (target.empty()) return {};
     std::lock_guard<std::mutex> lock(mutex_);
     Pack& pack = packs_[glossary_pack_id(source, target)];
+#ifdef _WIN32
     const std::uint64_t now = GetTickCount64();
+#else
+    const std::uint64_t now = zhiyi::platform::monotonic_ms();
+#endif
     if (pack.checked_ms == 0 || now - pack.checked_ms >= 2000) {
         pack.checked_ms = now;
         const std::string path = glossary_pack_path(source, target);
+#ifdef _WIN32
         const std::wstring wide = to_wide(path);
         WIN32_FILE_ATTRIBUTE_DATA data = {};
         std::uint64_t write_time = 0;
@@ -217,6 +229,16 @@ std::vector<GlossSense> GlossaryStore::lookup(const std::string& source, const s
                          data.ftLastWriteTime.dwLowDateTime;
             size = (std::uint64_t{data.nFileSizeHigh} << 32) | data.nFileSizeLow;
         }
+#else
+        std::uint64_t write_time = 0;
+        std::uint64_t size = 0;
+        zhiyi::platform::FileInfo info;
+        if (zhiyi::platform::get_file_info(path, &info)) {
+            // Nanoseconds since 1970. 0 means "no file" below: a file dated then reads as 1.
+            write_time = info.modified_ns ? static_cast<std::uint64_t>(info.modified_ns) : 1;
+            size = info.size;
+        }
+#endif
         if (write_time != pack.write_time || size != pack.size || !pack.glossary) {
             pack.write_time = write_time;
             pack.size = size;
@@ -274,7 +296,11 @@ std::string glossary_pack_id(const std::string& source, const std::string& targe
 std::string glossary_directory() { return user_data_path("glossary"); }  // user_data_dir() ends in '\'
 
 std::string glossary_pack_path(const std::string& source, const std::string& target) {
+#ifdef _WIN32
     return glossary_directory() + "\\" + glossary_pack_id(source, target) + ".gloss";
+#else
+    return glossary_directory() + "/" + glossary_pack_id(source, target) + ".gloss";
+#endif
 }
 
 } // namespace cxxime

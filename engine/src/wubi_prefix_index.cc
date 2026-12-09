@@ -6,7 +6,11 @@
 #include <limits>
 #include <new>
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <zhiyi/file.h>
+#endif
 
 #include <cxxime/logging.h>
 
@@ -108,6 +112,7 @@ WubiPrefixIndex::~WubiPrefixIndex() { unload(); }
 bool WubiPrefixIndex::load(const std::string& path, uint32_t expected_dict_entry_count) {
     unload();
 
+#ifdef _WIN32
     HANDLE file = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                               FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
@@ -139,6 +144,28 @@ bool WubiPrefixIndex::load(const std::string& path, uint32_t expected_dict_entry
         unload();
         return false;
     }
+#else
+    std::string contents;
+    if (!zhiyi::platform::read_file(path, (std::numeric_limits<uint32_t>::max)(), &contents)) {
+        CXXIME_LOG(L"WubiPrefixIndex::load read FAILED path=%S", path.c_str());
+        return false;
+    }
+    if (contents.size() < sizeof(WubiPrefixIndexHeader)) {
+        return false;
+    }
+
+    data_size_ = contents.size();
+    data_ = new (std::nothrow) char[data_size_];
+    if (data_ == nullptr) {
+        return false;
+    }
+    std::memcpy(data_, contents.data(), data_size_);
+    if (!validate_index(data_, data_size_, expected_dict_entry_count, &keys_, &postings_)) {
+        CXXIME_LOG(L"WubiPrefixIndex::load invalid index path=%S", path.c_str());
+        unload();
+        return false;
+    }
+#endif
 
     const auto* header = reinterpret_cast<const WubiPrefixIndexHeader*>(data_);
     key_count_ = header->key_count;

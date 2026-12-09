@@ -142,8 +142,14 @@ std::vector<Ngram::State> Ngram::run(const std::vector<std::string>& chars, size
       for (const auto& [j, w] : edges) {
         const double t = s.score + log10_p(s.u, s.v, w);
         std::vector<State>& there = at[j];
+#ifdef _WIN32
         auto it = std::find_if(there.begin(), there.end(),
                                [&](const State& o) { return o.u == s.v && o.v == w; });
+#else
+        const int64_t word_id = w;  // a structured binding is not captured before C++20
+        auto it = std::find_if(there.begin(), there.end(),
+                               [&](const State& o) { return o.u == s.v && o.v == word_id; });
+#endif
         if (it == there.end()) {
           there.push_back({s.v, w, t});
         } else if (t > it->score) {

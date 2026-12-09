@@ -2,7 +2,9 @@
 
 #include <cxxime/experience_log.h>
 
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <algorithm>
 #include <cstdio>
@@ -10,6 +12,14 @@
 #include <map>
 
 #include <json.hpp>
+
+#ifndef _WIN32
+#include <thread>
+
+#include <zhiyi/file.h>
+#include <zhiyi/system.h>
+#include <zhiyi/unicode.h>
+#endif
 
 #include <cxxime/config.h>
 #include <cxxime/diagnostic_log_path.h>
@@ -33,8 +43,12 @@ constexpr wchar_t kInputPrefix[] = L"input-";  // input-YYYYMMDD.jsonl
 
 std::string utc_now() {
     const std::time_t now = std::time(nullptr);
+#ifdef _WIN32
     std::tm tm = {};
     gmtime_s(&tm, &now);
+#else
+    const std::tm tm = zhiyi::platform::utc_time(now);
+#endif
     char text[32] = {};
     std::strftime(text, sizeof(text), "%Y-%m-%dT%H:%M:%SZ", &tm);
     return text;
@@ -42,12 +56,18 @@ std::string utc_now() {
 
 std::wstring utc_day(int days_ago = 0) {
     const std::time_t day = std::time(nullptr) - static_cast<std::time_t>(days_ago) * 86400;
+#ifdef _WIN32
     std::tm tm = {};
     gmtime_s(&tm, &day);
+#else
+    const std::tm tm = zhiyi::platform::utc_time(day);
+#endif
     wchar_t text[16] = {};
     wcsftime(text, 16, L"%Y%m%d", &tm);
     return text;
 }
+
+#ifdef _WIN32
 
 std::uint64_t file_size(const std::wstring& path) {
     WIN32_FILE_ATTRIBUTE_DATA data = {};
@@ -83,6 +103,42 @@ std::string windows_build() {
     return std::to_string(info.dwMajorVersion) + "." + std::to_string(info.dwMinorVersion) +
            "." + std::to_string(info.dwBuildNumber);
 }
+
+#else  // !_WIN32: the folder is kept as std::wstring (the interface), the file system takes UTF-8.
+
+std::string utf8(const std::wstring& path) { return zhiyi::platform::wide_to_utf8(path); }
+
+std::uint64_t file_size(const std::wstring& path) {
+    zhiyi::platform::FileInfo info;
+    return zhiyi::platform::get_file_info(utf8(path), &info) ? info.size : 0;
+}
+
+// input-YYYYMMDD.jsonl in `directory`, oldest first (the names sort by day).
+std::map<std::wstring, std::uint64_t> input_files(const std::wstring& directory) {
+    std::map<std::wstring, std::uint64_t> files;
+    std::vector<zhiyi::platform::DirectoryEntry> entries;
+    if (!zhiyi::platform::list_directory(utf8(directory), &entries)) return files;
+    const std::string prefix = "input-";
+    const std::string suffix = ".jsonl";
+    for (const auto& entry : entries) {
+        const std::string& name = entry.name;
+        if (entry.info.is_directory || name.size() < prefix.size() + suffix.size() ||
+            name.compare(0, prefix.size(), prefix) != 0 ||
+            name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0) {
+            continue;
+        }
+        files[zhiyi::platform::utf8_to_wide(name)] = entry.info.size;
+    }
+    return files;
+}
+
+bool delete_file(const std::wstring& path) { return std::remove(utf8(path).c_str()) == 0; }
+
+void append_line(const std::wstring& path, const std::string& line) {
+    zhiyi::platform::append_file(utf8(path), line + '\n');
+}
+
+#endif  // _WIN32
 
 // The settings that shape the IME's behavior.
 nlohmann::json settings_of(const Config& c) {
@@ -133,6 +189,17 @@ void ExperienceLog::set_directory_for_testing(const std::wstring& directory) {
     directory_ = directory;
 }
 
+void ExperienceLog::begin_new_run() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    enabled_ = false;
+    collect_input_.store(false, std::memory_order_relaxed);
+    started_ = false;
+    config_summary_.clear();
+    directory_.clear();
+    last_laya_state_ = -1;
+    reset_window_locked();
+}
+
 bool ExperienceLog::ensure_directory_locked() {
     if (directory_.empty()) directory_ = diagnostic_log_directory();
     return !directory_.empty();
@@ -155,13 +222,18 @@ void ExperienceLog::configure(const Config& config) {
     }
     enabled_ = true;
     collect_input_.store(collect, std::memory_order_relaxed);
+#ifdef _WIN32
     const std::wstring path = directory_ + L"\\" + kExperienceFile;
+#else
+    const std::wstring path = directory_ + L"/" + kExperienceFile;
+#endif
     if (!started_) {
         started_ = true;
         nlohmann::json start;
         start["t"] = utc_now();
         start["event"] = "start";
         start["version"] = CXXIME_VERSION_STRING;
+#ifdef _WIN32
         start["windows"] = windows_build();
         SYSTEM_INFO info = {};
         GetNativeSystemInfo(&info);
@@ -170,6 +242,13 @@ void ExperienceLog::configure(const Config& config) {
         if (GlobalMemoryStatusEx(&memory)) {
             start["memory_gb"] = static_cast<int>((memory.ullTotalPhys + (1ull << 29)) >> 30);
         }
+#else
+        start["macos"] = zhiyi::platform::os_version();  // the "windows" field of the other system
+        start["cpu_count"] = std::thread::hardware_concurrency();
+        if (const std::uint64_t memory = zhiyi::platform::physical_memory_bytes()) {
+            start["memory_gb"] = static_cast<int>((memory + (1ull << 29)) >> 30);
+        }
+#endif
         write_line_locked(path, start.dump());
     }
     const std::string summary = settings_of(config).dump();
@@ -273,7 +352,11 @@ void ExperienceLog::write_window_locked() {
         health["event"] = "health";
         health["errors"] = errors_;
         health["laya"] = state == 1 ? "ready" : state == 2 ? "failed" : "off";
+#ifdef _WIN32
         write_line_locked(directory_ + L"\\" + kExperienceFile, health.dump());
+#else
+        write_line_locked(directory_ + L"/" + kExperienceFile, health.dump());
+#endif
     }
     // Second tier: usage statistics.
     std::uint64_t picks = 0;
@@ -301,6 +384,7 @@ void ExperienceLog::write_window_locked() {
 
 void ExperienceLog::write_line_locked(const std::wstring& path, const std::string& line) {
     if (directory_.empty()) return;
+#ifdef _WIN32
     if (file_size(path) >= kMaxExperienceBytes) {
         MoveFileExW(path.c_str(), (directory_ + L"\\" + kExperienceOldFile).c_str(),
                     MOVEFILE_REPLACE_EXISTING);
@@ -310,6 +394,12 @@ void ExperienceLog::write_line_locked(const std::wstring& path, const std::strin
     std::fwrite(line.data(), 1, line.size(), file);
     std::fputc('\n', file);
     std::fclose(file);
+#else
+    if (file_size(path) >= kMaxExperienceBytes) {
+        std::rename(utf8(path).c_str(), utf8(directory_ + L"/" + kExperienceOldFile).c_str());
+    }
+    append_line(path, line);
+#endif
 }
 
 void ExperienceLog::write_input_line_locked(const std::string& line) {
@@ -323,26 +413,43 @@ void ExperienceLog::write_input_line_locked(const std::string& line) {
     for (const auto& [name, size] : files) {
         if (name == today) continue;
         if (name < oldest_kept || total + line.size() > kMaxInputBytes) {
+#ifdef _WIN32
             if (DeleteFileW((directory_ + L"\\" + name).c_str())) total -= size;
+#else
+            if (delete_file(directory_ + L"/" + name)) total -= size;
+#endif
         }
     }
     if (total + line.size() + 1 > kMaxInputBytes) return;
+#ifdef _WIN32
     FILE* file = nullptr;
     if (_wfopen_s(&file, (directory_ + L"\\" + today).c_str(), L"ab") != 0 || !file) return;
     std::fwrite(line.data(), 1, line.size(), file);
     std::fputc('\n', file);
     std::fclose(file);
+#else
+    append_line(directory_ + L"/" + today, line);
+#endif
 }
 
 void ExperienceLog::delete_all_logs(const std::wstring& directory) {
     const std::wstring dir = directory.empty() ? diagnostic_log_directory() : directory;
     if (dir.empty()) return;
+#ifdef _WIN32
     for (const wchar_t* name : {kExperienceFile, kExperienceOldFile}) {
         DeleteFileW((dir + L"\\" + name).c_str());
     }
     for (const auto& [name, size] : input_files(dir)) {
         DeleteFileW((dir + L"\\" + name).c_str());
     }
+#else
+    for (const wchar_t* name : {kExperienceFile, kExperienceOldFile}) {
+        delete_file(dir + L"/" + name);
+    }
+    for (const auto& [name, size] : input_files(dir)) {
+        delete_file(dir + L"/" + name);
+    }
+#endif
 }
 
 }  // namespace cxxime

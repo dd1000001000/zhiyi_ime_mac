@@ -11,6 +11,9 @@
 #include <stdexcept>
 
 #include <json.hpp>  // third_party/nlohmann/json.hpp
+#ifndef _WIN32
+#include <zhiyi/file.h>
+#endif
 
 #include "ngram.h"
 #include "reranker.h"
@@ -65,9 +68,17 @@ std::vector<std::string> strings(const nlohmann::json& list) {
 
 NextWords::NextWords(const Reranker& model, const std::string& rows_json) : model_(model) {
   if (!model.has_next()) throw std::runtime_error("the model has no next-word decoder");
+#ifdef _WIN32
   std::ifstream f(std::filesystem::path(utf8_to_wide(rows_json)), std::ios::binary);
   if (!f) throw std::runtime_error("next_rows.json not found");
   const nlohmann::json j = nlohmann::json::parse(f);
+#else
+  // By its UTF-8 path, at most 64 MB (the shipped file is 1.4 MB), as slots.cpp reads unified_vocab.json.
+  std::string text;
+  if (!zhiyi::platform::read_file(rows_json, uint64_t{64} << 20, &text))
+    throw std::runtime_error("next_rows.json not found or over 64 MB");
+  const nlohmann::json j = nlohmann::json::parse(text);
+#endif
   tokens_ = j.at("tokens").get<std::vector<int64_t>>();
   pieces_ = strings(j.at("pieces"));
   if (tokens_.empty() || pieces_.size() != tokens_.size()) throw std::runtime_error("next_rows.json: rows");

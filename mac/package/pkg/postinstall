@@ -1,0 +1,197 @@
+#!/bin/bash
+# Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
+#
+# Template of the installer's postinstall script. make_pkg.sh replaces the @...@ markers (the names
+# from product.env, checked to be plain names and paths, and the text of app_processes.sh) and writes
+# the result to the scripts folder of the package. Never run by hand: it registers an input method on
+# the machine it runs on.
+#
+# Runs as root, after the installer has put the app in place (so the new copy is there when the old
+# processes are ended below). Whatever touches the logged-in user's things (their copy of the app,
+# their registration, the setup guide) is run as that user. Registers twice and never enables:
+#  * As root first: only root can rewrite the system-wide input source cache
+#    (/System/Library/Caches/com.apple.IntlDataCache.le.kbdx) that the "+" list in System Settings
+#    reads. Registering only as the logged-in user returns 0 and leaves the input method missing
+#    from "+".
+#  * Then as the logged-in user, which refreshes that user's own cache.
+# The register status is 0 even when nothing changed, so the cache is looked at itself; the line
+# is in /var/log/install.log. The script always exits 0: a failed registration must not fail the
+# installation, the conclusion page tells the user what to do.
+#
+# Then, for the logged-in user:
+#  * A copy of this input method (the same bundle identifier) in their own ~/Library/Input Methods
+#    would be a second app of the same identity, which the system may run instead of the installed
+#    one. It is not deleted: it is moved to ~/Library/Application Support/<dir>/replaced-copies/
+#    under a name that is no application's, and its processes are ended. A copy that is a symbolic
+#    link (a developer's) is only named. The folder itself may be a link: it is followed. When it
+#    leads to the install folder, what is in it is not a second copy and nothing is done there.
+#  * After a first installation (the preinstall saw no installed app, and the user had no copy of
+#    their own) the settings program is opened with its setup guide. A failure changes nothing.
+#
+# Test hook, for mac/package/check_scripts.sh only: with ZHIYI_PKG_TEST_ROOT=<folder> the script
+# never looks up the console user and never calls launchctl or sudo. When <folder>/as-user is an
+# executable of the current user, what would be run as the console user is given to it instead, and
+# the user's home is <folder>/home; without it the script stops there, before anything is done for
+# a user. The hook is honoured only when ALL of these
+# hold: the script does not run as root (the installer does), <folder> is absolute and has no "..",
+# the install folder of the rendered script is inside <folder>, and <folder>/.zhiyi-pkg-test-root
+# is a plain file that the current user owns. Otherwise the variable is ignored, and the script
+# says so. What runs with the hook, and for real: the root registration (of the app in the install
+# folder, which with the hook is a stub of the check, inside <folder>) and the stop of the processes
+# of that app (the checks run it on stand-ins of their own). So the hook can neither skip the stop
+# nor reach a user's registration, and the checks show both (the stop taken out, or a hook that
+# stops too early, fails them). The installer's environment does not carry the variable.
+
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+
+NAME="@PRODUCT_NAME@"
+INSTALL_DIR="@INSTALL_DIR@"
+BUNDLE_ID="@BUNDLE_ID@"
+SUPPORT_DIR="@APP_SUPPORT_DIR@"
+TARGET_VOLUME="${3:-/}"
+CACHE=/System/Library/Caches/com.apple.IntlDataCache.le.kbdx
+
+if [ "$TARGET_VOLUME" != "/" ]; then
+    echo "zhiyi postinstall: target volume is $TARGET_VOLUME, not the running system; not registering"
+    exit 0
+fi
+
+TEST_STOP=0
+if [ -n "${ZHIYI_PKG_TEST_ROOT:-}" ]; then
+    root=$ZHIYI_PKG_TEST_ROOT
+    marker="$root/.zhiyi-pkg-test-root"
+    if [ "$(/usr/bin/id -u)" = 0 ]; then
+        echo "zhiyi postinstall: ignoring ZHIYI_PKG_TEST_ROOT (running as root)"
+    else
+        if [[ $root != /?* || $root == *..* ]]; then
+            echo "zhiyi postinstall: ignoring ZHIYI_PKG_TEST_ROOT (not a plain absolute path)"
+        elif [[ $INSTALL_DIR != "$root"/* ]]; then
+            echo "zhiyi postinstall: ignoring ZHIYI_PKG_TEST_ROOT (the install folder is not inside it)"
+        elif [ ! -f "$marker" ] || [ -L "$marker" ] || [ "$(/usr/bin/stat -f %u "$marker" 2>/dev/null)" != "$(/usr/bin/id -u)" ]; then
+            echo "zhiyi postinstall: ignoring ZHIYI_PKG_TEST_ROOT (no marker file of the current user)"
+        else
+            TEST_STOP=1
+        fi
+    fi
+fi
+
+exe="$INSTALL_DIR/$NAME.app/Contents/MacOS/$NAME"
+if [ ! -x "$exe" ]; then
+    echo "zhiyi postinstall: $exe is missing; not registering"
+    exit 0
+fi
+
+# Root registration: a clean environment, so that no HOME of the installing user is used and
+# nothing root-owned is written into a user folder.
+/usr/bin/env -i PATH="$PATH" HOME=/var/root "$exe" --register
+echo "zhiyi postinstall: root register exit=$?"
+echo "zhiyi postinstall: system cache mentions: $(/usr/bin/grep -a -c "$NAME.app" "$CACHE" 2>/dev/null)"
+
+# The new files are in place, so now the old processes are ended: those the preinstall left running
+# on the files it set aside, and anything started from the installed app since (also when nobody is
+# logged in). Found by the path of the app, never by name; a process of a file that has been replaced
+# is found by the path it was started as. SIGTERM: the input method flushes its learning and exits;
+# the system starts the new one when a text field asks for it.
+@APP_PROCESSES@
+
+zy_stop_app "$INSTALL_DIR/$NAME.app" "zhiyi postinstall: " ||
+    echo "zhiyi postinstall: a process of the old app is still running; log out and in to end it"
+# The files the preinstall set aside: the processes that run from them (also one that was started
+# through another name of the folder) are ended, then they go.
+for old in "${INSTALL_DIR%/*}/.zhiyi-$NAME.old."??????; do
+    [ -d "$old" ] && [ ! -L "$old" ] && [ -O "$old" ] || continue
+    if [ -d "$old/previous.app" ]; then
+        zy_stop_app "$(cd "$old" && pwd -P)/previous.app" "zhiyi postinstall: " ||
+            echo "zhiyi postinstall: a process of the old app is still running; log out and in to end it"
+    fi
+    /bin/rm -rf -- "$old"
+done
+
+# ---- for the logged-in user ----------------------------------------------------------------------
+if [ "$TEST_STOP" = 1 ]; then
+    stub="$root/as-user"
+    if [ -f "$stub" ] && [ ! -L "$stub" ] && [ -x "$stub" ] && [ -O "$stub" ]; then
+        user_home="$root/home"
+        as_user() { "$stub" "$@" </dev/null; }
+    else
+        echo "zhiyi postinstall: test root; stopping before the registration for a user"
+        exit 0
+    fi
+else
+    user=$(/usr/bin/stat -f%Su /dev/console)
+    if [ -z "$user" ] || [ "$user" = root ] || [ "$user" = loginwindow ]; then
+        echo "zhiyi postinstall: no logged-in user; not registering for a user"
+        exit 0
+    fi
+    uid=$(/usr/bin/id -u "$user")
+    as_user() { /bin/launchctl asuser "$uid" /usr/bin/sudo -u "$user" -H "$@" </dev/null; }
+    # (dscl puts a value with a space on the next line, indented by one space)
+    user_home=$(/usr/bin/dscl . -read "/Users/$user" NFSHomeDirectory 2>/dev/null) || user_home=
+    user_home=${user_home#NFSHomeDirectory:}
+    user_home=${user_home#$'\n'}
+    user_home=${user_home# }
+    user_home=${user_home%%$'\n'*}
+fi
+
+# A second copy of this input method in the user's own folder.
+own_copy=0
+case $user_home in
+    /?*)
+        own="$user_home/Library/Input Methods"
+        # -H: also when the folder is a link to one.
+        copies=$(as_user /usr/bin/find -H "$own" -maxdepth 1 -name '*.app' -print 2>/dev/null)
+        if [ "$own" -ef "$INSTALL_DIR" ]; then
+            echo "zhiyi postinstall: $own is the install folder: no second copy to look for"
+            copies=
+        fi
+        while IFS= read -r copy; do
+            [ -n "$copy" ] || continue
+            id=$(as_user /usr/bin/plutil -extract CFBundleIdentifier raw -o - "$copy/Contents/Info.plist" 2>/dev/null) || continue
+            [ "$id" = "$BUNDLE_ID" ] || continue
+            own_copy=1
+            if [ -L "$copy" ]; then
+                echo "zhiyi postinstall: $copy is a link to another copy of $NAME: not touched; remove it if the system runs it instead of $INSTALL_DIR/$NAME.app"
+                continue
+            fi
+            keep="$user_home/Library/Application Support/$SUPPORT_DIR/replaced-copies"
+            kept="$keep/${copy##*/}.$(/bin/date +%Y%m%d-%H%M%S).disabled"
+            # Where the copy really is (the folder may be a link): a process may have been started
+            # by that path, and it is asked for before the move.
+            real=$(cd "${copy%/*}" 2>/dev/null && pwd -P)/${copy##*/}
+            if as_user /bin/mkdir -p "$keep" && [ ! -e "$kept" ] && as_user /bin/mv -n "$copy" "$kept" && [ ! -e "$copy" ]; then
+                echo "zhiyi postinstall: a second copy of $NAME in the user's folder was moved to $kept"
+                zy_stop_app "$copy" "zhiyi postinstall: " ||
+                    echo "zhiyi postinstall: a process of that copy is still running; log out and in to end it"
+                if [ "$real" != "$copy" ] && [ "${real%/*}" != "" ]; then
+                    zy_stop_app "$real" "zhiyi postinstall: " ||
+                        echo "zhiyi postinstall: a process of that copy is still running; log out and in to end it"
+                fi
+            else
+                echo "zhiyi postinstall: WARNING: a second copy of $NAME is at $copy and could not be moved; delete it yourself"
+            fi
+        done <<<"$copies"
+        ;;
+esac
+
+as_user "$exe" --register
+echo "zhiyi postinstall: user register exit=$?"
+echo "zhiyi postinstall: system cache mentions: $(/usr/bin/grep -a -c "$NAME.app" "$CACHE" 2>/dev/null)"
+
+# The setup guide, after a first installation only. What the preinstall noted; unknown means no.
+before=
+for dir in "${INSTALLER_TEMP:-}" "${0%/*}"; do
+    if [ -n "$dir" ] && [ -f "$dir/zhiyi-$NAME.before" ]; then
+        IFS= read -r before <"$dir/zhiyi-$NAME.before"
+        break
+    fi
+done
+settings="$INSTALL_DIR/$NAME.app/Contents/Helpers/ZhiyiSettings.app"
+if [ "$before" = first ] && [ "$own_copy" = 0 ] && [ -d "$settings" ]; then
+    if as_user /usr/bin/open "$settings" --args --guide; then
+        echo "zhiyi postinstall: a first installation: opened the setup guide"
+    else
+        echo "zhiyi postinstall: the setup guide could not be opened; the installation is complete"
+    fi
+fi
+exit 0

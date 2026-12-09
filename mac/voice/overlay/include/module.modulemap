@@ -1,0 +1,4 @@
+module ZhiyiVoiceOverlayC {
+    header "zy_voice_overlay.h"
+    export *
+}

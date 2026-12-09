@@ -11,8 +11,19 @@
 #include <string>
 #include <thread>
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <cxxime/dictionary_monitor.h>
+#endif
 
+// Threads: start() and stop() are called from the main thread, once. The file is read once in
+// start(), then again by a watcher thread of the service whenever it changes
+// (load_custom_phrases() on that thread; it only replaces the shared table, which sessions read
+// through a shared_ptr, so the key path never waits for it). On macOS the watcher is the shared
+// DictionaryMonitor, which polls the file's size and modification time every second and waits
+// 300 ms for the writes to settle; a missing file (or folder) is an empty table, and it is read
+// when it appears.
 class PhraseService {
 public:
     PhraseService() = default;
@@ -24,10 +35,14 @@ public:
     void stop();
 
 private:
+#ifdef _WIN32
     void watch();
 
     std::thread thread_;
     HANDLE stop_event_ = nullptr;
+#else
+    cxxime::DictionaryMonitor monitor_;
+#endif
 };
 
 // The phrases file's path (UTF-8).
@@ -37,7 +52,9 @@ void load_custom_phrases();
 
 // Backups (user_backup_service.cc): the file's text, empty when there is no phrase; a backup's
 // text checked before anything is imported; and its phrases merged in (those this computer does
-// not have, by letters and text).
+// not have, by letters and text). merge_custom_phrases_backup() writes the file (on macOS with a
+// flush to the disk) and reloads the table: call it from a worker thread, as the backup import
+// is, not from the key path.
 std::string snapshot_custom_phrases();
 bool validate_custom_phrases_backup(const std::string& contents);
 bool merge_custom_phrases_backup(const std::string& contents, std::size_t* imported);

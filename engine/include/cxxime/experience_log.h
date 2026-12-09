@@ -67,6 +67,12 @@ public:
     // For tests: the logs folder (default: the user's logs folder).
     void set_directory_for_testing(const std::wstring& directory);
 
+    // Forgets the run: the logs folder, the settings seen and the pending records. The next
+    // configure() starts a new run (a "start" record) in the logs folder of the user data folder
+    // then in use. For a host that starts its engine again in the same process on another user
+    // data folder (macOS: a data folder move, mac/bridge/ZYBCore.mm); call flush() first.
+    void begin_new_run();
+
 private:
     ExperienceLog() = default;
     bool ensure_directory_locked();

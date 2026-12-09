@@ -23,6 +23,7 @@ void log_problem_to(const std::wstring& directory, const char* area, const std::
 void disable_problem_log();
 
 // Windows' text for an error code in English, with the code: "Access is denied. (5)".
+// Elsewhere the code is an errno value: "Permission denied (13)".
 std::string windows_error_text(unsigned long error_code);
 
 }  // namespace cxxime

@@ -8,12 +8,19 @@
 #include <mutex>
 #include <optional>
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <cstdint>
+
+#include <zhiyi/unicode.h>
+#endif
 
 namespace cxxime {
 
 namespace {
 
+#ifdef _WIN32
 std::string wide_to_utf8(const std::wstring& wide) {
     if (wide.empty()) return {};
     const int size = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()),
@@ -35,6 +42,7 @@ std::wstring code_page_to_wide(std::string_view bytes, UINT code_page, DWORD fla
     MultiByteToWideChar(code_page, flags, bytes.data(), static_cast<int>(bytes.size()), out.data(), size);
     return out;
 }
+#endif
 
 std::vector<std::string> split_lines(const std::string& text) {
     std::vector<std::string> lines;
@@ -127,17 +135,31 @@ const char* const kWeekdays[] = {"日", "一", "二", "三", "四", "五", "六"
 std::string decode_phrase_file(std::string_view bytes) {
     if (bytes.size() >= 2 && static_cast<unsigned char>(bytes[0]) == 0xFF &&
         static_cast<unsigned char>(bytes[1]) == 0xFE) {
+#ifdef _WIN32
         std::wstring wide(reinterpret_cast<const wchar_t*>(bytes.data() + 2), (bytes.size() - 2) / 2);
         return wide_to_utf8(wide);
+#else
+        // wchar_t is 4 bytes here: the file's code units are UTF-16.
+        return zhiyi::platform::utf16_to_utf8(
+            zhiyi::platform::utf16_from_bytes(bytes.data() + 2, bytes.size() - 2, false));
+#endif
     }
     if (bytes.size() >= 3 && static_cast<unsigned char>(bytes[0]) == 0xEF &&
         static_cast<unsigned char>(bytes[1]) == 0xBB && static_cast<unsigned char>(bytes[2]) == 0xBF) {
         return std::string(bytes.substr(3));
     }
+#ifdef _WIN32
     if (bytes.empty() || !code_page_to_wide(bytes, CP_UTF8, MB_ERR_INVALID_CHARS).empty()) {
         return std::string(bytes);
     }
     return wide_to_utf8(code_page_to_wide(bytes, 936, 0));  // GBK
+#else
+    std::u16string checked;
+    if (zhiyi::platform::utf8_to_utf16_strict(bytes, &checked)) {
+        return std::string(bytes);
+    }
+    return zhiyi::platform::decode_gbk(bytes);
+#endif
 }
 
 bool is_valid_custom_phrase_code(std::string_view code) {
@@ -182,7 +204,17 @@ std::vector<CustomPhrase> parse_rime_custom_phrases(std::string_view bytes) {
         code.erase(std::remove(code.begin(), code.end(), ' '), code.end());
         code = lower_ascii(code);
         if (!is_valid_custom_phrase_code(code)) continue;
+#ifdef _WIN32
         const long weight = tab2 == std::string::npos ? 0 : std::strtol(line.c_str() + tab2 + 1, nullptr, 10);
+#else
+        // long is 32 bits on Windows, where strtol stops at its ends and larger weights tie (and
+        // keep the file's order).
+        const long weight = tab2 == std::string::npos
+                                ? 0
+                                : std::clamp(std::strtol(line.c_str() + tab2 + 1, nullptr, 10),
+                                             static_cast<long>(INT32_MIN),
+                                             static_cast<long>(INT32_MAX));
+#endif
         if (rows.find(code) == rows.end()) codes.push_back(code);
         rows[code].emplace_back(weight, line.substr(0, tab));
     }

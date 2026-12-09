@@ -135,6 +135,8 @@ bool decode_word_list_request(const std::string& payload, WordListControlRequest
 bool encode_word_list_result(const WordListControlResult& result, std::string* payload);
 bool decode_word_list_result(const std::string& payload, WordListControlResult* result);
 
+#ifdef _WIN32
+// The named pipe client: Windows only (macOS runs the handler in the process, no pipe).
 class WordListControlClient {
 public:
     explicit WordListControlClient(int timeout_ms = 1500, const std::wstring& pipe_name = L"");
@@ -159,6 +161,7 @@ private:
     int timeout_ms_;
     std::wstring pipe_name_;
 };
+#endif  // _WIN32
 
 }  // namespace cxxime
 

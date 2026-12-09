@@ -38,7 +38,8 @@ struct KeyEvent {
     void set_caps_lock() { modifiers |= kKeyModifierCapsLock; }
 };
 
-// Convert Windows WPARAM/LPARAM to KeyEvent
+// Convert Windows WPARAM/LPARAM to KeyEvent. The modifiers come from the Windows keyboard state
+// and are left empty on other systems.
 KeyEvent from_windows_key(uint32_t vk_code, uint32_t lparam, bool is_key_up);
 
 // Windows reports a modifier as the generic key (VK_SHIFT / VK_CONTROL / VK_MENU); the side is in

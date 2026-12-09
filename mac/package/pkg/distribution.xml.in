@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only. Filled in by make_pkg.sh. -->
+<installer-gui-script minSpecVersion="2">
+    <title>@DISPLAY_NAME@ v@VERSION@</title>
+    <!-- The GPL, the licence page of the installer (a copy of LICENSE of the repository root). -->
+    <license file="LICENSE.txt" mime-type="text/plain"/>
+    <conclusion file="conclusion.html" mime-type="text/html"/>
+    <options customize="never" require-scripts="false" hostArchitectures="arm64"/>
+    <allowed-os-versions>
+        <os-version min="@MIN_MACOS@"/>
+    </allowed-os-versions>
+    <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
+    <choices-outline>
+        <line choice="main"/>
+    </choices-outline>
+    <choice id="main" title="@PRODUCT_NAME@" visible="false">
+        <pkg-ref id="@PKG_IDENTIFIER@"/>
+    </choice>
+    <pkg-ref id="@PKG_IDENTIFIER@" onConclusion="None">component.pkg</pkg-ref>
+</installer-gui-script>

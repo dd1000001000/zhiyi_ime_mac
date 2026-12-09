@@ -64,45 +64,47 @@ target_link_libraries(cxxime-engine PUBLIC
     nlohmann_json
 )
 
-# ---- Laya context reranking (ONNX Runtime: CPU, or a graphics card through DirectML) ----
-# onnxruntime.dll is delay-loaded: executables that link the engine but never load a model
-# (tests, tools, settings) start without it. LayaRerank only calls into ONNX Runtime after
-# checking that the model files exist and the DLL can be loaded.
-# The x86 build only produces the in-process modules for 32-bit applications (the server is
-# 64-bit), so it gets a no-op LayaRerank and no ONNX Runtime.
+# ---- Laya context reranking (ONNX Runtime, CPU) ----
+# libonnxruntime.dylib is opened with dlopen when a model is loaded, so executables that link the
+# engine but never load a model (tests, tools) start without it. LayaRerank only calls into ONNX
+# Runtime after checking that the model files exist and the library can be loaded.
 target_sources(cxxime-engine PRIVATE src/english_lexicon.cc src/english_candidates.cc src/english_learning.cc
-    src/experience_log.cc src/gpu_adapters.cc src/vulkan_gpus.cc)
+    src/experience_log.cc)
 target_include_directories(cxxime-engine PRIVATE ${CXXIME_GENERATED_INCLUDE_DIR})
-if(CMAKE_SIZEOF_VOID_P EQUAL 8)
-    set(LAYA_ORT_DIR ${CMAKE_SOURCE_DIR}/third_party/onnxruntime CACHE PATH "ONNX Runtime (onnxruntime-win-x64) root")
-    if(NOT EXISTS ${LAYA_ORT_DIR}/include/onnxruntime_cxx_api.h)
-        message(FATAL_ERROR "ONNX Runtime not found in ${LAYA_ORT_DIR}; run python scripts/fetch_onnxruntime.py")
-    endif()
+# Voice input's sources (ZHIYI_VOICE) are built by mac/voice, twice: the proxy for the input
+# method, the real recognizers for zhiyi-asr-worker.
+target_link_libraries(cxxime-engine PUBLIC zhiyi-platform)
+# The LAYA_TRACE output (src/laya_trace.h): development only, off by default.
+if(ZHIYI_LAYA_TRACE)
+    target_compile_definitions(cxxime-engine PRIVATE ZHIYI_LAYA_TRACE)
+endif()
+if(ZHIYI_TRANSLATION)
+    # Offline translation (machine_translation.h): llama-server over HTTP on 127.0.0.1.
+    # Sockets, posix_spawn and libproc are in libSystem: nothing more to link.
+    target_sources(cxxime-engine PRIVATE src/machine_translation.cc src/machine_translation_posix.cc)
+endif()
+if(ZHIYI_LAYA)
+    # The Laya model on the CPU (cmake/ZhiyiMacos.cmake, mac/core/tests/laya_model/README.md).
+    # The portable units come from zhiyi-laya-core (cmake/ZhiyiLayaCore.cmake, which links this
+    # library back: a cycle of static libraries, which CMake repeats on the link line); the
+    # three that use ONNX Runtime are compiled here. Nothing links libonnxruntime.dylib: it is
+    # opened with dlopen("@rpath/libonnxruntime.dylib") when a model is loaded
+    # (laya/reranker.h load_onnx_runtime), so an executable without it, or without the rpath,
+    # runs with LayaRerank not ready.
     target_sources(cxxime-engine PRIVATE
         src/laya_rerank.cc
-        src/laya/text_util.cpp
-        src/laya/tokenizer.cpp
-        src/laya/slots.cpp
-        src/laya/model_sentences.cpp
-        src/laya/ngram.cpp
         src/laya/next_words.cpp
         src/laya/reranker.cpp
-        src/machine_translation.cc
-        src/voice_recognizer.cc
-        src/qwen_asr.cc
-        src/voice_files.cc
     )
-    # Offline translation (machine_translation.h): llama-server.exe over HTTP on 127.0.0.1.
-    target_link_libraries(cxxime-engine PUBLIC winhttp ws2_32 bcrypt)
-    target_include_directories(cxxime-engine PRIVATE ${LAYA_ORT_DIR}/include)
-    target_link_libraries(cxxime-engine PUBLIC ${LAYA_ORT_DIR}/lib/onnxruntime.lib delayimp)
-    target_link_options(cxxime-engine INTERFACE /DELAYLOAD:onnxruntime.dll)
-    set(LAYA_ORT_RUNTIME_FILES
-        ${LAYA_ORT_DIR}/lib/onnxruntime.dll
-        ${LAYA_ORT_DIR}/lib/onnxruntime_providers_shared.dll
-        ${LAYA_ORT_DIR}/lib/DirectML.dll
-        CACHE INTERNAL "ONNX Runtime DLLs shipped next to cxxime-server.exe")
+    target_link_libraries(cxxime-engine PUBLIC zhiyi-laya-core)
+    # The cycle puts both archives on the link line twice; Apple's linker searches archives
+    # until nothing more resolves anyway, and only warns that it ignores the repetition.
+    target_link_options(cxxime-engine INTERFACE "LINKER:-no_warn_duplicate_libraries")
+    target_link_libraries(cxxime-engine PRIVATE zhiyi-onnxruntime-headers)
+    set(LAYA_ORT_RUNTIME_FILES "${ZHIYI_LAYA_ORT_DYLIB}" CACHE INTERNAL
+        "ONNX Runtime dylib to ship in Contents/Frameworks (opened as @rpath/libonnxruntime.dylib)")
 else()
+    # Without the model: the no-op LayaRerank.
     target_sources(cxxime-engine PRIVATE src/laya_rerank_stub.cc)
-    set(LAYA_ORT_RUNTIME_FILES "" CACHE INTERNAL "ONNX Runtime DLLs shipped next to cxxime-server.exe")
+    set(LAYA_ORT_RUNTIME_FILES "" CACHE INTERNAL "ONNX Runtime dylib to ship in Contents/Frameworks (none without ZHIYI_LAYA)")
 endif()

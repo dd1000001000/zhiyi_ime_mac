@@ -13,8 +13,18 @@
 #include <utility>
 #include <vector>
 
+#ifdef _WIN32
 #include <windows.h>
 #include <bcrypt.h>
+#else
+#include <cerrno>
+#include <ctime>
+
+#include <zhiyi/file.h>
+#include <zhiyi/sha256.h>
+#include <zhiyi/system.h>
+#include <zhiyi/unicode.h>
+#endif
 
 #include <json.hpp>
 #include <miniz.h>
@@ -37,6 +47,16 @@ constexpr std::size_t kLocalHeaderUncompressedSizeOffset = 22;
 constexpr std::size_t kLocalHeaderFilenameSizeOffset = 26;
 constexpr std::size_t kLocalHeaderExtraSizeOffset = 28;
 constexpr std::uint16_t kDataDescriptorFlag = 1U << 3;
+
+#ifndef _WIN32
+// The values written to *error_code are errno values here (user_backup.h); the code below names
+// them as the Windows build does.
+constexpr unsigned long ERROR_SUCCESS = 0;
+constexpr unsigned long ERROR_INVALID_DATA = EILSEQ;
+constexpr unsigned long ERROR_INVALID_PARAMETER = EINVAL;
+constexpr unsigned long ERROR_NOT_ENOUGH_MEMORY = ENOMEM;
+constexpr unsigned long ERROR_FILE_TOO_LARGE = EFBIG;
+#endif
 
 struct KnownBackupPath {
     const char* path;
@@ -69,6 +89,7 @@ void set_error(unsigned long* error_code, unsigned long value) {
     }
 }
 
+#ifdef _WIN32
 std::string utc_timestamp() {
     SYSTEMTIME time = {};
     GetSystemTime(&time);
@@ -189,6 +210,40 @@ bool read_file(const std::wstring& path, std::vector<unsigned char>* contents,
     set_error(error_code, result);
     return succeeded;
 }
+#else
+std::string utc_timestamp() {
+    const std::tm time = zhiyi::platform::utc_time(std::time(nullptr));
+    char text[32] = {};
+    std::strftime(text, sizeof(text), "%Y-%m-%dT%H:%M:%SZ", &time);
+    return text;
+}
+
+bool sha256(const std::string& contents, std::string* output) {
+    *output = zhiyi::platform::sha256_hex(std::string_view(contents));
+    return true;
+}
+
+bool write_file_atomically(const std::wstring& path, const void* data, std::size_t size,
+                           unsigned long* error_code) {
+    int error = 0;
+    const bool succeeded = zhiyi::platform::write_file_atomically(
+        zhiyi::platform::wide_to_utf8(path),
+        std::string_view(static_cast<const char*>(data), size), &error);
+    set_error(error_code, static_cast<unsigned long>(error));
+    return succeeded;
+}
+
+bool read_file(const std::wstring& path, std::vector<unsigned char>* contents,
+               unsigned long* error_code) {
+    std::string bytes;
+    int error = 0;
+    const bool succeeded = zhiyi::platform::read_file(
+        zhiyi::platform::wide_to_utf8(path), kMaxUserBackupArchiveSize, &bytes, &error);
+    contents->assign(bytes.begin(), bytes.end());
+    set_error(error_code, static_cast<unsigned long>(error));
+    return succeeded;
+}
+#endif
 
 const KnownBackupPath* find_known_path(const std::string& path) {
     const auto found = std::find_if(std::begin(kKnownPaths), std::end(kKnownPaths),

@@ -7,6 +7,11 @@
 #include <mutex>
 #include <thread>
 
+// Removes old and surplus diagnostic logs: once when it starts and then every six hours, on a
+// thread of its own (it lists and deletes files, so never on the key path).
+//
+// Threads: start() and stop() are called from the main thread; stop() wakes the worker and joins
+// it (a cleanup in progress finishes first). It uses only its own mutex and the files.
 class DiagnosticLogMaintenanceWorker {
 public:
     DiagnosticLogMaintenanceWorker() = default;

@@ -1,0 +1,338 @@
+# The key behaviour checklist: one case per line, run by check.sh in a fresh process each.
+# The group numbers are those of mac/ime/README.md "Key behaviours against the Windows
+# documentation". Syntax: HeadlessTyping.swift. "@config {json}" sets the user default.json.
+
+# 1. Shift tap (default "code": a tap switches Chinese / English, the typed letters are committed)
+{shift}
+{shift}a
+{shift}{shift}a
+{rshift}a
+{shift}hello{space}world
+nihao{shift}
+nihao{shift}x
+{shift+a}
+{shift+a}{shift+b}
+{shift}{shift+space}a
+# 1. Ctrl and Option taps do nothing by default (noop)
+{ctrl}nihao
+nihao{ctrl}x
+{alt}nihao
+{ralt}nihao
+{rctrl}nihao
+
+# 2. Caps Lock: English with the "大写" indicator, a second press returns, a composition is cleared
+{caps}
+{caps}a
+{caps}nihao
+{caps}{caps}nihao
+nihao{caps}
+nihao{caps}x
+nihao{caps}{enter}
+{caps}A
+# 2. The same indicator in English when the interface language is English
+@config {"ui":{"language":"en-US"}}
+{caps}
+{caps}a
+@config
+
+# 3. Ctrl and Alt combos: idle ones pass; composing ones the engine does not know are eaten
+{ctrl+a}
+{alt+a}
+{ctrl+1}
+{ctrl+shift+a}
+nihao{ctrl+a}
+nihao{alt+a}
+nihao{ctrl+c}
+nihao{ctrl+1}
+nihao{alt+space}
+nihao{ctrl+bs}
+nihao{ctrl+left}
+nihao{ctrl+enter}
+# 3. Command combinations are never taken
+{cmd+a}
+nihao{cmd+a}
+
+# 4. Tab, Shift+Tab, Ctrl+Tab
+{tab}
+{shift+tab}
+{ctrl+tab}
+nihao{tab}{space}
+nihao{tab}{tab}{space}
+nihao{shift+tab}{space}
+nihao{ctrl+tab}
+nihao{alt+tab}
+nihao{tab*7}{space}
+
+# 5. Arrows: Up and Down move the highlight, Left and Right move the cursor in the preedit
+nihao{down}{space}
+nihao{down}{down}{space}
+nihao{down}{up}{space}
+nihao{up}{space}
+nihao{down*7}{space}
+nihao{down*8}{space}
+nihao{left}x
+nihao{left}{right}x
+nihao{right}x
+nihaoshijie{left}{left}x
+{left}
+{down}
+{up}
+{right}
+
+# 6. Home, End, Delete edit the preedit; idle they pass
+nihao{home}x
+nihao{end}x
+nihao{left}{del}
+nihao{home}{del}
+Hello{home}x
+Hello{end}x
+Hello{left}{left}x
+Hello{del}
+{home}
+{end}
+{del}
+
+# 7. PageUp and PageDown always page; "- = , . [ ]" are not page keys unless configured
+nihao{pgdn}{space}
+nihao{pgdn}{pgup}{space}
+nihao{pgdn*3}{space}
+nihao{pgdn*20}{space}
+nihao{pgup}{space}
+{pgdn}
+{pgup}
+nihao-
+nihao=
+nihao,
+nihao.
+nihao[
+nihao]
+nihao=-
+@config {"shortcuts":{"page_up":"-","page_down":"="}}
+nihao={space}
+nihao=-{space}
+nihao={enter}
+nihao{pgdn}-{space}
+-
+=
+1-2
+@config {"shortcuts":{"page_up":",","page_down":"."}}
+nihao.{space}
+nihao.,{space}
+,
+.
+3.14
+@config
+
+# 8. Number select: 1-9, 0 only with ten candidates, a digit past the page commits and types
+nihao1
+nihao2
+nihao3
+nihao9
+nihao0
+nihao{kp1}
+nihao{kp2}
+{kp1}
+{kp5}{kp.}{kp5}
+nihao{shift+1}
+nihao!
+{shift+1}
+nihao{pgdn}2
+1
+12
+a1
+
+# 9. Enter commits the raw preedit; keypad Enter and Shift+Enter too; idle it passes
+nihao{enter}
+nihao{kpenter}
+nihao{shift+enter}
+nihaoshijie{enter}
+{enter}
+{kpenter}
+{enter*3}
+nihao{enter*3}
+nihao{enter}{enter}
+
+# 10. Esc cancels the composition; idle it passes
+nihao{esc}
+nihao{esc*3}
+{esc}
+Hello{esc}
+
+# 11. Backspace edits the preedit and ends the composition at empty; idle it passes
+nihao{bs}
+nihao{bs*6}
+nihaoshijie{bs}
+nihao1{bs}
+nihao{space}{bs}
+{bs}
+{bs*3}
+a{bs*3}
+
+# 12. Space commits the highlight; idle half width passes; full width commits U+3000
+nihao{space}
+nihao{space}{space}
+nihao{space*3}
+{space}
+{space*3}
+{menu:full}{space}
+{menu:full}nihao{space}
+{menu:full}nihao
+{menu:full}1
+{menu:full}{kp1}
+
+# 13. Punctuation pairs, backslash, slash panel, digit rules, symbol entry
+"
+""
+'
+''
+\
+/
+//
+/bd
+/bd{space}
+/{bs}
+/{esc}
+,
+.
+?
+(
+)
+<
+>
+_
+nihao"
+nihao'
+nihao,
+nihao;
+3.14
+3,14
+v1.5
+{menu:epunct}nihao.
+{menu:epunct},
+nihao{shift+1}
+
+# 13. V mode, U mode, Shift+U and Shift+V
+v123
+v123a
+v123b
+v123{space}
+v123{pgdn}
+v123{bs}{bs}{bs}{bs}
+v123{esc}
+v123{enter}
+vu6d3e{space}
+v1+2*3{space}
+u
+uspnp
+uspnp1
+{menu:shuangpin}{shift+u}
+{menu:shuangpin}{shift+v}123
+{menu:wubi}{shift+v}123
+{menu:wubi}{shift+u}spnp
+{menu:wubi}gg{space}
+{menu:wubi}gg{enter}
+
+# 14. Temporary English: Shift+letter starts inline ASCII
+Hello
+Hello{space}
+Hello{enter}
+Hello{esc}
+Hello{bs}
+Hello,
+Hello1
+Hello{tab}
+nihaoHello
+{shift+h}ello
+{shift+x}yz
+
+# 15. Full / half width (Shift+Space) and Chinese / English punctuation (Ctrl+.), both eaten
+{shift+space}
+{shift+space}1
+{shift+space}a
+{shift+space}nihao
+{shift+space},
+{shift+space}.
+nihao{shift+space}
+{shift+space}{shift+space}1
+{ctrl+.}
+{ctrl+.},
+{ctrl+.}nihao,
+{ctrl+.}.
+nihao{ctrl+.}
+{ctrl+.}{shift+space}.
+{shift}{ctrl+.}.
+{shift}{shift+space}a
+
+# 16. Repeat keys: only the key down is sent; a toggle does not fire again
+{shift+space*3}1
+{shift+space*3}{shift+space}1
+{ctrl+.*4}.
+{ctrl+.*4}{ctrl+.}.
+{caps}{caps}{shift+space*3}1
+{shift+h*3}
+nihao{left*3}x
+
+# 17. Command combos, keys with no virtual key, function keys
+{cmd}nihao
+{cmd+shift+a}
+{shift+cmd+a}
+{eisu}
+{kana}
+nihao{eisu}
+nihao{kana}
+nihao{help}
+{f1}
+nihao{f1}
+{f9}
+nihao{f9}
+{kp+}
+{kp=}
+nihao{kp=}
+nihao{kpclear}
+
+# The style key (README "Default shortcuts on macOS"): Ctrl+; cycles, Ctrl+Space passes
+{ctrl+;}nihao
+{ctrl+space}nihao
+nihao{ctrl+;}
+{menu:english}{ctrl+;}hello
+
+# Configured switch keys act by key position
+@config {"shortcuts":{"shape_toggle":"F6"}}
+{f6}1
+{f6}{f6}1
+{shift+space}1
+@config {"shortcuts":{"shape_toggle":"Alt+Z"}}
+{alt+z}1
+@config {"shortcuts":{"ascii_toggle":"Ctrl+Shift+E"}}
+{ctrl+shift+e}a
+nihao{ctrl+shift+e}
+
+# Switch-key styles of a Shift tap (ascii-composer.md section 8)
+@config {"ascii_composer":{"switch_key":{"Shift_L":"inline_ascii"}}}
+{shift}
+{shift}a
+nihao{shift}x
+nihao{shift}x{space}
+@config {"ascii_composer":{"switch_key":{"Shift_L":"code"}}}
+nihao{shift}
+@config {"ascii_composer":{"switch_key":{"Shift_L":"candidate"}}}
+nihao{shift}
+nihao{down}{shift}
+@config {"ascii_composer":{"switch_key":{"Shift_L":"clear"}}}
+nihao{shift}
+{shift}a
+@config {"ascii_composer":{"switch_key":{"Shift_L":"set_ascii_mode"}}}
+{shift}a
+{shift}{shift}a
+@config {"ascii_composer":{"switch_key":{"Shift_L":"unset_ascii_mode"}}}
+{shift}a
+@config {"ascii_composer":{"switch_key":{"Shift_L":"noop"}}}
+{shift}a
+@config {"ascii_composer":{"switch_key":{"Shift_R":"noop"}}}
+{rshift}a
+{shift}a
+@config {"ascii_composer":{"switch_key":{"Control_L":"inline_ascii","Alt_L":"set_ascii_mode"}}}
+{ctrl}a
+{alt}a
+{rctrl}a
+@config

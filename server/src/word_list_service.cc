@@ -13,7 +13,17 @@
 #include <unordered_set>
 #include <vector>
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <cerrno>
+#include <cstdint>
+#include <ctime>
+#include <strings.h>
+
+#include <zhiyi/file.h>
+#include <zhiyi/unicode.h>
+#endif
 
 #include <json.hpp>
 
@@ -33,11 +43,33 @@ constexpr char kIndexName[] = "index.json";
 // kGuessed: the words shown (the payload is at most 64 KiB).
 constexpr std::size_t kMaxGuessedWords = 500;
 
+#ifndef _WIN32
+// The Win32 error values this file puts in a result's error_code, as errno values on macOS (the
+// kWordListError* values are protocol constants and keep their numbers). Where the Windows
+// settings program tells the values apart, the macOS one must too, so each has its own number:
+//   ERROR_OPEN_FAILED -> ENOENT   the file to import, or a kept list's file, cannot be opened
+//   ERROR_NOT_FOUND   -> ENODATA  no list or word with that id / text
+//   ERROR_WRITE_FAULT -> EIO      a list or the index could not be written
+// (Nothing on Windows tells ERROR_WRITE_FAULT from a general failure either.)
+constexpr std::uint32_t ERROR_OPEN_FAILED = ENOENT;
+constexpr std::uint32_t ERROR_NOT_FOUND = ENODATA;
+constexpr std::uint32_t ERROR_WRITE_FAULT = EIO;
+#endif
+
+// Thread rules (macOS; Windows runs everything on the pipe server's threads):
+//  - Nothing here may run on the input method's main thread, except apply_word_lists() while the
+//    dictionaries are loaded at start. Requests can take seconds (reading and resolving a 64 MB
+//    list, F_FULLFSYNC of every file written), and a request has no time limit any more.
+//  - store_mutex() makes every read-modify-write of index.json and the list files one step. Only
+//    worker threads take it: the settings requests (WordListService), the backup import and
+//    export, and the dictionary load (apply_word_lists, from the thread that reloads). The key
+//    path must never wait for it, so nothing that holds it may be called under a session lock.
 std::mutex& store_mutex() {
     static std::mutex mutex;
     return mutex;
 }
 
+#ifdef _WIN32
 std::wstring widen(const std::string& s) {
     if (s.empty()) return {};
     const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
@@ -45,15 +77,46 @@ std::wstring widen(const std::string& s) {
     if (n > 0) MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
     return w;
 }
+#endif
 
 std::string directory() { return cxxime::user_data_path("wordlists"); }
 
+#ifdef _WIN32
 std::string list_path(const std::string& id) { return directory() + "\\" + id + ".tsv"; }
+#else
+// user_data_path() joins with '/' here: a backslash would make a file with it in its name.
+std::string list_path(const std::string& id) { return directory() + "/" + id + ".tsv"; }
+std::string index_path() { return directory() + "/" + kIndexName; }
+#endif
 
+#ifdef _WIN32
 bool ensure_directory() {
     const std::wstring dir = widen(directory());
     return CreateDirectoryW(dir.c_str(), nullptr) || GetLastError() == ERROR_ALREADY_EXISTS;
 }
+#else
+bool ensure_directory() { return zhiyi::platform::create_directory(directory()); }
+
+// DeleteFileW: a missing file is not a problem (the caller has dropped it from the index).
+void remove_file(const std::string& path) { std::remove(path.c_str()); }
+
+struct LocalTime {
+    unsigned year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0;
+};
+
+LocalTime local_time_of(std::time_t seconds) {
+    std::tm tm = {};
+    localtime_r(&seconds, &tm);
+    LocalTime time;
+    time.year = static_cast<unsigned>(tm.tm_year + 1900);
+    time.month = static_cast<unsigned>(tm.tm_mon + 1);
+    time.day = static_cast<unsigned>(tm.tm_mday);
+    time.hour = static_cast<unsigned>(tm.tm_hour);
+    time.minute = static_cast<unsigned>(tm.tm_min);
+    time.second = static_cast<unsigned>(tm.tm_sec);
+    return time;
+}
+#endif
 
 json info_json(const cxxime::WordListInfo& info) {
     return {{"id", info.id},           {"name", info.name},         {"file_name", info.file_name},
@@ -92,6 +155,7 @@ cxxime::WordListInfo parse_info(const json& item) {
 
 bool save_index(const std::vector<cxxime::WordListInfo>& lists);
 
+#ifdef _WIN32
 std::string file_time_text(const std::wstring& path) {
     WIN32_FILE_ATTRIBUTE_DATA data = {};
     SYSTEMTIME utc = {}, local = {};
@@ -105,11 +169,26 @@ std::string file_time_text(const std::wstring& path) {
                   local.wDay, local.wHour, local.wMinute);
     return text;
 }
+#else
+std::string file_time_text(const std::string& path) {
+    zhiyi::platform::FileInfo info;
+    if (!zhiyi::platform::get_file_info(path, &info)) return {};
+    // modified_ns is since the Unix epoch; floor to seconds for times before it.
+    std::int64_t seconds = info.modified_ns / 1000000000;
+    if (info.modified_ns % 1000000000 < 0) --seconds;
+    const LocalTime local = local_time_of(static_cast<std::time_t>(seconds));
+    char text[32];
+    std::snprintf(text, sizeof(text), "%04u-%02u-%02u %02u:%02u", local.year, local.month,
+                  local.day, local.hour, local.minute);
+    return text;
+}
+#endif
 
 // The lists of the files in the folder, enabled (index.json lost or damaged: what it said of
 // them is gone, their words are not).
 std::vector<cxxime::WordListInfo> lists_from_files() {
     std::vector<cxxime::WordListInfo> lists;
+#ifdef _WIN32
     WIN32_FIND_DATAW found = {};
     const HANDLE find = FindFirstFileW(widen(directory() + "\\*.tsv").c_str(), &found);
     if (find == INVALID_HANDLE_VALUE) return lists;
@@ -138,6 +217,27 @@ std::vector<cxxime::WordListInfo> lists_from_files() {
         lists.push_back(std::move(info));
     } while (FindNextFileW(find, &found));
     FindClose(find);
+#else
+    std::vector<zhiyi::platform::DirectoryEntry> entries;
+    if (!zhiyi::platform::list_directory(directory(), &entries)) return lists;
+    for (const zhiyi::platform::DirectoryEntry& entry : entries) {
+        const std::string& name = entry.name;
+        if (name.size() <= 4 || name.compare(name.size() - 4, 4, ".tsv") != 0) continue;
+        const std::string id = name.substr(0, name.size() - 4);
+        cxxime::ResolvedWordList list;
+        if (!valid_id(id) || !cxxime::load_word_list(list_path(id), &list)) continue;
+        cxxime::WordListInfo info;
+        info.id = id;
+        info.name = list.name.empty() ? id : list.name;
+        info.language = list.language == cxxime::WordListLanguage::kEnglish ? "en" : "zh";
+        info.imported_at = file_time_text(list_path(id));
+        info.read = info.added = list.entries.size();
+        info.pinyin = list.stats.pinyin;
+        info.wubi = list.stats.wubi;
+        info.guessed = list.stats.guessed;
+        lists.push_back(std::move(info));
+    }
+#endif
     std::sort(lists.begin(), lists.end(),
               [](const auto& a, const auto& b) { return a.id < b.id; });
     return lists;
@@ -148,7 +248,11 @@ std::vector<cxxime::WordListInfo> lists_from_files() {
 // and then nothing may be changed (a change would write an index without the lists).
 bool load_index(std::vector<cxxime::WordListInfo>* lists) {
     lists->clear();
+#ifdef _WIN32
     const std::wstring path = widen(directory() + "\\" + kIndexName);
+#else
+    const std::string path = index_path();
+#endif
     bool present = false;
     {
         std::ifstream file(path, std::ios::binary);
@@ -171,7 +275,11 @@ bool load_index(std::vector<cxxime::WordListInfo>* lists) {
     *lists = lists_from_files();
     if (!present && lists->empty()) return true;  // nothing kept yet
     if (present) {
+#ifdef _WIN32
         MoveFileExW(path.c_str(), (path + L".damaged").c_str(), MOVEFILE_REPLACE_EXISTING);
+#else
+        zhiyi::platform::atomic_replace(path, path + ".damaged");
+#endif
     }
     if (!save_index(*lists)) {
         CXXIME_LOG(L"%s", L"word lists: index could not be written again");
@@ -191,6 +299,7 @@ bool save_index(const std::vector<cxxime::WordListInfo>& lists) {
     } catch (const json::exception&) {
         return false;
     }
+#ifdef _WIN32
     const std::wstring target = widen(directory() + "\\" + kIndexName);
     const std::wstring temporary = target + L".tmp";
     {
@@ -199,6 +308,10 @@ bool save_index(const std::vector<cxxime::WordListInfo>& lists) {
     }
     return MoveFileExW(temporary.c_str(), target.c_str(),
                        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#else
+    // A temporary file beside it, flushed (F_FULLFSYNC), renamed over it.
+    return zhiyi::platform::write_file_atomically(index_path(), text);
+#endif
 }
 
 const char* format_name(cxxime::WordListFormat format) {
@@ -244,7 +357,11 @@ std::string stem_of(const std::string& file_name) {
     std::string stem = file_name;
     for (const char* suffix : {".dict.yaml", ".yaml", ".yml", ".scel", ".txt", ".csv", ".tsv"}) {
         const std::size_t n = std::char_traits<char>::length(suffix);
+#ifdef _WIN32
         if (stem.size() > n && _stricmp(stem.c_str() + stem.size() - n, suffix) == 0) {
+#else
+        if (stem.size() > n && strcasecmp(stem.c_str() + stem.size() - n, suffix) == 0) {
+#endif
             stem.resize(stem.size() - n);
             break;
         }
@@ -252,6 +369,7 @@ std::string stem_of(const std::string& file_name) {
     return stem;
 }
 
+#ifdef _WIN32
 std::string local_time_text() {
     SYSTEMTIME now = {};
     GetLocalTime(&now);
@@ -271,6 +389,25 @@ std::string new_id(const std::vector<cxxime::WordListInfo>& lists) {
         if (std::none_of(lists.begin(), lists.end(), [&](const auto& l) { return l.id == id; })) return id;
     }
 }
+#else
+std::string local_time_text() {
+    const LocalTime now = local_time_of(std::time(nullptr));
+    char text[32];
+    std::snprintf(text, sizeof(text), "%04u-%02u-%02u %02u:%02u", now.year, now.month, now.day,
+                  now.hour, now.minute);
+    return text;
+}
+
+std::string new_id(const std::vector<cxxime::WordListInfo>& lists) {
+    const LocalTime now = local_time_of(std::time(nullptr));
+    for (unsigned n = 0;; ++n) {
+        char id[48];
+        std::snprintf(id, sizeof(id), "wl%04u%02u%02u%02u%02u%02u-%u", now.year, now.month, now.day,
+                      now.hour, now.minute, now.second, n);
+        if (std::none_of(lists.begin(), lists.end(), [&](const auto& l) { return l.id == id; })) return id;
+    }
+}
+#endif
 
 void fill_counts(const cxxime::ResolvedWordList& list, cxxime::WordListInfo* info) {
     info->language = list.language == cxxime::WordListLanguage::kEnglish ? "en" : "zh";
@@ -291,7 +428,11 @@ std::size_t count_language(const std::vector<cxxime::WordListInfo>& lists, const
 }
 
 // FNV-1a of the file's bytes, as hex: the same file is recognized when imported again.
+#ifdef _WIN32
 std::string file_checksum(const std::wstring& path) {
+#else
+std::string file_checksum(const std::string& path) {
+#endif
     std::ifstream file(path, std::ios::binary);
     if (!file) return {};
     std::uint64_t hash = 14695981039346656037ULL;
@@ -557,7 +698,11 @@ std::string snapshot_word_lists() {
     std::vector<cxxime::WordListInfo> kept;
     load_index(&kept);
     for (const cxxime::WordListInfo& info : kept) {
+#ifdef _WIN32
         std::ifstream file(widen(list_path(info.id)), std::ios::binary);
+#else
+        std::ifstream file(list_path(info.id), std::ios::binary);
+#endif
         if (!file) continue;
         std::ostringstream contents;
         contents << file.rdbuf();
@@ -607,10 +752,22 @@ bool validate_word_lists_backup(const std::string& contents) {
     return parse_backup(contents, &lists);
 }
 
+#ifndef _WIN32
+// The lambdas below capture a structured binding of the loop: C++20, accepted by clang in C++17.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wc++20-extensions"
+#endif
 void merge_word_lists_backup(SessionManager* sessions, const std::string& contents,
                              std::size_t* imported, std::size_t* skipped) {
     std::vector<std::pair<cxxime::WordListInfo, std::string>> backup;
     if (!parse_backup(contents, &backup)) return;
+#ifndef _WIN32
+    // The lists end up applied to the dictionaries the sessions use: no reload may swap them
+    // between the dictionary() reads and the apply (reload_mutex_ before the store's, the order
+    // a reload has).
+    std::unique_lock<std::mutex> reload_lock;
+    if (sessions) reload_lock = sessions->lock_reload();
+#endif
     std::lock_guard<std::mutex> lock(store_mutex());
     std::vector<cxxime::WordListInfo> lists;
     if (!load_index(&lists)) {
@@ -658,10 +815,15 @@ void merge_word_lists_backup(SessionManager* sessions, const std::string& conten
             continue;
         }
         if (!ensure_directory()) break;
+#ifdef _WIN32
         const std::wstring path = widen(list_path(info.id));
         std::ofstream file(path, std::ios::binary | std::ios::trunc);
         if (!file || !file.write(words.data(), static_cast<std::streamsize>(words.size()))) continue;
         file.close();
+#else
+        // Written whole and flushed (the Windows code writes in place): a list is never half there.
+        if (!zhiyi::platform::write_file_atomically(list_path(info.id), words)) continue;
+#endif
         lists.push_back(info);
         changed = true;
         if (imported) ++*imported;
@@ -672,15 +834,46 @@ void merge_word_lists_backup(SessionManager* sessions, const std::string& conten
     }
 }
 
+#ifndef _WIN32
+#pragma clang diagnostic pop
+#endif
 bool WordListService::handle_request(const std::string& payload, std::string* response) {
     cxxime::WordListControlRequest request;
     if (!response || !cxxime::decode_word_list_request(payload, &request)) return false;
     cxxime::WordListControlResult result;
     result.operation = request.operation;
+#ifdef _WIN32
     const std::shared_ptr<cxxime::Dict> pinyin = sessions_->dictionary(cxxime::UserDictKind::PINYIN);
     const std::shared_ptr<cxxime::Dict> wubi = sessions_->dictionary(cxxime::UserDictKind::WUBI);
 
     std::lock_guard<std::mutex> lock(store_mutex());
+#else
+    // A change of the lists is applied to the dictionaries the sessions use, and a reload swaps
+    // them for new ones that read the lists as they were then: a change applied to the retired
+    // ones would be lost until the next reload. So an operation that applies takes reload_mutex_
+    // before it reads the dictionaries and the store (the order a reload has; Windows holds the
+    // store for the whole request, which a reload's apply waits for), and keeps it to its end.
+    // Import takes it later, after the long unlocked part, and reads the dictionaries again then.
+    std::unique_lock<std::mutex> reload_lock;
+    switch (request.operation) {
+    case cxxime::WordListOperation::kSetEnabled:
+    case cxxime::WordListOperation::kRemove:
+    case cxxime::WordListOperation::kAddWords:
+    case cxxime::WordListOperation::kSetReading:
+    case cxxime::WordListOperation::kRemoveWords:
+        reload_lock = sessions_->lock_reload();
+        break;
+    default:
+        break;
+    }
+    std::shared_ptr<cxxime::Dict> pinyin = sessions_->dictionary(cxxime::UserDictKind::PINYIN);
+    std::shared_ptr<cxxime::Dict> wubi = sessions_->dictionary(cxxime::UserDictKind::WUBI);
+
+    // Let go of for what takes long and does not need the store: reading and resolving a list to
+    // import, and forgetting what was learned of removed words (a flushed write of a dictionary).
+    std::unique_lock<std::mutex> lock(store_mutex());
+    std::unordered_set<std::string> forget_after_unlock;
+#endif
     std::vector<cxxime::WordListInfo> lists;
     if (!load_index(&lists)) {
         result.error_code = cxxime::kWordListErrorStorage;
@@ -697,13 +890,31 @@ bool WordListService::handle_request(const std::string& payload, std::string* re
 
     case cxxime::WordListOperation::kPreview:
     case cxxime::WordListOperation::kImport: {
+#ifdef _WIN32
         const std::wstring path = widen(request.path);
+#endif
         // Another extension: refused before the file is read at all.
         if (!cxxime::word_list_extension_supported(file_name_of(request.path))) {
             result.error_code = cxxime::kWordListErrorExtension;
             break;
         }
+#ifdef _WIN32
         const std::string checksum = file_checksum(path);
+#else
+        // The file (up to 64 MB) is read and parsed with the store unlocked; the checks that need
+        // the lists follow, in the order they have on Windows.
+        lock.unlock();
+        const std::string checksum = file_checksum(request.path);
+        cxxime::WordListSource source;
+        // read_word_list takes a wide path: one code point per element here.
+        const cxxime::WordListReadError error =
+            cxxime::read_word_list(zhiyi::platform::utf8_to_wide(request.path), &source);
+        lock.lock();
+        if (!load_index(&lists)) {  // the lists may have changed meanwhile
+            result.error_code = cxxime::kWordListErrorStorage;
+            break;
+        }
+#endif
         const auto same = std::find_if(lists.begin(), lists.end(), [&](const auto& l) {
             return !checksum.empty() && l.source_hash == checksum;
         });
@@ -712,8 +923,10 @@ bool WordListService::handle_request(const std::string& payload, std::string* re
             result.existing_name = same->name;
             break;
         }
+#ifdef _WIN32
         cxxime::WordListSource source;
         const cxxime::WordListReadError error = cxxime::read_word_list(path, &source);
+#endif
         if (error != cxxime::WordListReadError::kNone) {
             result.error_code = read_error_code(error);
             break;
@@ -725,6 +938,10 @@ bool WordListService::handle_request(const std::string& payload, std::string* re
             break;
         }
         const auto english = cxxime::EnglishLexicon::builtin();
+#ifndef _WIN32
+        // Looking every word up in the dictionaries is the long part: not under the lock.
+        lock.unlock();
+#endif
         cxxime::ResolvedWordList list =
             cxxime::resolve_word_list(source, pinyin.get(), wubi.get(), english.get());
         cxxime::WordListInfo& info = result.list;
@@ -739,6 +956,31 @@ bool WordListService::handle_request(const std::string& payload, std::string* re
             result.succeeded = true;
             break;
         }
+#ifndef _WIN32
+        // Another request may have kept this file, or filled the language, while it was resolved.
+        // From here to the end the dictionaries are the live ones, and stay so (a reload that
+        // ran while the list was resolved has swapped them).
+        reload_lock = sessions_->lock_reload();
+        lock.lock();
+        pinyin = sessions_->dictionary(cxxime::UserDictKind::PINYIN);
+        wubi = sessions_->dictionary(cxxime::UserDictKind::WUBI);
+        if (!load_index(&lists)) {
+            result.error_code = cxxime::kWordListErrorStorage;
+            break;
+        }
+        const auto kept_meanwhile = std::find_if(lists.begin(), lists.end(), [&](const auto& l) {
+            return !checksum.empty() && l.source_hash == checksum;
+        });
+        if (kept_meanwhile != lists.end()) {
+            result.error_code = cxxime::kWordListErrorDuplicate;
+            result.existing_name = kept_meanwhile->name;
+            break;
+        }
+        if (count_language(lists, language) >= cxxime::kMaxWordListsPerLanguage) {
+            result.error_code = cxxime::kWordListErrorTooMany;
+            break;
+        }
+#endif
         if (list.entries.empty()) {
             result.error_code = cxxime::kWordListErrorNothingNew;
             break;
@@ -751,7 +993,11 @@ bool WordListService::handle_request(const std::string& payload, std::string* re
         }
         lists.push_back(info);
         if (!save_index(lists)) {
+#ifdef _WIN32
             DeleteFileW(widen(list_path(info.id)).c_str());
+#else
+            remove_file(list_path(info.id));
+#endif
             lists.pop_back();
             result.error_code = ERROR_WRITE_FAULT;
             break;
@@ -804,11 +1050,19 @@ bool WordListService::handle_request(const std::string& payload, std::string* re
             load_index(&lists);
             break;
         }
+#ifdef _WIN32
         DeleteFileW(widen(list_path(id)).c_str());
+#else
+        remove_file(list_path(id));
+#endif
         apply_locked(pinyin.get(), wubi.get());
         if (removed.language == cxxime::WordListLanguage::kChinese) {
+#ifdef _WIN32
             forget_learned(pinyin.get(), texts);
             forget_learned(wubi.get(), texts);
+#else
+            forget_after_unlock = std::move(texts);
+#endif
         }
         result.succeeded = true;
         break;
@@ -975,11 +1229,19 @@ bool WordListService::handle_request(const std::string& payload, std::string* re
             load_index(&lists);
             break;
         }
+#ifdef _WIN32
         for (const std::string& id : emptied) DeleteFileW(widen(list_path(id)).c_str());
+#else
+        for (const std::string& id : emptied) remove_file(list_path(id));
+#endif
         apply_locked(pinyin.get(), wubi.get());
+#ifdef _WIN32
         const std::unordered_set<std::string> forgotten = texts_only_removed(lists, std::move(removed_texts));
         forget_learned(pinyin.get(), forgotten);
         forget_learned(wubi.get(), forgotten);
+#else
+        forget_after_unlock = texts_only_removed(lists, std::move(removed_texts));
+#endif
         result.succeeded = true;
         break;
     }
@@ -987,6 +1249,14 @@ bool WordListService::handle_request(const std::string& payload, std::string* re
     default:
         return false;
     }
+#ifndef _WIN32
+    if (lock.owns_lock()) lock.unlock();
+    if (!forget_after_unlock.empty()) {
+        forget_learned(pinyin.get(), forget_after_unlock);
+        forget_learned(wubi.get(), forget_after_unlock);
+    }
+    if (reload_lock.owns_lock()) reload_lock.unlock();
+#endif
     result.lists = std::move(lists);
     if (!cxxime::encode_word_list_result(result, response)) {
         // A list name that cannot be sent (not UTF-8): send the outcome alone.

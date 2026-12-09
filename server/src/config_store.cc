@@ -6,7 +6,14 @@
 #include <string>
 #include <utility>
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <cerrno>
+
+#include <zhiyi/file.h>
+#include <zhiyi/unicode.h>
+#endif
 
 #include <json.hpp>
 
@@ -14,11 +21,22 @@
 
 namespace {
 
+#ifndef _WIN32
+// The error codes this file hands back (*error_code, and cxxime::windows_error_text) are errno
+// values on macOS; the code below names them as the Windows build does.
+constexpr unsigned long ERROR_SUCCESS = 0;
+constexpr unsigned long ERROR_INVALID_PARAMETER = EINVAL;
+constexpr unsigned long ERROR_INVALID_DATA = EILSEQ;
+constexpr unsigned long ERROR_NO_UNICODE_TRANSLATION = EILSEQ;
+#endif
+
 void set_failure(ConfigStoreFailure* failure, ConfigStoreFailure value) {
     if (failure) {
         *failure = value;
     }
 }
+
+#ifdef _WIN32
 
 std::wstring utf8_to_wide(const std::string& text) {
     if (text.empty()) {
@@ -133,6 +151,46 @@ bool keep_earlier_fuzzy_pairs(const std::wstring& user_path, nlohmann::json* use
     return true;
 }
 
+#else  // !_WIN32
+
+// The user's settings file is read and replaced through the platform layer (UTF-8 paths):
+// write_file_atomically flushes to the disk (F_FULLFSYNC) and renames over the old file, so a
+// reader sees the old or the new settings, never a part. The flush takes tens of milliseconds:
+// ConfigStore is only used on the configuration writer thread (and once at start), never on the
+// key path.
+bool read_file(const std::string& path, std::string* contents, unsigned long* error_code) {
+    int error = 0;
+    const bool succeeded = zhiyi::platform::read_file(
+        path, static_cast<std::uint64_t>(cxxime::CONTROL_MAX_PAYLOAD), contents, &error);
+    if (error_code) {
+        *error_code = succeeded ? ERROR_SUCCESS : static_cast<unsigned long>(error);
+    }
+    return succeeded;
+}
+
+bool atomic_write_file(const std::string& path, const std::string& contents,
+                       unsigned long* error_code) {
+    int error = 0;
+    const bool succeeded = zhiyi::platform::write_file_atomically(path, contents, &error);
+    if (error_code) {
+        *error_code = succeeded ? ERROR_SUCCESS : static_cast<unsigned long>(error);
+    }
+    return succeeded;
+}
+
+// Windows refuses a path that is not valid UTF-8 (the path would not convert); so does this.
+bool valid_utf8_path(const std::string& path) {
+    std::u16string converted;
+    return !path.empty() && zhiyi::platform::utf8_to_utf16_strict(path, &converted);
+}
+
+// The migration keep_earlier_fuzzy_pairs of the Windows version is not ported. It treats the
+// settings file itself as proof of an earlier version (the file it looks for is
+// default.json, which is the file being read), so a user of a new installation whose settings
+// were saved once without a fuzzy_groups entry would get en=eng and in=ing switched on at the
+// next start. A Mac installation has no versions before 1.5.16 to carry over.
+#endif  // _WIN32
+
 } // namespace
 
 bool ConfigStore::initialize(const std::string& base_config_path,
@@ -147,6 +205,7 @@ bool ConfigStore::initialize(const std::string& base_config_path,
         return false;
     }
 
+#ifdef _WIN32
     std::wstring user_path = utf8_to_wide(user_config_path);
     if (user_path.empty()) {
         set_failure(failure, ConfigStoreFailure::kUserConfig);
@@ -174,6 +233,36 @@ bool ConfigStore::initialize(const std::string& base_config_path,
             return false;
         }
     }
+#else
+    if (!valid_utf8_path(user_config_path)) {
+        set_failure(failure, ConfigStoreFailure::kUserConfig);
+        if (error_code) {
+            *error_code = ERROR_NO_UNICODE_TRANSLATION;
+        }
+        return false;
+    }
+
+    std::string user_json = "{}";
+    zhiyi::platform::FileInfo file_info;
+    int info_error = 0;
+    if (zhiyi::platform::get_file_info(user_config_path, &file_info, &info_error)) {
+        if (file_info.is_directory ||
+            !read_file(user_config_path, &user_json, error_code)) {
+            if (file_info.is_directory && error_code) {
+                *error_code = EISDIR;
+            }
+            set_failure(failure, ConfigStoreFailure::kUserConfig);
+            return false;
+        }
+    } else if (info_error != ENOENT && info_error != ENOTDIR) {
+        // No file (or no folder for it yet) means no user settings; anything else is a failure.
+        if (error_code) {
+            *error_code = static_cast<unsigned long>(info_error);
+        }
+        set_failure(failure, ConfigStoreFailure::kUserConfig);
+        return false;
+    }
+#endif
 
     try {
         nlohmann::json parsed = nlohmann::json::parse(user_json);
@@ -184,6 +273,7 @@ bool ConfigStore::initialize(const std::string& base_config_path,
             }
             return false;
         }
+#ifdef _WIN32
         const bool kept_fuzzy_pairs = keep_earlier_fuzzy_pairs(user_path, &parsed);
         user_json = parsed.dump(4);
         unsigned long write_error = ERROR_SUCCESS;
@@ -191,6 +281,10 @@ bool ConfigStore::initialize(const std::string& base_config_path,
             cxxime::log_problem("config", "cannot write " + user_config_path + ": " +
                                               cxxime::windows_error_text(write_error));
         }
+#else
+        // keep_earlier_fuzzy_pairs is not ported (see above): nothing is written here.
+        user_json = parsed.dump(4);
+#endif
     } catch (const nlohmann::json::exception&) {
         set_failure(failure, ConfigStoreFailure::kUserConfig);
         if (error_code) {
@@ -240,7 +334,16 @@ bool ConfigStore::prepare_update(const std::vector<ConfigMutation>& mutations,
             }
         }
     } catch (const nlohmann::json::exception& e) {
-        cxxime::log_problem("config", std::string("the new settings are not valid JSON: ") + e.what());
+#ifdef _WIN32
+        const std::string detail = e.what();
+#else
+        // Only "[json.exception.<kind>.<number>]": the text after it can quote the input ("last
+        // read: '...'"), which may be a quick phrase or custom punctuation. The settings program
+        // reads this tag out of problems.log (mac/settings, DiagnosticsFilters).
+        const std::string what = e.what();
+        const std::string detail = what.substr(0, what.find(']') + 1);
+#endif
+        cxxime::log_problem("config", std::string("the new settings are not valid JSON: ") + detail);
         if (error_code) {
             *error_code = ERROR_INVALID_DATA;
         }
@@ -277,6 +380,7 @@ bool ConfigStore::commit_update(const PreparedConfigUpdate& update, unsigned lon
     }
 
     if (update.user_config_json != user_config_json_) {
+#ifdef _WIN32
         std::wstring user_path = utf8_to_wide(user_config_path_);
         if (user_path.empty()) {
             cxxime::log_problem("config", "the settings file path is not valid UTF-8");
@@ -285,6 +389,16 @@ bool ConfigStore::commit_update(const PreparedConfigUpdate& update, unsigned lon
             }
             return false;
         }
+#else
+        if (!valid_utf8_path(user_config_path_)) {
+            cxxime::log_problem("config", "the settings file path is not valid UTF-8");
+            if (error_code) {
+                *error_code = ERROR_NO_UNICODE_TRANSLATION;
+            }
+            return false;
+        }
+        const std::string& user_path = user_config_path_;
+#endif
         unsigned long write_error = ERROR_SUCCESS;
         if (!atomic_write_file(user_path, update.user_config_json + "\n", &write_error)) {
             cxxime::log_problem("config", "cannot write " + user_config_path_ + ": " +

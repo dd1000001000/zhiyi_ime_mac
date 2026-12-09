@@ -4,7 +4,9 @@
 
 #include "continuation_worker.h"
 #include "next_words_worker.h"
+#ifdef _WIN32
 #include <windows.h>
+#endif
 #include "machine_translator.h"
 #include "word_list_service.h"
 
@@ -16,7 +18,15 @@
 #include <limits>
 #include <map>
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <cerrno>
+
+#include <zhiyi/file.h>
+#include <zhiyi/log.h>
+#include <zhiyi/vk_codes.h>
+#endif
 
 #include <json.hpp>
 
@@ -47,6 +57,18 @@ namespace {
 // The context the next words read (the decoder takes its last 128 tokens).
 constexpr std::size_t kNextWordsContextChars = 256;
 }  // namespace
+#ifndef _WIN32
+namespace {
+// The values written to *error_code are errno values on macOS (see prepare_config in
+// session_manager.h); the code below names them as on Windows. The same pattern as
+// shared/src/user_backup.cc.
+constexpr unsigned long ERROR_SUCCESS = 0;
+constexpr unsigned long ERROR_INVALID_DATA = EILSEQ;
+
+// OutputDebugStringA of the Windows build: debug output only, no log file.
+void OutputDebugStringA(const char* text) { zhiyi::platform::debug_log(L"%S", text); }
+}  // namespace
+#endif
 
 namespace {
 
@@ -115,6 +137,9 @@ const LexiconDataFile* find_lexicon_data_file(const std::string& name) {
 
 constexpr char kEnglishLearningFile[] = "learning_english.json";
 
+#ifndef _WIN32
+[[maybe_unused]]  // nothing calls it (the Windows compiler does not say)
+#endif
 bool known_user_data_file(const std::string& name) {
     return name == kEnglishLearningFile || find_lexicon_data_file(name) != nullptr;
 }
@@ -147,6 +172,7 @@ std::string input_state_path() {
     return cxxime::user_data_path("input_state.json");
 }
 
+#ifdef _WIN32
 std::wstring utf8_path_to_wide(const std::string& path) {
     if (path.empty()) {
         return {};
@@ -188,6 +214,21 @@ bool read_user_data_file(const std::string& name, std::string* contents) {
     CloseHandle(file);
     return succeeded;
 }
+#else
+// A missing file reads as empty, as on Windows; more than 64 MiB is refused.
+bool read_user_data_file(const std::string& name, std::string* contents) {
+    int error = 0;
+    if (zhiyi::platform::read_file(cxxime::user_data_path(name.c_str()), 64ull * 1024ull * 1024ull,
+                                   contents, &error)) {
+        return true;
+    }
+    if (error == ENOENT || error == ENOTDIR) {
+        contents->clear();
+        return true;
+    }
+    return false;
+}
+#endif
 
 std::string manifest_role_path(const cxxime::DictionaryManifest& manifest,
                                const char* role) {
@@ -602,6 +643,26 @@ bool load_dictionary_resources(const std::string& manifest_path, const std::stri
     return true;
 }
 
+#ifndef _WIN32
+// What `from` learned since its preferences were flushed, in `to`, a dictionary nothing uses yet
+// (SharedResources::reload_dictionaries). Each pass saves `from` and reads the file into `to`; it
+// is done when `from` did not change during the pass (a few passes at most: each one is a
+// flushed write of a small file, and a person types a few keys in that time).
+bool carry_over_candidate_preferences(cxxime::Dict* from, cxxime::Dict* to, cxxime::UserDictKind kind) {
+    if (!from || !to) return !from && !to;
+    constexpr int kMaxPasses = 8;
+    for (int pass = 0; pass < kMaxPasses; ++pass) {
+        const std::uint64_t version = from->candidate_preference_version();
+        if (!from->save_candidate_preferences() ||
+            !to->load_candidate_preferences(candidate_preference_path_for(kind))) {
+            return false;
+        }
+        if (from->candidate_preference_version() == version) return true;
+    }
+    return true;  // typing without a pause: the rest is a few keys
+}
+#endif
+
 // The punctuation table with Settings' custom punctuation (issue #43); none without the table.
 std::shared_ptr<const cxxime::PunctMapping> custom_punctuation(
     const std::shared_ptr<const cxxime::PunctMapping>& table, const cxxime::Config& config) {
@@ -745,6 +806,23 @@ bool SharedResources::reload_dictionaries() {
         return false;
     }
 
+#ifndef _WIN32
+    // macOS: the keys typed during the build above went into the old dictionaries (no session
+    // lock was held), and the new ones read the preferences as they were flushed at the start.
+    // Flush the old ones again and read them back into the new ones, until a pass sees no key
+    // learn something meanwhile; what is left is what a key learns between the last check and
+    // the swap of each session, which is microseconds to a few milliseconds and not the time of
+    // the build (a large word list made that seconds). The caller holds reload_mutex_, so nobody
+    // else changes the files or the new dictionaries.
+    if (!carry_over_candidate_preferences(old_dict.get(), dictionaries.dict.get(),
+                                          cxxime::UserDictKind::PINYIN) ||
+        !carry_over_candidate_preferences(old_wubi_dict.get(), dictionaries.wubi_dict.get(),
+                                          cxxime::UserDictKind::WUBI)) {
+        CXXIME_LOG(L"%s", L"SharedResources: preferences carried over before the swap FAILED");
+        return false;
+    }
+#endif
+
     {
         std::lock_guard<std::mutex> lock(mutex);
         if (generation != base_generation || runtime != current_runtime) {
@@ -787,7 +865,11 @@ void SessionManager::reset_global_state(const SharedResourceSnapshot& resources)
         state.chinese_punct = resources.runtime->config().initial_chinese_punct;
     }
     bool saved = false;
+#ifdef _WIN32
     std::ifstream file(utf8_path_to_wide(input_state_path()), std::ios::binary);
+#else
+    std::ifstream file(input_state_path(), std::ios::binary);
+#endif
     if (file.is_open()) {
         try {
             const nlohmann::json j = nlohmann::json::parse(file);
@@ -809,17 +891,44 @@ void SessionManager::reset_global_state(const SharedResourceSnapshot& resources)
 
 SessionManager::GlobalVisibleState SessionManager::snapshot_global_state() {
     std::lock_guard<std::mutex> lock(state_mutex_);
+#ifndef _WIN32
+    GlobalVisibleState state = global_state_;
+    state.seen = {state.caps_lock,   state.input_mode,  state.english_words, state.pinyin_style,
+                  state.chinese_mode, state.full_shape, state.chinese_punct};
+    return state;
+#else
     return global_state_;
+#endif
 }
 
 void SessionManager::commit_global_state(GlobalVisibleState next) {
     std::lock_guard<std::mutex> lock(state_mutex_);
+#ifndef _WIN32
+    // Only what this caller changed since its snapshot: another thread's change to another field
+    // (or the same one, if it came later) is not undone by the stale copy of it.
+    const GlobalVisibleState::Seen& seen = next.seen;
+    GlobalVisibleState merged = global_state_;
+    if (next.caps_lock != seen.caps_lock) merged.caps_lock = next.caps_lock;
+    if (next.input_mode != seen.input_mode) merged.input_mode = next.input_mode;
+    if (next.english_words != seen.english_words) merged.english_words = next.english_words;
+    if (next.pinyin_style != seen.pinyin_style) merged.pinyin_style = next.pinyin_style;
+    if (next.chinese_mode != seen.chinese_mode) merged.chinese_mode = next.chinese_mode;
+    if (next.full_shape != seen.full_shape) merged.full_shape = next.full_shape;
+    if (next.chinese_punct != seen.chinese_punct) merged.chinese_punct = next.chinese_punct;
+    if (merged.chinese_mode != global_state_.chinese_mode ||
+        merged.chinese_punct != global_state_.chinese_punct ||
+        merged.full_shape != global_state_.full_shape) {
+        input_state_dirty_ = true;
+    }
+    global_state_ = merged;
+#else
     if (next.chinese_mode != global_state_.chinese_mode ||
         next.chinese_punct != global_state_.chinese_punct ||
         next.full_shape != global_state_.full_shape) {
         input_state_dirty_ = true;
     }
     global_state_ = next;
+#endif
 }
 
 bool SessionManager::save_input_state() {
@@ -834,6 +943,7 @@ bool SessionManager::save_input_state() {
     j["chinese_mode"] = state.chinese_mode;
     j["chinese_punct"] = state.chinese_punct;
     j["full_shape"] = state.full_shape;
+#ifdef _WIN32
     const std::wstring path = utf8_path_to_wide(input_state_path());
     const std::wstring temporary = path + L".tmp";
     const std::string contents = j.dump(4);
@@ -850,6 +960,12 @@ bool SessionManager::save_input_state() {
                                          MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
         if (!written) DeleteFileW(temporary.c_str());
     }
+#else
+    // A temporary file beside it, flushed (F_FULLFSYNC) and renamed over it. The save worker
+    // calls this (the shutdown flush too), never a key.
+    const std::string contents = j.dump(4);
+    const bool written = zhiyi::platform::write_file_atomically(input_state_path(), contents);
+#endif
     if (!written) {
         std::lock_guard<std::mutex> lock(state_mutex_);
         input_state_dirty_ = true;  // tried again next time
@@ -904,6 +1020,62 @@ void SessionManager::align_session_to_global(SessionEntry& entry) {
 }
 
 uint32_t SessionManager::create_session(uint64_t client_capabilities) {
+#ifndef _WIN32
+    // macOS: called on the input method's main thread, when a client gets its controller. It must
+    // not wait behind a dictionary reload or a settings apply (the Windows version holds
+    // reload_mutex_ here, and a reload takes 120-150 ms), so: no lock is held while the engine
+    // is built; the entry goes into sessions_ under mutex_ for the length of an insertion; and
+    // when the shared resources were replaced between the snapshot and the insertion (that
+    // reload or apply collected its entries before this one was in), the new ones are applied
+    // here, as apply_resource_snapshot does for any other session.
+    auto engine = std::make_unique<cxxime::Engine>();
+    auto resources = shared_.snapshot();  // SharedResources::mutex, for the copy of two pointers
+    if (!resources.runtime)
+        return 0;
+
+    if (!engine->initialize(resources.runtime))
+        return 0;
+    if (const std::int64_t deadline = query_deadline_ms_.load(); deadline >= 0) {
+        engine->set_query_deadline_ms(static_cast<std::uint32_t>(deadline));
+    }
+
+    auto entry = std::make_shared<SessionEntry>();
+    entry->engine = std::move(engine);
+    entry->last_activity = std::chrono::steady_clock::now();
+    entry->resources = std::move(resources);
+    entry->client_capabilities =
+        client_capabilities & (cxxime::kClientCapabilitySegmentedSelection |
+                               cxxime::kClientCapabilitySegmentedPreeditPresentation |
+                               cxxime::kClientCapabilityCandidateRefresh |
+                               cxxime::kClientCapabilityVoiceInput |
+                               cxxime::kClientCapabilityVoiceKey |
+                               cxxime::kClientCapabilityNextWords);
+    entry->engine->set_voice_key_from_client(
+        (entry->client_capabilities & cxxime::kClientCapabilityVoiceKey) != 0);
+    const bool segmented_selection =
+        (entry->client_capabilities & cxxime::kClientCapabilitySegmentedSelection) != 0;
+    entry->candidate_revision = segmented_selection ? 1 : 0;
+    entry->engine->set_partial_selection_enabled(segmented_selection);
+    align_session_to_global(*entry);  // a new program takes the current shared state (state_mutex_)
+
+    uint32_t id = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        id = next_id_++;
+        sessions_[id] = entry;
+    }
+
+    const SharedResourceSnapshot latest = shared_.snapshot();
+    if (latest.runtime != entry->resources.runtime ||
+        latest.punct_mapping != entry->resources.punct_mapping) {
+        std::lock_guard<std::mutex> lock(entry->mutex);
+        const CandidateStateToken candidate_state_before = candidate_state_token(*entry->engine);
+        apply_resource_snapshot(*entry, latest);
+        align_session_to_global(*entry);
+        advance_candidate_revision(*entry, candidate_state_before);
+    }
+    return id;
+#else
     std::lock_guard<std::mutex> reload_lock(reload_mutex_);
     auto engine = std::make_unique<cxxime::Engine>();
     auto resources = shared_.snapshot();
@@ -935,9 +1107,32 @@ uint32_t SessionManager::create_session(uint64_t client_capabilities) {
     align_session_to_global(*entry);  // a new program takes the current shared state
     sessions_[id] = entry;
     return id;
+#endif
 }
 
 void SessionManager::destroy_session(uint32_t id) {
+#ifndef _WIN32
+    // macOS: also the main thread (the controller went away). Out of sessions_ first (nothing
+    // new finds it), then its composition is cleared under its own lock; the entry and its engine
+    // are released after the last lock, here or in a worker that still holds a reference. The
+    // engine writes nothing when it goes: learned words are in the shared dictionaries, which the
+    // save worker writes.
+    std::shared_ptr<SessionEntry> entry;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto found = sessions_.find(id);
+        if (found == sessions_.end()) {
+            return;
+        }
+        entry = std::move(found->second);
+        sessions_.erase(found);
+    }
+    {
+        std::lock_guard<std::mutex> lock(entry->mutex);
+        entry->engine->clear_composition();
+        entry->closing = true;
+    }
+#else
     std::lock_guard<std::mutex> reload_lock(reload_mutex_);
     std::shared_ptr<SessionEntry> entry;
     {
@@ -955,6 +1150,7 @@ void SessionManager::destroy_session(uint32_t id) {
     }
     std::lock_guard<std::mutex> lock(mutex_);
     sessions_.erase(id);
+#endif
 }
 
 std::shared_ptr<SessionEntry> SessionManager::lookup_session(uint32_t id) {
@@ -1088,7 +1284,17 @@ void SharedResources::cancel_prepared_config() {
 void apply_resource_snapshot(SessionEntry& entry, const SharedResourceSnapshot& resources) {
     if (resources.runtime && resources.runtime != entry.resources.runtime) {
         auto old_mode = entry.ime_status.input_mode;
+#ifndef _WIN32
+        // macOS: an open composition is carried over to the new runtime (the letters, the cursor,
+        // the words picked, the page and the highlight: Engine::apply_runtime_state). The swap
+        // happens in the reload thread or in the key of the main thread that comes first
+        // (process_key applies the snapshot before it handles the key), always with the session's
+        // lock held; dropping the composition here would lose the letters of a key typed between
+        // the swap and the shell's notice (README "Dictionary reload").
+        entry.engine->apply_runtime_state(resources.runtime, true);
+#else
         entry.engine->apply_runtime_state(resources.runtime);
+#endif
         entry.resources.runtime = resources.runtime;
         entry.ime_status.input_mode = entry.engine->mode();
         if (old_mode != entry.ime_status.input_mode)
@@ -1497,6 +1703,7 @@ bool SessionManager::apply_config(const std::shared_ptr<const cxxime::Config>& c
 
     // Sync input_mode from config to all active sessions
     if (resources.runtime) {
+#ifdef _WIN32
         if (input_mode_changed || pinyin_style_changed || english_words_changed) {
             GlobalVisibleState state = snapshot_global_state();
             if (input_mode_changed) {
@@ -1511,6 +1718,35 @@ bool SessionManager::apply_config(const std::shared_ptr<const cxxime::Config>& c
             }
             commit_global_state(state);
         }
+#else
+        // As above, except that a value the style keys wrote themselves (style_patches_) is not
+        // taken back, and commit_global_state writes only the fields set here.
+        bool adopt_style = input_mode_changed || pinyin_style_changed;
+        bool adopt_english_words = english_words_changed;
+        if (adopt_style &&
+            style_from_own_patch(cxxime::input_style_name(resources.runtime->config().input_mode,
+                                                          resources.runtime->config().pinyin_style))) {
+            adopt_style = false;
+        }
+        if (adopt_english_words &&
+            english_words_from_own_patch(resources.runtime->config().english.word_mode)) {
+            adopt_english_words = false;
+        }
+        if (adopt_style || adopt_english_words) {
+            GlobalVisibleState state = snapshot_global_state();
+            if (adopt_style && input_mode_changed) {
+                state.input_mode =
+                    static_cast<cxxime::InputMode>(resources.runtime->config().input_mode);
+            }
+            if (adopt_style && pinyin_style_changed) {
+                state.pinyin_style = resources.runtime->config().pinyin_style;
+            }
+            if (adopt_english_words) {
+                state.english_words = resources.runtime->config().english.word_mode;
+            }
+            commit_global_state(state);
+        }
+#endif
         for (auto& entry : entries) {
             std::lock_guard<std::mutex> lock(entry->mutex);
             const CandidateStateToken candidate_state_before =
@@ -1531,6 +1767,55 @@ void SessionManager::set_config_patch_handler(ConfigPatchHandler handler) {
 cxxime::IPCStatus SessionManager::reload_dictionaries() {
     std::lock_guard<std::mutex> reload_lock(reload_mutex_);
 
+#ifndef _WIN32
+    // macOS: a worker thread (never the main thread). The Windows version below holds every
+    // session's lock while it flushes, reads the dictionaries and builds the runtime (measured
+    // 120-150 ms on Apple Silicon): typing would stop for that long, and nothing times it out.
+    // Here no session lock is held while the new resources are built (SharedResources::
+    // reload_dictionaries holds none of its own then either: SharedResources::mutex is taken for
+    // the copy of the old pointers and for the swap only), and each session is locked for its own
+    // apply, one at a time. The long holds left are reload_mutex_ (the control and save threads
+    // wait, not the main thread) and the disk reads and F_FULLFSYNC writes of the build, which
+    // run with no lock but reload_mutex_.
+    //
+    // Differs from Windows: keys typed during the reload are not held back. What they learn
+    // (candidate preferences) is carried into the new dictionaries just before the swap
+    // (carry_over_candidate_preferences); what a key learns in the last moments before a session
+    // switches to the new dictionaries (microseconds to a few milliseconds, whatever the size of
+    // the dictionaries and word lists) goes into the old ones only and is lost.
+    //
+    // A composition that is open in a session when it switches is carried over to the new
+    // dictionaries (apply_resource_snapshot: letters, cursor, picks, page, highlight), so a key
+    // typed before the shell hears of the reload (bridge notice, asynchronous) acts on what the
+    // user sees. No key waits or is queued: the swap of a session and its key are serialized by
+    // the session's lock.
+    //
+    // The runtime being replaced stays referenced here until every session has left it, so its
+    // dictionaries are unmapped on this thread and not in a key of the main thread.
+    const SharedResourceSnapshot retired = shared_.snapshot();
+    if (!shared_.reload_dictionaries())
+        return cxxime::IPCStatus::ERR_ENGINE_NOT_INITIALIZED;
+
+    const SharedResourceSnapshot resources = shared_.snapshot();
+    std::vector<std::shared_ptr<SessionEntry>> reload_entries;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        reload_entries.reserve(sessions_.size());
+        for (auto& item : sessions_) {
+            reload_entries.push_back(item.second);
+        }
+    }
+    for (auto& entry : reload_entries) {
+        std::lock_guard<std::mutex> lock(entry->mutex);
+        if (entry->closing) continue;
+        const CandidateStateToken candidate_state_before = candidate_state_token(*entry->engine);
+        apply_resource_snapshot(*entry, resources);
+        align_session_to_global(*entry);
+        advance_candidate_revision(*entry, candidate_state_before, true);
+    }
+    CXXIME_LOG(L"SessionManager: dictionaries reloaded, %zu active sessions", reload_entries.size());
+    return cxxime::IPCStatus::OK;
+#else
     std::vector<std::shared_ptr<SessionEntry>> entries;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -1559,6 +1844,7 @@ cxxime::IPCStatus SessionManager::reload_dictionaries() {
 
     CXXIME_LOG(L"SessionManager: dictionaries reloaded, %zu active sessions", entries.size());
     return cxxime::IPCStatus::OK;
+#endif
 }
 
 bool SessionManager::reload_punctuation(const std::string& path) {
@@ -2845,6 +3131,7 @@ bool SessionManager::close_english_learning() {
     return shared_.close_english_learning();
 }
 
+#ifdef _WIN32
 void SessionManager::persist_english_word_mode(bool enabled) {
     if (config_patch_handler_) {
         nlohmann::json patch;
@@ -2865,3 +3152,82 @@ void SessionManager::persist_input_style() {
         config_patch_handler_(patch.dump());
     }
 }
+#else
+// The same as above, and the value is noted for apply_config (session_manager.h, style_patches_).
+// A value the settings file will not change is not noted: no apply would take it back out.
+namespace {
+constexpr auto kOwnPatchLifetime = std::chrono::seconds(2);
+}
+
+void SessionManager::note_own_patch(std::deque<OwnPatch>& notes, const std::string& value) {
+    const auto now = std::chrono::steady_clock::now();
+    while (!notes.empty() && now - notes.front().at > kOwnPatchLifetime) notes.pop_front();
+    notes.push_back({value, now});
+}
+
+bool SessionManager::take_own_patch(std::deque<OwnPatch>& notes, const std::string& value) {
+    const auto now = std::chrono::steady_clock::now();
+    while (!notes.empty() && now - notes.front().at > kOwnPatchLifetime) notes.pop_front();
+    const auto found = std::find_if(notes.begin(), notes.end(),
+                                    [&](const OwnPatch& note) { return note.value == value; });
+    if (found == notes.end()) {
+        notes.clear();
+        return false;
+    }
+    notes.erase(notes.begin(), found + 1);
+    return true;
+}
+
+void SessionManager::persist_english_word_mode(bool enabled) {
+    if (config_patch_handler_) {
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            const auto applied = shared_.snapshot();
+            const bool expected =
+                !english_words_patches_.empty()
+                    ? english_words_patches_.back().value == "1"
+                    : (applied.runtime ? applied.runtime->config().english.word_mode : enabled);
+            if (enabled != expected) note_own_patch(english_words_patches_, enabled ? "1" : "0");
+        }
+        nlohmann::json patch;
+        patch["english"]["word_mode"] = enabled;
+        config_patch_handler_(patch.dump());
+    }
+}
+
+void SessionManager::persist_input_style() {
+    if (config_patch_handler_) {
+        const GlobalVisibleState state = snapshot_global_state();
+        const std::string name = cxxime::input_style_name(
+            state.input_mode == cxxime::InputMode::WUBI ? 1 : 0, state.pinyin_style);
+        {
+            std::lock_guard<std::mutex> lock(state_mutex_);
+            const auto applied = shared_.snapshot();
+            const std::string expected =
+                !style_patches_.empty()
+                    ? style_patches_.back().value
+                    : (applied.runtime ? cxxime::input_style_name(
+                                             applied.runtime->config().input_mode,
+                                             applied.runtime->config().pinyin_style)
+                                       : name);
+            if (name != expected) note_own_patch(style_patches_, name);
+        }
+        nlohmann::json patch;
+        patch["engine"]["input_style"] = name;
+        // A merge patch removes the keys older versions wrote.
+        patch["engine"]["input_mode"] = nullptr;
+        patch["engine"]["pinyin_initials"] = nullptr;
+        config_patch_handler_(patch.dump());
+    }
+}
+
+bool SessionManager::style_from_own_patch(const std::string& style_name) {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    return take_own_patch(style_patches_, style_name);
+}
+
+bool SessionManager::english_words_from_own_patch(bool value) {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    return take_own_patch(english_words_patches_, value ? "1" : "0");
+}
+#endif

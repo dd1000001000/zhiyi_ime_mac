@@ -27,6 +27,15 @@ struct PreparedConfigUpdate {
     std::string user_config_json;
 };
 
+// The user's settings file (user default.json) over the package settings and the themes.
+//
+// Threads (macOS, where the input method calls this in its own process): initialize() runs once
+// at start, before the ConfigWriteCoordinator starts; after that prepare_update() and
+// commit_update() run only on the coordinator's writer thread, one at a time, and so does
+// user_config_json() (a snapshot is a request to that thread, config_write_coordinator.h). There
+// is no lock inside: the store must not be called from the key path or from another thread.
+// commit_update() flushes the file to the disk (tens of milliseconds); that is why.
+// Error codes (*error_code) are Windows error codes on Windows and errno values elsewhere.
 class ConfigStore {
 public:
     bool initialize(const std::string& base_config_path, const std::string& user_config_path,

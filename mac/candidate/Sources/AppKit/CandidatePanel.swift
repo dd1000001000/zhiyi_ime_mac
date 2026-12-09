@@ -1,0 +1,224 @@
+// Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
+//
+// The candidate window: one non-activating NSPanel, created once and reused by every input
+// session of the input method process. It never becomes the key or main window and never
+// activates the process, so the application being typed in keeps the focus.
+//
+// All layout and placement rules are in Sources/Layout (pure and unit tested); this class only
+// owns the window, asks AppKit for the screens and the caret, and applies the results.
+
+import AppKit
+import Foundation
+
+@MainActor
+final class CandidatePanel: NSPanel {
+    /// The one candidate window of the process.
+    static let shared = CandidatePanel()
+
+    /// A candidate was clicked (`CandidateRow.index`, the position on the page).
+    var onCandidateSelected: ((Int) -> Void)?
+    /// The pointer is over a candidate (its index) or no longer over one (nil).
+    var onCandidateHovered: ((Int?) -> Void)?
+    /// A page button was clicked.
+    var onPageRequested: ((CandidatePageDirection) -> Void)?
+
+    private let panelView = CandidatePanelView(frame: .zero)
+    /// The content view of the window: the material behind `panelView`, made once.
+    private let backdrop: PanelBackdrop
+    private let measurer = AppKitTextMeasurer()
+    /// What the system says about transparency and contrast; tests give their own.
+    var displayOptions: () -> DisplayOptions = { DisplayOptionsObserver.current() }
+    private var displayObserver: DisplayOptionsObserver?
+    /// What the window is drawn on now (`DisplayOptions.surface` at the last layout).
+    private(set) var surface = PanelSurface.opaque
+
+    private(set) var style = CandidateStyle()
+    private var catalog = ThemeCatalog()
+    private var configuredTheme = Theme()
+    private(set) var layout = CandidateWindowLayout()
+
+    private var input = CandidateWindowInput(page: CandidatePageInput())
+    private var placement = CandidatePlacementTracker()
+    /// Where the caret was when the window was last shown or moved, in screen coordinates.
+    private var lastCaretRect: CGRect?
+    /// The screen width the current layout was made for (see `currentScreenWidth`).
+    private var layoutScreenWidthUsed: CGFloat = 0
+    private var emphasisGeneration = 0
+    private var previousPreedit: PreeditInput?
+
+    private init() {
+        backdrop = PanelBackdrop(content: panelView)
+        super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                   backing: .buffered, defer: true)
+        isFloatingPanel = true
+        becomesKeyOnlyIfNeeded = true
+        hidesOnDeactivate = false
+        worksWhenModal = false
+        isReleasedWhenClosed = false
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        acceptsMouseMovedEvents = true
+        isMovableByWindowBackground = false
+        animationBehavior = .none
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        level = .floating
+
+        self.contentView = backdrop
+        panelView.onCandidateClicked = { [weak self] index in self?.onCandidateSelected?(index) }
+        panelView.onPageRequested = { [weak self] direction in self?.onPageRequested?(direction) }
+        panelView.onHoverChanged = { [weak self] index in self?.onCandidateHovered?(index) }
+        configuredTheme = Theme(style: style, catalog: catalog)
+        // "Reduce transparency" and "Increase contrast" change the window while it shows, without a restart.
+        displayObserver = DisplayOptionsObserver { [weak self] _ in self?.relayout() }
+    }
+
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
+    /// The theme as the user chose it, before the glass or the system colours: the mode indicator
+    /// takes its look from it.
+    var configuredLook: Theme { configuredTheme }
+
+    // MARK: Configuration
+
+    /// Applies the style (fonts, spacing, theme name) and the colour schemes. Called when the
+    /// configuration changes; redraws if the window is showing.
+    func configure(style: CandidateStyle, catalog: ThemeCatalog) {
+        self.style = style
+        self.catalog = catalog
+        configuredTheme = Theme(style: style, catalog: catalog)
+        relayout()
+    }
+
+    // MARK: Content
+
+    /// Sets what the window shows. Resizes the window, and moves it when it is visible so
+    /// that it stays by the caret. Nothing is shown until `show(caretRect:clientWindowLevel:)`.
+    ///
+    /// `pageCurrent` / `pageTotal` are the page numbers of the engine (1 and 1 when unknown).
+    func update(page: CandidatePageInput, pageCurrent: Int = 1, pageTotal: Int = 1,
+                preedit: PreeditInput? = nil, letterLabels: Bool = false) {
+        // A cursor that moved inside an unchanged preedit shows in its accent colour for a moment.
+        if let preedit, let previous = previousPreedit, previous.text == preedit.text,
+           previous.cursor != preedit.cursor {
+            emphasizeCursor()
+        } else if preedit?.text != previousPreedit?.text {
+            emphasisGeneration += 1
+            panelView.cursorEmphasized = false
+        }
+        previousPreedit = preedit
+
+        panelView.updateSparkle(items: page.items)
+        input = CandidateWindowInput(page: page, pageCurrent: pageCurrent, pageTotal: pageTotal,
+                                     preedit: preedit, letterLabels: letterLabels)
+        relayout()
+    }
+
+    private func emphasizeCursor() {
+        emphasisGeneration += 1
+        let generation = emphasisGeneration
+        panelView.cursorEmphasized = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(160)) { [weak self] in
+            guard let self, self.emphasisGeneration == generation else { return }
+            self.panelView.cursorEmphasized = false
+        }
+    }
+
+    private func relayout() {
+        var effectiveInput = input
+        let width = currentScreenWidth()
+        layoutScreenWidthUsed = width
+        effectiveInput.screenWidth = width
+        // Glass, or exactly the opaque drawing of the Windows build. The glass window takes the
+        // appearance of the theme (the system's would give a light theme the dark material in a dark
+        // system); the opaque one the system's, as before, and the "Increase contrast" colours with it.
+        let options = displayOptions()
+        surface = options.surface
+        let wanted = surface == .glass ? PanelBackdrop.appearance(for: configuredTheme) : nil
+        if appearance?.name != wanted?.name { appearance = wanted }
+        let palette = options.increaseContrast
+            ? HighContrastPalette.systemColors(appearance: effectiveAppearance) : nil
+        let theme = configuredTheme.forRendering(highContrast: palette)
+        backdrop.apply(surface: surface)
+        panelView.surface = surface
+        layout = calculateCandidateWindowLayout(effectiveInput, style: style, theme: theme,
+                                                measurer: measurer)
+        panelView.apply(layout: layout, theme: theme, style: style)
+
+        let size = layout.size
+        if isVisible, let caret = lastCaretRect, let origin = placementOrigin(for: caret, size: size) {
+            setFrame(CGRect(origin: origin, size: size), display: true)
+        } else {
+            setContentSize(size)
+        }
+        invalidateShadow()
+    }
+
+    /// The star of a newly recommended word is playing its animation (for --selftest-window).
+    var isSparkling: Bool { panelView.isSparkling }
+
+    // MARK: Showing
+
+    /// Shows the window by the caret. `caretRect` is in screen coordinates (the rectangle
+    /// IMKTextInput gives, y upward); `clientWindowLevel` is the level of the window of the
+    /// application being typed in: the panel goes one above it, and never below floating.
+    func show(caretRect: CGRect, clientWindowLevel: Int) {
+        level = NSWindow.Level(rawValue: max(clientWindowLevel + 1, NSWindow.Level.floating.rawValue))
+        lastCaretRect = caretRect
+        relayoutIfScreenWidthChanged()
+        if let origin = placementOrigin(for: caretRect, size: layout.size) {
+            setFrame(CGRect(origin: origin, size: layout.size), display: false)
+        }
+        orderFrontRegardless()
+        panelView.needsDisplay = true
+    }
+
+    /// Moves a visible window to follow the caret.
+    func move(toCaretRect caretRect: CGRect) {
+        lastCaretRect = caretRect
+        guard isVisible else { return }
+        relayoutIfScreenWidthChanged()
+        guard let origin = placementOrigin(for: caretRect, size: layout.size) else { return }
+        setFrameOrigin(origin)
+    }
+
+    func hide() {
+        orderOut(nil)
+    }
+
+    /// Forgets above / below, for a new input context. Hiding the window does not do this: the
+    /// window then comes back on the side it was on.
+    func resetPlacement() {
+        placement.reset()
+        lastCaretRect = nil
+    }
+
+    // MARK: Screens
+
+    private func screens() -> [CGRect] { NSScreen.screens.map(\.frame) }
+
+    /// The areas of the screens the window may cover: not under the Dock or the menu bar, which
+    /// are drawn above a floating panel.
+    private func usableAreas() -> [CGRect] { NSScreen.screens.map(\.visibleFrame) }
+
+    /// The width of the screen the caret is on (the main screen without a caret), for the width
+    /// limit of the layout.
+    private func currentScreenWidth() -> CGFloat {
+        let fallback = NSScreen.main?.frame.width ?? screens().first?.width ?? 0
+        guard let caret = lastCaretRect else { return fallback }
+        return layoutScreenWidth(caretRect: caret, screens: screens(), fallback: fallback)
+    }
+
+    /// The caret moved to a screen of another width: the width limit of the layout changes.
+    private func relayoutIfScreenWidthChanged() {
+        if currentScreenWidth() != layoutScreenWidthUsed { relayout() }
+    }
+
+    private func placementOrigin(for caretRect: CGRect, size: CGSize) -> CGPoint? {
+        let frames = screens()
+        let scale = screenIndex(for: caretRect, in: frames).map { NSScreen.screens[$0].backingScaleFactor } ?? 1
+        return placement.place(caretRect: caretRect, size: size, screens: frames, usable: usableAreas(),
+                               pixelScale: scale)?.origin
+    }
+}

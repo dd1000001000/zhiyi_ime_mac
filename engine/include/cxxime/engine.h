@@ -51,6 +51,31 @@ public:
 
     bool initialize(std::shared_ptr<const EngineRuntimeState> runtime);
     bool apply_runtime_state(std::shared_ptr<const EngineRuntimeState> runtime);
+#ifndef _WIN32
+    // macOS: the same, but an open composition is carried over to the new runtime instead of
+    // being dropped, so that a key that arrives between the swap of the dictionaries and the
+    // shell's notice continues what the user sees. What is kept, as far as the new runtime
+    // allows (all of it within one query deadline):
+    //   * the letters typed, the cursor among them, and the words already picked (the converted
+    //     segments, with what they teach when the composition is committed);
+    //   * the candidate page the user is on (the pages before it are walked again, so that Page
+    //     Up works) and the highlighted candidate on it (by its index on the page).
+    // The candidates themselves are asked of the new dictionaries again, so a page may hold other
+    // words than before; the highlight stays at its index, which then names another word.
+    // The pinyin style the session reads in (what the style key chose) stays across the swap
+    // unless the settings changed it between the two runtimes; it may be ahead of the settings
+    // for a while, and the swap must not take it back.
+    // What is not kept: a composition that cannot be read again (English words, an inline-ASCII
+    // run), and a composition whose letters would mean something else in the new runtime (the
+    // pinyin scheme, the shuangpin scheme, the pinyin style or the input mode changed, the Wubi
+    // dictionary is gone): these are dropped, as `apply_runtime_state(runtime)` drops them, and
+    // the shell is told by its notice. A page that cannot be reached before the query deadline
+    // ends leaves the composition on the last page that was, with the first candidate
+    // highlighted. A first page that the deadline cuts leaves the composition with no candidates
+    // (the letters stay; the next key asks again).
+    bool apply_runtime_state(std::shared_ptr<const EngineRuntimeState> runtime,
+                             bool keep_composition);
+#endif
     // The dictionaries and settings in use (tools: word lists applied to its dictionary).
     const EngineRuntimeState* runtime_state() const { return runtime_.get(); }
 
@@ -212,6 +237,13 @@ private:
                                                      uint32_t continuation_effort,
                                                      bool* sequence_invalidated);
     bool dispatch_candidate_selection(int index, const QueryDeadline& deadline);
+#ifndef _WIN32
+    // The next page of the composition, as the Page Down key asks for it (apply_runtime_state).
+    bool turn_to_next_page(const QueryDeadline& deadline);
+    // What the letters of the current composition mean: its scheme, and for pinyin the spelling
+    // table in use (full pinyin or a shuangpin scheme).
+    std::string composition_reading() const;
+#endif
     bool finalize_selection(const CandidateEntry& entry);
     bool replace_active_input(const ReplaceActiveInputAction& action,
                               const QueryDeadline& deadline);

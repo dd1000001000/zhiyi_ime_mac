@@ -1,13 +1,22 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 #include "voice_service.h"
 
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <algorithm>
 #include <optional>
 #include <utility>
 
+#ifdef _WIN32
 #include <cxxime/gpu_adapters.h>
+#else
+#include <zhiyi/unicode.h>
+#endif
+#ifdef ZHIYI_VOICE_REMOTE
+#include "zy_voice_remote.h"
+#endif
 #include <cxxime/ipc_protocol.h>
 #include <cxxime/logging.h>
 #include <cxxime/punctuation.h>
@@ -42,6 +51,19 @@ const std::pair<const char*, const char*> kAsciiPunctuation[] = {
     {"\xE3\x80\x81", ", "},  // 、
 };
 
+// A change of the bar that goes with a change of state just made under `lock`. macOS makes it
+// before letting go, so that a key or a cancel on the main thread cannot come in between and have
+// its own bar hidden or covered by this one. Windows lets go first.
+template <typename Show>
+void show_with_change(std::unique_lock<std::mutex>& lock, Show show) {
+#ifdef _WIN32
+    lock.unlock();
+#else
+    (void)lock;
+#endif
+    show();
+}
+
 }  // namespace
 
 VoiceService::VoiceService() = default;
@@ -72,6 +94,7 @@ void VoiceService::stop() {
         stopping_ = true;
         ++generation_;
     }
+    close_microphone();
     wake_.notify_all();
     worker_.join();
     overlay_.stop();
@@ -112,7 +135,16 @@ void VoiceService::run() {
             }
             unload = phase_ == Phase::kIdle && (recognizer_ || qwen_) && now - last_used_ > kModelIdle;
         }
-        if (expired) release_capture(expired);
+        if (expired) {
+#ifdef _WIN32
+            release_capture(expired);
+#else
+            // The keys only: finish_recording() stopped the recorder before there was a text.
+            // release_capture() would also queue a stop, and after a voice key pressed since the
+            // unlock above that stop would end the new recording.
+            if (sessions_.set_capture) sessions_.set_capture(expired, false);
+#endif
+        }
         if (unload) {
             recognizer_.reset();
             qwen_.reset();
@@ -136,6 +168,7 @@ uint32_t VoiceService::drop_locked() {
 }
 
 void VoiceService::release_capture(uint32_t id) {
+    close_microphone();
     if (id && sessions_.set_capture) sessions_.set_capture(id, false);
     // The recording (if any) ends on the worker.
     post([this] {
@@ -155,26 +188,45 @@ bool VoiceService::finish_locked(uint32_t id) {
 }
 
 void VoiceService::finish(uint32_t id) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    finish_locked(id);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!finish_locked(id)) return;
+    }
+    close_microphone();
 }
 
 void VoiceService::finish_after_pause(uint64_t generation) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (generation != generation_ || phase_ != Phase::kListening) return;
-    if (finish_locked(owner_)) commit_ = true;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (generation != generation_ || phase_ != Phase::kListening) return;
+        if (!finish_locked(owner_)) return;
+        commit_ = true;
+    }
+    close_microphone();
 }
 
 void VoiceService::toggle(uint32_t id) {
     std::shared_ptr<const cxxime::Config> config;
     uint32_t dropped = 0;
     uint64_t generation = 0;
+    bool finished = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (finish_locked(id)) return;
-        if (owner_ == id && phase_ == Phase::kRecognizing) return;
-        if (phase_ != Phase::kIdle) dropped = drop_locked();
-        config = config_;
+        finished = finish_locked(id);
+        if (!finished) {
+            if (owner_ == id && phase_ == Phase::kRecognizing) return;
+            if (phase_ != Phase::kIdle) {
+                dropped = drop_locked();
+#ifndef _WIN32
+                overlay_.hide();
+#endif
+            }
+            config = config_;
+        }
+    }
+    if (finished) {
+        close_microphone();
+        return;
     }
     if (dropped) release_capture(dropped);
     // Can it start?
@@ -191,6 +243,15 @@ void VoiceService::toggle(uint32_t id) {
         overlay_.show_message(*refused);
         return;
     }
+#ifndef _WIN32
+    if (sessions_.admit) {
+        const int32_t notice = sessions_.admit(id);
+        if (notice >= 0) {
+            overlay_.show_notice(notice);
+            return;
+        }
+    }
+#endif
     if (!sessions_.set_capture || !sessions_.set_capture(id, true)) return;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -199,7 +260,17 @@ void VoiceService::toggle(uint32_t id) {
         text_.clear();
         commit_ = false;
         generation = ++generation_;
+#ifdef _WIN32
         overlay_.show_listening();
+#else
+        // Not "listening" yet, and nothing of before: begin_recording() shows it once sound arrives.
+        overlay_.hide();
+#endif
+#ifdef ZHIYI_VOICE_REMOTE
+        // What the worker thread is loading or recognizing now is for a recording that was given
+        // up. It is ended, so that the new one's microphone opens at once.
+        cxxime::voice::remote::abort_requests();
+#endif
         tasks_.push_back([this, generation] { begin_recording(generation); });
     }
     wake_.notify_all();
@@ -208,11 +279,11 @@ void VoiceService::toggle(uint32_t id) {
 void VoiceService::cancel(uint32_t id) {
     uint32_t dropped = 0;
     {
-        std::lock_guard<std::mutex> lock(mutex_);
+        std::unique_lock<std::mutex> lock(mutex_);
         if (!id || owner_ != id || phase_ == Phase::kIdle) return;
         dropped = drop_locked();
+        show_with_change(lock, [this] { overlay_.hide(); });
     }
-    overlay_.hide();
     release_capture(dropped);
 }
 
@@ -267,6 +338,19 @@ uint32_t VoiceService::take_status(uint32_t id, std::string* text) {
     }
     return cxxime::kVoiceDone;
 }
+
+#ifndef _WIN32
+uint32_t VoiceService::active_session() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return phase_ == Phase::kIdle ? 0 : owner_;
+}
+
+void VoiceService::show_notice(int32_t message) { overlay_.show_notice(message); }
+
+void VoiceService::set_anchor(double x, double y, double width, double height, int32_t window_level) {
+    overlay_.set_anchor(x, y, width, height, window_level);
+}
+#endif
 
 cxxime::voice::VoiceModel VoiceService::model_kind() {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -324,6 +408,7 @@ bool VoiceService::ensure_recognizer(std::string* error) {
     auto recognizer = std::make_unique<cxxime::voice::SpeechRecognizer>();
     const auto start = std::chrono::steady_clock::now();
     bool loaded = false;
+#ifdef _WIN32  // macOS has no graphics card support (a settings file from Windows can name one)
     if (!device.empty()) {
         // The card chosen in Settings, whatever voice.min_gpu_memory_mb is now.
         const std::vector<cxxime::GpuAdapter> adapters = cxxime::list_gpu_adapters(0);
@@ -336,6 +421,7 @@ bool VoiceService::ensure_recognizer(std::string* error) {
                        gpu_error.c_str());
         }
     }
+#endif
     if (!loaded) {
         loaded = recognizer->load(installed.model, installed.tokens, -1, cxxime::voice::cpu_threads(),
                                   error);
@@ -356,7 +442,14 @@ void VoiceService::begin_recording(uint64_t generation) {
     int auto_stop_ms = 0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (generation != generation_ || phase_ != Phase::kListening) return;
+        if (generation != generation_) return;
+#ifdef ZHIYI_VOICE_REMOTE
+        // Takes back toggle()'s abort -- with the check above, so never that of a newer
+        // recording, and also when this one has already been finished -- and limits how often a
+        // lost recognizer process is replaced (zy_voice_remote.h).
+        cxxime::voice::remote::begin_recording();
+#endif
+        if (phase_ != Phase::kListening) return;
         if (config_) {
             max_seconds = config_->voice_max_seconds;
             // Only pressed to start and to stop: held, the key's release ends it.
@@ -399,6 +492,7 @@ void VoiceService::begin_recording(uint64_t generation) {
         ended = true;
         finish_after_pause(generation);
     };
+#ifdef _WIN32
     listener.error = [this, generation](VoiceRecorder::Error e) {
         post([this, generation, e] { recording_failed(generation, e); });
     };
@@ -411,6 +505,27 @@ void VoiceService::begin_recording(uint64_t generation) {
         }
         if (owner) toggle(owner);
     };
+#else
+    // Here on the recorder's thread, not queued for the worker, which may be loading the model or
+    // recognizing for a long time: the bar stops saying "listening" now, and whether the user had
+    // finished is asked as of the failure.
+    listener.error = [this, generation](VoiceRecorder::Error e) { recording_failed(generation, e); };
+    // As the voice key, but from the recorder's thread: never toggle(), which may start a
+    // recording and asks the sessions what only the main thread may.
+    listener.limit = [this, generation] {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (generation == generation_ && phase_ == Phase::kListening) finish_locked(owner_);
+    };
+    listener.wanted = [this, generation] {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return generation == generation_ && phase_ == Phase::kListening;
+    };
+    // The microphone is open and heard from: only now does the bar say so.
+    listener.capturing = [this, generation] {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (generation == generation_ && phase_ == Phase::kListening) overlay_.show_listening();
+    };
+#endif
     recorder_.start(&detector_, max_seconds, std::move(listener));
     // The model, while the user speaks (the first time takes about a second).
     if (!ensure_recognizer(&error)) CXXIME_LOG(L"voice: model failed to load: %S", error.c_str());
@@ -445,6 +560,9 @@ void VoiceService::stream_step(uint64_t generation) {
     step_pending_ = false;
     if (!ok) {
         CXXIME_LOG(L"voice: text while speaking failed: %S", error.c_str());
+#ifdef ZHIYI_VOICE_REMOTE
+        forget_if_given_up(generation);
+#endif
         return;
     }
     CXXIME_LOG(L"voice: %.1f s so far recognized in %lld ms", samples.size() / 16000.0,
@@ -455,27 +573,77 @@ void VoiceService::stream_step(uint64_t generation) {
         if (generation != generation_ || phase_ != Phase::kListening) return;
     }
     text = tidy(std::move(text), owner);
+#ifdef _WIN32
     const int length = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
     std::wstring wide(static_cast<std::size_t>((std::max)(0, length)), L'\0');
     if (length > 0) MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), wide.data(), length);
+#else
+    const std::wstring wide = zhiyi::platform::utf8_to_wide(text);
+#endif
+#ifndef _WIN32
+    // Asked again, and kept until the bar has it: this text is not for another recording's.
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (generation != generation_ || phase_ != Phase::kListening) return;
+#endif
     overlay_.show_partial(wide);
 }
 
+#ifdef ZHIYI_VOICE_REMOTE
+void VoiceService::forget_if_given_up(uint64_t generation) {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (generation == generation_) return;
+    }
+    // Only refused, not ended: the process and its model are still there.
+    if (cxxime::voice::remote::has_worker()) return;
+    recognizer_.reset();
+    qwen_.reset();
+    recognizer_model_.clear();
+}
+#endif
+
 void VoiceService::recording_failed(uint64_t generation, VoiceRecorder::Error error) {
+#ifndef _WIN32
+    // Before the lock: the recorder's own lock comes first (its listeners take this one).
+    const bool recorded = recorder_.has_samples();
+#endif
     uint32_t dropped = 0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (generation != generation_) return;
+#ifndef _WIN32
+        // The user finished before the failure was known here: what the device gave until then is
+        // recognized.
+        if (phase_ == Phase::kDone || (phase_ == Phase::kRecognizing && recorded)) return;
+#endif
         dropped = drop_locked();
+#ifndef _WIN32
+        overlay_.show_message(message_for(error));
+        // The recorder is stopped by the worker (this may be the recorder's own thread). Queued
+        // before the lock is let go, so ahead of the start of any later recording.
+        tasks_.push_back([this] {
+            bool heard = false;
+            recorder_.stop(&heard);
+        });
+#endif
     }
+#ifdef _WIN32
     bool heard = false;
     recorder_.stop(&heard);
     overlay_.show_message(message_for(error));
+#else
+    wake_.notify_all();
+#endif
     if (dropped && sessions_.set_capture) sessions_.set_capture(dropped, false);
 }
 
 void VoiceService::finish_recording(uint64_t generation) {
     bool heard = false;
+#ifndef _WIN32
+    // A recording finished before the worker got to its start never started the recorder: what
+    // stalled() says then is about the one before.
+    const bool recorded = recorder_.recording();
+#endif
     std::vector<float> samples = recorder_.stop(&heard);
     uint32_t owner = 0;
     std::string language = "auto";
@@ -492,13 +660,21 @@ void VoiceService::finish_recording(uint64_t generation) {
     auto end = [&](VoiceOverlay::Message message) {
         uint32_t dropped = 0;
         {
-            std::lock_guard<std::mutex> lock(mutex_);
+            std::unique_lock<std::mutex> lock(mutex_);
             if (generation != generation_) return;
             dropped = drop_locked();
+            show_with_change(lock, [&] { overlay_.show_message(message); });
         }
-        overlay_.show_message(message);
         if (dropped && sessions_.set_capture) sessions_.set_capture(dropped, false);
     };
+#ifndef _WIN32
+    // The source stopped without saying so, and the recording was ended before the recorder's
+    // watchdog: as the watchdog would have, rather than text with its end missing.
+    if (recorded && recorder_.stalled()) {
+        end(VoiceOverlay::Message::kMicrophoneFailed);
+        return;
+    }
+#endif
     if (!heard) {
         end(VoiceOverlay::Message::kNoSpeech);
         return;
@@ -514,6 +690,9 @@ void VoiceService::finish_recording(uint64_t generation) {
                             : qwen_->transcribe(samples.data(), samples.size(), spoken, &text, &error))
                 : recognizer_->transcribe(samples.data(), samples.size(), spoken, itn, &text, &error))) {
         CXXIME_LOG(L"voice: recognition failed: %S", error.c_str());
+#ifdef ZHIYI_VOICE_REMOTE
+        forget_if_given_up(generation);  // before end(), which ends the generation itself
+#endif
         end(VoiceOverlay::Message::kFailed);
         return;
     }
@@ -527,14 +706,12 @@ void VoiceService::finish_recording(uint64_t generation) {
         end(VoiceOverlay::Message::kNoText);
         return;
     }
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (generation != generation_) return;
-        phase_ = Phase::kDone;
-        text_ = std::move(text);
-        done_at_ = std::chrono::steady_clock::now();
-    }
-    overlay_.hide();
+    std::unique_lock<std::mutex> lock(mutex_);
+    if (generation != generation_) return;
+    phase_ = Phase::kDone;
+    text_ = std::move(text);
+    done_at_ = std::chrono::steady_clock::now();
+    show_with_change(lock, [this] { overlay_.hide(); });
 }
 
 std::string VoiceService::tidy(std::string text, uint32_t owner) {

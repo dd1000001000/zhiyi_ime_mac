@@ -12,6 +12,10 @@
 
 namespace cxxime {
 
+#ifndef _WIN32
+struct ControlSocketOptions;  // ipc/src/control_socket_posix.h
+#endif
+
 class ControlServer {
 public:
     using MutationHandler =
@@ -32,6 +36,20 @@ public:
                const std::wstring& pipe_name = L"");
     bool start(const std::string& initial_config_json, MutationHandler mutation_handler,
                RequestHandler request_handler, const std::wstring& pipe_name = L"");
+#ifndef _WIN32
+    // macOS: the control channel is a Unix domain socket (ipc/src/control_socket_posix.h).
+    // `socket_path` is absolute, e.g. control_socket_path("dev"); its folder must be the user's
+    // and mode 0700. `options` (nullptr: the defaults) is for tests. start() fails (false, the
+    // reason in errno) when the folder is not acceptable, when another server owns the socket
+    // (EADDRINUSE), when something that is not a stale socket is at the path (EEXIST), or when
+    // "<socket_path>.lock" is a link (ELOOP) or not a regular file of the user (EACCES).
+    // The wstring overloads above take the channel name ("dev", "release") on macOS and fail
+    // (EINVAL) for an empty or invalid one (any character outside ASCII included). stop() must
+    // not be called from a handler.
+    bool start(const std::string& initial_config_json, MutationHandler mutation_handler,
+               RequestHandler request_handler, const std::string& socket_path,
+               const ControlSocketOptions* options = nullptr);
+#endif
     void stop();
 
     bool publish_snapshot(const std::string& config_json, ConfigGeneration* generation = nullptr);

@@ -5,11 +5,17 @@
 #include <limits>
 #include <utility>
 
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <json.hpp>
 
+// The pipe client (the Client class at the end of this file) is Windows only; macOS keeps the
+// request/result structs and their JSON codecs, which the in-process control handlers use.
+#ifdef _WIN32
 #include <cxxime/control_client.h>
+#endif
 #include <cxxime/control_protocol.h>
 
 namespace cxxime {
@@ -580,6 +586,7 @@ bool decode_lexicon_result(const std::string& payload, LexiconControlResult* res
     }
 }
 
+#ifdef _WIN32
 LexiconControlClient::LexiconControlClient(int timeout_ms, const std::wstring& pipe_name)
     : timeout_ms_(timeout_ms)
     , pipe_name_(pipe_name) {}
@@ -809,5 +816,6 @@ bool LexiconControlClient::replace_entry(UserDictKind kind, const std::string& o
     request.syllables = syllables;
     return execute(request, result);
 }
+#endif  // _WIN32
 
 } // namespace cxxime

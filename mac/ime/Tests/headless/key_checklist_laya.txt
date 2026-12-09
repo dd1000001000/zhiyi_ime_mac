@@ -1,0 +1,13 @@
+# Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
+#
+# The Laya smoke set of check.sh (--set laya, or all sets): cases for an app WITH the model, run in
+# one process, repeated to LAYA_SMOKE_CASES lines. Each must end composing with a first candidate;
+# the long ones are what the model's background sentence and lattice scorer read. No expected
+# file: what the model picks is not pinned here (mac/core/tests/laya_model does that).
+# No directives (@config, @file, @clock) in this file.
+jintiantianqihenhao
+woxiangqubeijingkankan
+women{space}jintianwanshangyiqichifan
+nihao{space}tianqi
+zhegewentiyijingjiejuele
+wojuedezhegefanganbucuo

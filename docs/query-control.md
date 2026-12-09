@@ -299,5 +299,3 @@ Scan budget 和 TopK 由 `make_budget()` 自动管理，无需手动设置。Dea
 ```json
 {"q":42,"input":"sdf","total_us":9300,"deadline":false,"truncated":false,"exact_scan":0,"prefix_scan":256}
 ```
-
-详见 [可观测性设计](observability.md)。

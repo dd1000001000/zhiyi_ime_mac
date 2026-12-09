@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only. Filled in by make_pkg.sh. -->
+<plist version="1.0">
+<array>
+    <dict>
+        <key>RootRelativeBundlePath</key><string>@APP_NAME@</string>
+        <!-- Not relocatable: it goes to the install location and nowhere else. -->
+        <key>BundleIsRelocatable</key><false/>
+        <!-- Replace whatever is there, whatever its version: a development build may be older. -->
+        <key>BundleIsVersionChecked</key><false/>
+        <key>BundleHasStrictIdentifier</key><false/>
+        <key>BundleOverwriteAction</key><string>upgrade</string>
+    </dict>
+</array>
+</plist>

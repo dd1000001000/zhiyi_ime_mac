@@ -16,6 +16,11 @@
 //
 // zhiyi-server runs runtime\llama-server.exe on the chosen graphics card or the CPU while
 // candidates need translating (machine_translator.cc).
+//
+// macOS: the same translator/translator.json and translator/v<N>/<model>.gguf, under
+// user_data_dir() (Application Support; machine_translation.h translator_directory()). There is
+// no runtime folder: llama-server is part of the application (Contents/Helpers/llama-server) and
+// the manifest's runtime entry is ignored.
 #ifndef CXXIME_TRANSLATOR_FILES_H_
 #define CXXIME_TRANSLATOR_FILES_H_
 

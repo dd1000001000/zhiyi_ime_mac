@@ -1,0 +1,3 @@
+# The phrases_*.ini files are byte-exact inputs of key_checklist_m3.txt (CRLF line ends, a BOM,
+# UTF-16LE, GBK): git must not convert their line ends (the eol=lf rule of the top .gitattributes).
+phrases_*.ini binary

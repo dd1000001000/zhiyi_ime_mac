@@ -16,6 +16,23 @@
 
 class SessionManager;
 
+// Threads (macOS, where the server's code runs in the input method's process): handle_request,
+// snapshot_word_lists and merge_word_lists_backup run on worker threads of the shell, never on
+// the main thread (a request can read and resolve a 64 MB list and flush every file it writes;
+// nothing cuts it short any more). apply_word_lists is called by whatever loads the dictionaries
+// (at start and on a reload), also off the key path. One mutex, private to word_list_service.cc,
+// makes each read-modify-write of index.json and the list files one step, and no key-path code
+// may wait for it. A request lets go of it while it reads and resolves a file to import, and
+// while it deletes what was learned of removed words; it holds it while it writes the files.
+// A request that applies lists to the live dictionaries also holds SessionManager's
+// reload_mutex_ (lock_reload), taken before this mutex, while it writes and applies, so that a
+// dictionary reload cannot swap the dictionaries between the two (the new ones would read the
+// lists before the write and the change would be missing from them): an import waits for a
+// running reload at the end, not at the start; the other requests wait for it at the start.
+//
+// Where error_code is not one of the kWordListError* protocol constants it is an errno value
+// outside Windows: ENOENT where Windows has ERROR_OPEN_FAILED (a file cannot be opened), ENODATA
+// for ERROR_NOT_FOUND (no such list or word), EIO for ERROR_WRITE_FAULT (a write failed).
 class WordListService {
 public:
     explicit WordListService(SessionManager* sessions) : sessions_(sessions) {}

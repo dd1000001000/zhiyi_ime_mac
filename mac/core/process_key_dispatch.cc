@@ -1,0 +1,440 @@
+// Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
+
+#include "process_key_dispatch.h"
+
+#include <algorithm>
+#include <utility>
+#include <vector>
+
+#include <zhiyi/unicode.h>
+#include <zhiyi/vk_codes.h>
+
+#include <cxxime/candidate.h>
+#include <cxxime/experience_log.h>
+#include <cxxime/input_limits.h>
+
+namespace zhiyi {
+namespace mac {
+namespace {
+
+// The size of the fields of the pipe answer (cxxime::IPCResponse), which fill_process_response
+// refuses to overrun: a text of that many bytes or more fails the whole answer there. Applied here
+// too, so that the same answers fail on both systems.
+constexpr std::size_t kCommitFieldSize = sizeof(cxxime::IPCResponse::commit_text);
+constexpr std::size_t kPreeditFieldSize = sizeof(cxxime::IPCResponse::preedit);
+
+// Valid UTF-8 without a NUL: the check of ipc_response_builder.cc (is_valid_utf8_field), which on
+// Windows is MultiByteToWideChar with MB_ERR_INVALID_CHARS.
+bool valid_text(const std::string& value) {
+    if (value.find('\0') != std::string::npos) {
+        return false;
+    }
+    std::u16string converted;
+    return value.empty() || platform::utf8_to_utf16_strict(value, &converted);
+}
+
+// engine_response.cpp: utf8_prefix_to_utf16. A byte offset inside a character, or a prefix that
+// is not valid UTF-8, is not an offset.
+bool prefix_units(const std::string& text, std::size_t bytes, std::size_t* units) {
+    if (!units || bytes > text.size() ||
+        (bytes < text.size() && (static_cast<unsigned char>(text[bytes]) & 0xc0) == 0x80)) {
+        return false;
+    }
+    if (bytes == 0) {
+        *units = 0;
+        return true;
+    }
+    std::u16string converted;
+    if (!platform::utf8_to_utf16_strict(std::string_view(text.data(), bytes), &converted) ||
+        converted.empty()) {
+        return false;
+    }
+    *units = converted.size();
+    return true;
+}
+
+bool is_offset(const std::string& text, std::size_t bytes) {
+    std::size_t ignored = 0;
+    return prefix_units(text, bytes, &ignored);
+}
+
+// The presentation of a composing or predicting answer: ipc_response_builder.cc's checks
+// (fill_process_response_fields), then engine_response.cpp's decode_engine_presentation.
+bool decode_presentation(const ProcessKeyResult& result, DecodedPresentation* out) {
+    const std::string& preedit = result.preedit;
+    std::size_t focused_start = result.focused_preedit_start_bytes;
+    std::size_t focused_end = result.focused_preedit_end_bytes;
+    if (focused_start == 0 && focused_end == 0) {
+        focused_start = result.converted_prefix_bytes;
+        focused_end = preedit.size();
+    }
+    constexpr std::uint32_t kSyllableBoundaryFlag = cxxime::preedit_presentation_flag(
+        cxxime::PreeditPresentationFlag::SyllableBoundaries);
+    constexpr std::uint32_t kLetterLabelsFlag =
+        cxxime::preedit_presentation_flag(cxxime::PreeditPresentationFlag::LetterLabels);
+    if (result.converted_prefix_bytes > result.preedit_cursor || focused_start > focused_end ||
+        focused_start < result.converted_prefix_bytes || focused_end > preedit.size() ||
+        !valid_text(preedit) || preedit.size() >= kPreeditFieldSize ||
+        (result.preedit_presentation_flags & ~(kSyllableBoundaryFlag | kLetterLabelsFlag)) != 0) {
+        return false;
+    }
+    out->has_syllable_boundaries =
+        (result.preedit_presentation_flags & kSyllableBoundaryFlag) != 0;
+    out->letter_labels = (result.preedit_presentation_flags & kLetterLabelsFlag) != 0;
+
+    // The logical preedit: the display one without the boundary apostrophes after the converted
+    // prefix (they are the engine's marks, not typed). `logical_offsets` maps a byte of the display
+    // preedit to the same place in the logical one.
+    std::string logical;
+    logical.reserve(preedit.size());
+    std::vector<std::size_t> logical_offsets(preedit.size() + 1, 0);
+    for (std::size_t index = 0; index < preedit.size(); ++index) {
+        logical_offsets[index] = logical.size();
+        if (!out->has_syllable_boundaries || index < result.converted_prefix_bytes ||
+            preedit[index] != '\'') {
+            logical.push_back(preedit[index]);
+        }
+    }
+    logical_offsets[preedit.size()] = logical.size();
+
+    if (!is_offset(preedit, result.preedit_cursor) ||
+        !is_offset(preedit, result.converted_prefix_bytes) ||
+        !is_offset(preedit, focused_start) || !is_offset(preedit, focused_end)) {
+        return false;
+    }
+    out->display_preedit.text = platform::utf8_to_utf16(preedit);
+    out->logical_preedit.text = platform::utf8_to_utf16(logical);
+    if (!prefix_units(logical, logical_offsets[result.preedit_cursor],
+                      &out->logical_preedit.cursor) ||
+        !prefix_units(logical, logical_offsets[result.converted_prefix_bytes],
+                      &out->logical_preedit.converted_prefix) ||
+        !prefix_units(logical, logical_offsets[focused_start],
+                      &out->logical_preedit.focused_start) ||
+        !prefix_units(logical, logical_offsets[focused_end], &out->logical_preedit.focused_end) ||
+        !prefix_units(preedit, result.preedit_cursor, &out->display_preedit.cursor) ||
+        !prefix_units(preedit, result.converted_prefix_bytes,
+                      &out->display_preedit.converted_prefix) ||
+        !prefix_units(preedit, focused_start, &out->display_preedit.focused_start) ||
+        !prefix_units(preedit, focused_end, &out->display_preedit.focused_end)) {
+        return false;
+    }
+    out->display_focused_start_bytes = focused_start;
+    out->display_focused_end_bytes = focused_end;
+
+    // The page, counted as the response of the server counts it, and read back as the text
+    // service reads it.
+    const cxxime::CandidatePresentationPage& source = result.presentation;
+    const std::size_t count = (std::min)(source.items.size(), cxxime::kCandidateCapacity);
+    const int returned_end = source.page_offset + static_cast<int>(count);
+    const int known_count = (std::max)(source.extent.known_count, returned_end);
+    const int total = (std::max)(cxxime::legacy_candidate_total(source.extent, returned_end), 0);
+    out->page_current = static_cast<std::uint32_t>((std::max)(source.page_index + 1, 1));
+    const int server_page_size = source.page_size > 0 ? source.page_size : 9;
+    const std::uint32_t page_total =
+        total > 0 ? static_cast<std::uint32_t>((total + server_page_size - 1) / server_page_size)
+                  : 1;
+    const std::uint32_t continuation_page_total =
+        cxxime::candidate_extent_may_continue(source.extent, returned_end)
+            ? out->page_current + 1
+            : out->page_current;
+    out->page_total = (std::max)(continuation_page_total, page_total);
+
+    cxxime::CandidatePresentationPage page;
+    page.page_index = static_cast<int>(out->page_current) - 1;
+    page.page_offset = (std::max)(source.page_offset, 0);
+    page.page_size = count > 0 ? static_cast<int>(count) : 9;
+    page.extent.known_count = (std::max)(known_count, page.page_offset + static_cast<int>(count));
+    page.extent.state = source.extent.state;
+    page.extent.complete = source.extent.complete;
+    const int highlighted = source.highlighted >= 0 ? source.highlighted : 0;
+    page.highlighted = count > 0 ? highlighted : -1;
+    page.items.reserve(count);
+    for (std::size_t index = 0; index < count; ++index) {
+        cxxime::CandidatePresentationItem item = source.items[index];
+        // A candidate of 256 bytes or more (a long custom phrase) does not fit the pipe answer
+        // and fails it on Windows; the engine does not commit one either (kCandidateTextCapacity).
+        if (item.text.empty() || !cxxime::candidate_text_fits(item.text) ||
+            !valid_text(item.text) || !valid_text(item.hint)) {
+            return false;
+        }
+        // A translation that is not valid text is left out; the candidate stays.
+        if (!valid_text(item.gloss)) {
+            item.gloss.clear();
+        }
+        page.items.push_back(std::move(item));
+    }
+    if (page.highlighted >= static_cast<int>(page.items.size())) {
+        return false;
+    }
+    out->candidates = std::move(page);
+    return true;
+}
+
+// TextService::_apply_engine_response: which keys the application does not get.
+bool decide_eaten(const KeyDispatchOutput& out, bool was_composing) {
+    if (out.status == cxxime::IPCStatus::ERR_INVALID_SESSION) {
+        return false;
+    }
+    if (!out.commit_text.empty()) {
+        return true;  // text went in: the host may have changed, the key must not repeat
+    }
+    if (out.composing) {
+        return true;
+    }
+    if (out.predicting) {
+        return out.key_handled;  // next words: only a key that closed them
+    }
+    if (out.status == cxxime::IPCStatus::OK ||
+        out.status == cxxime::IPCStatus::ERR_STALE_CANDIDATE) {
+        return was_composing || out.key_handled;
+    }
+    return false;
+}
+
+bool is_key_handled_result(const ProcessKeyResult& r) {
+    return r.key_handled || r.result == cxxime::ProcessResult::SWITCH_INPUT_MODE ||
+           r.result == cxxime::ProcessResult::INPUT_MODE_SHORTCUT_HANDLED ||
+           r.result == cxxime::ProcessResult::TOGGLE_ENGLISH_STYLE ||
+           r.result == cxxime::ProcessResult::CYCLE_INPUT_STYLE;
+}
+
+StatusOutput status_output(const std::pair<cxxime::IPCStatus, cxxime::ImeStatus>& answer) {
+    StatusOutput out;
+    out.status = answer.first;
+    if (answer.first == cxxime::IPCStatus::OK) {
+        out.ime_status = answer.second;
+        out.ascii_mode = !answer.second.chinese_mode();
+    }
+    return out;
+}
+
+} // namespace
+
+bool utf8_prefix_to_utf16_units(const std::string& text, std::size_t bytes, std::size_t* units) {
+    return prefix_units(text, bytes, units);
+}
+
+std::string normalize_commit_newlines(const std::string& text) {
+    std::string out;
+    out.reserve(text.size());
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '\r' && i + 1 < text.size() && text[i + 1] == '\n') {
+            continue;  // the "\n" that follows is kept
+        }
+        out.push_back(text[i]);
+    }
+    return out;
+}
+
+KeyDispatchOutput decode_process_key_result(const ProcessKeyResult& result, bool key_handled,
+                                            bool was_composing) {
+    KeyDispatchOutput out;
+    out.status = result.status;
+    out.result = result.result;
+    out.key_handled = key_handled;
+    out.composing = result.composing;
+    out.candidate_revision = result.candidate_revision;
+    out.ime_status = result.ime_status;
+    out.voice_request = result.voice_request;
+
+    const auto finish = [&]() {
+        // fill_process_response counts a failed answer in the experience log (when it is on).
+        if (out.status == cxxime::IPCStatus::ERR_ENGINE_PROCESS_FAILED) {
+            cxxime::ExperienceLog::instance().record_error();
+        }
+        out.eaten = decide_eaten(out, was_composing);
+        out.key_up_handled =
+            out.status == cxxime::IPCStatus::OK && (out.key_handled || out.eaten);
+        return out;
+    };
+
+    if (!result.commit_text.empty()) {
+        if (!valid_text(result.commit_text) || result.commit_text.size() >= kCommitFieldSize) {
+            out.status = cxxime::IPCStatus::ERR_ENGINE_PROCESS_FAILED;
+            return finish();
+        }
+        out.commit_text = normalize_commit_newlines(result.commit_text);
+    }
+    out.predicting = result.predicting && !result.composing;
+    if (!result.composing && !out.predicting) {
+        return finish();
+    }
+    if (!decode_presentation(result, &out.presentation)) {
+        out.status = cxxime::IPCStatus::ERR_ENGINE_PROCESS_FAILED;
+        out.presentation = DecodedPresentation();
+        return finish();
+    }
+    out.preedit = result.preedit;
+    out.preedit_cursor_bytes = result.preedit_cursor;
+    out.converted_prefix_bytes = result.converted_prefix_bytes;
+    return finish();
+}
+
+KeyDispatchOutput dispatch_process_key(SessionManager& sessions, const KeyDispatchInput& input,
+                                       VoiceHooks* voice) {
+    // Caps Lock (tsf/src/text_service_key.cpp): the text service never lets the application have
+    // this key, up or down. The key up is not sent to the engine at all.
+    if (input.event.keycode == VK_CAPITAL && input.event.is_key_up) {
+        const StatusOutput status = status_output(sessions.get_ime_status(input.session_id));
+        KeyDispatchOutput out;
+        out.status = status.status;
+        out.result = cxxime::ProcessResult::ACCEPTED;
+        out.ime_status = status.ime_status;
+        out.eaten = true;
+        out.key_up_handled = true;
+        return out;
+    }
+    // The visible candidate count (the server's PROCESS_KEY, with the presenter of this process).
+    cxxime::CandidateUiContext ui;
+    ui.presenter = input.candidate_panel_visible ? cxxime::CandidateUiContext::Presenter::LOCAL
+                                                 : cxxime::CandidateUiContext::Presenter::NONE;
+    ui.local_visible_candidate_count = input.shell_visible_count;
+    const std::uint32_t visible_candidate_count = cxxime::candidate_ui_visible_count(ui, 0);
+
+    const ProcessKeyResult r =
+        sessions.process_key(input.session_id, input.event, visible_candidate_count);
+
+    const bool key_handled = is_key_handled_result(r);
+    // Voice (voice_service.h): the voice key starts or stops recording; Esc while recording drops
+    // it. Without hooks the request is dropped.
+    std::uint32_t voice_state = cxxime::kVoiceIdle;
+    if (voice) {
+        if (r.voice_request == cxxime::Engine::VoiceRequest::kToggle) {
+            voice->toggle(input.session_id);
+        } else if (r.voice_request == cxxime::Engine::VoiceRequest::kStop) {
+            voice->finish(input.session_id);
+        } else if (r.voice_request == cxxime::Engine::VoiceRequest::kCancel) {
+            voice->cancel(input.session_id);
+        }
+        voice_state = voice->state(input.session_id);
+    }
+
+    // The server answers a key the engine rejected while a composition stays open with an error
+    // status, though the composition is shown as it is (server_app.cc, PROCESS_KEY). The text
+    // service takes that answer like any other: composing means eaten on key down; a key up is
+    // not reported handled because the status is not OK.
+    KeyDispatchOutput out = decode_process_key_result(r, key_handled, input.was_composing);
+    if (out.status == cxxime::IPCStatus::OK && out.result == cxxime::ProcessResult::REJECTED &&
+        out.composing) {
+        out.status = cxxime::IPCStatus::ERR_ENGINE_PROCESS_FAILED;  // not counted: set after the fill
+        out.key_up_handled = false;
+    }
+    out.voice_state = voice_state;
+    if (input.event.keycode == VK_CAPITAL) {
+        out.eaten = true;  // key down: the engine sees it (the lock state), the application does not
+    }
+    return out;
+}
+
+SessionStart start_session(SessionManager& sessions, uint64_t client_capabilities) {
+    SessionStart start;
+    start.session_id = sessions.create_session(client_capabilities);
+    if (start.session_id == 0) {
+        start.status = cxxime::IPCStatus::ERR_ENGINE_NOT_INITIALIZED;
+        return start;
+    }
+    start.status = cxxime::IPCStatus::OK;
+    start.candidate_revision =
+        (client_capabilities & cxxime::kClientCapabilitySegmentedSelection) != 0 ? 1 : 0;
+    return start;
+}
+
+void end_session(SessionManager& sessions, uint32_t session_id, VoiceHooks* voice) {
+    if (voice) {
+        voice->session_ended(session_id);
+    }
+    sessions.destroy_session(session_id);
+}
+
+KeyDispatchOutput dispatch_select_candidate(SessionManager& sessions, uint32_t session_id,
+                                            int index, uint64_t candidate_revision) {
+    return decode_process_key_result(
+        sessions.select_candidate(session_id, index, candidate_revision));
+}
+
+KeyDispatchOutput dispatch_commit_composition(SessionManager& sessions, uint32_t session_id) {
+    return decode_process_key_result(sessions.commit_composition(session_id));
+}
+
+KeyDispatchOutput dispatch_clear_composition(SessionManager& sessions, uint32_t session_id) {
+    return decode_process_key_result(sessions.clear_composition(session_id));
+}
+
+KeyDispatchOutput dispatch_focus_in(SessionManager& sessions, uint32_t session_id,
+                                    VoiceHooks* voice) {
+    if (voice) {
+        voice->focus_in(session_id);
+    }
+    return decode_process_key_result(sessions.focus_in(session_id));
+}
+
+KeyDispatchOutput dispatch_focus_out(SessionManager& sessions, uint32_t session_id,
+                                     VoiceHooks* voice) {
+    if (voice) {
+        voice->focus_out(session_id);
+    }
+    return decode_process_key_result(sessions.focus_out(session_id));
+}
+
+KeyDispatchOutput dispatch_refresh_candidates(SessionManager& sessions, uint32_t session_id) {
+    return decode_process_key_result(sessions.refresh_candidates(session_id));
+}
+
+KeyDispatchOutput dispatch_set_chinese_mode(SessionManager& sessions, uint32_t session_id,
+                                            bool chinese_mode) {
+    return decode_process_key_result(sessions.set_chinese_mode(session_id, chinese_mode));
+}
+
+StatusOutput dispatch_get_status(SessionManager& sessions, uint32_t session_id) {
+    return status_output(sessions.get_ime_status(session_id));
+}
+
+StatusOutput dispatch_toggle_chinese(SessionManager& sessions, uint32_t session_id) {
+    return status_output(sessions.toggle_chinese(session_id));
+}
+
+StatusOutput dispatch_toggle_shape(SessionManager& sessions, uint32_t session_id) {
+    return status_output(sessions.toggle_shape(session_id));
+}
+
+StatusOutput dispatch_toggle_punct(SessionManager& sessions, uint32_t session_id) {
+    return status_output(sessions.toggle_punct(session_id));
+}
+
+StatusOutput dispatch_switch_input_mode(SessionManager& sessions, uint32_t session_id,
+                                        cxxime::InputMode mode) {
+    return status_output(sessions.switch_input_mode(session_id, mode));
+}
+
+StatusOutput dispatch_set_input_style(SessionManager& sessions, uint32_t session_id,
+                                      uint32_t bits) {
+    return status_output(
+        (bits & 1u) != 0
+            ? sessions.set_input_style(session_id, true, (bits & 2u) != 0)
+            : sessions.set_pinyin_style(session_id,
+                                        (bits & 4u) != 0   ? cxxime::PinyinStyle::kShuangpin
+                                        : (bits & 2u) != 0 ? cxxime::PinyinStyle::kInitials
+                                                           : cxxime::PinyinStyle::kFull));
+}
+
+StatusOutput dispatch_sync_caps_lock(SessionManager& sessions, uint32_t session_id,
+                                     bool caps_lock) {
+    return status_output(sessions.sync_caps_lock(session_id, caps_lock));
+}
+
+cxxime::IPCStatus dispatch_set_input_target(SessionManager& sessions, uint32_t session_id,
+                                            const std::string& app,
+                                            const std::string& window_title) {
+    return sessions.set_input_target(session_id, app, window_title)
+               ? cxxime::IPCStatus::OK
+               : cxxime::IPCStatus::ERR_INVALID_SESSION;
+}
+
+cxxime::IPCStatus dispatch_set_context(SessionManager& sessions, uint32_t session_id,
+                                       const std::string& text, uint32_t flags) {
+    return sessions.set_context(session_id, text, flags) ? cxxime::IPCStatus::OK
+                                                         : cxxime::IPCStatus::ERR_INVALID_SESSION;
+}
+
+} // namespace mac
+} // namespace zhiyi

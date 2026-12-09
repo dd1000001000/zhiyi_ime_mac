@@ -1,0 +1,64 @@
+name: macOS CI
+
+# Builds the macOS port and runs its public tests (mac/release/ci_tests.sh). It reads the source,
+# needs no secret and writes nothing to the repository, so it is safe for pull requests from forks.
+
+on:
+  push:
+    branches:
+      - main
+      - mac-port
+  pull_request:
+    branches:
+      - main
+      - mac-port
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Build and test (arm64)
+    runs-on: xcode-27
+    # The tests take tens of minutes on a developer's Mac; hosted runners have fewer cores.
+    timeout-minutes: 180
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      # The image's default is 27.1. xcode-select, not DEVELOPER_DIR alone: some checks start with
+      # an empty environment.
+      - name: Select Xcode 27.2
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.2.app
+          xcodebuild -version
+          test "$(xcodebuild -version | head -n 1)" = "Xcode 27.2"
+
+      - name: C++ build and tests
+        run: mac/release/ci_tests.sh core
+
+      - name: Swift tests
+        run: mac/release/ci_tests.sh swift
+
+      - name: App, key checklists and package
+        run: mac/release/ci_tests.sh app
+
+      # What is published (the release workflow builds it with the optional parts and signs it).
+      - name: Release identity - app, key checklists and package
+        run: mac/release/ci_tests.sh release-app
+
+      - name: Script checks
+        run: mac/release/ci_tests.sh scripts

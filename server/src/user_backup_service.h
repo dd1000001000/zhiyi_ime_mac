@@ -11,6 +11,15 @@
 class ConfigWriteCoordinator;
 class SessionManager;
 
+// Inspect, export and import of a user data backup (a control request, user_backup_control.h).
+//
+// Threads: handle_request() runs on a worker thread of the shell, one thread for each request,
+// never on the thread that types (the input method's main thread). It can take seconds: an export
+// reads the user data and writes an archive (with a flush to the disk on macOS), an import waits
+// for the configuration writer thread (ConfigWriteCoordinator::submit, which reloads the
+// dictionaries the new settings need) and merges the data through SessionManager, which takes
+// the session locks one at a time. Two requests may overlap; nothing is held across a request.
+// On macOS the error codes in the result are errno values (ENOENT, EILSEQ, EACCES, ...).
 class UserBackupService {
 public:
     UserBackupService(SessionManager* session_manager, ConfigWriteCoordinator* config_writer);

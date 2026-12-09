@@ -3,13 +3,28 @@
 #include <cxxime/dictionary_manifest.h>
 #include <cxxime/data_path.h>
 
+#ifdef _WIN32
 #include <bcrypt.h>
 #include <json.hpp>
 #include <windows.h>
+#else
+#include <fcntl.h>
+#include <strings.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <json.hpp>
+
+#include <zhiyi/file.h>
+#include <zhiyi/sha256.h>
+#endif
 
 #include <algorithm>
 #include <cctype>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <new>
 #include <sstream>
@@ -40,11 +55,19 @@ std::string join_path(const std::string& dir, const std::string& name) {
     if (dir.empty() || dir == ".")
         return name;
     char tail = dir.back();
+#ifdef _WIN32
     if (tail == '\\' || tail == '/')
         return dir + name;
     return dir + "\\" + name;
+#else
+    // A manifest written on Windows may separate the parts of `name` with '\'.
+    std::string relative = name;
+    std::replace(relative.begin(), relative.end(), '\\', '/');
+    return tail == '/' ? dir + relative : dir + "/" + relative;
+#endif
 }
 
+#ifdef _WIN32
 std::string to_hex(const unsigned char* data, size_t size) {
     static const char kHex[] = "0123456789abcdef";
     std::string out;
@@ -65,6 +88,15 @@ bool read_file_size(const std::string& path, uint64_t& size) {
     size = (static_cast<uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
     return true;
 }
+#else
+bool read_file_size(const std::string& path, uint64_t& size) {
+    zhiyi::platform::FileInfo info;
+    if (!zhiyi::platform::get_file_info(path, &info) || info.is_directory)
+        return false;
+    size = info.size;
+    return true;
+}
+#endif
 
 void set_error(std::string* error, const std::string& message) {
     if (error)
@@ -72,7 +104,11 @@ void set_error(std::string* error, const std::string& message) {
 }
 
 bool equals_ignore_case(const std::string& a, const std::string& b) {
+#ifdef _WIN32
     return _stricmp(a.c_str(), b.c_str()) == 0;
+#else
+    return strcasecmp(a.c_str(), b.c_str()) == 0;
+#endif
 }
 
 std::string lowercase_ascii(std::string value) {
@@ -134,6 +170,7 @@ std::string dictionary_manifest_default_path() {
     return data_path("dictionary_manifest.json");
 }
 
+#ifdef _WIN32
 bool compute_file_sha256(const std::string& path, std::string& out, std::string* error) {
     out.clear();
 
@@ -231,6 +268,12 @@ bool compute_file_sha256(const std::string& path, std::string& out, std::string*
     BCryptCloseAlgorithmProvider(alg, 0);
     return ok;
 }
+#else
+bool compute_file_sha256(const std::string& path, std::string& out, std::string* error) {
+    out.clear();
+    return zhiyi::platform::sha256_file_hex(path, &out, error);
+}
+#endif
 
 bool load_dictionary_manifest(const std::string& manifest_path,
                               DictionaryManifest& out,
@@ -294,9 +337,17 @@ bool load_dictionary_manifest(const std::string& manifest_path,
     return true;
 }
 
-bool validate_dictionary_manifest_files(const DictionaryManifest& manifest,
-                                        const std::vector<std::string>& requested_roles,
-                                        std::string* error) {
+namespace {
+
+// What is looked at for every file of a manifest, and for the files of the roles asked for what
+// the file itself has to be. `check` is called for each file of a requested role; it sets *error
+// and returns false when the file is not what the manifest says (an optional file that is not
+// there is fine).
+using FileCheck = std::function<bool(const DictionaryManifestFile&, std::string*)>;
+
+bool validate_manifest(const DictionaryManifest& manifest,
+                       const std::vector<std::string>& requested_roles, std::string* error,
+                       const FileCheck& check) {
     const std::unordered_set<std::string> roles_to_validate(requested_roles.begin(),
                                                             requested_roles.end());
     std::unordered_set<std::string> roles;
@@ -322,33 +373,8 @@ bool validate_dictionary_manifest_files(const DictionaryManifest& manifest,
         if (roles_to_validate.find(file.role) == roles_to_validate.end()) {
             continue;
         }
-
-        uint64_t actual_size = 0;
-        if (!read_file_size(file.absolute_path, actual_size)) {
-            if (file.required) {
-                set_error(error, "manifest file not found: " + file.path);
-                return false;
-            }
-            continue;
-        }
-        if (actual_size != file.size) {
-            std::ostringstream oss;
-            oss << "manifest size mismatch: " << file.path
-                << " expected=" << file.size << " actual=" << actual_size;
-            set_error(error, oss.str());
+        if (!check(file, error))
             return false;
-        }
-
-        std::string actual_hash;
-        std::string hash_error;
-        if (!compute_file_sha256(file.absolute_path, actual_hash, &hash_error)) {
-            set_error(error, hash_error);
-            return false;
-        }
-        if (!equals_ignore_case(actual_hash, file.sha256)) {
-            set_error(error, "manifest hash mismatch: " + file.path);
-            return false;
-        }
     }
     for (const auto& role : requested_roles) {
         const auto* file = manifest.find_role(role);
@@ -362,6 +388,229 @@ bool validate_dictionary_manifest_files(const DictionaryManifest& manifest,
         }
     }
     return true;
+}
+
+std::string size_mismatch_message(const DictionaryManifestFile& file, uint64_t actual_size) {
+    std::ostringstream oss;
+    oss << "manifest size mismatch: " << file.path
+        << " expected=" << file.size << " actual=" << actual_size;
+    return oss.str();
+}
+
+} // namespace
+
+bool validate_dictionary_manifest_files(const DictionaryManifest& manifest,
+                                        const std::vector<std::string>& requested_roles,
+                                        std::string* error) {
+    return validate_manifest(
+        manifest, requested_roles, error,
+        [](const DictionaryManifestFile& file, std::string* error_out) {
+            uint64_t actual_size = 0;
+            if (!read_file_size(file.absolute_path, actual_size)) {
+                if (file.required) {
+                    set_error(error_out, "manifest file not found: " + file.path);
+                    return false;
+                }
+                return true;
+            }
+            if (actual_size != file.size) {
+                set_error(error_out, size_mismatch_message(file, actual_size));
+                return false;
+            }
+
+            std::string actual_hash;
+            std::string hash_error;
+            if (!compute_file_sha256(file.absolute_path, actual_hash, &hash_error)) {
+                set_error(error_out, hash_error);
+                return false;
+            }
+            if (!equals_ignore_case(actual_hash, file.sha256)) {
+                set_error(error_out, "manifest hash mismatch: " + file.path);
+                return false;
+            }
+            return true;
+        });
+}
+
+// ---- Opening each file once -----------------------------------------------------------------
+
+namespace {
+
+thread_local const ScopedVerifiedDictionaryFiles* g_current_verified = nullptr;
+
+#ifndef _WIN32
+// Opens the file of the manifest ONCE, and takes its size and its SHA-256 from that descriptor.
+// Returns the descriptor (open, positioned nowhere in particular), -1 with *error set, or -2 for
+// an optional file that is not there.
+int open_and_check(const DictionaryManifestFile& file, std::string* error) {
+    int descriptor;
+    do {
+        descriptor = ::open(file.absolute_path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    } while (descriptor < 0 && errno == EINTR);
+    struct stat before = {};
+    if (descriptor < 0 || ::fstat(descriptor, &before) != 0 || !S_ISREG(before.st_mode)) {
+        if (descriptor >= 0)
+            ::close(descriptor);
+        if (!file.required)
+            return -2;
+        set_error(error, "manifest file not found: " + file.path);
+        return -1;
+    }
+    const uint64_t size = static_cast<uint64_t>(before.st_size);
+    if (size != file.size) {
+        ::close(descriptor);
+        set_error(error, size_mismatch_message(file, size));
+        return -1;
+    }
+
+    zhiyi::platform::Sha256 hash;
+    std::vector<char> buffer(1 << 20);
+    uint64_t offset = 0;
+    while (offset < size) {
+        const size_t want = static_cast<size_t>(std::min<uint64_t>(buffer.size(), size - offset));
+        const ssize_t got = ::pread(descriptor, buffer.data(), want, static_cast<off_t>(offset));
+        if (got < 0 && errno == EINTR)
+            continue;
+        if (got <= 0) {
+            ::close(descriptor);
+            set_error(error, "read file failed: " + file.absolute_path);
+            return -1;
+        }
+        hash.update(buffer.data(), static_cast<size_t>(got));
+        offset += static_cast<uint64_t>(got);
+    }
+    struct stat after = {};
+    if (::fstat(descriptor, &after) != 0 || after.st_size != before.st_size ||
+        after.st_ino != before.st_ino || after.st_mtimespec.tv_sec != before.st_mtimespec.tv_sec ||
+        after.st_mtimespec.tv_nsec != before.st_mtimespec.tv_nsec) {
+        // Written in place while it was read (the writers rename a new file over the path).
+        ::close(descriptor);
+        set_error(error, "manifest file changed while it was read: " + file.path);
+        return -1;
+    }
+    if (!equals_ignore_case(zhiyi::platform::sha256_hex(hash.finish()), file.sha256)) {
+        ::close(descriptor);
+        set_error(error, "manifest hash mismatch: " + file.path);
+        return -1;
+    }
+    return descriptor;
+}
+#endif
+
+} // namespace
+
+VerifiedDictionaryFiles::~VerifiedDictionaryFiles() {
+    clear();
+}
+
+VerifiedDictionaryFiles::VerifiedDictionaryFiles(VerifiedDictionaryFiles&& other) noexcept
+    : entries_(std::move(other.entries_)) {
+    other.entries_.clear();
+}
+
+VerifiedDictionaryFiles& VerifiedDictionaryFiles::operator=(VerifiedDictionaryFiles&& other) noexcept {
+    if (this != &other) {
+        clear();
+        entries_ = std::move(other.entries_);
+        other.entries_.clear();
+    }
+    return *this;
+}
+
+void VerifiedDictionaryFiles::clear() {
+#ifndef _WIN32
+    for (const Entry& entry : entries_) {
+        if (entry.descriptor >= 0)
+            ::close(entry.descriptor);
+    }
+#endif
+    entries_.clear();
+}
+
+bool VerifiedDictionaryFiles::has_path(const std::string& absolute_path) const {
+    for (const Entry& entry : entries_) {
+        if (entry.path == absolute_path)
+            return true;
+    }
+    return false;
+}
+
+bool VerifiedDictionaryFiles::map(const std::string& absolute_path, const void** data,
+                                  std::size_t* size) const {
+#ifdef _WIN32
+    (void)absolute_path;
+    (void)data;
+    (void)size;
+    return false;
+#else
+    for (const Entry& entry : entries_) {
+        if (entry.path != absolute_path)
+            continue;
+        struct stat status = {};
+        if (::fstat(entry.descriptor, &status) != 0 || !S_ISREG(status.st_mode) ||
+            static_cast<uint64_t>(status.st_size) != entry.size || entry.size == 0)
+            return false;
+        void* mapped = ::mmap(nullptr, static_cast<size_t>(entry.size), PROT_READ, MAP_SHARED,
+                              entry.descriptor, 0);
+        if (mapped == MAP_FAILED)
+            return false;
+        ::madvise(mapped, static_cast<size_t>(entry.size), MADV_WILLNEED); // best effort
+        *data = mapped;
+        *size = static_cast<size_t>(entry.size);
+        return true;
+    }
+    return false;
+#endif
+}
+
+bool open_validated_dictionary_files(const DictionaryManifest& manifest,
+                                     const std::vector<std::string>& roles,
+                                     VerifiedDictionaryFiles* out, std::string* error) {
+    out->clear();
+#ifdef _WIN32
+    // The files are checked by path and opened by path, as before.
+    return validate_dictionary_manifest_files(manifest, roles, error);
+#else
+    const bool ok = validate_manifest(
+        manifest, roles, error,
+        [out](const DictionaryManifestFile& file, std::string* error_out) {
+            const int descriptor = open_and_check(file, error_out);
+            if (descriptor == -2)
+                return true;
+            if (descriptor < 0)
+                return false;
+            VerifiedDictionaryFiles::Entry entry;
+            entry.path = file.absolute_path;
+            entry.descriptor = descriptor;
+            entry.size = file.size;
+            out->entries_.push_back(std::move(entry));
+            return true;
+        });
+    if (!ok)
+        out->clear();
+    return ok;
+#endif
+}
+
+ScopedVerifiedDictionaryFiles::ScopedVerifiedDictionaryFiles(const VerifiedDictionaryFiles* files)
+    : files_(files), previous_(g_current_verified) {
+    g_current_verified = this;
+}
+
+ScopedVerifiedDictionaryFiles::~ScopedVerifiedDictionaryFiles() {
+    g_current_verified = previous_;
+}
+
+VerifiedMap map_verified_dictionary_file(const std::string& absolute_path, const void** data,
+                                         std::size_t* size) {
+    for (const ScopedVerifiedDictionaryFiles* scope = g_current_verified; scope;
+         scope = scope->previous()) {
+        const VerifiedDictionaryFiles* files = scope->files();
+        if (files && files->has_path(absolute_path))
+            return files->map(absolute_path, data, size) ? VerifiedMap::kMapped
+                                                         : VerifiedMap::kFailed;
+    }
+    return VerifiedMap::kNotPinned;
 }
 
 } // namespace cxxime

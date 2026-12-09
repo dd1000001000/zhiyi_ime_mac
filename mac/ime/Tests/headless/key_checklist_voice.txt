@@ -1,0 +1,102 @@
+# Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
+#
+# Voice input (docs/voice-input.md; mac/ime/README.md "Voice input"), typed through the test program
+# of mac/ime/Tests/voice: check.sh --set voice. The made-up recognizer always hears one sentence.
+# {voice:...} steps: mac/ime/Tests/voice/voice_world.h.
+
+# V1. Off by default, as on Windows: the keys mean nothing and nothing is recorded.
+{f8}
+{rctrl}ni
+
+# V2. Press to start and to stop, with the shortcut and with a right Control tap.
+@config {"voice":{"enable":true,"auto_stop_ms":0},"shortcuts":{"voice_input":"F8"},"ascii_composer":{"switch_key":{"Control_R":"toggle_voice"}}}
+{f8}{voice:speak}{f8}{wait:voice}
+{rctrl}{voice:speak}{rctrl}{wait:voice}
+# The shortcut's auto-repeat does not stop what it started.
+{f8*4}{voice:speak}
+# The left Control is not bound.
+{ctrl}
+# Held too long, or another key meanwhile: no tap.
+{hold:rctrl}{idle:700}{release:rctrl}
+{hold:rctrl}{ctrl+c}{release:rctrl}
+{hold:rctrl}{cmd}{release:rctrl}
+# The release never arrives, or arrives while Command is down: the next tap works as usual.
+{hold:rctrl}{lose:rctrl}{rctrl}{voice:speak}{rctrl}{wait:voice}
+{hold:rctrl}{hold:cmd}{release:rctrl}{release:cmd}{rctrl}{voice:speak}{rctrl}{wait:voice}
+
+# V3. The text shown: Backspace and Esc delete it, Enter keeps it (no new line), any other key keeps
+# it and does what it does.
+{f8}{voice:speak}{f8}{wait:voice}{bs}
+{f8}{voice:speak}{f8}{wait:voice}{esc}
+{f8}{voice:speak}{f8}{wait:voice}{enter}
+{f8}{voice:speak}{f8}{wait:voice}{kpenter}
+{f8}{voice:speak}{f8}{wait:voice}ni
+{f8}{voice:speak}{f8}{wait:voice}{left}
+{f8}{voice:speak}{f8}{wait:voice}{shift+enter}
+{f8}{voice:speak}{f8}{wait:voice}{cmd+v}
+{f8}{voice:speak}{f8}{wait:voice}{eisu}
+{f8}{voice:speak}{f8}{wait:voice}{shift}
+{f8}{voice:speak}{f8}{wait:voice}{caps}
+# Another recording after shown text keeps it first.
+{f8}{voice:speak}{f8}{wait:voice}{f8}{voice:speak}{f8}{wait:voice}
+
+# V4. While recording nothing reaches the input box; Esc drops the recording.
+{f8}{voice:speak}abc 1{enter}
+{f8}{voice:speak}{esc}{wait:voice}ni
+# What was being typed goes in as typed when recording starts.
+ni{f8}{voice:speak}{f8}{wait:voice}{enter}
+
+# V5. The stop button, silence, a microphone that goes away.
+{f8}{voice:speak}{voice:click-stop}{wait:voice}
+{f8}{voice:open}{f8}{wait:voice}
+{f8}{voice:mic-fail}{wait:voice}
+
+# V6. The permission: nothing is recorded without it.
+{voice:permission:ask}{f8}ni
+{voice:permission:denied}{f8}ni
+
+# V7. Secure input: never recorded there; turned on while recording or while the text is shown,
+# everything of voice input is dropped.
+{secure:on}{f8}{rctrl}
+{f8}{voice:speak}{secure:on}{wait:voice}
+{f8}{voice:speak}{secure:on}a{secure:off}ni
+{f8}{voice:speak}{f8}{wait:voice}{secure:on}a
+
+# V8. The input box is left: the recording is dropped, shown text stays.
+{f8}{voice:speak}{blur}
+{f8}{voice:speak}{blur}{focus}ni
+{f8}{voice:speak}{f8}{wait:voice}{blur}
+{f8}{voice:speak}{commit}
+{f8}{voice:speak}{f8}{wait:voice}{commit}
+{f8}{voice:speak}{menu:english}
+{f8}{voice:speak}{f8}{wait:voice}{menu:english}
+
+# V9. A client that keeps no marked text gets the text at once.
+{nomarked}{f8}{voice:speak}{f8}{wait:voice}
+
+# V10. A pause ends the recording, and the text goes in at once.
+@config {"voice":{"enable":true,"auto_stop_ms":500},"shortcuts":{"voice_input":"F8"}}
+{f8}{voice:speak}{voice:quiet:3000}{wait:voice}
+
+# V11. Hold to speak, with the right Control.
+@config {"voice":{"enable":true,"key_mode":"hold","auto_stop_ms":500},"shortcuts":{"voice_input":"F8"},"ascii_composer":{"switch_key":{"Control_R":"toggle_voice"}}}
+{hold:rctrl}{idle:600}{voice:speak}{release:rctrl}{wait:voice}
+# A pause does not end it while the key is held.
+{hold:rctrl}{idle:600}{voice:speak}{voice:quiet:1500}
+# Too short: nothing.
+{hold:rctrl}{idle:100}{release:rctrl}{idle:500}
+# The release never comes: the state of the keyboard ends it.
+{hold:rctrl}{idle:600}{voice:speak}{lose:rctrl}{wait:voice}
+# Another shortcut meanwhile drops it, and does what it does.
+{hold:rctrl}{idle:600}{voice:speak}{ctrl+c}{release:rctrl}{wait:voice}
+{hold:rctrl}{idle:600}{voice:speak}{cmd+c}{release:rctrl}{wait:voice}
+{hold:rctrl}{idle:100}{ctrl+c}{idle:600}{release:rctrl}
+# Secure input, and leaving the input box, while it is held.
+{hold:rctrl}{idle:600}{voice:speak}{secure:on}{idle:300}{release:rctrl}{wait:voice}
+{hold:rctrl}{idle:600}{voice:speak}{blur}{release:rctrl}{focus}
+# The shortcut still works by presses.
+{f8}{voice:speak}{f8}{wait:voice}
+
+# V12. "Hold" with nothing that can be held: the shortcut starts and stops, and a pause ends it.
+@config {"voice":{"enable":true,"key_mode":"hold","auto_stop_ms":500},"shortcuts":{"voice_input":"F8"}}
+{f8}{voice:speak}{voice:quiet:3000}{wait:voice}

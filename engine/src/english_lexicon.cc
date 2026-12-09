@@ -2,7 +2,9 @@
 
 #include <cxxime/english_lexicon.h>
 
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -113,6 +115,7 @@ std::string to_lower_ascii(const std::string& s) {
     return out;
 }
 
+#ifdef _WIN32
 std::wstring widen(const std::string& s) {
     if (s.empty()) return {};
     int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
@@ -120,6 +123,7 @@ std::wstring widen(const std::string& s) {
     MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
     return w;
 }
+#endif
 
 }  // namespace
 
@@ -188,7 +192,11 @@ void EnglishLexicon::set_extension(std::vector<std::pair<std::string, int>> word
 }
 
 bool EnglishLexicon::load(const std::string& path) {
+#ifdef _WIN32
     std::ifstream f(widen(path), std::ios::binary);
+#else
+    std::ifstream f(path, std::ios::binary);  // paths are UTF-8, as the file system takes them
+#endif
     if (!f) return false;
     std::vector<Entry> entries;
     std::string line;

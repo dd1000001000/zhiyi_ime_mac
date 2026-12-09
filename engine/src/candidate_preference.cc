@@ -11,7 +11,14 @@
 #include <sstream>
 #include <utility>
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <zhiyi/system.h>
+
+// The Win32 clock used below: milliseconds that never go back.
+static std::uint64_t GetTickCount64() { return zhiyi::platform::monotonic_ms(); }
+#endif
 
 #include <cxxime/input_limits.h>
 #include <cxxime/ordinary_candidate.h>
@@ -162,7 +169,13 @@ bool CandidatePreference::parse_entry(const std::vector<std::string>& fields, En
     }
     if (fields.size() >= 8) {
         char* end = nullptr;
+#ifdef _WIN32
         const long score = std::strtol(fields[7].c_str(), &end, 10);
+#else
+        // long is 32 bits on Windows, where strtol stops at INT_MAX and the line is kept.
+        const long score = (std::min)(std::strtol(fields[7].c_str(), &end, 10),
+                                      static_cast<long>(INT_MAX));
+#endif
         if (fields[7].empty() || !end || *end != '\0' || score < 0 || score > INT_MAX) {
             return false;
         }

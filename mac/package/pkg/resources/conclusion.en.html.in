@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<!-- Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only. Filled in by make_pkg.sh. -->
+<html lang="en">
+<head><meta charset="utf-8"><style>
+body { font-family: -apple-system, sans-serif; font-size: 13px; line-height: 1.6; }
+h2 { font-size: 16px; }
+</style></head>
+<body>
+<h2>@DISPLAY_NAME@ is installed</h2>
+<p>After a first installation the settings program opens its setup guide by itself (not after an upgrade; if it does not open, the installation is fine: follow the steps below).</p>
+<p>Add it once (not needed when upgrading):</p>
+<ol>
+<li>Open System Settings, Keyboard, Text Input, Edit...</li>
+<li>Click "+" at the bottom left, choose "Simplified Chinese" on the left, and add "@DISPLAY_NAME@".</li>
+</ol>
+<p>If it is not listed under "+": quit System Settings completely and open it again; if it is still missing, you may need to log out and log in once.</p>
+<p>System Settings warns that the developer can read anything typed with this input method. Every macOS input method has to see your keys to work.</p>
+<p>If your own Library/Input Methods folder had another copy of this input method, the installer did not delete it: it moved it to
+Library/Application Support/@APP_SUPPORT_DIR@/replaced-copies.</p>
+@SOURCE@
+</body>
+</html>

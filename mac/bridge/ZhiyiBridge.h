@@ -1,0 +1,707 @@
+// Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
+//
+// The Objective-C face of the engine, for the Swift side of the macOS input method (and, later,
+// the settings program). Pure Objective-C: no C++ type appears here, so this header is imported
+// by Swift through the module map next to it (`import ZhiyiBridge`, compile with `-I mac/bridge`)
+// or by a bridging header. The implementation is Objective-C++ (mac/bridge/*.mm) over
+// mac/core/process_key_dispatch.h and server/src/session_manager.h, linked into the same process.
+//
+// What this layer does and does not do
+//  * It moves values. All the rules of what a key does, what the application gets and what is
+//    shown are in the engine and in mac/core (the decoding of the Windows text service's
+//    PROCESS_KEY handling); the rules of what the macOS shell does with an answer are in
+//    mac/ime/Adapter. Nothing here decides anything about composition or marked text.
+//  * Key codes are Windows virtual-key codes (the engine's own); the shell translates
+//    NSEvent.keyCode before it calls (mac/ime/Adapter/KeyMap.swift).
+//  * Strings are NSString; the engine's UTF-8 is converted here. Every offset into the
+//    composition is in UTF-16 code units (what NSRange and setMarkedText use), never in bytes.
+//  * C++ exceptions never leave this layer: every entry point catches them, logs the event (no
+//    typed text) and answers with a failed status (a key result with status
+//    ZYBStatusProcessFailed and eaten NO; a BOOL NO; a nil object where nullable).
+//  * Objects handed out are immutable snapshots or live handles (ZYBService, ZYBSession) that
+//    stay valid after the engine stops: after `stop` or `end` every call answers
+//    ZYBStatusInvalidSession.
+//
+// Threads. Every method is for the main thread (the IMK thread; the classes are annotated
+// @MainActor for Swift), one call at a time, except those marked "any thread". None of them waits
+// for a dictionary reload, a settings write or a disk write: a key costs the engine's translation
+// time and a few short locks (see server/src/session_manager.h, "Threads on macOS"). The only
+// calls that may take long are `-startWithConfiguration:error:` (loads the dictionaries: some
+// hundred ms) and `-stop` (flushes learning to disk, waits for a reload that is running): call
+// them from the app's lifecycle code, never from a key handler.
+//
+// Ownership. Every object returned is autoreleased (+0); every block is copied and retained by
+// the receiver. Blocks that the bridge calls are called on the main queue unless stated.
+//
+// Compile check: mac/bridge/check_header.sh (a trivial .m and a trivial Swift file).
+#ifndef ZHIYI_BRIDGE_H_
+#define ZHIYI_BRIDGE_H_
+
+#import <Foundation/Foundation.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+// ---------------------------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------------------------
+
+FOUNDATION_EXPORT NSErrorDomain const ZYBErrorDomain;
+
+typedef NS_ERROR_ENUM(ZYBErrorDomain, ZYBErrorCode) {
+    // `-startWithConfiguration:error:` on a service that runs, or a second service while one runs
+    // in this process (the engine keeps process-wide paths).
+    ZYBErrorAlreadyStarted = 1,
+    // dataDirectory or userDataDirectory is empty, or the dictionaries are not in dataDirectory.
+    ZYBErrorDataMissing = 2,
+    // ConfigStore::initialize failed (default.json, the user's default.json or themes.json
+    // cannot be read or is invalid). The NSError's localizedDescription names the file kind, not
+    // a path with a user name.
+    ZYBErrorConfigInvalid = 3,
+    // SessionManager::initialize failed (a dictionary does not load).
+    ZYBErrorEngineInitFailed = 4,
+    // A worker thread (config writer, save worker) did not start.
+    ZYBErrorWorkerStartFailed = 5,
+    // An exception was caught; the engine is not running.
+    ZYBErrorInternal = 6,
+};
+
+// What the Windows server's message box names for a start that failed (server/src/server_app.cc,
+// ServerApp::initialize), in the userInfo of the NSError of -startWithConfiguration:error:. The
+// error code that box shows with a settings file is the NSUnderlyingErrorKey's code.
+typedef NS_ENUM(NSInteger, ZYBStartStep) {
+    ZYBStartStepOther = 0,  // no box of its own on Windows: the description says what it is
+    ZYBStartStepDefaultConfig = 1,
+    ZYBStartStepUserConfig = 2,
+    ZYBStartStepThemes = 3,
+    ZYBStartStepConfig = 4,  // a settings file, which one is not known
+    ZYBStartStepEngine = 5,  // the engine or its dictionaries
+    ZYBStartStepConfigWriter = 6,
+};
+// An NSNumber holding a ZYBStartStep.
+FOUNDATION_EXPORT NSErrorUserInfoKey const ZYBStartStepErrorKey;
+// An NSArray<NSString *> of the paths the box lists, in its order; empty for the other steps.
+// A settings file: the package's default.json, the user's default.json, themes.json. The engine:
+// the pinyin dictionary, the package's default.json, the data folder, the user data folder.
+// They hold the user's name: for the screen, never for a log.
+FOUNDATION_EXPORT NSErrorUserInfoKey const ZYBStartPathsErrorKey;
+
+// ---------------------------------------------------------------------------------------------
+// Constants (values of cxxime::* in shared/include/cxxime)
+// ---------------------------------------------------------------------------------------------
+
+// What the client (the Swift shell) can do, cxxime::kClientCapability*. Leaving a bit out
+// silently turns a feature off; set each one only when the shell implements it.
+typedef NS_OPTIONS(uint64_t, ZYBClientCapabilities) {
+    ZYBClientCapabilitySegmentedSelection = 1ULL << 0,
+    ZYBClientCapabilitySegmentedPreeditPresentation = 1ULL << 1,
+    // The shell fetches the page again when `candidatesDidChange` fires. Needs the service
+    // to run with `backgroundRefresh`; without it the bit is dropped.
+    ZYBClientCapabilityCandidateRefresh = 1ULL << 2,
+    // Voice input: the shell takes its text (-takeVoiceStatus). Dropped unless the service has
+    // voice input (ZYBServiceConfiguration.voiceDevices, a build with ZHIYI_VOICE).
+    ZYBClientCapabilityVoiceInput = 1ULL << 3,
+    // The shell reads the voice key itself (ZYBVoiceKeys); without it the engine would. Dropped
+    // as the bit above.
+    ZYBClientCapabilityVoiceKey = 1ULL << 4,
+    // After a commit the engine can answer with a page of next words (no composition).
+    ZYBClientCapabilityNextWords = 1ULL << 5,
+};
+
+// The modifier bits of cxxime::KeyEvent::modifiers. There is no Command bit: the engine does not
+// know Command, the shell never sends a key that has it down.
+typedef NS_OPTIONS(uint32_t, ZYBKeyModifiers) {
+    ZYBKeyModifierShift = 0x01,
+    ZYBKeyModifierControl = 0x02,
+    ZYBKeyModifierAlt = 0x04,  // Option
+    // The state of the lock. Set it on every key (the engine follows a lock that was switched
+    // while another program had the focus); on a VK_CAPITAL event it is the state after the key.
+    ZYBKeyModifierCapsLock = 0x08,
+};
+
+// cxxime::IPCStatus.
+typedef NS_ENUM(NSInteger, ZYBStatus) {
+    ZYBStatusOK = 0,
+    // No such session (it was ended, or the service stopped): create a session and send the
+    // key again. The shell's adapter does this once per key.
+    ZYBStatusInvalidSession = 2,
+    ZYBStatusEngineNotInitialized = 100,
+    // The engine could not use the key, or its answer was not valid text. The composition, if
+    // any, is shown as the last answer left it; a key that was rejected while composing is also
+    // answered with this status and is eaten (so shortcuts do not reach the application).
+    ZYBStatusProcessFailed = 101,
+    // A click on a page that is not the one shown any more: `page` of the result is the current
+    // one.
+    ZYBStatusStaleCandidate = 102,
+};
+
+// cxxime::ProcessResult (engine/include/cxxime/processor.h): what the engine did with the key.
+typedef NS_ENUM(NSInteger, ZYBProcessResult) {
+    ZYBProcessResultAccepted = 0,
+    ZYBProcessResultRejected = 1,
+    ZYBProcessResultCommitted = 2,
+    ZYBProcessResultCandidateSelected = 3,
+    // The engine already switched the state (the session applied it); the key still has to be
+    // eaten by the shell: `eaten` is NO for these two outside a composition (see mac/core).
+    ZYBProcessResultToggleShape = 4,
+    ZYBProcessResultTogglePunct = 5,
+    ZYBProcessResultSwitchInputMode = 6,
+    ZYBProcessResultInputModeShortcutHandled = 7,
+    ZYBProcessResultToggleEnglishStyle = 8,
+    ZYBProcessResultCycleInputStyle = 9,
+    ZYBProcessResultCommitTranslation = 10,
+};
+
+typedef NS_ENUM(NSInteger, ZYBInputMode) {
+    ZYBInputModePinyin = 0,
+    ZYBInputModeWubi = 1,
+    ZYBInputModeMixed = 2,
+};
+
+typedef NS_ENUM(NSInteger, ZYBPinyinStyle) {
+    ZYBPinyinStyleFull = 0,
+    ZYBPinyinStyleInitials = 1,
+    ZYBPinyinStyleShuangpin = 2,
+};
+
+// cxxime::CandidateExtentState.
+typedef NS_ENUM(NSInteger, ZYBCandidateExtentState) {
+    ZYBCandidateExtentStateExhausted = 0,
+    ZYBCandidateExtentStateHasMore = 1,
+    ZYBCandidateExtentStateIndeterminate = 2,
+};
+
+// cxxime::ImeMenuCommand (shared/include/cxxime/ime_menu.h), the commands of the input method's
+// menu. Raw values are the same as there.
+typedef NS_ENUM(NSInteger, ZYBMenuCommand) {
+    ZYBMenuCommandPinyin = 1,         // full pinyin
+    ZYBMenuCommandWubi = 2,
+    ZYBMenuCommandSettings = 6,       // not a state command: the shell opens the settings program
+    ZYBMenuCommandAbout = 7,          // not a state command
+    ZYBMenuCommandChinese = 8,
+    ZYBMenuCommandEnglish = 9,
+    ZYBMenuCommandPinyinInitials = 10,
+    ZYBMenuCommandEnglishWords = 11,  // not in the menu
+    ZYBMenuCommandChinesePunct = 12,
+    ZYBMenuCommandFullShape = 13,
+    ZYBMenuCommandExit = 14,          // not a state command: the shell quits the process
+    ZYBMenuCommandShuangpin = 15,
+    ZYBMenuCommandEnglishPunct = 16,
+    ZYBMenuCommandHalfShape = 17,
+};
+
+// cxxime::kVoice* (shared/include/cxxime/ipc_protocol.h): voice input of one session.
+typedef NS_ENUM(uint32_t, ZYBVoiceState) {
+    ZYBVoiceStateIdle = 0,         // nothing (never started, dropped, or nothing heard)
+    ZYBVoiceStateListening = 1,    // recording
+    ZYBVoiceStateRecognizing = 2,  // turning it into text
+    ZYBVoiceStateDone = 3,         // the text is ready: shown as marked text
+    ZYBVoiceStateDoneCommit = 4,   // ready, and it goes in at once (a pause ended the recording)
+};
+
+// ---------------------------------------------------------------------------------------------
+// Values (immutable snapshots; safe to keep and to hand to any thread)
+// ---------------------------------------------------------------------------------------------
+
+// What -takeVoiceStatus found.
+NS_SWIFT_SENDABLE
+@interface ZYBVoiceStatus : NSObject
+@property (nonatomic, readonly) ZYBVoiceState state;
+// The recognized text, @"" unless the state is one of the two "done" ones. Given once.
+@property (nonatomic, copy, readonly) NSString *text;
+- (instancetype)init NS_UNAVAILABLE;
+@end
+
+// The switch states (cxxime::ImeStatus), shared by every session of the process.
+NS_SWIFT_SENDABLE
+@interface ZYBImeStatus : NSObject
+@property (nonatomic, readonly) BOOL chineseMode;
+@property (nonatomic, readonly) BOOL capsLock;
+@property (nonatomic, readonly) BOOL fullShape;
+@property (nonatomic, readonly) BOOL chinesePunct;
+// English mode style: word completion (YES) or letter by letter (NO).
+@property (nonatomic, readonly) BOOL englishWords;
+@property (nonatomic, readonly) ZYBInputMode inputMode;
+@property (nonatomic, readonly) ZYBPinyinStyle pinyinStyle;
+// 0 Microsoft, 1 Xiaohe, 2 Ziranma, 3 Sogou, 4 Smart ABC.
+@property (nonatomic, readonly) NSUInteger shuangpinScheme;
+@property (nonatomic, readonly) uint64_t revision;
+@property (nonatomic, readonly) uint32_t rawFlags;  // cxxime::ImeStatus::flags, for logs only
+- (instancetype)init NS_UNAVAILABLE;
+@end
+
+// One candidate of the page.
+NS_SWIFT_SENDABLE
+@interface ZYBCandidate : NSObject
+@property (nonatomic, copy, readonly) NSString *text;
+// The hint shown after the text (the Wubi code, a pinyin hint); empty when none.
+@property (nonatomic, copy, readonly) NSString *comment;
+@property (nonatomic, readonly) BOOL recommended;  // the reranking model's pick (off on macOS)
+@property (nonatomic, readonly) BOOL learned;
+// Learning mode translation, encoded as in candidate_presentation.h (senses "label\x1Ftext"
+// joined by "\x1E"); empty when none.
+@property (nonatomic, copy, readonly) NSString *gloss;
+- (instancetype)init NS_UNAVAILABLE;
+@end
+
+// The page the window shows (cxxime::CandidatePresentationPage as the dispatch code decodes it).
+NS_SWIFT_SENDABLE
+@interface ZYBCandidatePage : NSObject
+@property (nonatomic, copy, readonly) NSArray<ZYBCandidate *> *items;  // at most 9 or so
+// Index of the highlighted candidate in `items`, -1 when there is none (no candidates).
+@property (nonatomic, readonly) NSInteger highlighted;
+// Position of items[0] in the whole candidate list.
+@property (nonatomic, readonly) NSInteger pageOffset;
+// How much of the list the engine knows: knownCount, whether it may go on, whether it is
+// complete (candidate.h CandidateExtent).
+@property (nonatomic, readonly) NSInteger extentKnownCount;
+@property (nonatomic, readonly) ZYBCandidateExtentState extentState;
+@property (nonatomic, readonly) BOOL extentComplete;
+// "Page n of N" as the window shows it (1 and 1 when unknown).
+@property (nonatomic, readonly) NSUInteger pageCurrent;
+@property (nonatomic, readonly) NSUInteger pageTotal;
+// V mode: the candidates are labelled a, b, c ... instead of 1, 2, 3 ...
+@property (nonatomic, readonly) BOOL letterLabels;
+- (instancetype)init NS_UNAVAILABLE;
+@end
+
+// A composition as setMarkedText wants it. Offsets are UTF-16 code units into `text`;
+// 0 <= convertedPrefix <= cursor <= text.length, convertedPrefix <= focusedStart <=
+// focusedEnd <= text.length (checked by the engine's answer decoding; an answer that fails
+// the checks is a ZYBStatusProcessFailed result with no preedit).
+NS_SWIFT_SENDABLE
+@interface ZYBPreedit : NSObject
+@property (nonatomic, copy, readonly) NSString *text;
+@property (nonatomic, readonly) NSUInteger cursor;
+// The part already converted to words (the first segment of a segmented selection).
+@property (nonatomic, readonly) NSUInteger convertedPrefix;
+// The segment being worked on (the one the candidates are for).
+@property (nonatomic, readonly) NSUInteger focusedStart;
+@property (nonatomic, readonly) NSUInteger focusedEnd;
+- (instancetype)init NS_UNAVAILABLE;
+@end
+
+// The answer to a key, a click on a candidate, and every other request that can change the
+// composition (the decoded cxxime::ProcessKeyResult, mac/core KeyDispatchOutput). Never nil:
+// a failure is a status other than OK with everything else empty and `eaten` NO.
+NS_SWIFT_SENDABLE
+@interface ZYBKeyResult : NSObject
+@property (nonatomic, readonly) ZYBStatus status;
+@property (nonatomic, readonly) ZYBProcessResult result;
+// Key down: the application must not get this key (the rule of the Windows text service, see
+// mac/core/process_key_dispatch.h; the shell adds the two toggle results, see ZYBProcessResult).
+@property (nonatomic, readonly) BOOL eaten;
+// The engine used the key up although it committed nothing (a mode switch, Esc closing the
+// next words).
+@property (nonatomic, readonly) BOOL keyHandled;
+// Key up: whether the text service reports the key up as handled.
+@property (nonatomic, readonly) BOOL keyUpHandled;
+// Text to insert, new lines as "\n"; empty when there is none. Applied before the preedit, in
+// the same step.
+@property (nonatomic, copy, readonly) NSString *commitText;
+// A composition is open (the preedit and the page are valid).
+@property (nonatomic, readonly) BOOL composing;
+// No composition, but the page holds the words that may follow the last commit (next words).
+@property (nonatomic, readonly) BOOL predicting;
+// The preedit with the syllable boundaries the engine marks (an apostrophe between pinyin
+// syllables): what the popup shows, and what `setMarkedText` shows in "composition" mode.
+// Empty text when not composing and not predicting.
+@property (nonatomic, readonly) ZYBPreedit *displayPreedit;
+// The same without those apostrophes after the converted prefix: what stays in the text field
+// if the application ends the composition by itself.
+@property (nonatomic, readonly) ZYBPreedit *logicalPreedit;
+@property (nonatomic, readonly) BOOL hasSyllableBoundaries;
+// The page; empty items when neither composing nor predicting.
+@property (nonatomic, readonly) ZYBCandidatePage *page;
+// Send it back with a click on a candidate of this page (selectCandidateAtIndex:revision:).
+@property (nonatomic, readonly) uint64_t candidateRevision;
+@property (nonatomic, readonly) ZYBImeStatus *imeStatus;
+// Voice input of the session after this key (always idle without voice input): while it is not,
+// the shell asks with -takeVoiceStatus every 100 ms until it is idle or done.
+@property (nonatomic, readonly) ZYBVoiceState voiceState;
+- (instancetype)init NS_UNAVAILABLE;
+@end
+
+// The answer of a request that changes only the switch states.
+NS_SWIFT_SENDABLE
+@interface ZYBStatusResult : NSObject
+@property (nonatomic, readonly) ZYBStatus status;
+@property (nonatomic, readonly) ZYBImeStatus *imeStatus;  // meaningful when status is OK
+- (instancetype)init NS_UNAVAILABLE;
+@end
+
+// One line of the input method's menu (ime_menu.h's kImeMenuItems, with the title in the
+// interface language and the check mark of the given status).
+NS_SWIFT_SENDABLE
+@interface ZYBMenuItem : NSObject
+@property (nonatomic, readonly) ZYBMenuCommand command;
+@property (nonatomic, copy, readonly) NSString *title;
+@property (nonatomic, readonly) BOOL checked;
+@property (nonatomic, readonly) BOOL startsGroup;  // a separator goes before it
+// YES: choosing it changes the engine state (the shell calls the matching ZYBSession method);
+// NO: Settings, About, Exit, which the shell does itself.
+@property (nonatomic, readonly) BOOL isStateCommand;
+- (instancetype)init NS_UNAVAILABLE;
+@end
+
+// ---------------------------------------------------------------------------------------------
+// A session: one per input controller
+// ---------------------------------------------------------------------------------------------
+
+NS_SWIFT_UI_ACTOR
+@interface ZYBSession : NSObject
+
+- (instancetype)init NS_UNAVAILABLE;
+
+@property (nonatomic, readonly) uint32_t sessionID;
+// YES after `-end` or after the service stopped.
+@property (nonatomic, readonly) BOOL isEnded;
+
+// (ZYBClientCapabilityCandidateRefresh, NextWords): the engine has a better page for the
+// session now (the long-pinyin sentence, next words). Called on the main queue, never from inside
+// a call of this class; the shell answers with `-refreshCandidates`. nil: no client shows the
+// session, the page stays as the last key left it. Set and cleared on the main thread.
+//
+// It also fires once after the dictionaries were reloaded (the files of the data folder changed
+// while the service ran): the reload rebuilds the engine of every session, so the shell asks
+// again (`-refreshCandidates`) and shows what the engine now has. A composition that is open is
+// KEPT: the engine reads the letters typed, the cursor, the words already picked, the page and
+// the highlighted candidate again in the new dictionaries, so the answer is OK with the same
+// preedit and the page of the new dictionaries (its words may differ; the highlight stays at its
+// index). Only a composition that cannot be read again is dropped, and then the answer is
+// ZYBStatusProcessFailed (nothing to show), which is the shell's cue to remove its marked text:
+// English words and an inline-ASCII run, one whose letters would mean something else now
+// (another pinyin or shuangpin scheme, another input mode, the Wubi dictionary gone). A page that
+// cannot be reached again within the query deadline leaves the composition on the last page that
+// could, with its first candidate highlighted. Keys typed in the milliseconds of the reload
+// itself, before this arrives, are answered by the new engine and continue the composition.
+// It also fires when offline translations of the learning mode arrived (a build with
+// ZHIYI_TRANSLATION): every session with this block is told, whatever its capabilities;
+// `-refreshCandidates` then answers the same composition (or next words), page, highlight and
+// candidateRevision, with the translations filled in.
+@property (nonatomic, copy, nullable) void (^candidatesDidChange)(void);
+
+// ---- Keys (mac/core dispatch_process_key) ----
+
+// One key down or key up. `keyCode` is a Windows virtual-key code (VK_*), `modifiers` the bits
+// above. `candidateWindowVisible` / `visibleCandidateCount`: the shell's window is on screen and
+// shows that many candidates (a count of 0 with the window shown means one; with the window
+// hidden the engine is told no candidate is visible). `wasComposing`: the shell has marked text
+// open for this client now.
+// Order inside (see mac/core): visible count, SessionManager::process_key, handled decision,
+// decoding, eaten decision. Caps Lock (VK_CAPITAL): down is sent to the engine and eaten; up is
+// not sent and eaten.
+- (ZYBKeyResult *)processKeyCode:(uint32_t)keyCode
+                       modifiers:(ZYBKeyModifiers)modifiers
+                         isKeyUp:(BOOL)isKeyUp
+          candidateWindowVisible:(BOOL)candidateWindowVisible
+           visibleCandidateCount:(uint32_t)visibleCandidateCount
+                    wasComposing:(BOOL)wasComposing
+    NS_SWIFT_NAME(processKey(code:modifiers:isKeyUp:candidateWindowVisible:visibleCandidateCount:wasComposing:));
+
+// A click on candidate `index` (from 0, the position on the page shown) of the page with
+// `revision` (ZYBKeyResult.candidateRevision of the answer that showed it).
+// ZYBStatusStaleCandidate: the page was not the current one; nothing is picked, `page` is the
+// current one.
+- (ZYBKeyResult *)selectCandidateAtIndex:(NSInteger)index
+                                revision:(uint64_t)revision
+    NS_SWIFT_NAME(selectCandidate(index:revision:));
+
+// Page up and down are keys (VK_PRIOR / VK_NEXT sent through processKey while the window is
+// visible; the engine takes them as page keys): there is no separate call.
+
+// ---- Composition ----
+
+// The application wants the composition ended now (commitComposition:, the input box lost the
+// focus): the engine ends it with what the window highlights (after "nihao" the commit text is the
+// first candidate, not the letters), or drops it when
+// nothing is highlighted. The text is in `commitText`; the caller must not assume it is the raw
+// input.
+- (ZYBKeyResult *)commitComposition;
+// The same, dropping what was typed (nothing is committed or learned).
+- (ZYBKeyResult *)clearComposition;
+// The input box got the focus: the session is aligned to the shared switch states.
+- (ZYBKeyResult *)focusIn;
+// The input box lost the focus: the composition (and next words) end.
+- (ZYBKeyResult *)focusOut;
+// The session's composition and page now, no key (after `candidatesDidChange`).
+- (ZYBKeyResult *)refreshCandidates;
+
+// ---- Switch states (shared by every session; these are what the menu and the indicator use) ----
+
+// An open composition is committed as typed (the result carries it), as a switch key does.
+- (ZYBKeyResult *)setChineseMode:(BOOL)chinese NS_SWIFT_NAME(setChineseMode(_:));
+- (ZYBStatusResult *)status;
+- (ZYBStatusResult *)toggleChinese;
+- (ZYBStatusResult *)toggleFullShape;
+- (ZYBStatusResult *)togglePunctuation;
+- (ZYBStatusResult *)switchInputMode:(ZYBInputMode)mode NS_SWIFT_NAME(switchInputMode(_:));
+// The pinyin style (SET_INPUT_STYLE): full pinyin, initials or shuangpin. The scheme of the
+// shuangpin is chosen in the settings (engine.shuangpin_scheme), not here. Queues a settings
+// patch (saved by the writer thread) like the style key.
+- (ZYBStatusResult *)setPinyinStyle:(ZYBPinyinStyle)style NS_SWIFT_NAME(setPinyinStyle(_:));
+// English mode style: word completion (YES) or letter by letter (NO). Saved like the above.
+- (ZYBStatusResult *)setEnglishWords:(BOOL)wordCompletion NS_SWIFT_NAME(setEnglishWords(_:));
+// The Caps Lock state the system reports, when it changed without a key (SYNC_CAPS_LOCK).
+- (ZYBStatusResult *)syncCapsLock:(BOOL)on NS_SWIFT_NAME(syncCapsLock(_:));
+
+// ---- Context and privacy ----
+
+// The text before the caret (UTF-16 in, at most 256 units are used; the shell cuts on a
+// character boundary). `textRead`: the text was read and replaces the context; NO with
+// `newInputBox` YES: another input box that could not be read (clears the context); both NO:
+// nothing is sent. The session keeps it (SessionManager::set_context) as the context of the
+// reranking model and the next words (联想): used by builds with the model (-DZHIYI_LAYA=ON),
+// kept but unused by builds without it. Never call it for a secure input field.
+- (BOOL)setContext:(NSString *)textBeforeCaret
+          textRead:(BOOL)textRead
+       newInputBox:(BOOL)newInputBox
+    NS_SWIFT_NAME(setContext(_:textRead:newInputBox:));
+// The program and window title the input goes to (input collection only, which is off by
+// default; the shell sends the bundle identifier and an empty title, and only while
+// privacy.collect_input is on).
+- (BOOL)setInputTargetApp:(NSString *)app
+              windowTitle:(NSString *)windowTitle
+    NS_SWIFT_NAME(setInputTarget(app:windowTitle:));
+// NOT SUPPORTED YET: the engine has no per-session switch that stops learning and logging
+// (SessionManager has no such call). Always returns NO and does
+// nothing. The shell keeps keys of a secure input field away from the engine instead
+// (mac/ime/README.md, "Secure input"). Reserved so that adding the engine switch later does not
+// change the contract: it will return YES when the switch exists.
+- (BOOL)setPrivateInput:(BOOL)isPrivate NS_SWIFT_NAME(setPrivateInput(_:));
+
+// ---- Voice input (docs/voice-input.md, mac/voice/README.md) ----
+// All three do nothing (and answer idle) without voice input, or after the session ended.
+
+// Where the session's recording is, and when done its text, once (the pipe's VOICE_STATUS). Call
+// it on the main thread every 100 ms from the key that started recording until the answer is idle
+// or done; a result not taken within 5 s is dropped.
+- (ZYBVoiceStatus *)takeVoiceStatus;
+// Drops the session's recording or its untaken text: the shell gave up outside a key (secure input,
+// a click, a mode chosen in the menu). -focusOut and -end do it too.
+- (void)cancelVoice;
+// Where the caret is (screen coordinates, y upward, zeros when unknown) and the level of the
+// client's window, for the voice bar. Call it before a key that may start recording.
+- (void)setVoiceAnchor:(NSRect)caret
+     clientWindowLevel:(NSInteger)level
+    NS_SWIFT_NAME(setVoiceAnchor(_:clientWindowLevel:));
+
+// ---- End ----
+
+// Ends the session (SessionManager::destroy_session). Idempotent. After it every call answers
+// ZYBStatusInvalidSession (key results) or NO.
+- (void)end;
+
+@end
+
+// ---------------------------------------------------------------------------------------------
+// Voice input: the devices and the voice key
+// ---------------------------------------------------------------------------------------------
+
+// The microphone, its permission, secure input and the voice bar, as one opaque value.
+@interface ZYBVoiceDevices : NSObject
+- (instancetype)init NS_UNAVAILABLE;
+@end
+
+// The system's own: AVAudioEngine, the microphone permission, the real voice bar. nil in a build
+// without ZHIYI_VOICE. ONLY the running input method asks for it (mac/ime/App/main.swift): never
+// --selftest, headless typing or a test, which must neither open a microphone nor show a window.
+// In a build with voice input it is defined by zhiyi-bridge-voice-system alone, so a program that
+// does not refer to it links no microphone code.
+FOUNDATION_EXPORT ZYBVoiceDevices *_Nullable ZYBSystemVoiceDevices(void);
+
+@class ZYBService;
+
+// A voice key code (cxxime::kVoiceKeyPress, Release, Cancel) for the engine: send it with
+// -processKeyCode: on the controller's session, apply the answer, and return its voiceState.
+typedef ZYBVoiceState (^ZYBVoiceKeySender)(uint32_t keyCode);
+
+// The voice key as one input controller reads it, from the settings of the running service
+// (shortcuts.voice_input, "toggle_voice" in ascii_composer.switch_key, voice.key_mode,
+// shortcuts.hold_ms), as the Windows text service reads it (mac/core/voice_key.h). Main thread.
+// `time` is a monotonic clock in seconds. Without voice input every call does nothing.
+NS_SWIFT_UI_ACTOR
+@interface ZYBVoiceKeys : NSObject
+- (instancetype)initWithService:(ZYBService *)service NS_DESIGNATED_INITIALIZER;
+- (instancetype)init NS_UNAVAILABLE;
+// A key that is no modifier went down. YES: it is the voice shortcut: consume it, and do not give
+// it to the engine.
+- (BOOL)keyDown:(uint32_t)keyCode
+      modifiers:(ZYBKeyModifiers)modifiers
+       isRepeat:(BOOL)isRepeat
+           time:(NSTimeInterval)time
+           send:(NS_NOESCAPE ZYBVoiceKeySender)send
+    NS_SWIFT_NAME(keyDown(_:modifiers:isRepeat:time:send:));
+// Shift, Control or Option went down or up. `spoiled`: this release is no tap (held too long, or
+// the selection moved meanwhile). The key still goes to the engine as any modifier does.
+- (void)modifierKey:(uint32_t)keyCode
+             isDown:(BOOL)isDown
+          modifiers:(ZYBKeyModifiers)modifiers
+            spoiled:(BOOL)spoiled
+               time:(NSTimeInterval)time
+               send:(NS_NOESCAPE ZYBVoiceKeySender)send
+    NS_SWIFT_NAME(modifierKey(_:isDown:modifiers:spoiled:time:send:));
+// Any other key (Command, Caps Lock, a key with Command, one without a virtual key).
+- (void)otherKeyAtTime:(NSTimeInterval)time
+                  send:(NS_NOESCAPE ZYBVoiceKeySender)send
+    NS_SWIFT_NAME(otherKey(time:send:));
+// While needsTicks, every 30 ms: a long press begins; a modifier whose release never came ends
+// when `held` says it is up.
+- (void)tickAtTime:(NSTimeInterval)time
+              held:(NS_NOESCAPE BOOL (^)(uint32_t keyCode))held
+              send:(NS_NOESCAPE ZYBVoiceKeySender)send
+    NS_SWIFT_NAME(tick(time:held:send:));
+// The input box lost the focus, or the shell gave the recording up: every press ends.
+- (void)focusLost;
+@property (nonatomic, readonly) BOOL needsTicks;
+@end
+
+// ---------------------------------------------------------------------------------------------
+// The service: the engine, the settings and their threads, once per process
+// ---------------------------------------------------------------------------------------------
+
+// What the service is started with. Create, fill in, pass to `-startWithConfiguration:error:`.
+@interface ZYBServiceConfiguration : NSObject
+// What voice input records with and asks the system (below). nil (the default): the service has no
+// voice input, and the two voice capabilities are dropped. The service still records nothing until
+// the user turned voice input on (settings voice.enable, off by default) and pressed its key.
+@property (nonatomic, strong, nullable) ZYBVoiceDevices *voiceDevices;
+// The read-only data folder with the generated dictionaries and default.json, punctuation.json,
+// themes.json ... (<app>/Contents/Resources/data/). Required, ends with or without "/".
+@property (nonatomic, copy) NSString *dataDirectory;
+// Where the user's settings, learned words and logs go. Required. The caches go to
+// <userDataDirectory>/local/ and the logs to <userDataDirectory>/logs/ (cxxime::set_user_data_dir
+// moves all three). Use `+defaultUserDataDirectoryNamed:` for the normal place.
+@property (nonatomic, copy) NSString *userDataDirectory;
+// YES (default): the service runs its own threads as zhiyi-server does: the save worker (every
+// second), the dictionary monitor, the phrase file watcher and the log maintenance. NO: none of
+// them (tests); the caller then calls `-saveTick` itself.
+@property (nonatomic) BOOL runsBackgroundWorkers;
+// NO (default): the continuation and next-words workers are not started. YES: they are, and sessions with ZYBClientCapabilityCandidateRefresh /
+// NextWords get `candidatesDidChange`.
+@property (nonatomic) BOOL backgroundRefresh;
+// The query deadline of the engines in milliseconds (0: none, for tests that must not depend on
+// the speed of the machine). Default: the engine's own (30 ms).
+@property (nonatomic) NSInteger queryDeadlineMilliseconds;
+// The control channel the settings program talks to: "dev" or "release",
+// the CHANNEL of mac/package/product.env. With runsBackgroundWorkers the service then listens on
+// the socket <user temporary folder>/zhiyi-<channel>.sock (mac/control/README.md) for setting
+// changes (applied through the same settings writer as enqueueConfigPatch, so configDidChange
+// fires for them too), lexicon, word list and backup requests, and sends every applied setting to
+// its subscribers. Empty (default): no control server. A server that cannot start (another
+// process of the same channel owns the socket, the folder is not the user's, a name with
+// characters other than a-z, 0-9 and '-') is logged and the service runs without it: the start
+// does not fail for it.
+@property (nonatomic, copy) NSString *controlChannel;
+@end
+
+// The one engine service of the process. All methods: main thread, except those marked.
+NS_SWIFT_UI_ACTOR
+@interface ZYBService : NSObject
+
+- (instancetype)init;
+
+// The user data folder of the channel `name`, with the trailing slash: the folder the data was
+// moved to (the channel's pointer, a preference "UserDataFolder.<name>" of the input method's
+// bundle identifier) when it is a folder that can be written, else the normal place
+// "<home>/Library/Application Support/<name>/", `<home>` being ZHIYI_HOME when that variable is
+// set (tests and headless runs), else the real home folder. A pointed folder that cannot be used
+// (a disk that is not there) is logged and the normal place is used. Not created. `name` comes
+// from the product definition (mac/package/product.env, APP_SUPPORT_DIR).
++ (NSString *)defaultUserDataDirectoryNamed:(NSString *)name NS_SWIFT_NAME(defaultUserDataDirectory(named:));
+
+// Starts the engine, in the order of ServerApp::initialize: the data and user data folders, the
+// settings (ConfigStore over default.json, the user's default.json and themes.json), the sessions
+// manager with the dictionaries, the settings writer thread, the control server (with
+// runsBackgroundWorkers and a controlChannel), the config patch handler, and (with
+// runsBackgroundWorkers) the dictionary monitor, the phrase service, the log maintenance and the
+// save worker; with backgroundRefresh the continuation workers. A build without the context model
+// (-DZHIYI_LAYA=OFF) logs when it finds laya.enable on; a build with it does not. YES on success;
+// NO and *error otherwise, with nothing left running. When userDataDirectory is the folder
+// +defaultUserDataDirectoryNamed: gave, the settings program can move it (kDataFolderRequest of
+// the control channel; mac/bridge/README.md): the service then stops, copies the data, switches the
+// channel's pointer and starts again on the new folder by itself; meanwhile sessions answer
+// ZYBStatusInvalidSession and new ones cannot be made (createSession returns nil, isRunning is NO).
+- (BOOL)startWithConfiguration:(ZYBServiceConfiguration *)configuration
+                         error:(NSError **)error NS_SWIFT_NAME(start(configuration:));
+@property (nonatomic, readonly) BOOL isRunning;
+// YES after a data folder move after which the engine could be started neither on the new folder
+// nor again on the old one: the service has no engine (isRunning NO, no session can be made) and
+// does not try again by itself; it may be started again (-startWithConfiguration:error:). NO again
+// after a start that worked.
+@property (nonatomic, readonly) BOOL engineLost;
+// Tests (the app's --selftest) only: the engine ends as after such a move.
+- (void)loseEngineForTesting;
+
+// Ends every session, then the exit sequence of ServerApp::finalize / prepare_user_data_shutdown,
+// in this order: stop the control server (it waits for a control request that runs), stop voice
+// input when it was started (the microphone is closed and the recognizer process gone), end the
+// offline translator (its model server process is gone when this returns), stop the
+// continuation workers, the log maintenance, the dictionary monitor and
+// the phrase watcher; close the English learning; flush the experience log; freeze and save the
+// candidate preferences and stop the save worker; save the input state; clear the config patch
+// handler; stop the settings writer (it drains what is queued). Idempotent. Blocks: it waits for
+// a reload or an import that is running and writes with fsync (tens of milliseconds to a few
+// seconds). Called from applicationShouldTerminate, which is also where a SIGTERM ends up.
+- (void)stop;
+
+// Before the process ends through exit() (also the one of -[NSApplication terminate:]) or a return
+// from main: the context model loads on a thread of its own, exit() destroys ONNX Runtime's static
+// objects, and a load still under way then crashes the process. Waits at most `seconds` for that
+// load and lets no new one start for the rest of the process. YES: exit() may run. NO: it is still
+// loading; end the process with _exit() instead, after flushing stdio. Call it after -stop, which
+// joins every other thread that uses the model (and whose settings writer, draining, can still
+// start a load); -stop itself does not wait, because a service can be started again. A build
+// without the model: YES at once.
++ (BOOL)finishModelLoadsForExitWithTimeout:(NSTimeInterval)seconds
+    NS_SWIFT_NAME(finishModelLoadsForExit(timeout:));
+
+// One pass of the periodic save (input_state.json, the candidate preferences, learned English
+// words), what the save worker calls every second. Any thread, but never from the main thread
+// (it writes to disk) and never concurrently with itself; with runsBackgroundWorkers YES the
+// service calls it itself and the shell does not need to. NO when a save failed.
+- (BOOL)saveTick NS_SWIFT_NONISOLATED;
+
+// Creates a session (SessionManager::create_session through mac/core start_session). nil when
+// the service is not running or no session could be made. Capabilities the shell cannot have yet
+// (see ZYBClientCapabilities) are dropped.
+- (nullable ZYBSession *)createSessionWithCapabilities:(ZYBClientCapabilities)capabilities
+    NS_SWIFT_NAME(createSession(capabilities:));
+
+// ---- Settings ----
+
+// The effective settings as the runtime JSON (cxxime::Config::to_runtime_json: sections "style",
+// "layout", "engine", "ascii_composer", "theme", "learning", "ui" ...): what
+// CandidateStyle(config:) reads. A snapshot, any thread; empty before the service started.
+@property (nonatomic, copy, readonly) NSString *runtimeConfigJSON NS_SWIFT_NONISOLATED;
+// Called on the main queue after new settings were applied (the settings writer applied a patch:
+// a style key, the menu, later the settings program), with the new runtime JSON; also after a data
+// folder move started the engine on another folder, with that folder's settings (they can differ:
+// "use the data there").
+@property (nonatomic, copy, nullable) void (^configDidChange)(NSString *runtimeConfigJSON);
+// Merges a JSON merge patch ("{\"style\":{\"font_point\":16}}") into the user's default.json: queues
+// it on the writer thread and returns at once (the settings are applied some milliseconds later,
+// then `configDidChange` fires). Any thread. NO when the service is not running or the text is
+// not a JSON object. This is the entry for menu items that change a setting; the engine's own
+// style keys use the same queue from inside the session.
+- (BOOL)enqueueConfigPatch:(NSString *)mergePatchJSON NS_SWIFT_NAME(enqueueConfigPatch(_:)) NS_SWIFT_NONISOLATED;
+// The interface language is Chinese: settings ui.language "zh-CN", or "auto" with a Chinese
+// first preferred language (ime_menu_uses_chinese).
+@property (nonatomic, readonly) BOOL uiLanguageIsChinese;
+
+// ---- Menu ----
+
+// The input method's menu for `status`, in the interface language (ime_menu.h): Chinese,
+// English, full pinyin, initials, Wubi, shuangpin (with the scheme in the title), Chinese and
+// English punctuation, half and full width, Settings, About, Exit. The Settings item is included
+// only when `includeSettings` is YES.
+- (NSArray<ZYBMenuItem *> *)menuItemsForStatus:(ZYBImeStatus *)status
+                               includeSettings:(BOOL)includeSettings
+    NS_SWIFT_NAME(menuItems(for:includeSettings:));
+// "中文 · 全拼 · 半角 · 中文标点" (ime_status_summary), for a tooltip or the About box.
+- (NSString *)summaryForStatus:(ZYBImeStatus *)status NS_SWIFT_NAME(summary(for:));
+
+@end
+
+NS_ASSUME_NONNULL_END
+
+#endif  // ZHIYI_BRIDGE_H_

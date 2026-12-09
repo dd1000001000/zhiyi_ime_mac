@@ -32,7 +32,7 @@ struct DiagnosticLogCleanupResult {
     std::uint32_t deleted_files = 0;
     std::uint32_t skipped_files = 0;
     std::uint64_t deleted_bytes = 0;
-    std::uint32_t error_code = 0;
+    std::uint32_t error_code = 0; // GetLastError() on Windows, errno elsewhere
 };
 
 bool is_diagnostic_log_filename(const std::wstring& filename);

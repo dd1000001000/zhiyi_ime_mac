@@ -14,7 +14,14 @@
 #include <map>
 #include <string_view>
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <cerrno>
+
+#include <zhiyi/file.h>
+#include <zhiyi/unicode.h>
+#endif
 
 #include <cxxime/segmentor.h>
 
@@ -23,6 +30,8 @@ namespace cxxime {
 namespace {
 
 // ─── Text encodings ──────────────────────────────────────────────────────────
+
+#ifdef _WIN32
 
 std::string wide_to_utf8(const wchar_t* text, std::size_t length) {
     if (length == 0) return {};
@@ -60,6 +69,23 @@ bool valid_utf8(std::string_view text) {
                                static_cast<int>(text.size()), nullptr, 0) > 0;
 }
 
+#else  // !_WIN32: wchar_t is 4 bytes here, the files' code units are UTF-16.
+
+std::string utf16le_to_utf8(const char* data, std::size_t bytes) {
+    return zhiyi::platform::utf16_to_utf8(zhiyi::platform::utf16_from_bytes(data, bytes, false));
+}
+
+std::string utf16be_to_utf8(const char* data, std::size_t bytes) {
+    return zhiyi::platform::utf16_to_utf8(zhiyi::platform::utf16_from_bytes(data, bytes, true));
+}
+
+bool valid_utf8(std::string_view text) {
+    std::u16string utf16;
+    return zhiyi::platform::utf8_to_utf16_strict(text, &utf16);
+}
+
+#endif  // _WIN32
+
 // Text files: UTF-8 (with or without BOM), UTF-16 with a BOM or without one (every other
 // byte zero), else GBK (older Chinese Windows programs).
 std::string decode_text(const std::string& bytes) {
@@ -90,12 +116,16 @@ std::string decode_text(const std::string& bytes) {
         }
     }
     if (valid_utf8(bytes)) return bytes;
+#ifdef _WIN32
     const int size = MultiByteToWideChar(936, 0, bytes.data(), static_cast<int>(bytes.size()),
                                          nullptr, 0);
     if (size <= 0) return bytes;
     std::wstring wide(static_cast<std::size_t>(size), L'\0');
     MultiByteToWideChar(936, 0, bytes.data(), static_cast<int>(bytes.size()), wide.data(), size);
     return wide_to_utf8(wide.data(), wide.size());
+#else
+    return zhiyi::platform::decode_gbk(bytes);
+#endif
 }
 
 // ─── Small text helpers ──────────────────────────────────────────────────────
@@ -815,6 +845,7 @@ bool parse_my_words(const std::string& text, std::vector<MyWordLine>* lines) {
 
 WordListReadError read_word_list(const std::wstring& path, WordListSource* source) {
     *source = WordListSource{};
+#ifdef _WIN32
     const std::size_t slash = path.find_last_of(L"\\/");
     const std::wstring file_name = slash == std::wstring::npos ? path : path.substr(slash + 1);
     const std::string utf8_name = wide_to_utf8(file_name.data(), file_name.size());
@@ -828,6 +859,20 @@ WordListReadError read_word_list(const std::wstring& path, WordListSource* sourc
     file.seekg(0);
     if (size > 0 && !file.read(bytes.data(), size)) return WordListReadError::kOpen;
     return parse_word_list(bytes, utf8_name, source);
+#else
+    // `path` holds one code point per element here; only '/' separates directories.
+    const std::string utf8_path = zhiyi::platform::wide_to_utf8(path);
+    const std::size_t slash = utf8_path.find_last_of('/');
+    const std::string utf8_name =
+        slash == std::string::npos ? utf8_path : utf8_path.substr(slash + 1);
+    if (!word_list_extension_supported(utf8_name)) return WordListReadError::kExtension;
+    std::string bytes;
+    int error = 0;
+    if (!zhiyi::platform::read_file(utf8_path, kMaxWordListBytes, &bytes, &error)) {
+        return error == EFBIG ? WordListReadError::kTooLarge : WordListReadError::kOpen;
+    }
+    return parse_word_list(bytes, utf8_name, source);
+#endif
 }
 
 }  // namespace cxxime

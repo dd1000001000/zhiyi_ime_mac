@@ -5,6 +5,14 @@
 // this thread computes them once the session has been quiet for the job's delay
 // (laya.continuation_delay_ms), the latest composition of each session only, and reports the
 // session and composition (Engine::continuation_key) back.
+//
+// Threads: the constructor starts the one worker thread; submit() is called from any thread (the
+// input method's main thread, with a session's lock held, through SessionManager::
+// schedule_continuation) and only takes the worker's own mutex for a moment. `compute` and `done`
+// run on the worker thread, never under that mutex. `done` (SessionManager::continuation_done)
+// reaches the client through the RefreshNotifier, which must not wait for the main thread:
+// stop() joins the worker, and the main thread calls it. On macOS the model is not built
+// (ZHIYI_LAYA is off), nothing is ever computed, and the thread only waits.
 #ifndef CXXIME_SERVER_CONTINUATION_WORKER_H_
 #define CXXIME_SERVER_CONTINUATION_WORKER_H_
 

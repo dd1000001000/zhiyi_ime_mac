@@ -21,6 +21,42 @@ namespace {
 
 constexpr std::size_t kDisabledEntryOverfetch = 16;
 
+#ifdef __APPLE__
+// True when the text is not empty and every character of it is in the Private Use Area
+// (U+E000..U+F8FF): in UTF-8 the lead byte EE, or EF followed by 80..A3. The Wubi dictionary has
+// 79 such rows (legacy GBK/5 characters of U+E815..U+E864, "gggg" has one); no font has a glyph for
+// them, so the candidate window shows an empty cell. Only the macOS build hides them (the data and
+// the Windows build are as they were, see platform/README.md).
+bool private_use_only(std::string_view text) {
+    if (text.empty()) {
+        return false;
+    }
+    for (std::size_t at = 0; at < text.size(); at += 3) {
+        if (at + 3 > text.size()) {
+            return false;
+        }
+        const auto lead = static_cast<unsigned char>(text[at]);
+        const auto second = static_cast<unsigned char>(text[at + 1]);
+        const auto third = static_cast<unsigned char>(text[at + 2]);
+        if ((second & 0xC0) != 0x80 || (third & 0xC0) != 0x80) {
+            return false;
+        }
+        if (lead == 0xEE) {
+            continue;
+        }
+        if (lead == 0xEF && second >= 0x80 && second <= 0xA3) {
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+constexpr bool kHidePrivateUse = true;
+#else
+constexpr bool kHidePrivateUse = false;
+constexpr bool private_use_only(std::string_view) { return false; }
+#endif
+
 bool candidate_better(const Candidate& left, const Candidate& right, size_t prefix_length,
                       bool use_prefix_index) {
     if (!use_prefix_index && left.origin == CandidateOrigin::kSystem &&
@@ -121,6 +157,12 @@ std::vector<Candidate> Dict::lookup(const std::string& code_prefix, int limit, Q
     const bool use_prefix_index =
         wubi_prefix_index_ != nullptr && wubi_prefix_index_->is_loaded() && !code_prefix.empty();
     const bool filter_disabled = disabled_system_entry_count() != 0;
+    // Only the system rows are checked for private use text: the user's own words are not.
+    const bool filter_system_rows = filter_disabled || kHidePrivateUse;
+    const auto system_text_hidden = [&](const std::string& text) {
+        return (filter_disabled && is_system_entry_disabled(text)) ||
+               (kHidePrivateUse && private_use_only(text));
+    };
     if (use_prefix_index) {
         WubiPrefixMatch match;
         if (wubi_prefix_index_->find(code_prefix, &match)) {
@@ -132,13 +174,13 @@ std::vector<Candidate> Dict::lookup(const std::string& code_prefix, int limit, Q
                  ++position) {
                 ++prefix_count;
                 const uint32_t index = match.entry_indexes[position];
-                if (!filter_disabled) {
+                if (!filter_system_rows) {
                     best_entries.push_back(index);
                     continue;
                 }
                 const auto& entry = dict_entries_[index];
                 const std::string text(dict_strings_ + entry.text_offset, entry.text_len);
-                if (!is_system_entry_disabled(text)) {
+                if (!system_text_hidden(text)) {
                     best_entries.push_back(index);
                 }
             }
@@ -173,9 +215,9 @@ std::vector<Candidate> Dict::lookup(const std::string& code_prefix, int limit, Q
                 ++prefix_count;
             }
 
-            if (filter_disabled) {
+            if (filter_system_rows) {
                 const std::string text(dict_strings_ + entry.text_offset, entry.text_len);
-                if (is_system_entry_disabled(text)) {
+                if (system_text_hidden(text)) {
                     continue;
                 }
             }

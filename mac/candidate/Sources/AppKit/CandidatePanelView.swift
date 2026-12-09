@@ -1,0 +1,386 @@
+// Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
+//
+// The view of the candidate window: draws a CandidateWindowLayout and turns the mouse into
+// hover, click and page callbacks. It decides nothing about the layout: every rectangle comes
+// from Sources/Layout.
+//
+// Drawing follows the Direct2D renderer of the Windows build (ui/src/d2d_renderer.cc).
+
+import AppKit
+import Foundation
+
+@MainActor
+final class CandidatePanelView: NSView {
+    /// What to draw. Set by the panel; the view redraws.
+    private(set) var layout = CandidateWindowLayout()
+    /// The colours drawn with: the theme given to `apply`, made glassy while `surface` is `.glass`.
+    private(set) var theme = Theme()
+    private var configuredTheme = Theme()
+    private var style = CandidateStyle()
+
+    /// What the window is drawn on. `.opaque` (the default) is the drawing of the Windows build;
+    /// `.glass` draws a translucent scrim and a soft selection, for a window over a material (the
+    /// panel's `PanelBackdrop` supplies the material). Set by the panel.
+    var surface = PanelSurface.opaque {
+        didSet {
+            guard surface != oldValue else { return }
+            theme = renderingTheme(configuredTheme)
+            needsDisplay = true
+        }
+    }
+    private var hover = CandidateHit.none
+
+    /// The preedit cursor shows in its accent colour for a moment after it moved.
+    var cursorEmphasized = false {
+        didSet {
+            if cursorEmphasized != oldValue, let rect = layout.preedit?.cursorRect, rect != .zero {
+                setNeedsDisplay(rect.insetBy(dx: -2, dy: -2))
+            }
+        }
+    }
+
+    /// The recommendation star's animation (Sources/Layout/Sparkle.swift): how far into it the
+    /// next draw is, nil at rest. A view that was told no page draws the star at rest.
+    private(set) var sparkleTime: TimeInterval?
+    private var sparkle = SparkleClock()
+    private var sparkleTimer: Timer?
+    /// The clock of the animation and the system's "Reduce motion"; tests set their own.
+    var sparkleNow: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    var reducesMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    var isSparkling: Bool { sparkleTimer != nil }
+
+    /// A candidate was clicked (`CandidateRow.index`).
+    var onCandidateClicked: ((Int) -> Void)?
+    /// A page button was clicked.
+    var onPageRequested: ((CandidatePageDirection) -> Void)?
+    /// The pointer moved onto a candidate (its index) or off all candidates (nil).
+    var onHoverChanged: ((Int?) -> Void)?
+
+    private var trackingArea: NSTrackingArea?
+    private var scrollPaging = PageScrollAccumulator()
+
+    override var isFlipped: Bool { true }
+    override var isOpaque: Bool { false }
+    override var mouseDownCanMoveWindow: Bool { false }
+    /// The panel never takes focus; the first click must act on the candidate.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    func apply(layout: CandidateWindowLayout, theme: Theme, style: CandidateStyle) {
+        self.layout = layout
+        configuredTheme = theme
+        self.theme = renderingTheme(theme)
+        self.style = style
+        // The rows changed under the pointer: forget a hover that no longer exists.
+        if layout.rect(for: hover) == .zero { hover = .none }
+        setFrameSize(layout.size)
+        needsDisplay = true
+    }
+
+    private func renderingTheme(_ theme: Theme) -> Theme {
+        surface == .glass ? theme.forGlass() : theme
+    }
+
+    /// The window corner radius: 12 on the glass path, the configured one (4) on the opaque path.
+    private var windowRadius: CGFloat {
+        PanelGlass.windowRadius(surface, configured: layout.config.roundCornerEx)
+    }
+
+    // MARK: The recommendation star
+
+    /// The window has a new page (not a new layout of the same one): a newly recommended word
+    /// plays the animation. As CandidateWindow::update_sparkle.
+    func updateSparkle(items: [CandidateItem]) {
+        sparkle.show(items, now: sparkleNow(), reducesMotion: reducesMotion())
+        sparkleTime = sparkle.time(at: sparkleNow())
+        if !sparkle.isRunning {
+            stopSparkleTimer()
+        } else if sparkleTimer == nil {
+            let timer = Timer(timeInterval: sparkleFrameInterval, repeats: true) { [weak self] timer in
+                guard let self else { return timer.invalidate() }
+                MainActor.assumeIsolated { self.tickSparkle() }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            sparkleTimer = timer
+        }
+    }
+
+    /// One frame; the last one leaves the star at rest and ends the timer.
+    func tickSparkle() {
+        sparkleTime = sparkle.time(at: sparkleNow())
+        if !sparkle.isRunning { stopSparkleTimer() }
+        for row in layout.rows where row.recommended {
+            setNeedsDisplay(row.highlightRect.union(row.markRect).insetBy(dx: -2, dy: -2))
+        }
+    }
+
+    private func stopSparkleTimer() {
+        sparkleTimer?.invalidate()
+        sparkleTimer = nil
+    }
+
+    // MARK: Mouse
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let trackingArea { removeTrackingArea(trackingArea) }
+        let area = NSTrackingArea(
+            rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self, userInfo: nil)
+        addTrackingArea(area)
+        trackingArea = area
+    }
+
+    private func setHover(_ target: CandidateHit) {
+        guard target != hover else { return }
+        let old = hover
+        hover = target
+        for rect in [layout.rect(for: old), layout.rect(for: target)] where rect != .zero {
+            setNeedsDisplay(rect.insetBy(dx: -1, dy: -1))
+        }
+        if case .candidate(let index) = target {
+            onHoverChanged?(index)
+        } else if case .candidate = old {
+            onHoverChanged?(nil)
+        }
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        setHover(layout.hit(at: convert(event.locationInWindow, from: nil)))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        setHover(layout.hit(at: convert(event.locationInWindow, from: nil)))
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        setHover(.none)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        switch layout.clickAction(at: convert(event.locationInWindow, from: nil)) {
+        case .candidate(let index): onCandidateClicked?(index)
+        case .previousPage: onPageRequested?(.previous)
+        case .nextPage: onPageRequested?(.next)
+        case .none: break
+        }
+    }
+
+    /// The wheel and the trackpad turn the page (a macOS addition: the Windows window has no wheel
+    /// handling). A scroll the window cannot act on (no page that way, nothing shown) goes on to
+    /// the next responder as it was.
+    override func scrollWheel(with event: NSEvent) {
+        if event.phase.contains(.began) || event.phase.contains(.mayBegin) { scrollPaging.reset() }
+        guard let wanted = PageScrollAccumulator.direction(forDeltaY: event.scrollingDeltaY),
+              layout.canPage(wanted) else {
+            scrollPaging.reset()
+            super.scrollWheel(with: event)
+            return
+        }
+        let momentum = !event.momentumPhase.isEmpty
+        if let direction = scrollPaging.add(deltaY: event.scrollingDeltaY, precise: event.hasPreciseScrollingDeltas,
+                                            momentum: momentum), layout.canPage(direction) {
+            onPageRequested?(direction)
+        }
+    }
+
+    // MARK: Drawing
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let context = NSGraphicsContext.current else { return }
+        context.saveGraphicsState()
+        defer { context.restoreGraphicsState() }
+
+        let cfg = layout.config
+        let radius = windowRadius
+        // The scrim is translucent: a part that is drawn again (the pointer moved over a row) must
+        // not lie on the scrim that is already there.
+        if surface == .glass { context.cgContext.clear(dirtyRect) }
+        let windowPath = NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius)
+        theme.background.nsColor.setFill()
+        windowPath.fill()
+        windowPath.addClip()
+
+        let fonts = CandidateFontCache.shared
+        let candidateFont = fonts.font(for: FontSpec(name: style.fontName, typographicPoints: style.fontSize))
+        let glossFont = fonts.font(for: FontSpec(
+            name: style.fontName, typographicPoints: glossFontPoint(fontSize: style.fontSize)))
+        let navigationFont = fonts.font(for: FontSpec(name: style.fontName, typographicPoints: 9))
+
+        if let preedit = layout.preedit, !layout.preeditText.isEmpty {
+            drawPreedit(preedit)
+        }
+        for row in layout.rows {
+            drawRow(row, font: candidateFont, glossFont: glossFont)
+        }
+        if layout.showsPageButtons { drawPageButtons(font: navigationFont) }
+
+        if cfg.borderWidth > 0 {
+            let inset = cfg.borderWidth / 2
+            let path = NSBezierPath(roundedRect: bounds.insetBy(dx: inset, dy: inset),
+                                    xRadius: radius, yRadius: radius)
+            path.lineWidth = cfg.borderWidth
+            theme.border.nsColor.setStroke()
+            path.stroke()
+        }
+    }
+
+    /// Draws one line of text with its top at the rectangle's top, clipped to the rectangle.
+    private func drawText(_ text: String, in rect: CGRect, font: NSFont, color: RGBColor) {
+        guard !text.isEmpty, rect.width > 0, rect.height > 0 else { return }
+        NSGraphicsContext.saveGraphicsState()
+        NSBezierPath(rect: rect).addClip()
+        NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color.nsColor])
+            .draw(at: rect.origin)
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
+    private func drawRow(_ row: CandidateRow, font: NSFont, glossFont: NSFont) {
+        let cfg = layout.config
+        let highlighted = row.index == layout.highlighted
+        let hovered = hover == .candidate(row.index)
+        let recommended = row.recommended && row.markRect.width > 0
+        let box = NSBezierPath(roundedRect: row.highlightRect, xRadius: cfg.roundCorner, yRadius: cfg.roundCorner)
+
+        if (highlighted && !recommended) || (hovered && !highlighted) {
+            (highlighted ? theme.hilitedBack : theme.hoverBack).nsColor.setFill()
+            box.fill()
+        }
+        if recommended { drawRecommendationWash(box, highlighted: highlighted) }
+
+        // The solid selection turns every text of the row into the highlight text colour; the soft
+        // selection of the glass path keeps the text colour for the label and the word (`hilitedText`
+        // is the text colour there) and only softens the comment and the gloss.
+        let soft = theme.glass
+        drawText(row.label, in: row.labelRect, font: font,
+                 color: highlighted ? theme.hilitedText : theme.labelText)
+        drawText(row.text, in: row.textRect, font: font,
+                 color: highlighted ? theme.hilitedText : theme.text)
+        if !row.comment.isEmpty {
+            drawText(row.comment, in: row.commentRect, font: font,
+                     color: highlighted ? (soft ? theme.selectedCommentText : theme.hilitedText)
+                         : (hovered ? theme.text : theme.commentText))
+        }
+        if !row.gloss.isEmpty {
+            drawText(row.gloss, in: row.glossRect, font: glossFont,
+                     color: highlighted ? (soft ? theme.selectedCommentText : theme.hilitedText) : theme.commentText)
+        }
+        if recommended { drawRecommendationStar(in: row.markRect, highlighted: highlighted) }
+    }
+
+    private func drawPreedit(_ preedit: PreeditGeometry) {
+        let fonts = CandidateFontCache.shared
+        let font = fonts.font(for: FontSpec(name: theme.fontName, typographicPoints: theme.preeditFontSize))
+
+        if preedit.activeRect.width > 0 {
+            let path = NSBezierPath(roundedRect: preedit.activeRect, xRadius: preedit.cornerRadius,
+                                    yRadius: preedit.cornerRadius)
+            theme.preeditActiveBack.nsColor.setFill()
+            path.fill()
+            if preedit.borderWidth > 0 {
+                path.lineWidth = preedit.borderWidth
+                theme.preeditActiveBorder.nsColor.setStroke()
+                path.stroke()
+            }
+        }
+        for run in preedit.runs {
+            let color: RGBColor
+            switch run.kind {
+            case .converted: color = theme.text
+            case .separator: color = theme.preeditSeparator
+            case .active: color = theme.preeditText
+            }
+            drawText(run.text, in: run.rect, font: font, color: color)
+        }
+        if preedit.cursorRect.width > 0 {
+            var color = theme.preeditCursor
+            if preedit.cursorInFocus && !cursorEmphasized { color = theme.preeditCursorIdle }
+            color.nsColor.setFill()
+            NSBezierPath(rect: preedit.cursorRect).fill()
+        }
+
+        // The line under the preedit.
+        let cfg = layout.config
+        let y = layout.preedit?.rect.bottom ?? 0
+        let lineY = y + (cfg.spacing / 3).rounded(.down) + 0.5
+        let line = NSBezierPath()
+        line.move(to: NSPoint(x: cfg.marginX + 2, y: lineY))
+        line.line(to: NSPoint(x: bounds.width - cfg.marginX - 2, y: lineY))
+        line.lineWidth = 1
+        theme.preeditDivider.nsColor.setStroke()
+        line.stroke()
+    }
+
+    private func drawPageButtons(font: NSFont) {
+        let cfg = layout.config
+        let radius = cfg.roundCorner > 2 ? cfg.roundCorner - 1 : 1
+        let buttons: [(rect: CGRect, glyph: String, enabled: Bool, target: CandidateHit, color: RGBColor)] = [
+            (layout.previousButtonRect, "<", layout.pageCurrent > 1, .previousPage, theme.prevPage),
+            (layout.nextButtonRect, ">", layout.pageCurrent < layout.pageTotal, .nextPage, theme.nextPage),
+        ]
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        for button in buttons {
+            let hovered = button.enabled && hover == button.target
+            if hovered {
+                theme.hilitedBack.nsColor.setFill()
+                NSBezierPath(roundedRect: button.rect, xRadius: radius, yRadius: radius).fill()
+            }
+            // A disabled button is dimmed to the preedit colour.
+            let color = hovered ? theme.hilitedText : (button.enabled ? button.color : theme.preeditText)
+            let attributed = NSAttributedString(string: button.glyph, attributes: [
+                .font: font, .foregroundColor: color.nsColor, .paragraphStyle: paragraph,
+            ])
+            let height = font.ascender - font.descender
+            let textRect = CGRect(x: button.rect.minX, y: button.rect.minY + (button.rect.height - height) / 2,
+                                  width: button.rect.width, height: height)
+            attributed.draw(in: textRect)
+        }
+    }
+
+    // MARK: Reranking mark (builds that carry the reranking model)
+
+    private static let recommendBlue = RGBColor(red: 66, green: 133, blue: 255)
+    private static let recommendPurple = RGBColor(red: 156, green: 104, blue: 255)
+
+    private func drawRecommendationWash(_ box: NSBezierPath, highlighted: Bool) {
+        let from = highlighted ? RGBColor(red: 52, green: 112, blue: 240) : Self.recommendBlue
+        let to = highlighted ? RGBColor(red: 128, green: 82, blue: 236) : Self.recommendPurple
+        let luma = 0.2126 * Double(theme.background.red) + 0.7152 * Double(theme.background.green)
+            + 0.0722 * Double(theme.background.blue)
+        // On the glass path the selected row stays soft too: a stronger wash, not the solid gradient.
+        let opacity: CGFloat = theme.glass
+            ? CGFloat(PanelGlass.washAlpha(theme.appearance, selected: highlighted))
+            : (highlighted ? 1 : (luma < 128 ? 0.26 : 0.13))
+        guard let gradient = NSGradient(colors: [from.nsColor.withAlphaComponent(opacity),
+                                                 to.nsColor.withAlphaComponent(opacity)]) else { return }
+        // Blue at the bottom left to purple at the top right; the view is flipped.
+        gradient.draw(in: box, angle: -45)
+    }
+
+    /// A four point star with curved sides, as it is at `sparkleTime`.
+    private func drawRecommendationStar(in mark: CGRect, highlighted: Bool) {
+        let star = sparkleStar(in: mark, time: sparkleTime)
+        let radius = star.radius
+        guard radius >= 0.5 else { return }
+        let cx = star.center.x
+        let cy = star.center.y
+        func point(_ along: CGFloat, _ tip: Int, _ alongNext: CGFloat, _ next: Int) -> NSPoint {
+            let a = star.angle - CGFloat.pi / 2 + CGFloat(tip) * CGFloat.pi / 2
+            let b = star.angle - CGFloat.pi / 2 + CGFloat(next) * CGFloat.pi / 2
+            return NSPoint(x: cx + radius * (along * cos(a) + alongNext * cos(b)),
+                           y: cy + radius * (along * sin(a) + alongNext * sin(b)))
+        }
+        let path = NSBezierPath()
+        path.move(to: point(1, 0, 0, 1))
+        for k in 0..<4 {
+            let next = (k + 1) % 4
+            path.curve(to: point(1, next, 0, k), controlPoint1: point(0.22, k, 0.07, next),
+                       controlPoint2: point(0.07, k, 0.22, next))
+        }
+        path.close()
+        // White on the solid gradient; on the soft wash of a light window white would vanish.
+        let white = highlighted && !(theme.glass && theme.appearance == .light)
+        (white ? NSColor(white: 1, alpha: 0.96) : Self.recommendPurple.nsColor).setFill()
+        path.fill()
+    }
+}

@@ -10,7 +10,12 @@
 #include <iterator>
 #include <optional>
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <zhiyi/system.h>
+#include <zhiyi/vk_codes.h>
+#endif
 
 #include <cxxime/commit_learning.h>
 #include <cxxime/custom_phrases.h>
@@ -232,6 +237,125 @@ bool Engine::apply_runtime_state(std::shared_ptr<const EngineRuntimeState> runti
     rebuild_pipeline(mode_, true);
     return true;
 }
+
+#ifndef _WIN32
+std::string Engine::composition_reading() const {
+    const InputMode mode = mode_;
+    std::string reading = mode == InputMode::WUBI ? "wubi" : "pinyin";
+    if (mode == InputMode::PINYIN) {
+        // The spelling table the letters are read with (its scheme: another shuangpin scheme is
+        // another reading of the same letters) and the style the session reads them in (full
+        // pinyin and initials share a table and mean different things).
+        if (const PinyinResourceSet* resources = active_pinyin_resources()) {
+            reading += ':' + resources->scheme_id() + ':' +
+                       std::to_string(static_cast<int>(resources->kind()));
+        }
+        reading += ':' + std::to_string(static_cast<int>(pinyin_style_));
+    }
+    return reading;
+}
+
+bool Engine::turn_to_next_page(const QueryDeadline& deadline) {
+    const int visible_count = context_.selectable_candidate_count();
+    const int target_offset = context_.page_offset() + visible_count;
+    const CandidateExtent current_extent = context_.translation().extent;
+    if (visible_count <= 0 || !candidate_extent_may_continue(current_extent, target_offset)) {
+        return false;
+    }
+    // The same query as the Page Down key's (process_key).
+    const uint32_t continuation_effort =
+        !current_extent.complete ? context_.begin_candidate_continuation() : 0;
+    const bool anchored = context_.composition_scheme() != CompositionScheme::kSymbol &&
+                          context_.composition_scheme() != CompositionScheme::kUvMode;
+    bool sequence_invalidated = false;
+    TranslationResult translated =
+        anchored ? translate_after_visible_anchor(deadline, visible_count, target_offset,
+                                                  continuation_effort, &sequence_invalidated)
+                 : translate_composition(context_.composition(), context_.page_index() + 1,
+                                         target_offset, deadline);
+    if (sequence_invalidated && translated.usable()) {
+        // The candidates the user had been paging through are not there any more: the new
+        // sequence starts at its first page and that is where the walk ends.
+        context_.replace_candidate_sequence(std::move(translated));
+        return false;
+    }
+    if (!translated.usable() || translated.entries.empty()) return false;
+    return context_.apply_next_page(std::move(translated), visible_count);
+}
+
+bool Engine::apply_runtime_state(std::shared_ptr<const EngineRuntimeState> runtime,
+                                 bool keep_composition) {
+    if (!runtime) {
+        return false;
+    }
+    if (!keep_composition) {
+        return apply_runtime_state(std::move(runtime));
+    }
+    // What the open composition holds. English words and inline ASCII are not the letters of a
+    // code: they are not read again (their scheme, kInlineAscii, is not one of the schemes
+    // below; `english_composing_` says the same, a second guard). Symbols and U / V mode are
+    // only when nothing was picked.
+    struct Held {
+        CompositionState state;
+        std::string reading;
+        int highlighted = -1;
+        int page_index = 0;
+    };
+    std::optional<Held> held;
+    if (context_.is_composing() && !english_composing_) {
+        const CompositionState& state = context_.composition();
+        const CompositionScheme scheme = state.active().scheme;
+        const bool code_scheme =
+            scheme == CompositionScheme::kPinyin || scheme == CompositionScheme::kWubi;
+        const bool prefix_scheme =
+            scheme == CompositionScheme::kSymbol || scheme == CompositionScheme::kUvMode;
+        if ((code_scheme || (prefix_scheme && state.converted_segments().empty())) &&
+            !state.active().input.empty() && state.active().cursor <= state.active().input.size()) {
+            held.emplace();
+            held->state = state;
+            if (code_scheme) held->reading = composition_reading();
+            held->highlighted = context_.highlighted();
+            held->page_index = context_.page_index();
+        }
+    }
+    // The swap, as apply_runtime_state(runtime) does it, except for the pinyin style:
+    // init_per_session reads it from the new settings, which may not have heard yet of what the
+    // user chose with the style key (the session is ahead of the settings until the patch
+    // lands). The session's style stays unless the settings themselves changed it between the
+    // two runtimes.
+    const PinyinStyle session_style = pinyin_style_;
+    const bool settings_restyled =
+        runtime_ && runtime_->config().pinyin_style != runtime->config().pinyin_style;
+    {
+        auto previous_runtime = std::move(runtime_);
+        runtime_ = std::move(runtime);
+        init_per_session(runtime_->config());
+        if (!settings_restyled) pinyin_style_ = session_style;
+        rebuild_pipeline(mode_, true);
+    }
+    if (!held) {
+        return true;
+    }
+    if (!held->reading.empty() && composition_reading() != held->reading) {
+        // The letters would mean something else now (another spelling table, the Wubi dictionary
+        // gone): the composition ends.
+        return true;
+    }
+    // One deadline for the whole of it: the first page, then the pages the user had turned to.
+    const QueryDeadline deadline = QueryDeadline::from_now(query_deadline_ms_);
+    TranslationResult translated = translate_composition(held->state, 0, 0, deadline);
+    if (!translated.usable()) translated = TranslationResult{};
+    context_.replace_composition(std::move(held->state), std::move(translated));
+    int turned = 0;
+    while (turned < held->page_index && turn_to_next_page(deadline)) ++turned;
+    // The highlight stays at its index when the page the user was on is the page shown.
+    const int count = context_.selectable_candidate_count();
+    if (turned == held->page_index && held->highlighted >= 0 && count > 0) {
+        context_.translation().highlighted = (std::min)(held->highlighted, count - 1);
+    }
+    return true;
+}
+#endif
 
 void Engine::init_per_session(const Config& config) {
     ascii_composer_.load_config(config);
@@ -2007,10 +2131,19 @@ bool Engine::finalize_selection(const CandidateEntry& entry) {
     if (!action || action->consumed_input_bytes != context_.active_input().size()) {
         return false;
     }
+#ifndef _WIN32
+    // `entry` may be one of context_'s own candidates (the Wubi auto-commits pass
+    // context_.candidate_entry(0)), which committing frees: read what is needed first.
+    const CandidateSource source = entry.candidate.source;
+#endif
     if (!context_.commit_entry(entry)) {
         return false;
     }
+#ifdef _WIN32
     phrase_committed_ = entry.candidate.source == CandidateSource::kPhrase;
+#else
+    phrase_committed_ = source == CandidateSource::kPhrase;
+#endif
     return true;
 }
 
@@ -2111,7 +2244,11 @@ std::vector<SymbolCategory> Engine::time_symbol_categories(const std::string& in
 std::tm Engine::phrase_time(const std::string& input) {
     if (input != phrase_time_input_ || phrase_time_input_.empty()) {
         const std::time_t now = std::time(nullptr);
+#ifdef _WIN32
         localtime_s(&phrase_time_, &now);
+#else
+        phrase_time_ = zhiyi::platform::local_time(now);
+#endif
         phrase_time_input_ = input;
     }
     return phrase_time_;

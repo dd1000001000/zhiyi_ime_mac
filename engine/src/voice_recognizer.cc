@@ -1,7 +1,9 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 #include <cxxime/voice_recognizer.h>
 
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <algorithm>
 #include <cfloat>
@@ -13,10 +15,20 @@
 #include <sstream>
 #include <thread>
 
+#ifdef _WIN32
 #include <dml_provider_factory.h>
+#endif
 #include <onnxruntime_cxx_api.h>
 
+#ifndef _WIN32
+#include "laya/reranker.h"  // load_onnx_runtime
+#endif
+
 #include "voice_ort.h"
+
+// ZHIYI_VOICE_REMOTE (macOS, the input method process): SpeechRecognizer is not defined here but
+// by mac/voice/remote_recognizer.cc, which runs it in the zhiyi-asr-worker process. Everything
+// else (the front end, SpeechDetector) is the same in both builds.
 
 namespace cxxime {
 namespace voice {
@@ -113,6 +125,7 @@ Ort::Env& ort_env() {
     return env;
 }
 
+#ifndef ZHIYI_VOICE_REMOTE
 std::string metadata(Ort::Session& session, const char* key) {
     Ort::AllocatorWithDefaultOptions allocator;
     const Ort::ModelMetadata meta = session.GetModelMetadata();
@@ -143,6 +156,7 @@ std::vector<float> metadata_floats(Ort::Session& session, const char* key) {
     }
     return out;
 }
+#endif  // ZHIYI_VOICE_REMOTE
 
 }  // namespace
 
@@ -214,9 +228,14 @@ Ort::Env& voice_ort_env() { return ort_env(); }
 }  // namespace detail
 
 bool runtime_available() {
+#ifdef _WIN32
     return LoadLibraryExW(L"onnxruntime.dll", nullptr,
                           LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS) !=
            nullptr;
+#else
+    // ORT_API_MANUAL_INIT: nothing of ONNX Runtime may be touched before this is true.
+    return laya::load_onnx_runtime(nullptr);
+#endif
 }
 
 int cpu_threads() {
@@ -263,6 +282,8 @@ double time_recognition(const std::wstring& model, const std::wstring& tokens, i
 }
 
 // ---- SenseVoice ----
+
+#ifndef ZHIYI_VOICE_REMOTE
 
 struct SpeechRecognizer::Impl {
     std::unique_ptr<Ort::Session> session;
@@ -312,6 +333,7 @@ bool SpeechRecognizer::load(const std::wstring& model, const std::wstring& token
         // on this model while the session is made: basic ones only there.
         options.SetGraphOptimizationLevel(gpu_device >= 0 ? GraphOptimizationLevel::ORT_ENABLE_BASIC
                                                           : GraphOptimizationLevel::ORT_ENABLE_ALL);
+#ifdef _WIN32
         if (gpu_device >= 0) {
             options.DisableMemPattern();
             options.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
@@ -327,7 +349,17 @@ bool SpeechRecognizer::load(const std::wstring& model, const std::wstring& token
             options.SetIntraOpNumThreads((std::max)(1, threads));
             options.SetInterOpNumThreads(1);
         }
-        impl->session = std::make_unique<Ort::Session>(ort_env(), model.c_str(), options);
+#else
+        if (gpu_device >= 0) {
+            if (error) *error = "no graphics card support on this system";
+            return false;
+        }
+        options.SetIntraOpNumThreads((std::max)(1, threads));
+        options.SetInterOpNumThreads(1);
+#endif
+        // path::c_str() is wchar_t on Windows and UTF-8 char elsewhere (ORTCHAR_T both times).
+        impl->session = std::make_unique<Ort::Session>(ort_env(), std::filesystem::path(model).c_str(),
+                                                       options);
         Ort::Session& session = *impl->session;
         impl->neg_mean = metadata_floats(session, "neg_mean");
         impl->inv_stddev = metadata_floats(session, "inv_stddev");
@@ -427,6 +459,8 @@ bool SpeechRecognizer::transcribe(const float* samples, std::size_t count, Langu
     return true;
 }
 
+#endif  // ZHIYI_VOICE_REMOTE
+
 // ---- Silero VAD (v4: input, sr, h, c -> output, hn, cn) ----
 
 namespace {
@@ -460,7 +494,8 @@ bool SpeechDetector::load(const std::wstring& model, std::string* error) {
         Ort::SessionOptions options;
         options.SetIntraOpNumThreads(1);
         options.SetInterOpNumThreads(1);
-        impl->session = std::make_unique<Ort::Session>(ort_env(), model.c_str(), options);
+        impl->session = std::make_unique<Ort::Session>(ort_env(), std::filesystem::path(model).c_str(),
+                                                       options);
         if (impl->session->GetInputCount() != 4) {
             if (error) *error = "not a Silero VAD v4 model";
             return false;

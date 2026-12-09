@@ -1,0 +1,4 @@
+module ZhiyiVoiceOverlayCheckC {
+    header "overlay_check.h"
+    export *
+}

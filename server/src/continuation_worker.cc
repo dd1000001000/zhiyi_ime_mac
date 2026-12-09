@@ -55,8 +55,11 @@ void ContinuationWorker::run() {
                     jobs_.erase(due);
                     break;
                 }
-                // Until it is due, or a submit or stop changes what waits.
-                wake_.wait_until(lock, due->second.due);
+                // Until it is due, or a submit or stop changes what waits. The time point is
+                // copied: wait_until reads it again after the wake, and by then stop() may have
+                // cleared the map it lives in (a use after free that only a sanitizer sees).
+                const auto due_time = due->second.due;
+                wake_.wait_until(lock, due_time);
             }
         }
         if (!compute_(*job.work, *job.runtime)) continue;

@@ -5,7 +5,11 @@
 #include <algorithm>
 #include <cstdint>
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <cerrno>
+#endif
 
 #include <cxxime/candidate.h>
 #include <cxxime/input_limits.h>
@@ -17,6 +21,25 @@
 
 namespace {
 
+#ifndef _WIN32
+// The error_code of a result is an errno value on macOS (what the code below names as Win32 error
+// values on Windows, which the settings program compares). The pairs, to map back in Swift:
+//   ERROR_SUCCESS           -> 0
+//   ERROR_NOT_READY         -> EAGAIN     the engine is not initialized
+//   ERROR_INVALID_DATA      -> EILSEQ     a request or entry that is not valid (as user_backup.cc)
+//   ERROR_BUFFER_OVERFLOW   -> EOVERFLOW  an entry, or the answer, too long to send
+//   ERROR_NOT_SUPPORTED     -> ENOTSUP    that operation on that resource
+//   ERROR_REVISION_MISMATCH -> ESTALE     the candidate order changed since expected_version
+//   ERROR_GEN_FAILURE       -> EIO        the operation failed
+constexpr std::uint32_t ERROR_SUCCESS = 0;
+constexpr std::uint32_t ERROR_NOT_READY = EAGAIN;
+constexpr std::uint32_t ERROR_INVALID_DATA = EILSEQ;
+constexpr std::uint32_t ERROR_BUFFER_OVERFLOW = EOVERFLOW;
+constexpr std::uint32_t ERROR_NOT_SUPPORTED = ENOTSUP;
+constexpr std::uint32_t ERROR_REVISION_MISMATCH = ESTALE;
+constexpr std::uint32_t ERROR_GEN_FAILURE = EIO;
+
+#endif
 std::uint32_t lexicon_error(cxxime::IPCStatus status) {
     switch (status) {
         case cxxime::IPCStatus::OK:

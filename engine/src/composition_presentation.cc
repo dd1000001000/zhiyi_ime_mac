@@ -143,10 +143,15 @@ CompositionPresentation derive_composition_presentation(const CompositionState& 
             }
         }
         if (path != segmented.paths.end()) {
+            // `boundaries` holds the places where a mark is added, which mapped_active_offset
+            // counts. A typed apostrophe (xi'an) is part of the syllable before it and is the
+            // mark of that boundary: none is added there, so none may be counted.
             std::size_t boundary = 0;
             for (std::size_t index = 0; index + 1 < path->input_lengths.size(); ++index) {
                 boundary += path->input_lengths[index];
-                boundaries.push_back(boundary);
+                if (boundary > 0 && state.active().input[boundary - 1] != '\'') {
+                    boundaries.push_back(boundary);
+                }
             }
         }
     }
@@ -155,8 +160,7 @@ CompositionPresentation derive_composition_presentation(const CompositionState& 
     presentation.display_preedit.append(presentation.logical_preedit, 0,
                                         presentation.converted_prefix_bytes);
     for (std::size_t index = 0; index < state.active().input.size(); ++index) {
-        if (std::binary_search(boundaries.begin(), boundaries.end(), index) &&
-            state.active().input[index - 1] != '\'') {
+        if (std::binary_search(boundaries.begin(), boundaries.end(), index)) {
             presentation.display_preedit.push_back('\'');
         }
         presentation.display_preedit.push_back(state.active().input[index]);

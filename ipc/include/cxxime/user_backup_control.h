@@ -37,6 +37,8 @@ bool decode_user_backup_request(const std::string& payload, UserBackupControlReq
 bool encode_user_backup_result(const UserBackupControlResult& result, std::string* payload);
 bool decode_user_backup_result(const std::string& payload, UserBackupControlResult* result);
 
+#ifdef _WIN32
+// The named pipe client: Windows only (macOS runs the handler in the process, no pipe).
 class UserBackupControlClient {
 public:
     explicit UserBackupControlClient(int timeout_ms = 1500, const std::wstring& pipe_name = L"");
@@ -53,6 +55,7 @@ private:
     int timeout_ms_;
     std::wstring pipe_name_;
 };
+#endif  // _WIN32
 
 } // namespace cxxime
 

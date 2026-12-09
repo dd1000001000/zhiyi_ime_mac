@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<!-- Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only. Filled in by make_pkg.sh. -->
+<html lang="zh-Hans">
+<head><meta charset="utf-8"><style>
+body { font-family: -apple-system, "PingFang SC", sans-serif; font-size: 13px; line-height: 1.6; }
+h2 { font-size: 16px; }
+</style></head>
+<body>
+<h2>@DISPLAY_NAME@ 已安装</h2>
+<p>第一次安装时，设置程序会自动打开“启用指南”（升级时不打开；没有打开也不影响安装，按下面做即可）。</p>
+<p>还需要添加一次（升级时不用）：</p>
+<ol>
+<li>打开 系统设置 → 键盘 → 文字输入 → 编辑…</li>
+<li>点左下角的 “+”，左侧选 “简体中文”，找到 “@DISPLAY_NAME@” 并添加。</li>
+</ol>
+<p>在 “+” 里找不到它：先<b>完全退出</b>系统设置再打开；还是没有，可能需要<b>注销再登录</b>一次。</p>
+<p>系统设置会提示：开发者可以访问通过这个输入法输入的任何内容。输入法需要读到你按的键才能工作，所有 macOS 输入法都是这样。</p>
+<p>如果你个人文件夹的 “资源库/Input Methods” 里原来有这个输入法的另一份副本，安装器没有删除它，而是移到了
+“资源库/Application Support/@APP_SUPPORT_DIR@/replaced-copies”。</p>
+@SOURCE@
+</body>
+</html>

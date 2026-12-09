@@ -1,8 +1,13 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 #include <cxxime/voice_files.h>
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <zhiyi/unicode.h>
+#endif
 
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 
@@ -14,6 +19,9 @@ namespace cxxime {
 namespace voice {
 
 namespace {
+
+#ifdef _WIN32
+constexpr wchar_t kSeparator[] = L"\\";
 
 std::wstring wide(const std::string& text) {
     if (text.empty()) return {};
@@ -27,6 +35,16 @@ bool file_exists(const std::wstring& path) {
     const DWORD attributes = GetFileAttributesW(path.c_str());
     return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
 }
+#else
+constexpr wchar_t kSeparator[] = L"/";
+
+std::wstring wide(const std::string& text) { return zhiyi::platform::utf8_to_wide(text); }
+
+bool file_exists(const std::wstring& path) {
+    std::error_code error;
+    return std::filesystem::is_regular_file(std::filesystem::path(path), error);
+}
+#endif
 
 // A plain folder name (v<N>): no separators or "..".
 bool safe_dir(const std::string& dir) {
@@ -47,18 +65,28 @@ const char* voice_model_dir(VoiceModel model) { return model == VoiceModel::kQwe
 bool find_installed(InstalledModel* installed) { return find_installed(VoiceModel::kSenseVoice, installed); }
 
 bool find_installed(VoiceModel model, InstalledModel* installed) {
-    const std::wstring root = wide(local_data_dir()) + wide(voice_model_dir(model)) + L"\\";
+    const std::wstring root = wide(local_data_dir()) + wide(voice_model_dir(model)) + kSeparator;
     std::ifstream file{std::filesystem::path(root + wide(kVoiceInstalled))};
     const nlohmann::json state = nlohmann::json::parse(file, nullptr, false);
     if (!state.is_object() || !state.contains("dir") || !state["dir"].is_string() ||
         !safe_dir(state["dir"].get<std::string>())) {
         return false;
     }
+    // "version" is a whole number of 32 bits, or is not there (0). Anything else is no record of an
+    // installed model; value() would throw on text or null.
+    std::uint32_t version = 0;
+    const auto number = state.find("version");
+    if (number != state.end()) {
+        if (!number->is_number_integer()) return false;
+        const auto value = number->get<std::int64_t>();  // above INT64_MAX: negative here
+        if (value < 0 || value > UINT32_MAX) return false;
+        version = static_cast<std::uint32_t>(value);
+    }
     InstalledModel found;
     found.kind = model;
-    found.dir = root + wide(state["dir"].get<std::string>()) + L"\\";
+    found.dir = root + wide(state["dir"].get<std::string>()) + kSeparator;
     found.vad = found.dir + wide(kVoiceVadFile);
-    found.version = state.value("version", 0u);
+    found.version = version;
     if (model == VoiceModel::kQwen) {
         found.model = found.dir + wide(kQwenEncoderFile);
         found.decoder = found.dir + wide(kQwenDecoderFile);

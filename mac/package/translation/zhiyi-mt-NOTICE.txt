@@ -1,0 +1,37 @@
+Zhiyi offline translation model
+
+The model is not part of this application. The Learning page of the settings downloads it from the
+release tagged "translator" of https://github.com/dd1000001000/zhiyi_ime (or imports an offline
+package of it) into the user data folder; the llama-server in Contents/Helpers runs it.
+
+License: the Apache License, Version 2.0 (Apache-2.0.txt beside this file). The project's NOTICE
+records this licence for the weights of the offline translation models it trained, naming versions
+2, 3, 4 and 5.
+
+Base model: NiuTrans LMT-60-0.6B, https://huggingface.co/NiuTrans/LMT-60-0.6B ,
+Apache License 2.0, with fewer of its layers.
+
+Distilled from translations made by Tencent Hy-MT2-7B, https://huggingface.co/tencent/Hy-MT2-7B ,
+and Hy-MT2-30B-A3B, https://huggingface.co/tencent/Hy-MT2-30B-A3B , both Apache License 2.0.
+
+Version 5 (V5-Preview) was trained further from version 4. The translations of candidates in their
+context that it learned from were written by Qwen3.8-27B (Qwen team, Alibaba Cloud,
+https://huggingface.co/Qwen , Apache License 2.0), and GlotLID
+(https://huggingface.co/cis-lmu/glotlid , Apache License 2.0) told the language of translations in
+its reinforcement learning.
+
+The project's model pages, https://github.com/dd1000001000/zhiyi_models , list SkyPile-150B, LCCC,
+C4 and mC4, SODA and Tatoeba as the text of the word choice, composition and translation training
+data, without saying which version of the translation model used which of them.
+
+The llama-server in Contents/Helpers
+------------------------------------
+
+Its licence is llama.cpp-LICENSE.txt, and the licences of other code compiled into it are in
+llama-server-ThirdPartyNotices.txt and in these files beside this one:
+Pillow-MIT-CMU.txt, arm-optimized-routines-LICENSE.txt, FP16-MIT.txt, whisper.cpp-MIT.txt,
+ggllm.cpp-MIT.txt, yarn-MIT.txt, HuggingFace-jinja-MIT.txt (the chat template engine follows
+huggingface.js, Copyright (c) 2023 Hugging Face) and DeepSeek-MIT.txt (image preprocessing ported
+from DeepSeek's DeepSeek-V4-Flash-Vision code, Copyright (c) 2023 DeepSeek). THIRD_PARTY_NOTICES.txt
+says which code each one covers, names the code in it that follows Apache-2.0 sources
+(Apache-2.0.txt), and carries the Unicode licence for the character tables in it.

@@ -1,0 +1,644 @@
+// Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
+//
+// `--headless-typing`: the real engine and the real InputAdapter, with a fake text field, a
+// recording candidate window and a recording indicator instead of AppKit and InputMethodKit. For the
+// integration step: it runs the adapter over the bundled dictionaries without a window server
+// session, an application or an installed input method.
+//
+// Input, standard input or `--cases FILE`: one case per line, empty lines and lines starting with
+// `#` skipped. Printable ASCII is typed as on a US keyboard (capitals and shifted symbols hold
+// Shift); everything else is in braces:
+//   {space} {enter} {bs} {esc} {tab} {del} {left} {right} {up} {down} {home} {end} {pgup} {pgdn}
+//   {shift} {rshift} {ctrl} {rctrl} {alt}   a modifier pressed and released alone (flagsChanged)
+//   {caps}                                   Caps Lock changed
+//   {kp0}..{kp9} {kpenter} {kp.} {kp+} {kp-} {kp*} {kp/} {kp=} {kpclear}   keypad keys (numericPad flag)
+//   {f1}..{f12} {help} {eisu} {kana}         function keys and keys with no virtual key
+//   {NAME*N}                                 one press of a key, then N-1 autorepeat events ({pgdn*3})
+//   {ctrl+;} {ctrl+space} {shift+space} {ctrl+.} {alt+a} {shift+u}   a key with modifiers held
+//   {select:N}                               a click on the Nth candidate (from 1) of the window
+//   {menu:NAME}                              a choice of the input method's menu: pinyin, wubi,
+//                                            shuangpin, initials, chinese, english, englishwords,
+//                                            cpunct, epunct, full, half
+//   {wait:gloss}                             waits (at most 60 s, running the main run loop, as
+//                                            the input method does between keys) until every row of
+//                                            the window that holds a letter (Chinese characters
+//                                            count; emoji and symbols get no translation) has one:
+//                                            those of the offline translation model arrive late
+//                                            (candidatesDidChange). A case whose rows do not get
+//                                            theirs in time fails.
+//   {idle:MS}                                runs the main run loop for MS milliseconds (at most
+//                                            120000): the pause between two keys
+//   {{                                       the key {
+//   {hold:K} {release:K}   a modifier (shift, rctrl ...) down, and later up (flagsChanged)
+//   {lose:K}               the modifier is released but no event says so (voice key checks)
+//   {secure:on} {secure:off}   secure input (a password field somewhere)
+//   {blur} {focus}         deactivateServer: and activateServer: of the controller
+//   {commit}               commitComposition: (a click elsewhere, another input source)
+//   {nomarked}             from here on the field keeps no marked text
+// and, only in a run with voice input (mac/ime/Tests/voice, never the input method's own binary):
+//   {voice:NAME}           told to the made-up microphone and system (Tests/voice/voice_world.h)
+//   {wait:voice}           runs the main run loop until voice input is neither recording nor
+//                          recognizing for the field (at most 20 s; else the case fails)
+// Output: one JSON line per case with the state after its last key.
+//   line, text (what the field holds, marked text included), marked (the marked text), composing,
+//   caret, candidates, highlighted, window (visible), preedit_window, indicator (texts shown),
+//   passed (the keys the adapter did not take: the application would get them), error, and of the
+//   window (all four empty, page_buttons "none", while it is hidden):
+//     labels        the label of every row ("1. 2. 3.", "a. b. c." in V mode)
+//     page          "current/total" as the adapter gave them to the window
+//     extent        what the engine knows after this page: exhausted, has_more, indeterminate
+//     page_buttons  "none" when the window draws none, else "prev:on|off next:on|off"
+//   labels and page_buttons are those of the window's own layout (mac/candidate/Sources/Layout)
+//   with the default style, vertical, and a made-up text measurement.
+//   Learning mode (docs/learning-mode.md), one entry per row, [] while the window is hidden:
+//     glosses       the translation the engine gave with the candidate ("" none; U+001F between
+//                   a part of speech label and the text, U+001E between senses)
+//     drawn_glosses what that window layout draws after the candidate, with the style the case's
+//                   settings give (style.layout, the font)
+//   and for a case with {wait:gloss}, of its last one:
+//     before_wait   candidates, highlighted, page and glosses as they were when it started
+//     wait_ms       how long it waited (not the same from run to run)
+// Every case starts with a new adapter, an empty field and Chinese, half width, Chinese punctuation,
+// full pinyin. A run with voice input adds voice_shown (the recognized text still marked),
+// voice_active and what the made-up system reports.
+// Nothing is read from or written to the user's data: the caller sets ZHIYI_HOME (as it must, see
+// mac/ime/README.md).
+
+import Foundation
+import ZhiyiBridge
+
+/// Voice input of a headless run: a made-up microphone, permission, recognizer and voice bar
+/// (mac/ime/Tests/voice). `--headless-typing` of the input method's binary has none, and nothing
+/// here can reach a real device.
+@MainActor
+protocol HeadlessVoice: AnyObject {
+    var devices: ZYBVoiceDevices { get }
+    /// The engine runs: its folders are known.
+    func engineStarted()
+    /// A {voice:NAME} or {secure:...} step; false: not understood, or it did not happen in time.
+    func command(_ name: String) -> Bool
+    func report() -> [String: Any]
+}
+
+// MARK: - Fakes
+
+@MainActor
+private final class FieldClient: TextClient {
+    var document: [UInt16] = []
+    var marked: NSRange?
+    var caret = 0
+    var secure = false
+    var keepsMarked = true
+
+    var bundleIdentifier: String? { "headless.field" }
+    var clientIdentifier: String? { "headless-field-1" }
+    var windowLevel: Int { 0 }
+    var isSecureInputActive: Bool { secure }
+
+    func selectedRange() -> NSRange { NSRange(location: caret, length: 0) }
+    func markedRange() -> NSRange { marked ?? NSRange(location: NSNotFound, length: 0) }
+
+    func text(in range: NSRange) -> String? {
+        guard range.location >= 0, NSMaxRange(range) <= document.count else { return nil }
+        return String(decoding: document[range.location..<NSMaxRange(range)], as: UTF16.self)
+    }
+
+    func lineRect(forCharacterIndex index: Int) -> CGRect? {
+        CGRect(x: 100 + Double(index) * 14, y: 400, width: 1, height: 18)
+    }
+
+    func insertText(_ text: String, replacementRange: NSRange) {
+        let units = Array(text.utf16)
+        if let marked {
+            document.replaceSubrange(marked.location..<NSMaxRange(marked), with: units)
+            caret = marked.location + units.count
+        } else {
+            document.insert(contentsOf: units, at: caret)
+            caret += units.count
+        }
+        marked = nil
+    }
+
+    func setMarkedText(_ text: MarkedText, replacementRange: NSRange) {
+        guard keepsMarked else { return }
+        let units = Array(text.text.utf16)
+        let start: Int
+        if let marked {
+            document.replaceSubrange(marked.location..<NSMaxRange(marked), with: units)
+            start = marked.location
+        } else {
+            document.insert(contentsOf: units, at: caret)
+            start = caret
+        }
+        marked = NSRange(location: start, length: units.count)
+        caret = start + min(max(text.cursor, 0), units.count)
+    }
+
+    func clearMarkedText() {
+        if let marked {
+            document.removeSubrange(marked.location..<NSMaxRange(marked))
+            caret = marked.location
+        }
+        marked = nil
+    }
+
+    var documentText: String { String(decoding: document, as: UTF16.self) }
+    var markedText: String {
+        guard let marked else { return "" }
+        return String(decoding: document[marked.location..<NSMaxRange(marked)], as: UTF16.self)
+    }
+}
+
+@MainActor
+private final class RecordingWindow: CandidateWindow {
+    private(set) var visible = false
+    private(set) var content: CandidateWindowContent?
+    private var selectHandler: (@MainActor (Int) -> Void)?
+    private var pageHandler: (@MainActor (CandidatePageDirection) -> Void)?
+    private weak var owner: AnyObject?
+
+    var isVisible: Bool { visible }
+    var displayedCandidateCount: Int { content?.page.items.count ?? 0 }
+
+    func update(_ content: CandidateWindowContent) { self.content = content }
+    func show(caretRect: CGRect, clientWindowLevel: Int) { visible = true }
+    func move(toCaretRect caretRect: CGRect) {}
+    func hide() { visible = false }
+    func resetPlacement() {}
+
+    func setHandlers(owner: AnyObject, onCandidateSelected: @escaping @MainActor (Int) -> Void,
+                     onPageRequested: @escaping @MainActor (CandidatePageDirection) -> Void) {
+        self.owner = owner
+        selectHandler = onCandidateSelected
+        pageHandler = onPageRequested
+    }
+
+    func clearHandlers(owner: AnyObject) {
+        guard self.owner === owner else { return }
+        selectHandler = nil
+        pageHandler = nil
+    }
+
+    func click(candidate index: Int) { selectHandler?(index) }
+}
+
+@MainActor
+private final class RecordingIndicator: StatusIndicator {
+    private(set) var shown: [String] = []
+    func show(_ text: String, caretRect: CGRect, clientWindowLevel: Int) { shown.append(text) }
+    func hide() {}
+}
+
+// MARK: - What the window draws
+
+/// Every character a square of the font's size: labels and page buttons do not depend on it.
+private struct FixedMeasurer: TextMeasuring {
+    func width(of text: String, font: FontSpec) -> CGFloat { CGFloat(text.count) * font.size }
+    func lineHeight(of font: FontSpec) -> CGFloat { font.size }
+}
+
+/// The report of the window's labels and page buttons (see the top of the file). `content` is nil
+/// when the window is hidden.
+private func windowReport(_ content: CandidateWindowContent?) -> [String: String] {
+    guard let content else { return ["labels": "", "page": "", "extent": "", "page_buttons": "none"] }
+    let layout = calculateCandidateWindowLayout(
+        CandidateWindowInput(page: content.page, pageCurrent: content.pageCurrent,
+                             pageTotal: content.pageTotal, preedit: content.preedit,
+                             letterLabels: content.letterLabels),
+        style: CandidateStyle(), theme: Theme(), measurer: FixedMeasurer())
+    let extent: String
+    switch content.page.extent.state {
+    case .exhausted: extent = "exhausted"
+    case .hasMore: extent = "has_more"
+    case .indeterminate: extent = "indeterminate"
+    }
+    func state(_ direction: CandidatePageDirection) -> String { layout.canPage(direction) ? "on" : "off" }
+    return [
+        "labels": layout.rows.map(\.label).joined(separator: " "),
+        "page": "\(content.pageCurrent)/\(content.pageTotal)",
+        "extent": extent,
+        "page_buttons": layout.showsPageButtons ? "prev:\(state(.previous)) next:\(state(.next))" : "none",
+    ]
+}
+
+/// The translations of the window's rows (see the top of the file).
+private func glossReport(_ content: CandidateWindowContent?, style: CandidateStyle) -> [String: [String]] {
+    guard let content else { return ["glosses": [], "drawn_glosses": []] }
+    let layout = calculateCandidateWindowLayout(
+        CandidateWindowInput(page: content.page, pageCurrent: content.pageCurrent,
+                             pageTotal: content.pageTotal, preedit: content.preedit,
+                             letterLabels: content.letterLabels),
+        style: style, theme: Theme(), measurer: FixedMeasurer())
+    return ["glosses": content.page.items.map(\.gloss), "drawn_glosses": layout.rows.map(\.gloss)]
+}
+
+// MARK: - Key scripts
+
+private enum ScriptStep {
+    case key(keyCode: UInt16, modifiers: [UInt16], label: String, repeats: Int)
+    case modifierTap(UInt16)
+    case capsLock
+    case click(Int)
+    case menu(MenuCommand)
+    case waitForGlosses
+    case idle(milliseconds: Int)
+    case modifier(UInt16, down: Bool)
+    case loseModifier(UInt16)
+    case secure(Bool)
+    case blur
+    case focus
+    case commit
+    case noMarked
+    case voice(String)
+    case waitForVoice
+}
+
+private let menuCommands: [String: MenuCommand] = [
+    "pinyin": .pinyin, "wubi": .wubi, "shuangpin": .shuangpin, "initials": .pinyinInitials,
+    "chinese": .chinese, "english": .english, "englishwords": .englishWords,
+    "cpunct": .chinesePunct, "epunct": .englishPunct, "full": .fullShape, "half": .halfShape,
+]
+
+/// kVK codes by position on a US keyboard.
+private let unshifted: [Character: UInt16] = [
+    "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11,
+    "q": 12, "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21,
+    "6": 22, "5": 23, "=": 24, "9": 25, "7": 26, "-": 27, "8": 28, "0": 29, "]": 30, "o": 31,
+    "u": 32, "[": 33, "i": 34, "p": 35, "l": 37, "j": 38, "'": 39, "k": 40, ";": 41, "\\": 42,
+    ",": 43, "/": 44, "n": 45, "m": 46, ".": 47, "`": 50,
+]
+private let shiftedSymbols: [Character: Character] = [
+    "~": "`", "!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6", "&": "7", "*": "8",
+    "(": "9", ")": "0", "_": "-", "+": "=", "{": "[", "}": "]", "|": "\\", ":": ";", "\"": "'",
+    "<": ",", ">": ".", "?": "/",
+]
+private let namedKeys: [String: UInt16] = [
+    "space": 49, "enter": 36, "bs": 51, "esc": 53, "tab": 48, "del": 117, "left": 123, "right": 124,
+    "down": 125, "up": 126, "home": 115, "end": 119, "pgup": 116, "pgdn": 121,
+    // The numeric keypad (these keys carry the numericPad flag), function keys and keys with no VK.
+    "kp0": 82, "kp1": 83, "kp2": 84, "kp3": 85, "kp4": 86, "kp5": 87, "kp6": 88, "kp7": 89, "kp8": 91,
+    "kp9": 92, "kpenter": 76, "kp.": 65, "kp+": 69, "kp-": 78, "kp*": 67, "kp/": 75, "kp=": 81,
+    "kpclear": 71,
+    "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97, "f7": 98, "f8": 100, "f9": 101,
+    "f10": 109, "f11": 103, "f12": 111,
+    "help": 114, "eisu": 102, "kana": 104,
+]
+private let keypadCodes: Set<UInt16> = [82, 83, 84, 85, 86, 87, 88, 89, 91, 92, 76, 65, 69, 78, 67, 75, 81, 71]
+private let modifierKeyCodes: [String: UInt16] = [
+    "shift": 56, "rshift": 60, "ctrl": 59, "rctrl": 62, "alt": 58, "ralt": 61, "cmd": 55, "rcmd": 54,
+]
+
+/// The flags of a modifier key held (family bit and the device-dependent bit of the physical key).
+private func heldFlags(forModifier keyCode: UInt16) -> ModifierFlags {
+    switch keyCode {
+    case 56: return [.shift, .leftShift]
+    case 60: return [.shift, .rightShift]
+    case 59: return [.control, .leftControl]
+    case 62: return [.control, .rightControl]
+    case 58: return [.option, .leftOption]
+    case 61: return [.option, .rightOption]
+    case 55: return [.command, .leftCommand]
+    case 54: return [.command, .rightCommand]
+    default: return []
+    }
+}
+
+private func parseScript(_ line: String) -> [ScriptStep]? {
+    var steps: [ScriptStep] = []
+    let characters = Array(line)
+    var index = 0
+    while index < characters.count {
+        let character = characters[index]
+        if character == "{" {
+            if index + 1 < characters.count, characters[index + 1] == "{" {
+                steps.append(.key(keyCode: 33, modifiers: [56], label: "{", repeats: 0))
+                index += 2
+                continue
+            }
+            guard let close = characters[index...].firstIndex(of: "}") else { return nil }
+            var name = String(characters[(index + 1)..<close]).lowercased()
+            index = close + 1
+            // `{name*N}`: one press, then N-1 autorepeat events of the same key (isRepeat).
+            var repeats = 0
+            if let star = name.lastIndex(of: "*"), star != name.startIndex,
+               let count = Int(name[name.index(after: star)...]), count >= 1 {
+                repeats = count - 1
+                name = String(name[..<star])
+            }
+            if name == "caps" {
+                steps.append(.capsLock)
+            } else if name == "wait:gloss" {
+                steps.append(.waitForGlosses)
+            } else if name == "wait:voice" {
+                steps.append(.waitForVoice)
+            } else if name.hasPrefix("voice:") {
+                steps.append(.voice(String(name.dropFirst(6))))
+            } else if name == "secure:on" || name == "secure:off" {
+                steps.append(.secure(name == "secure:on"))
+            } else if name == "blur" {
+                steps.append(.blur)
+            } else if name == "focus" {
+                steps.append(.focus)
+            } else if name == "commit" {
+                steps.append(.commit)
+            } else if name == "nomarked" {
+                steps.append(.noMarked)
+            } else if name.hasPrefix("hold:"), let code = modifierKeyCodes[String(name.dropFirst(5))] {
+                steps.append(.modifier(code, down: true))
+            } else if name.hasPrefix("release:"), let code = modifierKeyCodes[String(name.dropFirst(8))] {
+                steps.append(.modifier(code, down: false))
+            } else if name.hasPrefix("lose:"), let code = modifierKeyCodes[String(name.dropFirst(5))] {
+                steps.append(.loseModifier(code))
+            } else if name.hasPrefix("idle:"), let time = Int(name.dropFirst(5)), (1...120_000).contains(time) {
+                steps.append(.idle(milliseconds: time))
+            } else if name.hasPrefix("select:"), let number = Int(name.dropFirst(7)), number >= 1 {
+                steps.append(.click(number - 1))
+            } else if name.hasPrefix("menu:"), let command = menuCommands[String(name.dropFirst(5))] {
+                steps.append(.menu(command))
+            } else if let modifier = modifierKeyCodes[name] {
+                steps.append(.modifierTap(modifier))
+            } else if let code = namedKeys[name] {
+                steps.append(.key(keyCode: code, modifiers: [], label: name, repeats: repeats))
+            } else if name.contains("+") {
+                var parts = name.components(separatedBy: "+")
+                let last = parts.removeLast()
+                var modifiers: [UInt16] = []
+                for part in parts {
+                    guard let code = modifierKeyCodes[part] else { return nil }
+                    modifiers.append(code)
+                }
+                let key: UInt16
+                if let code = namedKeys[last] {
+                    key = code
+                } else if last.count == 1, let code = unshifted[Character(last)] {
+                    key = code
+                } else {
+                    return nil
+                }
+                steps.append(.key(keyCode: key, modifiers: modifiers, label: name, repeats: repeats))
+            } else {
+                return nil
+            }
+            continue
+        }
+        index += 1
+        if let code = unshifted[character] {
+            steps.append(.key(keyCode: code, modifiers: [], label: String(character), repeats: 0))
+        } else if character == " " {
+            steps.append(.key(keyCode: 49, modifiers: [], label: "space", repeats: 0))
+        } else if let base = shiftedSymbols[character], let code = unshifted[base] {
+            steps.append(.key(keyCode: code, modifiers: [56], label: String(character), repeats: 0))
+        } else if character.isLetter, character.isUppercase,
+                  let code = unshifted[Character(character.lowercased())] {
+            steps.append(.key(keyCode: code, modifiers: [56], label: String(character), repeats: 0))
+        } else {
+            return nil
+        }
+    }
+    return steps
+}
+
+// MARK: - Runner
+
+/// The modifier keys that are down now, whatever events said.
+@MainActor
+private final class Keyboard {
+    var down: ModifierFlags = []
+}
+
+@MainActor
+enum HeadlessTyping {
+    /// How many times the settings were applied (the notices of ServiceHost.onSettingsChange).
+    private static var settingsApplied = 0
+
+    /// Runs the main run loop until the settings were applied after `before`, at most `limit`
+    /// seconds (nothing is applied when the menu choice changes nothing).
+    private static func waitForSettings(after before: Int, limit: TimeInterval = 0.4) {
+        let deadline = Date(timeIntervalSinceNow: limit)
+        while settingsApplied == before, Date() < deadline {
+            RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
+        }
+        if settingsApplied != before {  // a short extra turn: the engine applies after the notice
+            RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.02))
+        }
+    }
+
+    /// {wait:gloss}: runs the main run loop, where the session's candidatesDidChange arrives, until
+    /// every row of the visible window that holds a letter has a translation, at most `limit`
+    /// seconds.
+    private static func waitForGlosses(_ window: RecordingWindow, limit: TimeInterval = 60) -> Bool {
+        func complete() -> Bool {
+            guard window.visible, let items = window.content?.page.items, !items.isEmpty else { return false }
+            return items.allSatisfy { !$0.gloss.isEmpty || !$0.text.contains(where: \.isLetter) }
+        }
+        let deadline = Date(timeIntervalSinceNow: limit)
+        while !complete(), Date() < deadline {
+            RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
+        }
+        return complete()
+    }
+
+    static func run(identity: Result<ProductIdentity, IdentityError>, dataDirectory: URL?,
+                    voice: HeadlessVoice? = nil) -> Int32 {
+        guard case .success(let identity) = identity else {
+            if case .failure(let error) = identity {
+                FileHandle.standardError.write(Data("headless-typing: \(error)\n".utf8))
+            }
+            return 1
+        }
+        guard ProcessInfo.processInfo.environment["ZHIYI_HOME"] != nil else {
+            FileHandle.standardError.write(Data("headless-typing: set ZHIYI_HOME to a scratch folder\n".utf8))
+            return 1
+        }
+
+        let arguments = CommandLine.arguments
+        var input = ""
+        if let index = arguments.firstIndex(of: "--cases"), index + 1 < arguments.count {
+            guard let text = try? String(contentsOfFile: arguments[index + 1], encoding: .utf8) else {
+                FileHandle.standardError.write(Data("headless-typing: cannot read the cases file\n".utf8))
+                return 1
+            }
+            input = text
+        } else {
+            while let line = readLine(strippingNewline: false) { input += line }
+        }
+
+        let host = ServiceHost(identity: identity, dataDirectory: dataDirectory)
+        host.voiceDevices = voice?.devices
+        guard host.start(backgroundWorkers: true) else {
+            FileHandle.standardError.write(Data("headless-typing: the engine did not start\n".utf8))
+            return 1
+        }
+        // A menu choice or the reset of a case is saved as a settings patch that the writer thread
+        // applies some milliseconds later, and applying one rebuilds the engine's pipelines (an
+        // open composition is kept when its letters still mean the same, dropped when they do not:
+        // a mode switch; platform/README.md). The run waits for that notice, like a person who
+        // clicks the menu and only then types.
+        host.onSettingsChange = { _ in settingsApplied += 1 }
+        voice?.engineStarted()
+        var exitCode: Int32 = 0
+        for rawLine in input.split(separator: "\n", omittingEmptySubsequences: true) {
+            let line = String(rawLine).trimmingCharacters(in: CharacterSet(charactersIn: "\r"))
+            if line.isEmpty || line.hasPrefix("#") { continue }
+            let settings = AppSettings(runtimeJSON: host.runtimeConfigJSON,
+                                       uiLanguageIsChinese: host.uiLanguageIsChinese)
+            let result = runCase(line, host: host, settings: settings.adapter, style: settings.style,
+                                 voice: voice)
+            if result["error"] != nil { exitCode = 2 }
+            if let data = try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]),
+               let text = String(data: data, encoding: .utf8) {
+                print(text)
+            }
+        }
+        // Next to the engine's log on stderr: what it says after this line happened after the last
+        // case. The process waits for a model load before it ends (ProcessExit), so "model loaded"
+        // somewhere in the log does not say that the model was there while a case was typed.
+        if ProcessInfo.processInfo.environment["ZHIYI_LOG_STDERR"] != nil {
+            FileHandle.standardError.write(Data("headless-typing: the last case is answered\n".utf8))
+        }
+        host.stop()
+        return exitCode
+    }
+
+    /// The switch states (Chinese, width, punctuation) are shared by every session of the process, so
+    /// a case that toggles one would change the next: every case starts from Chinese, half width,
+    /// Chinese punctuation.
+    private static func resetSwitchStates(_ host: ServiceHost) {
+        guard let session = host.makeSession() else { return }
+        defer { session.end() }
+        let status = session.status().imeStatus
+        let before = settingsApplied
+        defer { if status.inputMode != .pinyin || status.pinyinStyle != .full { waitForSettings(after: before) } }
+        if !status.chineseMode { _ = session.toggleChinese() }
+        if status.fullShape { _ = session.toggleFullShape() }
+        if !status.chinesePunct { _ = session.togglePunctuation() }
+        if status.inputMode != .pinyin { _ = session.switchInputMode(.pinyin) }
+        if status.pinyinStyle != .full { _ = session.setPinyinStyle(.full) }
+    }
+
+    private static func runCase(_ line: String, host: ServiceHost, settings: AdapterSettings,
+                                style: CandidateStyle, voice: HeadlessVoice?) -> [String: Any] {
+        var result: [String: Any] = ["line": line]
+        guard let steps = parseScript(line) else {
+            result["error"] = "cannot parse the key script"
+            return result
+        }
+
+        resetSwitchStates(host)
+        let field = FieldClient()
+        let window = RecordingWindow()
+        let indicator = RecordingIndicator()
+        let registry = ActiveAdapterRegistry()
+        let keyboard = Keyboard()
+        let adapter = InputAdapter(sessionFactory: { host.makeSession() }, window: window,
+                                   indicator: indicator, registry: registry, settings: { settings },
+                                   voiceKeys: host.makeVoiceKeys(),
+                                   modifierState: { keyboard.down })
+        adapter.activate(client: field)
+
+        var passed: [String] = []
+        var held: ModifierFlags = []
+        var capsLock = false
+
+        func flagsChanged(_ keyCode: UInt16, down: Bool) {
+            let bits = heldFlags(forModifier: keyCode)
+            if down { held.formUnion(bits) } else { held.subtract(bits) }
+            keyboard.down = held
+            _ = adapter.handleFlagsChanged(ModifierEvent(keyCode: keyCode, flags: held), client: field)
+        }
+
+        for step in steps {
+            switch step {
+            case .modifierTap(let code):
+                flagsChanged(code, down: true)
+                flagsChanged(code, down: false)
+            case .capsLock:
+                capsLock.toggle()
+                if capsLock { held.insert(.capsLock) } else { held.remove(.capsLock) }
+                _ = adapter.handleFlagsChanged(ModifierEvent(keyCode: 57, flags: held), client: field)
+            case .click(let index):
+                window.click(candidate: index)
+            case .modifier(let code, let down):
+                flagsChanged(code, down: down)
+            case .loseModifier(let code):
+                held.subtract(heldFlags(forModifier: code))
+                keyboard.down = held
+            case .secure(let on):
+                field.secure = on
+                _ = voice?.command(on ? "secure:on" : "secure:off")
+            case .blur:
+                adapter.deactivate(client: field)
+            case .focus:
+                adapter.activate(client: field)
+            case .commit:
+                adapter.commitComposition(client: field)
+            case .noMarked:
+                field.keepsMarked = false
+            case .voice(let name):
+                if voice?.command(name) != true { result["error"] = "voice step failed: \(name)" }
+            case .waitForVoice:
+                let deadline = Date(timeIntervalSinceNow: 20)
+                while adapter.isVoiceActive, Date() < deadline {
+                    RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
+                }
+                if voice == nil || adapter.isVoiceActive { result["error"] = "voice input did not end" }
+            case .waitForGlosses:
+                let content = window.visible ? window.content : nil
+                result["before_wait"] = [
+                    "candidates": content?.page.items.map(\.text) ?? [],
+                    "glosses": content?.page.items.map(\.gloss) ?? [],
+                    "highlighted": content?.page.highlighted ?? -1,
+                    "page": content.map { "\($0.pageCurrent)/\($0.pageTotal)" } ?? "",
+                ] as [String: Any]
+                let started = Date()
+                let complete = waitForGlosses(window)
+                result["wait_ms"] = Int(Date().timeIntervalSince(started) * 1000)
+                if !complete { result["error"] = "not every row of the window got a translation" }
+            case .idle(let milliseconds):
+                let deadline = Date(timeIntervalSinceNow: Double(milliseconds) / 1000)
+                while Date() < deadline {
+                    RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
+                }
+            case .menu(let command):
+                let before = settingsApplied
+                adapter.performMenuCommand(command, client: field)
+                waitForSettings(after: before, limit: 0.15)
+            case .key(let code, let modifiers, let label, let repeats):
+                for modifier in modifiers { flagsChanged(modifier, down: true) }
+                var flags = held
+                if keypadCodes.contains(code) { flags.insert(.numericPad) }
+                let taken = adapter.handleKeyDown(KeyInput(keyCode: code, flags: flags), client: field)
+                if !taken { passed.append(label) }
+                for _ in 0..<repeats {
+                    let again = adapter.handleKeyDown(KeyInput(keyCode: code, flags: flags, isRepeat: true), client: field)
+                    if !again { passed.append(label + "(rep)") }
+                }
+                for modifier in modifiers.reversed() { flagsChanged(modifier, down: false) }
+            }
+        }
+
+        result["text"] = field.documentText
+        result["marked"] = field.markedText
+        result["composing"] = adapter.isComposing
+        result["caret"] = field.caret
+        result["window"] = window.visible
+        result["passed"] = passed
+        result["indicator"] = indicator.shown
+        if let content = window.content, window.visible {
+            result["candidates"] = content.page.items.map(\.text)
+            result["highlighted"] = content.page.highlighted
+            result["preedit_window"] = content.preedit?.text ?? ""
+        } else {
+            result["candidates"] = [String]()
+        }
+        for (key, value) in windowReport(window.visible ? window.content : nil) { result[key] = value }
+        for (key, value) in glossReport(window.visible ? window.content : nil, style: style) { result[key] = value }
+        if let voice {
+            result["voice_shown"] = adapter.shownVoiceText ?? ""
+            result["voice_active"] = adapter.isVoiceActive
+            for (key, value) in voice.report() { result[key] = value }
+        }
+        adapter.close()
+        return result
+    }
+}

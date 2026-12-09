@@ -7,8 +7,12 @@
 #include <iterator>
 #include <string_view>
 
+#ifdef _WIN32
 #include <windows.h>
 #include <shlobj.h>
+#else
+#include <cxxime/data_path.h>
+#endif
 
 #include <cxxime/candidate_preference.h>
 #include <cxxime/disabled_system_lexicon.h>
@@ -23,6 +27,7 @@ namespace {
 
 constexpr int kFallbackCandidateScore = 1;
 
+#ifdef _WIN32
 std::string default_user_dict_path(UserDictKind kind) {
     wchar_t profile[MAX_PATH] = {};
     if (SHGetFolderPathW(nullptr, CSIDL_PROFILE, nullptr, 0, profile) != S_OK) {
@@ -39,6 +44,17 @@ std::string default_user_dict_path(UserDictKind kind) {
     }
     return path_utf8;
 }
+#else
+// In the user data directory (data_path.h, which tools and tests can redirect); Windows names
+// the profile folder itself.
+std::string default_user_dict_path(UserDictKind kind) {
+    const std::string directory = user_data_dir();  // ends in a separator
+    if (directory.empty()) {
+        return {};
+    }
+    return directory + (kind == UserDictKind::WUBI ? "user_wubi.tsv" : "user_pinyin.tsv");
+}
+#endif
 
 } // namespace
 

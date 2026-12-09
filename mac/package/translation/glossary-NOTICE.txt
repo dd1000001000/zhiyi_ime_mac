@@ -1,0 +1,14 @@
+Learning mode language packs
+
+data/glossary/zh-en.gloss (Chinese to English) and data/glossary/en-zh.gloss (English to Chinese):
+the packs of the release tagged "glossary" of https://github.com/dd1000001000/zhiyi_ime , unchanged
+apart from the file name.
+
+The entries are words of Zhiyi IME's pinyin dictionary, which is derived from rime-ice
+(https://github.com/iDvel/rime-ice, GPL-3.0-only), and of its English word list. The translations
+and parts of speech were generated offline by large language models (GLM-5.3-flash, supplemented by
+Gemma 4 26B), checked automatically and corrected by hand.
+
+License: GNU General Public License, version 3 only (GPL-3.0-only), the text of which is in
+rime-ice-GPL-3.0.txt beside this file. The word lists as text, and the corrections, are in
+https://github.com/dd1000001000/zhiyi-glossary .

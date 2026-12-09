@@ -7,7 +7,16 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <cerrno>
+#include <cstdio>
+
+#include <zhiyi/file.h>
+#include <zhiyi/system.h>
+#include <zhiyi/unicode.h>
+#endif
 
 namespace cxxime {
 namespace {
@@ -24,6 +33,7 @@ struct LogFile {
     bool deletion_attempted = false;
 };
 
+#ifdef _WIN32
 class ScopedHandle {
 public:
     explicit ScopedHandle(HANDLE handle)
@@ -55,6 +65,16 @@ std::uint64_t current_file_time() {
     GetSystemTimeAsFileTime(&value);
     return file_time_value(value);
 }
+#else
+namespace platform = ::zhiyi::platform;
+
+// The same 100 ns ticks as FILETIME, counted from the Unix epoch.
+std::uint64_t ticks_from_ns(std::int64_t ns) {
+    return ns > 0 ? static_cast<std::uint64_t>(ns) / 100 : 0;
+}
+
+std::uint64_t current_file_time() { return ticks_from_ns(platform::unix_time_ns()); }
+#endif
 
 bool is_decimal(const std::wstring& value) {
     if (value.empty()) {
@@ -95,6 +115,7 @@ bool is_host_trace_filename(const std::wstring& filename) {
     });
 }
 
+#ifdef _WIN32
 bool delete_log_file(LogFile* file, DiagnosticLogCleanupResult* result) {
     file->deletion_attempted = true;
     if (!DeleteFileW(file->path.c_str())) {
@@ -143,6 +164,44 @@ bool enumerate_log_files(const std::wstring& directory, std::vector<LogFile>* fi
     result->matching_files = static_cast<std::uint32_t>(files->size());
     return true;
 }
+#else
+// Unlike Windows, a log another process holds open can be removed; its writer notices
+// (query_trace_log.cc) or loses the lines it adds afterwards.
+bool delete_log_file(LogFile* file, DiagnosticLogCleanupResult* result) {
+    file->deletion_attempted = true;
+    if (std::remove(platform::wide_to_utf8(file->path).c_str()) != 0) {
+        const int error = errno;
+        ++result->skipped_files;
+        if (result->error_code == 0) {
+            result->error_code = static_cast<std::uint32_t>(error);
+        }
+        return false;
+    }
+    ++result->deleted_files;
+    result->deleted_bytes += file->size;
+    return true;
+}
+
+bool enumerate_log_files(const std::wstring& directory, std::vector<LogFile>* files,
+                         DiagnosticLogCleanupResult* result) {
+    std::vector<platform::DirectoryEntry> entries;
+    int error = 0;
+    if (!platform::list_directory(platform::wide_to_utf8(directory), &entries, &error)) {
+        result->error_code = static_cast<std::uint32_t>(error);
+        return false;
+    }
+    for (const auto& entry : entries) {
+        const std::wstring name = platform::utf8_to_wide(entry.name);
+        if (!entry.info.is_regular || !is_diagnostic_log_filename(name)) {
+            continue;
+        }
+        files->push_back({directory + L"/" + name, entry.info.size,
+                          ticks_from_ns(entry.info.modified_ns), false});
+    }
+    result->matching_files = static_cast<std::uint32_t>(files->size());
+    return true;
+}
+#endif
 
 } // namespace
 
@@ -184,6 +243,7 @@ DiagnosticLogCleanupOptions diagnostic_log_purge_options() {
     return options;
 }
 
+#ifdef _WIN32
 DiagnosticLogCleanupResult
 cleanup_diagnostic_log_directory(const std::wstring& directory,
                                  const DiagnosticLogCleanupOptions& options) {
@@ -278,5 +338,99 @@ cleanup_diagnostic_log_directory(const std::wstring& directory,
     SetFileTime(lock.get(), nullptr, nullptr, &completed);
     return result;
 }
+#else
+DiagnosticLogCleanupResult
+cleanup_diagnostic_log_directory(const std::wstring& directory,
+                                 const DiagnosticLogCleanupOptions& options) {
+    DiagnosticLogCleanupResult result;
+    if (directory.empty()) {
+        result.error_code = EINVAL;
+        return result;
+    }
+
+    const std::string directory_utf8 = platform::wide_to_utf8(directory);
+    platform::FileInfo info;
+    int error = 0;
+    if (!platform::get_file_info(directory_utf8, &info, &error)) {
+        result.error_code = static_cast<std::uint32_t>(error);
+        return result;
+    }
+    if (!info.is_directory) {
+        result.error_code = ENOTDIR;
+        return result;
+    }
+    result.directory_found = true;
+
+    // flock on the marker file: one maintenance at a time; its modification time is when the
+    // last one completed.
+    const std::string lock_path =
+        directory_utf8 + "/" + platform::wide_to_utf8(kMaintenanceFilename);
+    const bool existing_lock = platform::file_exists(lock_path);
+    platform::FileLock lock;
+    if (!lock.try_lock(lock_path, &error)) {
+        result.error_code = static_cast<std::uint32_t>(error);
+        result.lock_busy = error == EWOULDBLOCK;
+        return result;
+    }
+
+    const std::uint64_t now = current_file_time();
+    if (!existing_lock) {
+        platform::set_modification_time(lock_path, 0); // never completed
+    }
+    if (options.mode == DiagnosticLogCleanupMode::kRetention && existing_lock &&
+        options.minimum_interval_100ns > 0) {
+        platform::FileInfo marker;
+        if (platform::get_file_info(lock_path, &marker)) {
+            const std::uint64_t previous = ticks_from_ns(marker.modified_ns);
+            if (previous <= now && now - previous < options.minimum_interval_100ns) {
+                result.throttled = true;
+                return result;
+            }
+        }
+    }
+
+    std::vector<LogFile> files;
+    if (!enumerate_log_files(directory, &files, &result)) {
+        return result;
+    }
+    result.maintenance_performed = true;
+
+    if (options.mode == DiagnosticLogCleanupMode::kPurgeHistory) {
+        for (auto& file : files) {
+            delete_log_file(&file, &result);
+        }
+        return result;
+    }
+
+    std::uint64_t total_size = 0;
+    for (auto& file : files) {
+        total_size += file.size;
+        if (options.max_age_100ns == 0 || file.last_write > now ||
+            now - file.last_write <= options.max_age_100ns) {
+            continue;
+        }
+        if (delete_log_file(&file, &result)) {
+            total_size -= file.size;
+        }
+    }
+
+    if (options.high_watermark > 0 && total_size > options.high_watermark) {
+        std::sort(files.begin(), files.end(), [](const LogFile& left, const LogFile& right) {
+            return left.last_write < right.last_write;
+        });
+        for (auto& file : files) {
+            if (total_size <= options.low_watermark) {
+                break;
+            }
+            if (!file.deletion_attempted && delete_log_file(&file, &result)) {
+                total_size -= file.size;
+            }
+        }
+    }
+
+    platform::set_modification_time(lock_path, platform::unix_time_ns());
+    return result;
+}
+#endif
 
 } // namespace cxxime

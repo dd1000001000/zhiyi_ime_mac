@@ -5,6 +5,12 @@
 #include <algorithm>
 #include <cstring>
 
+#ifndef _WIN32
+// The macOS shell reads the limit from this header: a change has to be noticed here.
+static_assert(cxxime::CONTROL_MAX_PAYLOAD == 64 * 1024,
+              "The control payload limit is part of the protocol");
+#endif
+
 namespace cxxime {
 
 bool build_control_packet(ControlMessageType type, ConfigGeneration generation, const void* payload,

@@ -1,0 +1,118 @@
+// Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
+//
+// The text before the caret, for the reranking model (laya): read before a key that may start
+// text input, never in secure input and never in a terminal. On with laya.enable
+// (`AdapterSettings.readsContext`, InputAdapter.readContextIfStarting).
+// What the application cannot give is not guessed here: the engine keeps its own history of what
+// this input method committed and falls back to it when `textRead` is false.
+
+import Foundation
+
+enum ContextReader {
+    /// The most UTF-16 units read before the caret.
+    static let maximumUnits = 256
+
+    /// Programs whose "text before the caret" is a command line or a screen, not prose.
+    static let terminalBundleIdentifiers: Set<String> = [
+        "com.apple.Terminal",
+        "com.googlecode.iterm2",
+        "net.kovidgoyal.kitty",
+        "com.github.wez.wezterm",
+        "org.alacritty",
+        "io.alacritty",
+        "com.mitchellh.ghostty",
+        "dev.warp.Warp-Stable",
+        "co.zeit.hyper",
+    ]
+
+    enum Result: Equatable {
+        /// Do not read and do not tell the engine anything (secure input, a terminal).
+        case skipped
+        /// The application did not give the text.
+        case unavailable
+        /// The text before the caret (may be empty at the start of the field).
+        case text(String)
+    }
+
+    @MainActor
+    static func read(from client: TextClient) -> Result {
+        if client.isSecureInputActive { return .skipped }
+        if let bundle = client.bundleIdentifier, terminalBundleIdentifiers.contains(bundle) {
+            return .skipped
+        }
+        let selection = client.selectedRange()
+        guard selection.location != NSNotFound, selection.location >= 0 else { return .unavailable }
+        if selection.location == 0 { return .text("") }
+        let start = max(0, selection.location - maximumUnits)
+        guard var text = client.text(in: NSRange(location: start, length: selection.location - start))
+        else { return .unavailable }
+        // The first unit may have been the second half of a surrogate pair: the application's
+        // string then starts with a replacement character. Cut on a character boundary.
+        if start > 0, text.unicodeScalars.first == "\u{FFFD}" {
+            text = String(text.unicodeScalars.dropFirst())
+        }
+        // An application that gave more than was asked for: keep the end.
+        if text.utf16.count > maximumUnits {
+            let excess = text.utf16.count - maximumUnits
+            let cut = Utf16Offsets.boundary(excess, in: text)
+            let index = text.utf16.index(text.utf16.startIndex, offsetBy: cut)
+            text = String(text[index...])
+        }
+        return .text(text)
+    }
+}
+
+/// Where the caret is, for the candidate window and the indicator.
+///
+/// What InputMethodKit does with the index of `attributes(forCharacterIndex:lineHeightRectangle:)`
+/// was measured (in Notes and TextEdit): while there is marked text the index
+/// counts from the START OF THE MARKED TEXT, not from the start of the document, and only index 0
+/// answered reliably (the others gave a zero rectangle, or the rectangle of an earlier character
+/// only; with the marked text at the start of the document the two ways of counting agree, which
+/// hides the difference). So the window is put at the start of the marked text, as other
+/// input methods do; when that gives nothing, the characters before the cursor are tried, counted
+/// the same way; the last resort is the selection (no marked text: there the index is the
+/// document's).
+enum CaretLocator {
+    @MainActor
+    static func rect(client: TextClient, markedRange: NSRange?, cursorInMarked: Int) -> CGRect? {
+        locate(client: client, markedRange: markedRange, cursorInMarked: cursorInMarked).rect
+    }
+
+    /// `rect`, and `markedStart` when it is that of the first character of the marked text: what
+    /// the adapter's watch compares with later to follow a scroll.
+    @MainActor
+    static func locate(client: TextClient, markedRange: NSRange?, cursorInMarked: Int)
+        -> (rect: CGRect?, markedStart: CGRect?) {
+        if let marked = markedRange, marked.location != NSNotFound, marked.length != NSNotFound,
+           marked.length > 0 {
+            let relative = max(0, min(cursorInMarked, marked.length))
+            if let start = markedStartRect(client: client, markedRange: marked) {
+                return (start, start)
+            }
+            if relative > 0,
+               let near = resolveCaretRect(cursorIndex: relative, maximumLookBack: min(8, relative),
+                                           rectForIndex: { client.lineRect(forCharacterIndex: $0) }) {
+                return (near, nil)
+            }
+        }
+        return (rectAtSelection(client: client), nil)
+    }
+
+    /// Index 0 of the marked text, the one index that answers reliably; nil without marked text.
+    @MainActor
+    static func markedStartRect(client: TextClient, markedRange: NSRange?) -> CGRect? {
+        guard let marked = markedRange, marked.location != NSNotFound, marked.length != NSNotFound,
+              marked.length > 0 else { return nil }
+        return resolveCaretRect(cursorIndex: 0, maximumLookBack: 0,
+                                rectForIndex: { client.lineRect(forCharacterIndex: $0) })
+    }
+
+    @MainActor
+    static func rectAtSelection(client: TextClient) -> CGRect? {
+        let selection = client.selectedRange()
+        guard selection.location != NSNotFound, selection.location >= 0 else { return nil }
+        return resolveCaretRect(cursorIndex: selection.location, maximumLookBack: 4,
+                                rectForIndex: { client.lineRect(forCharacterIndex: $0) })
+    }
+}

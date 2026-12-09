@@ -14,7 +14,15 @@
 #include <thread>
 #include <vector>
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <cstdlib>
+
+#include <sys/stat.h>
+
+#include <zhiyi/unicode.h>
+#endif
 
 #include <cxxime/diagnostic_log_path.h>
 #include <cxxime/diagnostics_config.h>
@@ -154,6 +162,7 @@ enum class WriterState {
 static std::atomic<WriterState> g_writer_state{WriterState::kStopped};
 static std::once_flag g_atexit_once;
 
+#ifdef _WIN32
 static std::string get_log_dir() {
     const std::wstring directory = diagnostic_log_directory();
     if (directory.empty())
@@ -194,6 +203,43 @@ static void rotate_log_file(FILE*& file, size_t& file_size, const DiagnosticsCon
     MoveFileA(base_path.c_str(), (base_path + ".1").c_str());
     file_size = 0;
 }
+#else
+// Empty when there is no log directory, so that nothing can be opened.
+static std::string get_trace_path() {
+    const std::string directory = zhiyi::platform::wide_to_utf8(diagnostic_log_directory());
+    return directory.empty() ? std::string() : directory + "/server-trace.jsonl";
+}
+
+static void rotate_log_file(FILE*& file, size_t& file_size, const DiagnosticsConfig& config) {
+    if (file) {
+        fclose(file);
+        file = nullptr;
+    }
+
+    std::string base_path = get_trace_path();
+
+    // Delete oldest generation
+    std::string oldest = base_path + "." + std::to_string(config.log_max_files);
+    std::remove(oldest.c_str());
+
+    // Rotate existing files
+    for (int i = config.log_max_files - 1; i >= 1; --i) {
+        std::string from = base_path + "." + std::to_string(i);
+        std::string to = base_path + "." + std::to_string(i + 1);
+        std::rename(from.c_str(), to.c_str());
+    }
+
+    std::rename(base_path.c_str(), (base_path + ".1").c_str());
+    file_size = 0;
+}
+
+// Log cleanup can remove a file that is still open here (Windows refuses that): the lines written
+// afterwards would be lost, so such a file is closed and the path opened anew.
+static bool removed_while_open(FILE* file) {
+    struct stat status = {};
+    return fstat(fileno(file), &status) == 0 && status.st_nlink == 0;
+}
+#endif
 
 // ─── Writer thread ───────────────────────────────────────────
 
@@ -237,6 +283,13 @@ static void writer_thread_func() {
             }
             continue;
         }
+
+#ifndef _WIN32
+        if (file && removed_while_open(file)) {
+            fclose(file);
+            file = nullptr;
+        }
+#endif
 
         // Open file if needed
         if (!file) {
@@ -451,7 +504,7 @@ void enqueue_server_trace_json(const char* json, int length) {
         return;
     }
 
-#ifdef _DEBUG
+#if defined(_DEBUG) && defined(_WIN32)
     // Debug: OutputDebugStringW (non-blocking)
     wchar_t wbuf[1024];
     int wlen = MultiByteToWideChar(CP_UTF8, 0, json, length, wbuf, 1023);

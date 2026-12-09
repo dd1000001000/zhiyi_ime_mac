@@ -2,12 +2,17 @@
 
 #include <cxxime/laya_rerank.h>
 
+#ifdef _WIN32
 #include <windows.h>
 #include <shlobj.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#ifndef _WIN32
+#include <condition_variable>
+#endif
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -34,6 +39,13 @@
 #include "laya/reranker.h"
 #include "laya/slots.h"
 #include "laya/text_util.h"
+#include "laya_trace.h"
+#ifndef _WIN32
+
+#include <zhiyi/file.h>
+#include <zhiyi/log.h>
+#include <zhiyi/paths.h>
+#endif
 
 namespace cxxime {
 
@@ -41,9 +53,17 @@ namespace {
 
 // Always-on (also in Release): the model is the one component most likely to be missing or
 // broken on a user's machine. View with DebugView / a debugger.
+#ifdef _WIN32
 void laya_log(const std::wstring& message) {
     OutputDebugStringW((L"[ZhiyiIME][laya] " + message + L"\n").c_str());
 }
+#else
+// The unified log (subsystem zhiyi.ime, platform/log.h), and stderr with ZHIYI_LOG_STDERR set.
+// The messages hold paths and the model's errors, never typed text.
+void laya_log(const std::wstring& message) {
+    zhiyi::platform::debug_log(L"[ZhiyiIME][laya] %s", message.c_str());
+}
+#endif
 
 // A generation of continuation scores: about 40 syllable paths of 8 syllables (a composition
 // has 1 to laya.continuation_paths); the largest composition, 4 paths x 24 syllables (2.4 MB),
@@ -70,14 +90,28 @@ struct State {
     bool continuation_in_background = false;
     LayaRerankStats stats;
     LayaRerank::CaptureFn capture;
+#ifndef _WIN32
+    // The loader threads not joined yet (finish_model_loads_for_exit). `done` (under mu) is the
+    // last thing a loader sets, after everything its load made is destroyed.
+    struct Loader {
+        std::thread thread;
+        std::shared_ptr<bool> done;
+    };
+    std::vector<Loader> loaders;
+    std::condition_variable loader_done;
+    bool exiting = false;  // the process is ending: no new loader
+#endif
 };
 
-// Intentionally leaked: the detached loader thread may still touch it during process exit.
+// Intentionally leaked: a loader thread may still touch it during process exit (Windows, where the
+// loader is detached; elsewhere one that finish_model_loads_for_exit gave up on). For the same
+// reason the std::thread of a loader that was never joined is never destroyed.
 State& state() {
     static State* s = new State;
     return *s;
 }
 
+#ifdef _WIN32
 std::string resolve_model_dir(const std::string& dir) {
     std::filesystem::path p(laya::utf8_to_wide(dir));
     if (p.is_relative()) {
@@ -87,12 +121,23 @@ std::string resolve_model_dir(const std::string& dir) {
     }
     return laya::wide_to_utf8(p.lexically_normal().wstring());
 }
+#else
+// A relative laya.model_dir / laya.ngram is under the resources (platform/paths.h kResources: the
+// bundle's Contents/Resources/, outside a bundle the executable's directory, ZHIYI_RESOURCE_DIR
+// when set), where Windows has the server executable's directory. UTF-8 bytes throughout.
+std::string resolve_model_dir(const std::string& dir) {
+    std::filesystem::path p(dir);
+    if (p.is_relative()) p = std::filesystem::path(zhiyi::platform::directory_location(zhiyi::platform::Directory::kResources)) / p;
+    return p.lexically_normal().string();
+}
+#endif
 
 // <local data>\laya-cache (%LOCALAPPDATA%\zhiyi\ or the chosen data folder's local\):
 // machine-specific (the packed layout depends on the CPU), so not in what users back up.
 std::string laya_cache_dir() { return local_data_path("laya-cache"); }
 
 // The one graph with the context's KV cache (laya/reranker.h kOneGraphFiles) in `dir`.
+#ifdef _WIN32
 bool has_one_graph(const std::string& dir) {
     for (const char* f : laya::kOneGraphFiles) {
         std::error_code ec;
@@ -106,6 +151,19 @@ bool has_file(const std::string& dir, const std::string& name) {
     std::error_code ec;
     return std::filesystem::exists(std::filesystem::path(laya::utf8_to_wide(dir)) / laya::utf8_to_wide(name), ec);
 }
+#else
+// A regular file (through symbolic links), by UTF-8 path.
+bool has_file(const std::string& dir, const std::string& name) {
+    return zhiyi::platform::file_exists(dir + "/" + name);
+}
+
+bool has_one_graph(const std::string& dir) {
+    for (const char* f : laya::kOneGraphFiles) {
+        if (has_file(dir, f)) return true;
+    }
+    return false;
+}
+#endif
 
 laya::RerankerOptions model_options(const Config& config) {
     laya::RerankerOptions opt;
@@ -129,9 +187,15 @@ std::wstring missing_model_file(const laya::RerankerOptions& opt) {
     if (!has_file(opt.model_dir, opt.onnx_file) &&
         !(has_one_graph(opt.model_dir) && has_file(opt.model_dir, "unified_vocab.json")))
         return laya::utf8_to_wide(opt.onnx_file);
+#ifdef _WIN32
     if (!LoadLibraryExW(L"onnxruntime.dll", nullptr,
                         LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS))
         return L"onnxruntime.dll";
+#else
+    // dlopen("@rpath/libonnxruntime.dylib") and its API version (laya/reranker.h load_onnx_runtime).
+    std::string why;
+    if (!laya::load_onnx_runtime(&why)) return L"libonnxruntime.dylib (" + laya::utf8_to_wide(why) + L")";
+#endif
     return {};
 }
 
@@ -139,6 +203,37 @@ std::wstring missing_model_file(const laya::RerankerOptions& opt) {
 std::string ngram_path(const Config& config) {
     return config.laya.ngram.empty() ? std::string() : resolve_model_dir(config.laya.ngram);
 }
+
+#ifndef _WIN32
+// With s.mu held. Joins the loaders that are done: a done one released s.mu before this could see
+// it and takes it no more; the join covers the rest of its thread (the thread-local destructors).
+void join_done_loaders(State& s) {
+    for (auto it = s.loaders.begin(); it != s.loaders.end();) {
+        if (*it->done) {
+            it->thread.join();
+            it = s.loaders.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+// With s.mu held. Runs `load` on a thread that stays joinable.
+template <class Load>
+void start_loader(State& s, Load load) {
+    join_done_loaders(s);  // an earlier configuration's
+    s.loaders.reserve(s.loaders.size() + 1);  // push_back must not throw with the thread running
+    auto done = std::make_shared<bool>(false);
+    std::thread thread([load = std::move(load), done] {
+        load();  // every object it made (a model nobody wants any more too) is gone on return
+        State& st = state();
+        std::lock_guard<std::mutex> lk(st.mu);
+        *done = true;
+        st.loader_done.notify_all();
+    });
+    s.loaders.push_back({std::move(thread), std::move(done)});
+}
+#endif
 
 // Returns the shared model, starting a background load on first use. nullptr until ready.
 std::shared_ptr<laya::Reranker> get_model(const Config& config) {
@@ -159,6 +254,9 @@ std::shared_ptr<laya::Reranker> get_model(const Config& config) {
         s.continuation.clear();
     }
     if (s.model || s.loading || s.failed) return s.model;
+#ifndef _WIN32
+    if (s.exiting) return nullptr;  // finish_model_loads_for_exit: exit() is next
+#endif
     // Checked here, before a loader thread exists, so processes without a model (tests, tools)
     // never start one.
     const std::wstring missing = missing_model_file(opt);
@@ -169,7 +267,7 @@ std::shared_ptr<laya::Reranker> get_model(const Config& config) {
         return nullptr;
     }
     s.loading = true;
-    std::thread([opt, key, ngram_file] {
+    auto load = [opt, key, ngram_file] {
         std::shared_ptr<laya::Reranker> model;
         auto t0 = std::chrono::steady_clock::now();
         try {
@@ -208,7 +306,12 @@ std::shared_ptr<laya::Reranker> get_model(const Config& config) {
         }
         State& st = state();
         std::lock_guard<std::mutex> lk(st.mu);
-        if (st.model_key != key) return;  // configuration changed while loading
+        // Configuration changed while loading: this model is not wanted, and the next get_model
+        // starts the new one's loader (it does not while `loading` is set).
+        if (st.model_key != key) {
+            st.loading = false;
+            return;
+        }
         st.loading = false;
         st.model = model;
         st.ngram = ngram;
@@ -217,7 +320,12 @@ std::shared_ptr<laya::Reranker> get_model(const Config& config) {
         st.failed = !model;
         st.stats.model_ready = static_cast<bool>(model);
         st.stats.model_failed = !model;
-    }).detach();
+    };
+#ifdef _WIN32
+    std::thread(std::move(load)).detach();
+#else
+    start_loader(s, std::move(load));
+#endif
     return nullptr;
 }
 
@@ -258,6 +366,21 @@ LayaRerank& LayaRerank::instance() {
     static LayaRerank* r = new LayaRerank;
     return *r;
 }
+
+#ifndef _WIN32
+bool finish_model_loads_for_exit(std::chrono::milliseconds limit) {
+    State& s = state();
+    std::unique_lock<std::mutex> lk(s.mu);
+    s.exiting = true;
+    const bool all = s.loader_done.wait_for(lk, limit, [&s] {
+        return std::all_of(s.loaders.begin(), s.loaders.end(),
+                           [](const State::Loader& loader) { return *loader.done; });
+    });
+    join_done_loaders(s);
+    if (!all) laya_log(L"a model load is still running at exit");
+    return all;
+}
+#endif
 
 void LayaRerank::preload(const Config& config) {
     if (config.laya.enable) get_model(config);
@@ -593,11 +716,12 @@ private:
 
     void trace_prepare(const CompositionPath& path, const std::string& code, const std::string& key,
                        const char* how) const {
-        if (!std::getenv("LAYA_TRACE")) return;
-        std::string syl;
-        for (const auto& s : *path.syllables) syl += s + ':';
-        std::fprintf(stderr, "[trace] prepare path %s code %s units %s %s\n", syl.c_str(), code.c_str(),
-                     key.substr(key.find('\x1f') + 1).c_str(), how);
+        if (laya_trace_enabled()) {
+            std::string syl;
+            for (const auto& s : *path.syllables) syl += s + ':';
+            std::fprintf(stderr, "[trace] prepare path %s code %s units %s %s\n", syl.c_str(), code.c_str(),
+                         key.substr(key.find('\x1f') + 1).c_str(), how);
+        }
     }
 
     std::shared_ptr<laya::Reranker> model_;
@@ -1030,7 +1154,7 @@ bool LayaRerank::promote_model_sentence(const Config& config, const std::string&
     if (!head->row_ln_p(*from[best], lead.text, lead_ln_p)) return false;
     const double best_score = ln_p[best] + weight * ng[best];
     const double lead_score = lead_ln_p + weight * ng.back();
-    if (std::getenv("LAYA_TRACE")) {
+    if (laya_trace_enabled()) {
         std::fprintf(stderr, "[trace] model sentence %s %.2f vs first %s %.2f (%zu rows)\n", texts[best].c_str(),
                      best_score, lead.text.c_str(), lead_score, texts.size());
     }

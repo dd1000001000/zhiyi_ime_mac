@@ -1,0 +1,930 @@
+# Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
+#
+# The key behaviour checklist, group 18: what groups 1-17 do not cover. Run by check.sh --set m3, compared with key_checklist_m3.expected.txt (the fields are
+# listed in check.sh). Syntax: HeadlessTyping.swift; directives (@config, @file, @clock): check.sh.
+# Read the expected file when it changes (is the answer right, not only stable); the notes in
+# mac/ime/README.md, group 18, say what it records.
+
+# 18a. Every punctuation key that groups 1-17 do not type (! : $ ^ ~ ` [ ] _ @ # % & * + { } | \ - =).
+# Chinese punctuation (default): idle, after letters, after a commit. A key with a Chinese value
+# (data/punctuation.json: ! : $ ^ ~ ` [ ] _ \) commits the highlighted candidate and types its value;
+# a key whose value is English (@ # % & * + { } | - =) passes to the application when idle.
+# Then English punctuation (Ctrl+.) and full width (Shift+Space).
+!
+ni!
+nihao{space}!
+:
+ni:
+nihao{space}:
+$
+ni$
+nihao{space}$
+^
+ni^
+nihao{space}^
+~
+ni~
+nihao{space}~
+`
+ni`
+nihao{space}`
+[
+ni[
+nihao{space}[
+]
+ni]
+nihao{space}]
+_
+ni_
+nihao{space}_
+# (the keys @ and # alone are written {shift+2} and {shift+3}: a line that starts with @ is a directive, one that starts with # a comment)
+ni@
+nihao{space}@
+#
+ni#
+nihao{space}#
+%
+ni%
+nihao{space}%
+&
+ni&
+nihao{space}&
+*
+ni*
+nihao{space}*
++
+ni+
+nihao{space}+
+{{
+ni{{
+nihao{space}{{
+}
+ni}
+nihao{space}}
+|
+ni|
+nihao{space}|
+-
+ni-
+nihao{space}-
+=
+ni=
+nihao{space}=
+\
+ni\
+nihao{space}\
+
+# 18a. The keys that a Chinese-punctuation table gives an English value (@ # % & * + { } | - =):
+# typed after letters they join the composition or end it; Space and Enter then commit the letters.
+ni@{space}
+ni@{enter}
+ni#{space}
+ni#{enter}
+ni%{space}
+ni%{enter}
+ni&{space}
+ni&{enter}
+ni*{space}
+ni*{enter}
+ni+{space}
+ni+{enter}
+ni{{{space}
+ni{{{enter}
+ni}{space}
+ni}{enter}
+ni|{space}
+ni|{enter}
+ni@ab{space}
+name@example{space}
+c++{enter}
+
+# 18a. English punctuation (Ctrl+.): every one of them is the key itself, after letters too.
+{ctrl+.}!
+{ctrl+.}ni!
+{ctrl+.}:
+{ctrl+.}ni:
+{ctrl+.}$
+{ctrl+.}ni$
+{ctrl+.}^
+{ctrl+.}ni^
+{ctrl+.}~
+{ctrl+.}ni~
+{ctrl+.}`
+{ctrl+.}ni`
+{ctrl+.}[
+{ctrl+.}ni[
+{ctrl+.}]
+{ctrl+.}ni]
+{ctrl+.}_
+{ctrl+.}ni_
+{ctrl+.}@
+{ctrl+.}ni@
+{ctrl+.}#
+{ctrl+.}ni#
+{ctrl+.}%
+{ctrl+.}ni%
+{ctrl+.}&
+{ctrl+.}ni&
+{ctrl+.}*
+{ctrl+.}ni*
+{ctrl+.}+
+{ctrl+.}ni+
+{ctrl+.}{{
+{ctrl+.}ni{{
+{ctrl+.}}
+{ctrl+.}ni}
+{ctrl+.}|
+{ctrl+.}ni|
+{ctrl+.}-
+{ctrl+.}ni-
+{ctrl+.}=
+{ctrl+.}ni=
+{ctrl+.}\
+{ctrl+.}ni\
+
+# 18a. Full width (Shift+Space): the punctuation of the full width column, idle.
+{shift+space}!
+{shift+space}:
+{shift+space}$
+{shift+space}^
+{shift+space}~
+{shift+space}`
+{shift+space}[
+{shift+space}]
+{shift+space}_
+{shift+space}@
+{shift+space}#
+{shift+space}%
+{shift+space}&
+{shift+space}*
+{shift+space}+
+{shift+space}{{
+{shift+space}}
+{shift+space}|
+{shift+space}-
+{shift+space}=
+{shift+space}\
+{shift+space}{ctrl+.}!
+{shift+space}ni!
+
+# 18a. The shifted symbols written as a Shift combination: the same event as the character.
+{shift+`}
+{shift+1}
+{shift+2}
+{shift+3}
+{shift+4}
+{shift+5}
+{shift+6}
+{shift+7}
+{shift+8}
+{shift+9}
+{shift+0}
+{shift+-}
+{shift+=}
+{shift+[}
+{shift+]}
+{shift+\}
+{shift+;}
+{shift+'}
+{shift+4}{shift+4}
+ni{shift+;}
+ni{shift+]}
+{shift+[}{shift+]}
+
+# 18a. Digits and punctuation: the digit rule keeps a full stop after a number a decimal point.
+1!
+1:
+1$
+1^
+1~
+1`
+1[
+1]
+1_
+1@
+1#
+1%
+1&
+1*
+1+
+1{{
+1}
+1|
+1-
+1=
+
+# 18b. Emoji words: the emoji candidates are second or third on the page; a digit takes one.
+nihao
+nihao2
+nihao{select:2}
+xiaolian
+xiaolian2
+xiaolian3
+aixin2
+aixin3
+woaini2
+woaini3
+hahaha
+kaixin
+shengqi
+taiyang
+maomi
+dianhua
+dianhua3
+pingguo
+pingguo2
+gou
+gou2
+huo
+huo2
+hua
+hua2
+nihao{pgdn}
+nihao2{space}
+nihao2nihao{space}
+{menu:wubi}nihao
+{menu:english}nihao
+{menu:shuangpin}nihk
+{menu:shuangpin}nihk2
+# 18b. English words: typed in Chinese mode a word is a candidate after the Chinese ones; in English mode the menu's
+# "English words" switch gives the completions (off: the keys pass to the application).
+very
+very{space}
+user
+user2
+{menu:english}hel
+{menu:english}hel2
+{menu:english}hel{space}
+{menu:english}{menu:englishwords}hel
+{menu:english}{menu:englishwords}hello{space}
+{menu:english}{menu:englishwords}{menu:englishwords}hel
+# 18b. The emoji candidates off (engine.emoji_candidates):
+@config {"engine":{"emoji_candidates":false}}
+nihao
+nihao2
+xiaolian
+xiaolian2
+aixin2
+dianhua3
+gou2
+@config
+
+# 18c. The built-in date, time and weekday (rq sj xq, riqi shijian xingqi): the clock is fixed, so
+# the answers are the same every day. Wednesday 4 March 2026, 15:07:09 UTC.
+@clock 1772636829
+rq
+riqi
+rq{space}
+rq2
+rq3
+rq4
+rq5
+rq6
+rq7
+rq{select:2}
+rq{select:7}
+rq{pgdn}
+rq{enter}
+rq{esc}
+rq{bs}
+sj
+shijian
+sj{space}
+sj2
+sj3
+sj4
+sj5
+sj{select:3}
+sj{select:4}
+xq
+xingqi
+xq{space}
+xq2
+xq3
+xq4
+xq{select:2}
+xq{select:3}
+shij
+shij3
+xingq
+xingq2
+riq
+riq2
+rqi
+rqi2
+# 18c. In English mode, in wubi, in initials and in the / menu (not shuangpin: see the notes in mac/ime/README.md, group 18).
+{menu:english}rq
+{menu:english}rq2
+{menu:wubi}rq
+{menu:wubi}rq2
+{menu:initials}rq
+{menu:initials}rq2
+/rq
+/rq{space}
+/sj
+/sj{space}
+/xq
+/xq{space}
+//
+//{space}
+# 18c. Other moments: just after midnight, noon, half past noon, the last second of the day.
+@clock 1772582409
+# 2026-03-04 00:00:09 UTC
+sj2
+sj3
+sj4
+sj5
+rq2
+rq6
+xq2
+@clock 1772625600
+# 2026-03-04 12:00:00 UTC
+sj2
+sj3
+sj4
+sj5
+rq2
+rq6
+xq2
+@clock 1772627405
+# 2026-03-04 12:30:05 UTC
+sj2
+sj3
+sj4
+sj5
+rq2
+rq6
+xq2
+@clock 1772668799
+# 2026-03-04 23:59:59 UTC
+sj2
+sj3
+sj4
+sj5
+rq2
+rq6
+xq2
+@clock 1796544300
+# 2026-12-06 08:05:00 UTC
+sj2
+sj3
+sj4
+sj5
+rq2
+rq6
+xq2
+@clock 1767229323
+# 2026-01-01 01:02:03 UTC
+sj2
+sj3
+sj4
+sj5
+rq2
+rq6
+xq2
+# 18c. Every day of the week (xq, the / menu): the seven days from Monday 2 to Sunday 8 March 2026,
+# 15:07:09 UTC, so that every entry of the weekday table is used once.
+@clock 1772464029
+# Monday 2 March 2026
+/xq
+xq2
+xq4
+@clock 1772550429
+# Tuesday 3 March 2026
+/xq
+xq2
+xq4
+@clock 1772636829
+# Wednesday 4 March 2026
+/xq
+xq2
+xq4
+@clock 1772723229
+# Thursday 5 March 2026
+/xq
+xq2
+xq4
+@clock 1772809629
+# Friday 6 March 2026
+/xq
+xq2
+xq4
+@clock 1772896029
+# Saturday 7 March 2026
+/xq
+xq2
+xq4
+@clock 1772982429
+# Sunday 8 March 2026
+/xq
+xq2
+xq4
+# 18c. The switches: phrases.builtin_date / builtin_time / builtin_week off, phrases.enable off.
+@clock 1772636829
+@config {"phrases":{"builtin_date":false}}
+rq
+rq2
+sj2
+xq2
+@config {"phrases":{"builtin_time":false}}
+rq2
+sj
+sj2
+xq2
+@config {"phrases":{"builtin_week":false}}
+rq2
+sj2
+xq
+xq2
+@config {"phrases":{"enable":false}}
+rq
+rq2
+sj
+xq
+@config
+
+# 18d. A phrases file (phrases/phrases.ini of the user data folder, fixtures/key_checklist_m3.phrases.ini):
+# the phrase is placed at its position; the user's rq, sj and sets replace the built-in ones.
+@file phrases/phrases.ini key_checklist_m3.phrases.ini
+dh
+dh{space}
+dh1
+dh2
+wjx
+wjx{space}
+wjx2
+wjx{select:2}
+wjx3
+yx
+yx{space}
+yx2
+dz
+dz{space}
+zhi
+zhi{space}
+zhi2
+zhi3
+rq
+rq{space}
+rq2
+sj
+sj{space}
+sj2
+sj3
+sj4
+sj5
+xq
+xq2
+xq3
+d
+dh{bs}
+dh{esc}
+dh{enter}
+DH
+dh,
+dh.
+{menu:wubi}dh
+{menu:wubi}dh{space}
+{menu:shuangpin}dh
+{menu:english}dh
+{shift}dh
+/dh
+# 18d. $weekday_cn of the user's rq on every day of the week (Monday 2 to Sunday 8 March 2026).
+@clock 1772464029
+rq
+@clock 1772550429
+rq
+@clock 1772636829
+rq
+@clock 1772723229
+rq
+@clock 1772809629
+rq
+@clock 1772896029
+rq
+@clock 1772982429
+rq
+@clock 1772636829
+# 18d. The phrase switch off with the file in place; and the file removed again.
+@config {"phrases":{"enable":false}}
+dh
+wjx
+rq
+rq2
+@config
+@file phrases/phrases.ini
+dh
+wjx
+rq
+rq2
+# 18d. The same phrases in the files Windows makes (engine/src/custom_phrases.cc decode_phrase_file and
+# split_lines): what the Windows build writes (UTF-8, CRLF, serialize_custom_phrases), and a file edited
+# by hand saved as UTF-8 with a BOM, as UTF-16LE with a BOM and as GBK, all with CRLF. The answers are
+# those of the LF file above: no carriage return in a candidate or a commit, the multi-line dz too.
+@file phrases/phrases.ini phrases_windows_crlf.ini
+dh
+dh{space}
+wjx
+wjx2
+yx2
+dz
+dz{space}
+zhi
+rq
+@file phrases/phrases.ini phrases_utf8_bom_crlf.ini
+dh
+dh{space}
+wjx
+wjx2
+yx2
+dz
+dz{space}
+zhi
+rq
+@file phrases/phrases.ini phrases_utf16le_crlf.ini
+dh
+dh{space}
+wjx
+wjx2
+yx2
+dz
+dz{space}
+zhi
+rq
+@file phrases/phrases.ini phrases_gbk_crlf.ini
+dh
+dh{space}
+wjx
+wjx2
+yx2
+dz
+dz{space}
+zhi
+rq
+@file
+@clock
+
+# 18e. The preview preedit (style.preedit_type "preview"): the converted text and the highlighted
+# candidate are the marked text, the letters are in the candidate window (preedit_window).
+# 18e. xi'an and fang'an typed without a commit are in 18h.
+@config {"style":{"preedit_type":"preview"}}
+nihao
+nihao{down}
+nihao{tab}
+nihao{up}
+nihao{right}
+nihao{left}
+nihao{home}
+nihao{end}
+nihao{del}
+nihao{bs}
+nihao{bs}{bs}
+nihao{space}
+nihao{enter}
+nihao{esc}
+nihao{select:2}
+nihao2
+nihao{pgdn}
+nihao{pgdn}{pgup}
+woaini
+woaini{down}{down}
+woaini{left}
+woaini{left}{left}
+woaini{left}x
+woaini{home}x
+woaini{bs}
+woaini{space}
+# a converted prefix (the first words were picked): the marked text is that prefix and the highlighted
+# candidate, the rest of the letters stay in the candidate window
+wohenhao4
+wohenhao4{down}
+wohenhao4{tab}
+wohenhao4{left}
+wohenhao4{space}
+wohenhao4{bs}
+wohenhao4{enter}
+wohenhao4{esc}
+wohenhao4x
+wohenhao5
+woaini{enter}
+jintiantianqihenhao
+jintiantianqihenhao{left}{left}
+jintiantianqihenhao{space}
+xi'an{space}
+xian
+xian{down}
+zhongguo{space}zhongguo
+n
+ni
+ni{down}
+vvvv
+v123
+v123{down}
+u
+uspnp
+/
+/{down}
+//
+{shift+a}
+{shift+a}b
+Nihao
+nihao,
+nihao!
+nihao.
+nihao{shift}
+{menu:wubi}ggll
+{menu:wubi}ggll{space}
+{menu:wubi}gg
+{menu:wubi}gg{down}
+{menu:wubi}tgbg
+{menu:shuangpin}nihk
+{menu:shuangpin}nihk{down}
+{menu:shuangpin}nihk{space}
+{menu:initials}nh
+{menu:initials}nh{space}
+{menu:english}hello
+{menu:englishwords}hel
+@config {"style":{"preedit_type":"composition"}}
+nihao
+nihao{down}
+woaini{left}
+woaini{left}x
+@config {"style":{"preedit_type":"nonsense"}}
+nihao
+nihao{down}
+@config
+
+# 18f. The page size (engine.page_size): how many candidates a page holds, which digit selects,
+# and where the pages turn.
+@config {"engine":{"page_size":3}}
+ni
+ni1
+ni3
+ni3
+ni4
+ni0
+ni{pgdn}
+ni{pgdn}{pgup}
+ni{pgdn}1
+ni{pgdn}{pgdn}
+ni{down}{down}{down}
+ni{down}{down}{down}{down}
+ni{up}
+ni{up}{up}
+ni{tab}
+ni{tab}{tab}{tab}
+nihao
+nihao{select:3}
+woaini{pgdn}
+xian
+xian{pgdn}
+v123
+u
+{menu:wubi}g
+{menu:wubi}gg
+{menu:shuangpin}ni
+/
+/{pgdn}
+/bd
+/bd{pgdn}
+@config {"engine":{"page_size":5}}
+ni
+ni1
+ni3
+ni5
+ni6
+ni0
+ni{pgdn}
+ni{pgdn}{pgup}
+ni{pgdn}1
+ni{pgdn}{pgdn}
+ni{down}{down}{down}{down}{down}
+ni{down}{down}{down}{down}{down}{down}
+ni{up}
+ni{up}{up}
+ni{tab}
+ni{tab}{tab}{tab}{tab}{tab}
+nihao
+nihao{select:3}
+woaini{pgdn}
+xian
+xian{pgdn}
+v123
+u
+{menu:wubi}g
+{menu:wubi}gg
+{menu:shuangpin}ni
+/
+/{pgdn}
+/bd
+/bd{pgdn}
+@config {"engine":{"page_size":7}}
+ni
+ni1
+ni3
+ni7
+ni8
+ni0
+ni{pgdn}
+ni{pgdn}{pgup}
+ni{pgdn}1
+ni{pgdn}{pgdn}
+ni{down}{down}{down}{down}{down}{down}{down}
+ni{down}{down}{down}{down}{down}{down}{down}{down}
+ni{up}
+ni{up}{up}
+ni{tab}
+ni{tab}{tab}{tab}{tab}{tab}{tab}{tab}
+nihao
+nihao{select:3}
+woaini{pgdn}
+xian
+xian{pgdn}
+v123
+u
+{menu:wubi}g
+{menu:wubi}gg
+{menu:shuangpin}ni
+/
+/{pgdn}
+/bd
+/bd{pgdn}
+@config {"engine":{"page_size":9}}
+ni
+ni1
+ni3
+ni9
+ni10
+ni0
+ni{pgdn}
+ni{pgdn}{pgup}
+ni{pgdn}1
+ni{pgdn}{pgdn}
+ni{down}{down}{down}{down}{down}{down}{down}{down}{down}
+ni{down}{down}{down}{down}{down}{down}{down}{down}{down}{down}
+ni{up}
+ni{up}{up}
+ni{tab}
+ni{tab}{tab}{tab}{tab}{tab}{tab}{tab}{tab}{tab}
+nihao
+nihao{select:3}
+woaini{pgdn}
+xian
+xian{pgdn}
+v123
+u
+{menu:wubi}g
+{menu:wubi}gg
+{menu:shuangpin}ni
+/
+/{pgdn}
+/bd
+/bd{pgdn}
+# 18f. Out of range or odd values: the engine keeps a page it can show.
+@config {"engine":{"page_size":1}}
+ni
+ni{pgdn}
+ni1
+ni9
+ni0
+@config {"engine":{"page_size":2}}
+ni
+ni{pgdn}
+ni1
+ni9
+ni0
+@config {"engine":{"page_size":10}}
+ni
+ni{pgdn}
+ni1
+ni9
+ni0
+@config {"engine":{"page_size":15}}
+ni
+ni{pgdn}
+ni1
+ni9
+ni0
+@config {"engine":{"page_size":20}}
+ni
+ni{pgdn}
+ni1
+ni9
+ni0
+@config {"engine":{"page_size":0}}
+ni
+ni{pgdn}
+ni1
+ni9
+ni0
+@config {"engine":{"page_size":-3}}
+ni
+ni{pgdn}
+ni1
+ni9
+ni0
+@config {"engine":{"page_size":100}}
+ni
+ni{pgdn}
+ni1
+ni9
+ni0
+@config {"engine":{"page_size":"five"}}
+ni
+ni{pgdn}
+@config {"style":{"candidate_count":3}}
+ni
+@config {"engine":{"page_size":5},"style":{"preedit_type":"preview"}}
+ni
+ni{down}
+ni{down}{down}{down}{down}{down}
+ni5
+ni6
+ni{pgdn}
+@config
+
+# 18g. Candidate labels and page buttons (the fields labels, page, extent, page_buttons). V mode labels its rows
+# a, b, c ... because the digits are input; an encoding (vu, vgb) is typed with letters, so its rows keep
+# the digits. A page before the last has "next" on, a later page "prev".
+v
+v1
+v123
+v123c
+v2026.3.4
+v1+2*3
+vu6d3e
+vgbb0a1
+v123{bs}{bs}{bs}
+u
+uspnp
+ni
+ni{pgdn}
+ni{pgdn}{pgup}
+/
+/{pgdn}
+nihao{space}
+@config {"engine":{"page_size":3}}
+v123
+v123{pgdn}
+v123{pgdn}{pgdn}
+v123{pgdn}{pgdn}{pgdn}
+v123{pgdn}{pgup}
+v123{pgdn}a
+v123{pgdn}b
+ni{pgdn}{pgdn}
+@config {"style":{"preedit_type":"preview"}}
+v123
+v123{pgdn}
+@config
+
+# 18h. The apostrophe typed between syllables (xi'an, fang'an): it is shown once, the candidates stay, the cursor
+# passes it. "x" after cursor keys shows where the cursor was.
+xi'an
+fang'an
+xi'
+xi'an'
+xi''an
+nihao'ma
+xi'anshi
+tian'anmen
+xi'an{left}x
+xi'an{left}{left}x
+xi'an{left}{left}{left}x
+xi'an{home}x
+xi'an{left}{left}{right}x
+xi'an{down}
+xi'an{pgdn}
+xi'an{bs}
+xi'an{bs}{bs}
+xi'an{space}
+xi'an{enter}
+xi'an{esc}
+xi'an{select:5}
+xi'an{select:5}{space}
+xi'an{select:5}{left}{left}{bs}
+xi'an{home}{del}{del}
+xi'an{left}'
+xi'an{left}'{left}{bs}
+nihao'ma{left}{left}{left}x
+{menu:initials}x'a
+{menu:shuangpin}xi'
+@config {"style":{"preedit_type":"preview"}}
+xi'an
+fang'an
+xi'an{left}
+xi'an{down}
+xi'an{select:5}
+@config
+
+# 18i. What a commit taught, and the key after it (engine.cc Engine::process_key): Backspace takes it
+# back (是 is first again), any other key keeps it (时 stays first), a shortcut among them. A Command
+# shortcut never reaches the engine; the adapter tells it that a key passed (README "Key model").
+shi2{bs}shi
+shi2{ctrl+a}{bs}shi
+shi2{cmd+a}{bs}shi
+shi2{cmd}{bs}shi
+shi{down}{cmd+s}{bs}shi
+shi2{kp=}{bs}shi
+shi2{cmd+a}shi
+# The same key ends "a period right after a number is a decimal point".
+3{cmd+a}.

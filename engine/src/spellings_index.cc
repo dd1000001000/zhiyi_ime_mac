@@ -6,7 +6,11 @@
 #include <cstddef>
 #include <cstring>
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <fstream>
+#endif
 
 #include <cxxime/logging.h>
 
@@ -14,6 +18,24 @@ static const char SPELLINGS_MAGIC_V3[] = "CXSPL\x03\x00\x00";
 static const uint32_t NODE_HEADER_SIZE = 12;
 static const uint32_t SPELLING_SIZE = 15;  // v3 per-node spelling
 static const uint32_t CHILD_SIZE = 8;
+
+// Reads a number from the mapped file, where the packed trie aligns nothing. Windows keeps the
+// plain pointer read; elsewhere that is undefined behaviour, so the bytes are copied.
+// An intentional exception to leaving the Windows lines as they were: under _WIN32 the macro
+// expands to the same read, in one more pair of parentheses.
+#ifdef _WIN32
+#define ZHIYI_LOAD(type, address) (*(const type*)(address))
+#else
+namespace {
+template <typename T>
+T load_unaligned(const char* address) {
+    T value;
+    std::memcpy(&value, address, sizeof(value));
+    return value;
+}
+}  // namespace
+#define ZHIYI_LOAD(type, address) load_unaligned<type>(address)
+#endif
 
 namespace cxxime {
 
@@ -88,7 +110,7 @@ void SpellingsIndex::unload() {
 // needs is enabled. `allowed_groups` is 0 when fuzzy pinyin is off.
 static bool spelling_allowed(const char* spelling, bool enable_fuzzy, uint16_t allowed_groups) {
     const uint8_t type = *(const uint8_t*)(spelling + 8);
-    const uint16_t needed = *(const uint16_t*)(spelling + 9);
+    const uint16_t needed = ZHIYI_LOAD(uint16_t, spelling + 9);
     if (!enable_fuzzy && type == kFuzzySpelling) {
         return false;
     }
@@ -108,14 +130,14 @@ static std::vector<SpellingMatch> trie_prefix_search(
 
     while (current_node < node_count) {
         const char* node = nodes + node_offsets[current_node];
-        uint32_t key_len = *(const uint32_t*)(node + 4);
+        uint32_t key_len = ZHIYI_LOAD(uint32_t, node + 4);
         uint8_t ns = *(const uint8_t*)(node + 8);
         uint8_t nc = *(const uint8_t*)(node + 9);
 
         if (prefix_pos + key_len > prefix_len)
             break;
 
-        const char* key = strings + *(const uint32_t*)(node);
+        const char* key = strings + ZHIYI_LOAD(uint32_t, node);
         if (key_len > 0 && std::memcmp(key, prefix_data + prefix_pos, key_len) != 0)
             break;
 
@@ -130,10 +152,10 @@ static std::vector<SpellingMatch> trie_prefix_search(
                 continue;
             }
             SpellingMatch m;
-            m.syllable.assign(strings + *(const uint32_t*)(sp),
-                              *(const uint32_t*)(sp + 4));
+            m.syllable.assign(strings + ZHIYI_LOAD(uint32_t, sp),
+                              ZHIYI_LOAD(uint32_t, sp + 4));
             m.type = type;
-            m.credibility = *(const float*)(sp + 11);
+            m.credibility = ZHIYI_LOAD(float, sp + 11);
             m.input_key_len = prefix_pos;
             results.push_back(std::move(m));
             sp += SPELLING_SIZE;
@@ -148,7 +170,7 @@ static std::vector<SpellingMatch> trie_prefix_search(
         bool found = false;
         for (uint8_t i = 0; i < nc; ++i) {
             if (*(const uint8_t*)(ch) == next_char) {
-                current_node = *(const uint32_t*)(ch + 4);
+                current_node = ZHIYI_LOAD(uint32_t, ch + 4);
                 found = true;
                 break;
             }
@@ -191,10 +213,10 @@ static void append_trie_completions(
                     continue;
                 }
                 SpellingMatch match;
-                match.syllable.assign(strings + *(const uint32_t*)(spelling),
-                                      *(const uint32_t*)(spelling + 4));
+                match.syllable.assign(strings + ZHIYI_LOAD(uint32_t, spelling),
+                                      ZHIYI_LOAD(uint32_t, spelling + 4));
                 match.type = type;
-                match.credibility = *(const float*)(spelling + 11);
+                match.credibility = ZHIYI_LOAD(float, spelling + 11);
                 match.input_key_len = current.key_length;
                 results->push_back(std::move(match));
                 spelling += SPELLING_SIZE;
@@ -205,10 +227,10 @@ static void append_trie_completions(
 
         const char* child = spelling;
         for (uint8_t i = 0; i < child_count; ++i) {
-            const uint32_t child_index = *(const uint32_t*)(child + 4);
+            const uint32_t child_index = ZHIYI_LOAD(uint32_t, child + 4);
             if (child_index < node_count) {
                 const char* child_node = nodes + node_offsets[child_index];
-                const uint32_t child_key_length = *(const uint32_t*)(child_node + 4);
+                const uint32_t child_key_length = ZHIYI_LOAD(uint32_t, child_node + 4);
                 pending.push_back({child_index, current.key_length + child_key_length});
             }
             child += CHILD_SIZE;
@@ -226,12 +248,12 @@ static std::vector<SpellingMatch> trie_completion_search(
 
     while (current_node < node_count) {
         const char* node = nodes + node_offsets[current_node];
-        const uint32_t key_length = *(const uint32_t*)(node + 4);
+        const uint32_t key_length = ZHIYI_LOAD(uint32_t, node + 4);
         const uint8_t spelling_count = *(const uint8_t*)(node + 8);
         const uint8_t child_count = *(const uint8_t*)(node + 9);
         const uint32_t remaining = prefix_length - prefix_position;
         const uint32_t compare_length = std::min(key_length, remaining);
-        const char* key = strings + *(const uint32_t*)(node);
+        const char* key = strings + ZHIYI_LOAD(uint32_t, node);
         if (compare_length > 0 &&
             std::memcmp(key, prefix.data() + prefix_position, compare_length) != 0) {
             return results;
@@ -251,7 +273,7 @@ static std::vector<SpellingMatch> trie_completion_search(
         bool found = false;
         for (uint8_t i = 0; i < child_count; ++i) {
             if (*(const uint8_t*)child == next_character) {
-                current_node = *(const uint32_t*)(child + 4);
+                current_node = ZHIYI_LOAD(uint32_t, child + 4);
                 found = true;
                 break;
             }
@@ -420,12 +442,19 @@ bool SpellingsIndex::create_test_trie(const std::string& path,
     uint32_t strings_offset = entries_offset + (uint32_t)node_data.size();
 
     MappedFile::rename_away(path);  // a loaded trie is mapped: move it aside, do not truncate
+#ifdef _WIN32
     HANDLE hFile = CreateFileA(path.c_str(), GENERIC_WRITE, 0, nullptr,
                                CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (hFile == INVALID_HANDLE_VALUE)
         return false;
 
     DWORD written;
+#else
+    std::ofstream file(path, std::ios::binary | std::ios::trunc);
+    if (!file)
+        return false;
+#endif
+
     char hdr[28];
     memcpy(hdr, SPELLINGS_MAGIC_V3, 8);
     uint32_t ver = 3;
@@ -437,11 +466,19 @@ bool SpellingsIndex::create_test_trie(const std::string& path,
     memcpy(hdr + 16, &sdsize, 4);
     memcpy(hdr + 20, &entries_offset, 4);
     memcpy(hdr + 24, &strings_offset, 4);
+#ifdef _WIN32
     WriteFile(hFile, hdr, 28, &written, nullptr);
     WriteFile(hFile, node_data.data(), (DWORD)node_data.size(), &written, nullptr);
     WriteFile(hFile, string_data.data(), (DWORD)string_data.size(), &written, nullptr);
     CloseHandle(hFile);
     return true;
+#else
+    file.write(hdr, 28);
+    file.write(node_data.data(), static_cast<std::streamsize>(node_data.size()));
+    file.write(string_data.data(), static_cast<std::streamsize>(string_data.size()));
+    file.close();
+    return !file.fail();
+#endif
 }
 
 } // namespace cxxime

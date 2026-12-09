@@ -138,6 +138,28 @@ constexpr int kGpuSlots = 24;
 // this model has a zero, so the result is the same). Patched in the serialized model: the
 // attribute's int field is one byte either way. Returns how many were cleared.
 size_t clear_reshape_allowzero(std::vector<char>& model);
+#ifndef _WIN32
+
+// ONNX Runtime outside Windows, where the Windows build delay-loads onnxruntime.dll: nothing is
+// linked against libonnxruntime.dylib (the C++ API is built with ORT_API_MANUAL_INIT). The first
+// call opens "@rpath/libonnxruntime.dylib" (dlopen: the rpaths of the executable, and before them
+// DYLD_LIBRARY_PATH when the process is not restricted, see reranker.cpp) and takes the
+// API of this header's version (ORT_API_VERSION) from its OrtGetApiBase. True once that worked;
+// otherwise false with the reason in `why`, and the next call tries again. An executable without
+// the rpath, or whose dylib is missing, broken or too old, runs on without the model.
+// Thread-safe. Reranker's constructor calls it before anything of ONNX Runtime.
+bool load_onnx_runtime(std::string* why = nullptr);
+
+// ONNX Runtime 1.24.4 for macOS arm64 crashes while it creates a session (a null read in
+// sqnbitgemm_neon SQ4BitGemmPackQuantBDataAndBlkSum, when it prepacks the weights) on a MatMulNBits
+// node with accuracy_level 4 (int8 compute) and no zero points: every one of laya.feather.onnx's 78.
+// Outside Windows, on arm64, the model is therefore read into memory and every accuracy_level 4 set
+// to 1 (fp32 compute: the same 4-bit weights and scales, multiplied in float instead of int8;
+// float is the more exact of the two) before the session is made. Patched in the serialized model,
+// like clear_reshape_allowzero: the attribute's int is one byte either way. Returns how many were
+// changed (0: the model is opened by path, untouched).
+size_t matmulnbits_int8_compute_to_fp32(std::vector<char>& model);
+#endif
 
 class Reranker {
  public:

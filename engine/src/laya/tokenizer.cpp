@@ -1,7 +1,9 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 #include "tokenizer.h"
 
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <algorithm>
 #include <cstdio>
@@ -17,6 +19,9 @@
 #include <json.hpp>  // cxx-ime vendors nlohmann/json as third_party/nlohmann/json.hpp
 
 #include "text_util.h"
+#ifndef _WIN32
+#include <zhiyi/file.h>
+#endif
 
 namespace laya {
 
@@ -45,7 +50,12 @@ uint64_t append_section(std::string& image, const std::vector<T>& v) {
   return append_section(image, v.data(), v.size() * sizeof(T));
 }
 
+#ifndef _WIN32
+// tokenizer.json is about 20-30 MB; a bigger file is not one (nothing is read onto the heap for it).
+constexpr uint64_t kMaxTokenizerJsonBytes = uint64_t{256} << 20;
+#endif
 bool write_file_atomically(const std::string& path, const std::string& bytes) {
+#ifdef _WIN32
   std::error_code ec;
   const std::filesystem::path target(utf8_to_wide(path));
   std::filesystem::create_directories(target.parent_path(), ec);
@@ -61,14 +71,30 @@ bool write_file_atomically(const std::string& path, const std::string& bytes) {
     return false;
   }
   return true;
+#else
+  // A temporary file beside it, flushed to the disk, renamed over the path (a process that has the
+  // old cache mapped keeps the old inode).
+  const size_t slash = path.find_last_of('/');
+  if (slash != std::string::npos && slash > 0 && !zhiyi::platform::create_directories(path.substr(0, slash)))
+    return false;
+  return zhiyi::platform::write_file_atomically(path, bytes);
+#endif
 }
 }  // namespace
 
 // Parses tokenizer.json into the sorted, flat image described in tokenizer.h.
 std::string BpeTokenizer::build_image(const std::string& path) {
+#ifdef _WIN32
   std::ifstream f(utf8_to_wide(path), std::ios::binary);
   if (!f) throw std::runtime_error("cannot open tokenizer: " + path);
   nlohmann::json j = nlohmann::json::parse(f);
+#else
+  std::string text;
+  if (!zhiyi::platform::read_file(path, kMaxTokenizerJsonBytes, &text))
+    throw std::runtime_error("cannot open tokenizer: " + path);
+  nlohmann::json j = nlohmann::json::parse(text);
+  std::string().swap(text);
+#endif
   const auto& model = j.at("model");
   const bool unigram = model.at("type") == "Unigram";
   if (model.at("type") != "BPE" && !unigram) throw std::runtime_error("only BPE and Unigram tokenizers are supported");
@@ -219,7 +245,7 @@ void BpeTokenizer::attach(const char* data, size_t size) {
   scores_ = reinterpret_cast<const double*>(section(h->scores, h->n_scores * sizeof(double)));
   if (h->unigram && (h->n_scores == 0 || h->unk < 0)) bad("unigram without scores or <unk>");
   blob_ = section(h->blob, h->blob_size);
-  if (vocab_off_[h->n_vocab] > h->blob_size || h->mask_off + h->mask_len > h->blob_size) bad("blob out of range");
+  if (vocab_off_[h->n_vocab] > h->blob_size || h->mask_off + uint64_t{h->mask_len} > h->blob_size) bad("blob out of range");
   for (uint32_t i = 0; i < h->n_added; ++i)
     if (added_[i].off + static_cast<uint64_t>(added_[i].len) > h->blob_size) bad("added token out of range");
   hdr_ = h;

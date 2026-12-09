@@ -2,7 +2,11 @@
 
 #include <cxxime/processor.h>
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <zhiyi/vk_codes.h>
+#endif
 
 namespace cxxime {
 

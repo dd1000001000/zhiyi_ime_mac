@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
+
+  The Info.plist of the input method, with NAME placeholders in double at-signs that build_app.sh fills from
+  product.env (the identity) and the build (versions). Nothing here is spelled out per channel.
+  The system lists the bundle under "+" in System Settings through TISInputSourceID and the
+  tsInputMethod keys, and starts it as an input method through InputMethodConnectionName and
+  InputMethodServerControllerClass.
+-->
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleExecutable</key><string>@@PRODUCT_NAME@@</string>
+    <key>CFBundleIdentifier</key><string>@@BUNDLE_ID@@</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundleName</key><string>@@PRODUCT_NAME@@</string>
+    <key>CFBundleDisplayName</key><string>@@DISPLAY_NAME_EN@@</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleSignature</key><string>????</string>
+    <key>CFBundleShortVersionString</key><string>@@VERSION@@</string>
+    <key>CFBundleVersion</key><string>@@BUILD@@</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>en</string>
+        <string>zh-Hans</string>
+    </array>
+    <key>LSMinimumSystemVersion</key><string>@@MIN_MACOS@@</string>
+    <key>LSHasLocalizedDisplayName</key><true/>
+    <key>LSUIElement</key><true/>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>NSHumanReadableCopyright</key><string>Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.</string>
+    <key>NSSupportsSuddenTermination</key><false/>
+    <key>NSSupportsAutomaticTermination</key><false/>
+
+    <!-- The input method server -->
+    <key>InputMethodConnectionName</key><string>@@BUNDLE_ID@@_Connection</string>
+    <key>InputMethodServerControllerClass</key><string>@@INPUT_METHOD_CLASS@@</string>
+
+    <!-- The input source: how System Settings lists it -->
+    <key>TISInputSourceID</key><string>@@BUNDLE_ID@@</string>
+    <key>TISIntendedLanguage</key><string>zh-Hans</string>
+    <key>tsInputMethodCharacterRepertoireKey</key>
+    <array>
+        <string>Hans</string>
+    </array>
+    <key>tsInputMethodIconFileKey</key><string>menu.tiff</string>
+    <key>TISIconIsTemplate</key><true/>
+
+    <!-- What the shell reads of its identity at run time (never spelled out in the sources) -->
+    <key>ZhiyiAppSupportDir</key><string>@@APP_SUPPORT_DIR@@</string>
+    <key>ZhiyiDataSubdir</key><string>@@DATA_SUBDIR@@</string>
+    <key>ZhiyiControlChannel</key><string>@@CHANNEL@@</string>
+</dict>
+</plist>

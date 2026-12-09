@@ -1,0 +1,148 @@
+// Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
+//
+// class VoiceOverlay (server/src/voice_overlay.h) for macOS: the calls of the voice service go to
+// the window of mac/voice/overlay through zy_voice_overlay.h. None of them waits for the main
+// thread.
+//
+// The window's handle exists from start() to stop(). The settings and the caret's place are kept
+// here, so that those given before start() (VoiceService::start reads the settings first) are not
+// lost; every call holds the lock and does nothing without a handle, so that a thread that is
+// late (a level of the last 32 ms) never touches a freed one.
+
+#include "voice_overlay.h"
+
+#include <optional>
+#include <utility>
+
+#include <zhiyi/unicode.h>
+
+#include "zy_voice_overlay.h"
+
+static_assert(static_cast<int>(VoiceOverlay::Message::kFailed) == ZY_VOICE_MESSAGE_FAILED,
+              "VoiceOverlay::Message and ZY_VOICE_MESSAGE_* are one list");
+static_assert(static_cast<int>(VoiceOverlay::Message::kMicrophoneDenied) == ZY_VOICE_MESSAGE_MICROPHONE_DENIED,
+              "VoiceOverlay::Message and ZY_VOICE_MESSAGE_* are one list");
+
+struct VoiceOverlay::Impl {
+    struct Config {
+        std::string language;
+        std::optional<zy_voice_overlay_theme> theme;
+        std::string font;
+    };
+    struct Anchor {
+        double x, y, width, height;
+        int32_t level;
+    };
+
+    std::mutex mutex;
+    zy_voice_overlay* handle = nullptr;
+    std::optional<Config> config;
+    std::optional<Anchor> anchor;
+    std::function<void()> stop_clicked;  // set before the handle exists, kept until destroyed
+
+    static void clicked(void* context) {
+        const auto* self = static_cast<Impl*>(context);
+        if (self->stop_clicked) self->stop_clicked();
+    }
+
+    void apply_config_locked() {
+        if (!handle || !config) return;
+        zy_voice_overlay_update_config(handle, config->language.c_str(),
+                                       config->theme ? &*config->theme : nullptr, config->font.c_str());
+    }
+
+    void apply_anchor_locked() {
+        if (!handle || !anchor) return;
+        zy_voice_overlay_set_anchor(handle, anchor->x, anchor->y, anchor->width, anchor->height,
+                                    anchor->level);
+    }
+
+    template <typename Call>
+    void with_handle(Call call) {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (handle) call(handle);
+    }
+};
+
+VoiceOverlay::VoiceOverlay() : impl_(std::make_unique<Impl>()) {}
+
+VoiceOverlay::~VoiceOverlay() { stop(); }
+
+bool VoiceOverlay::start(std::function<void()> stop_clicked) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->handle) return true;
+    impl_->stop_clicked = std::move(stop_clicked);
+    impl_->handle = zy_voice_overlay_start(&Impl::clicked, impl_.get());
+    impl_->apply_config_locked();
+    impl_->apply_anchor_locked();
+    return impl_->handle != nullptr;
+}
+
+void VoiceOverlay::stop() {
+    zy_voice_overlay* handle = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(impl_->mutex);
+        handle = impl_->handle;
+        impl_->handle = nullptr;
+    }
+    // No other call is inside a function with the handle: they all hold the lock above.
+    if (handle) zy_voice_overlay_stop(handle);
+}
+
+void VoiceOverlay::update_config(const std::shared_ptr<const cxxime::Config>& config) {
+    if (!config) return;
+    Impl::Config shown;
+    shown.language = config->ui_language;
+    shown.font = config->font_name;
+    // The scheme of the candidate window, as build_theme_from_config (ui/src/theme.cc) picks it.
+    auto scheme = config->preset_color_schemes.find(config->theme);
+    if (scheme == config->preset_color_schemes.end()) scheme = config->preset_color_schemes.find("aqua");
+    if (scheme != config->preset_color_schemes.end()) {
+        const auto& colors = scheme->second;
+        zy_voice_overlay_theme theme;
+        theme.background = static_cast<uint32_t>(colors.back_color) & 0xffffff;
+        theme.border = static_cast<uint32_t>(colors.border_color) & 0xffffff;
+        theme.text = static_cast<uint32_t>(colors.candidate_text_color) & 0xffffff;
+        theme.comment_text = static_cast<uint32_t>(colors.comment_text_color) & 0xffffff;
+        theme.accent = static_cast<uint32_t>(colors.hilited_candidate_back_color) & 0xffffff;
+        theme.accent_text = static_cast<uint32_t>(colors.hilited_candidate_text_color) & 0xffffff;
+        shown.theme = theme;
+    }
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->config = std::move(shown);
+    impl_->apply_config_locked();
+}
+
+void VoiceOverlay::set_anchor(double x, double y, double width, double height, int32_t window_level) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->anchor = Impl::Anchor{x, y, width, height, window_level};
+    impl_->apply_anchor_locked();
+}
+
+void VoiceOverlay::show_listening() {
+    impl_->with_handle([](zy_voice_overlay* handle) { zy_voice_overlay_show_listening(handle); });
+}
+
+void VoiceOverlay::add_level(float level, bool speaking) {
+    impl_->with_handle([&](zy_voice_overlay* handle) { zy_voice_overlay_add_level(handle, level, speaking); });
+}
+
+void VoiceOverlay::show_partial(const std::wstring& text) {
+    const std::string utf8 = zhiyi::platform::wide_to_utf8(text);
+    impl_->with_handle(
+        [&](zy_voice_overlay* handle) { zy_voice_overlay_show_partial(handle, utf8.data(), utf8.size()); });
+}
+
+void VoiceOverlay::show_recognizing() {
+    impl_->with_handle([](zy_voice_overlay* handle) { zy_voice_overlay_show_recognizing(handle); });
+}
+
+void VoiceOverlay::show_message(Message message) { show_notice(static_cast<int32_t>(message)); }
+
+void VoiceOverlay::show_notice(int32_t message) {
+    impl_->with_handle([&](zy_voice_overlay* handle) { zy_voice_overlay_show_message(handle, message); });
+}
+
+void VoiceOverlay::hide() {
+    impl_->with_handle([](zy_voice_overlay* handle) { zy_voice_overlay_hide(handle); });
+}

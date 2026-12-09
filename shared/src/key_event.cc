@@ -2,7 +2,11 @@
 
 #include <cxxime/key_event.h>
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <zhiyi/vk_codes.h>
+#endif
 
 namespace cxxime {
 
@@ -11,6 +15,7 @@ KeyEvent from_windows_key(uint32_t vk_code, uint32_t /*lparam*/, bool is_key_up)
     event.keycode = vk_code;
     event.is_key_up = is_key_up;
 
+#ifdef _WIN32
     BYTE keyboard_state[256] = {};
     if (GetKeyboardState(keyboard_state)) {
         if (keyboard_state[VK_SHIFT] & 0x80)
@@ -22,6 +27,9 @@ KeyEvent from_windows_key(uint32_t vk_code, uint32_t /*lparam*/, bool is_key_up)
         if (keyboard_state[VK_CAPITAL] & 0x01)
             event.set_caps_lock();
     }
+#endif
+    // Other systems have no thread keyboard state to ask: the modifiers are left empty, and the
+    // input method fills them in from its own key events.
 
     return event;
 }

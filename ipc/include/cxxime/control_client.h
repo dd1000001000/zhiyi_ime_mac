@@ -11,6 +11,10 @@
 
 namespace cxxime {
 
+#ifndef _WIN32
+struct ControlSocketOptions;  // ipc/src/control_socket_posix.h
+#endif
+
 class ControlClient {
 public:
     using SnapshotHandler =
@@ -23,6 +27,16 @@ public:
     ControlClient& operator=(const ControlClient&) = delete;
 
     bool start(SnapshotHandler handler, const std::wstring& pipe_name = L"");
+#ifndef _WIN32
+    // macOS: the Unix domain socket of the server (see control_server.h). The wstring overload
+    // takes the channel name (ASCII; an empty one fails with EINVAL). The client reconnects until
+    // stop(), with a pause before every attempt (ControlSocketOptions::reconnect_min_ms, doubled
+    // up to reconnect_max_ms while connections bring no snapshot). A patch whose result did not
+    // come before the connection ended is sent again on the next one; an empty patch or one over
+    // CONTROL_MAX_PAYLOAD is ignored.
+    bool start(SnapshotHandler handler, const std::string& socket_path,
+               const ControlSocketOptions* options = nullptr);
+#endif
     void stop();
     void patch_user_config(const std::string& merge_patch_json);
     bool is_running() const;
@@ -42,6 +56,24 @@ bool send_control_request(ControlMessageType request_type, const std::string& re
                           ControlMessageType response_type, ControlMessage* response,
                           unsigned long* error_code = nullptr, int timeout_ms = 1500,
                           const std::wstring& pipe_name = L"", int response_timeout_ms = 0);
+
+#ifndef _WIN32
+// macOS: the same over the Unix domain socket `socket_path`. `timeout_ms` covers the connection
+// (a server that is not there yet is waited for) and the write; `response_timeout_ms` the answer
+// (0: timeout_ms, negative: no limit). On failure `error_code` is an errno value
+// (control_error_codes.h): ENOENT / ECONNREFUSED nobody listens, EACCES not the user's socket,
+// ETIMEDOUT, ECONNRESET, EILSEQ for an answer that is not a control frame or not of the kind
+// asked for, EOVERFLOW for one that announces more than CONTROL_MAX_PAYLOAD.
+bool send_control_request(ControlMessageType request_type, const std::string& request_payload,
+                          ControlMessageType response_type, ControlMessage* response,
+                          unsigned long* error_code, int timeout_ms, const std::string& socket_path,
+                          int response_timeout_ms = 0,
+                          const ControlSocketOptions* options = nullptr);
+
+bool replace_user_config(const std::string& config_json, ConfigGeneration* generation,
+                         unsigned long* error_code, int timeout_ms, const std::string& socket_path,
+                         int response_timeout_ms = 0, const ControlSocketOptions* options = nullptr);
+#endif
 
 } // namespace cxxime
 

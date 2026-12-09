@@ -1,0 +1,195 @@
+name: macOS release
+
+# Builds the installer package of the release identity with mac/release/build_release.sh, signs the
+# app with the project's self-signed certificate, attests its build provenance and, on a macOS
+# version tag (mac-v<VERSION>), puts it into a DRAFT release that the owner publishes by hand
+# (docs/macos/release.md). A manual run on the default branch is a rehearsal: it builds, signs and
+# attests, and makes no release. The .pkg itself is not signed.
+#
+# The certificate and its password are the secrets MACOS_SIGNING_P12_BASE64 and
+# MACOS_SIGNING_P12_PASSWORD of the environment "release", which the owner protects (required
+# reviewer; only the default branch and mac-v* tags). Only the build job names that environment, it
+# runs for those tags and for manual runs on the default branch only, and the secrets are given to
+# one step of it. They are imported into a keychain of the runner that is removed after the build,
+# also when the build failed (mac/release/ci_keychain.sh). Without them a tag fails and a rehearsal
+# is signed ad-hoc and says so.
+#
+# Only the job that needs a permission has it. Nothing here runs for pull requests.
+# Artifact attestations need a public repository (or GitHub Enterprise Cloud).
+
+on:
+  push:
+    tags:
+      - "mac-v*"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: macos-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and sign the package (arm64)
+    if: >-
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/mac-v')) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+    environment: release
+    runs-on: xcode-27
+    timeout-minutes: 120
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The whole history: the app's build number is the number of commits.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check the tag against VERSION
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="$(head -n 1 VERSION | tr -d '[:space:]')"
+          if [[ ! "$TAG" =~ ^mac-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "the tag is not mac-v<major>.<minor>.<patch>[-suffix]" >&2
+            exit 1
+          fi
+          if [[ "$TAG" != "mac-v$version" && "$TAG" != "mac-v$version-"* ]]; then
+            echo "the tag does not match VERSION ($version)" >&2
+            exit 1
+          fi
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Select Xcode 27.2
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.2.app
+          xcodebuild -version
+          test "$(xcodebuild -version | head -n 1)" = "Xcode 27.2"
+
+      - name: Prepare the signing certificate
+        id: signing
+        env:
+          MACOS_SIGNING_P12_BASE64: ${{ secrets.MACOS_SIGNING_P12_BASE64 }}
+          MACOS_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
+        run: mac/release/ci_keychain.sh create
+
+      # With a certificate, build_release.sh checks that all code in the package is signed with it.
+      - name: Build the release
+        env:
+          SIGN_IDENTITY: ${{ steps.signing.outputs.identity }}
+          ZHIYI_EXPECTED_CERT_SHA256: ${{ steps.signing.outputs.certificate }}
+        run: mac/release/build_release.sh --channel release
+
+      - name: Remove the signing keychain
+        if: always()
+        run: mac/release/ci_keychain.sh delete
+
+      - name: Upload the package and checksums
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zhiyi-macos-release
+          overwrite: true
+          path: build-mac/release/dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+      # An artifact of this run only: the later jobs do not download it, so it is not attested and
+      # not attached to the release.
+      - name: Upload the debug symbols
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zhiyi-macos-symbols
+          overwrite: true
+          path: build-mac/release/symbols-dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+  attest:
+    name: Attest build provenance
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      attestations: write
+
+    steps:
+      - name: Download the built files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: zhiyi-macos-release
+          path: dist
+
+      - name: Check the checksums
+        working-directory: dist
+        run: sha256sum --check --strict SHA256SUMS
+
+      - name: Attest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*
+
+  draft-release:
+    name: Draft release
+    needs:
+      - build
+      - attest
+    if: startsWith(github.ref, 'refs/tags/mac-v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download the built files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: zhiyi-macos-release
+          path: dist
+
+      - name: Check the checksums
+        working-directory: dist
+        run: sha256sum --check --strict SHA256SUMS
+
+      - name: Refuse a package that is not signed with the certificate
+        run: |
+          if ! grep -q -E '^signing: certificate SHA-256 [0-9a-f]{64};' dist/build-info.txt; then
+            echo "the package is not signed with the release certificate: no release is made" >&2
+            exit 1
+          fi
+
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          {
+            echo "macOS (Apple silicon, macOS 14 or later). The app is signed with the project's own"
+            echo "self-signed certificate (below); it is not an Apple Developer ID, and the package is not"
+            echo "signed or notarized, so macOS asks before it opens it."
+            echo
+            echo "Verify: \`shasum -a 256 -c SHA256SUMS\` and"
+            echo "\`gh attestation verify <file> --repo $GITHUB_REPOSITORY --signer-workflow $GITHUB_REPOSITORY/.github/workflows/macos-release.yml --source-ref refs/tags/$TAG\`."
+            echo
+            echo '```'
+            cat dist/build-info.txt
+            echo '```'
+            echo
+            echo '```'
+            cat dist/SHA256SUMS
+            echo '```'
+          } >notes.md
+          options=(--draft --verify-tag --latest=false --title "macOS ${TAG#mac-v}" --notes-file notes.md)
+          if [[ "$TAG" == mac-v*-* ]]; then options+=(--prerelease); fi
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" "${options[@]}"

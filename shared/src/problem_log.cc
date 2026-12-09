@@ -2,7 +2,16 @@
 
 #include <cxxime/problem_log.h>
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <ctime>
+
+#include <zhiyi/file.h>
+#include <zhiyi/paths.h>
+#include <zhiyi/system.h>
+#include <zhiyi/unicode.h>
+#endif
 
 #include <atomic>
 #include <cstdio>
@@ -14,6 +23,7 @@ namespace {
 
 std::atomic<bool> g_disabled{false};
 
+#ifdef _WIN32
 std::string process_name() {
     wchar_t path[MAX_PATH] = {};
     const DWORD length = GetModuleFileNameW(nullptr, path, MAX_PATH);
@@ -25,9 +35,16 @@ std::string process_name() {
     WideCharToMultiByte(CP_UTF8, 0, name, -1, utf8, sizeof(utf8), nullptr, nullptr);
     return utf8;
 }
+#else
+namespace platform = ::zhiyi::platform;
+
+// The lock beside the log; its name is not a log name, so log cleanup leaves it.
+constexpr char kProblemLogLockName[] = ".zhiyi-problem-log.lock";
+#endif
 
 }  // namespace
 
+#ifdef _WIN32
 void log_problem_to(const std::wstring& directory, const char* area, const std::string& message) {
     if (directory.empty()) return;
     const std::wstring path = directory + L"\\" + kProblemLogName;
@@ -66,6 +83,33 @@ void log_problem_to(const std::wstring& directory, const char* area, const std::
         CloseHandle(mutex);
     }
 }
+#else
+// The same line ending in "\n"; the file is private to the user (0600).
+void log_problem_to(const std::wstring& directory, const char* area, const std::string& message) {
+    if (directory.empty()) return;
+    const std::string directory_utf8 = platform::wide_to_utf8(directory);
+    const std::string path = directory_utf8 + "/" + platform::wide_to_utf8(kProblemLogName);
+
+    // One writer at a time across processes; after 2 s the line is written anyway.
+    platform::FileLock lock;
+    lock.lock(directory_utf8 + "/" + kProblemLogLockName, 2000);
+
+    platform::FileInfo info;
+    if (platform::get_file_info(path, &info) && info.size >= kProblemLogMaxBytes) {
+        std::rename(path.c_str(), (path + ".1").c_str());
+    }
+
+    const std::tm now = platform::local_time(std::time(nullptr));
+    char stamp[32] = {};
+    std::strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S", &now);
+    std::string line =
+        std::string(stamp) + " " + platform::process_name() + " [" + area + "] " + message;
+    while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
+    line += "\n";
+
+    platform::append_file(path, line);
+}
+#endif
 
 void log_problem(const char* area, const std::string& message) {
     if (g_disabled.load()) return;
@@ -74,6 +118,7 @@ void log_problem(const char* area, const std::string& message) {
 
 void disable_problem_log() { g_disabled.store(true); }
 
+#ifdef _WIN32
 std::string windows_error_text(unsigned long error_code) {
     wchar_t* buffer = nullptr;
     const DWORD flags =
@@ -100,5 +145,11 @@ std::string windows_error_text(unsigned long error_code) {
     if (text.empty()) text = "Error";
     return text + " (" + std::to_string(error_code) + ")";
 }
+#else
+// The code is an errno value here.
+std::string windows_error_text(unsigned long error_code) {
+    return platform::error_text(static_cast<int>(error_code));
+}
+#endif
 
 }  // namespace cxxime

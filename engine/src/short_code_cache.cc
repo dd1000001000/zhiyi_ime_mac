@@ -9,7 +9,9 @@
 #include <string>
 #include <utility>
 
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <cxxime/logging.h>
 #include <cxxime/query_trace.h>

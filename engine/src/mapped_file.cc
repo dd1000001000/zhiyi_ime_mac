@@ -2,6 +2,8 @@
 
 #include <cxxime/mapped_file.h>
 
+#ifdef _WIN32
+
 #include <windows.h>
 
 namespace cxxime {
@@ -90,3 +92,46 @@ void MappedFile::close() {
 }
 
 } // namespace cxxime
+
+#else  // !_WIN32
+
+#include <unistd.h>
+
+#include <cerrno>
+
+#include <zhiyi/file.h>
+
+namespace cxxime {
+
+bool MappedFile::open(const std::string& path) {
+    close();
+    // The mapping holds the file by itself: file_ and mapping_ are not used here.
+    zhiyi::platform::MappedRegion region;
+    if (!zhiyi::platform::map_file_read_only(path, &region)) {
+        return false;
+    }
+    data_ = static_cast<const char*>(region.data);
+    size_ = region.size;
+    return true;
+}
+
+bool MappedFile::rename_away(const std::string& path) {
+    // A mapped file can be unlinked: the mapping keeps the old contents.
+    if (::unlink(path.c_str()) == 0) {
+        return true;
+    }
+    return errno == ENOENT || errno == ENOTDIR;  // nothing there
+}
+
+void MappedFile::close() {
+    zhiyi::platform::MappedRegion region{data_, size_};
+    zhiyi::platform::unmap_file(&region);
+    data_ = nullptr;
+    mapping_ = nullptr;
+    file_ = nullptr;
+    size_ = 0;
+}
+
+} // namespace cxxime
+
+#endif  // _WIN32

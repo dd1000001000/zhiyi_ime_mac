@@ -33,6 +33,11 @@ enum class ControlMessageType : std::uint16_t {
     kUserBackupResult = 11,
     kWordListRequest = 12,
     kWordListResult = 13,
+    // The user data folder of the macOS input method: where it is, whether a folder can take it,
+    // and moving it there (JSON both ways; mac/bridge/ZYBDataMove.h). The Windows server does
+    // not handle it (its settings program moves the data itself, settings/data_move.cc).
+    kDataFolderRequest = 14,
+    kDataFolderResult = 15,
 };
 
 enum class UserConfigMutationKind : std::uint8_t {
@@ -71,6 +76,7 @@ struct ControlSubscribe {
 
 struct ControlMutationResult {
     std::uint32_t succeeded = 0;
+    // A Win32 error code on Windows, an errno value on macOS (control_error_codes.h).
     std::uint32_t error_code = 0;
 };
 #pragma pack(pop)

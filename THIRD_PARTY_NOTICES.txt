@@ -250,15 +250,42 @@ The trained weights in models/laya/ and of every model below are 知意输入法
 are licensed under the Apache License, Version 2.0 (data/licenses/Apache-2.0.txt) since
 2026-10-20 (GPL-3.0-only before). The upstream parts below keep their licenses.
 
-The model in models/laya/ (laya.int8g.onnx, laya.one.fused.int8g.onnx, laya_decoder.int8.onnx,
-laya_decoder_memory.int8.onnx, laya_decoder_step.int8.onnx, tokenizer.json,
-unified_vocab.json, rl_agent_config.json)
-has the Laya decision-model architecture on the mmBERT-small encoder. It was
-distilled from the multilingual Laya checkpoint fine-tuned with LoRA on Chinese
+The model that ships now is Zhiyi zhen-feather-1127, described at the end of this section. Its
+files are laya.feather.onnx, next_rows.json, tokenizer.json and unified_vocab.json, in
+models/laya/ (Contents/Resources/laya/ in macOS packages built with the model).
+
+An earlier model of this series had the Laya decision-model architecture on the mmBERT-small
+encoder. It was distilled from the multilingual Laya checkpoint fine-tuned with LoRA on Chinese
 pinyin and English completion data, exported to ONNX and quantized to int8.
 
 mmBERT-small: https://huggingface.co/jhu-clsp/mmBERT-small (Marone et al., 2025,
-Johns Hopkins University CLSP), MIT License; the tokenizer is mmBERT's.
+Johns Hopkins University CLSP), MIT License; the tokenizer is mmBERT's (tokenizer.json that ships
+now is a subset of it). The model card of mmBERT-small names its tokenizer as that of Gemma 2.
+The model repository declares "license: mit" and holds no license file; the text below is the
+LICENSE of the code repository its model card links, https://github.com/jhu-clsp/mmBERT
+(commit 3c25f01713dc73a013f0a67c5d4336c42345fd07):
+
+MIT License
+
+Copyright (c) 2026 JHU-CLSP
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 Part of the distillation text was drawn from:
 - LCCC (Wang et al., 2020), https://github.com/thu-coai/CDial-GPT, MIT License;
@@ -314,8 +341,8 @@ FineWeb, FineWeb-2 (ODC-By 1.0), the Cantonese Wikipedia), with new rare-charact
 FineWeb-2 cmn_Hani; readings as ML-pumpkin-1026's. These only produced training rows; none of
 them is in the model.
 
-Zhiyi zhen-feather-1127 (https://huggingface.co/zhiyi-ime/zhiyi-zhen-feather-E28M, the model in the
-installer now, its ONNX file) is zhen-feather-preview-1121 retrained in full: its token table cut
+Zhiyi zhen-feather-1127 (https://huggingface.co/zhiyi-ime/zhiyi-zhen-feather-E28M, the model that
+ships now, its ONNX files) is zhen-feather-preview-1121 retrained in full: its token table cut
 to a 32k subset of mmBERT-small's vocabulary (MIT) with that subset as its tokenizer, and one
 hashed n-gram table read by its word choice, composition and next words. Its word-choice and
 composition rows were scored by Qwen3.5-9B teachers retrained with LoRA and by our own 8-layer
@@ -348,7 +375,10 @@ Voice input models (downloaded separately, not in the installer)
 ----------------------------------------------------------------
 
 Settings > Voice input downloads these from the release tagged "voice" of
-https://github.com/dd1000001000/zhiyi_ime, each with its license file:
+https://github.com/dd1000001000/zhiyi_ime, with their license files, except that the Qwen3-ASR
+download, which holds the Silero VAD file too, has none for Silero VAD (its MIT text,
+Copyright (c) 2020-present Silero Team, is in the SenseVoice download, and macOS packages with
+voice input have it in voice-models-NOTICE.txt among their license files):
 
 - SenseVoice-Small (model.int8.onnx, tokens.txt), Tongyi Speech Lab, Alibaba Group
   (FunAudioLLM), https://github.com/FunAudioLLM/SenseVoice ; the int8 ONNX export of k2-fsa
@@ -367,23 +397,24 @@ https://github.com/dd1000001000/zhiyi_ime, each with its license file:
   License: MIT License.
 
 
-Microsoft Visual C++ Runtime
-----------------------------
-
-msvcp140.dll, msvcp140_1.dll, vcruntime140.dll and vcruntime140_1.dll are the
-Visual C++ runtime files ONNX Runtime needs, redistributed unmodified under the
-Microsoft Visual Studio license terms for distributable code.
-Copyright (c) Microsoft Corporation. All rights reserved.
-
-
 ONNX Runtime
 ------------
 
 Upstream: https://github.com/microsoft/onnxruntime
 License: MIT
 
-onnxruntime.dll and onnxruntime_providers_shared.dll are the DirectML build (NuGet package
-Microsoft.ML.OnnxRuntime.DirectML 1.24.4), redistributed unmodified.
+macOS packages built with the recommendation model or voice input carry
+libonnxruntime.dylib of the NuGet package Microsoft.ML.OnnxRuntime 1.24.4 (its arm64
+code unchanged, signed again with the application), together with that package's LICENSE and
+ThirdPartyNotices.txt as licenses/onnxruntime-LICENSE.txt and
+licenses/onnxruntime-ThirdPartyNotices.txt.
+
+ONNX Runtime is built with Eigen, which is under the Mozilla Public License 2.0 (the text is in
+ONNX Runtime's ThirdPartyNotices.txt). The source code of Eigen can be had from
+https://github.com/eigen-mirror/eigen at commit 1d8b82b0740839c0de7f1242a3585e3390ff5f33, the one
+named by cmake/deps.txt of ONNX Runtime v1.24.4
+(commit 2d924974ef147392ced8409d36bd6d2e7fcc8a74 of https://github.com/microsoft/onnxruntime):
+https://github.com/eigen-mirror/eigen/archive/1d8b82b0740839c0de7f1242a3585e3390ff5f33/eigen-1d8b82b0740839c0de7f1242a3585e3390ff5f33.zip
 
 Copyright (c) Microsoft Corporation
 
@@ -406,14 +437,133 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 
-DirectML
---------
+llama.cpp (offline translation runtime)
+---------------------------------------
 
-Upstream: https://github.com/microsoft/DirectML
-License: Microsoft Software License Terms for Microsoft DirectX Machine Learning
-(DirectML), included as licenses/DirectML.txt
+Upstream: https://github.com/ggml-org/llama.cpp
+Version: b11480
+License: MIT
 
-DirectML.dll 1.15.4 (from the NuGet package Microsoft.AI.DirectML, as shipped in the
-onnxruntime-directml package) is redistributed unmodified. ONNX Runtime uses it to run the
-Laya model on a graphics card when one is chosen in Settings.
-Copyright (c) Microsoft Corporation. All rights reserved.
+知意输入法 runs llama.cpp's llama-server with a small patch of its own under the same license
+(scripts/llama_server_pos). macOS packages built with offline translation carry their own build,
+statically linked, as Contents/Helpers/llama-server, with llama.cpp's license as
+licenses/llama.cpp-LICENSE.txt and the
+license texts of the third-party code compiled into it as
+licenses/llama-server-ThirdPartyNotices.txt (written by mac/package/translation_files.py from
+the sources used) and, for what that file does not carry, as the further files named below
+(data/licenses/ in the source distribution). That code is, in the macOS build:
+
+- cpp-httplib: MIT, Copyright (c) 2017 yhirose
+- JSON for Modern C++: MIT, Copyright (c) 2013-2025 Niels Lohmann; the header also names
+  Evan Nemerson, The Abseil Authors, Björn Hoehrmann and Florian Loitsch (MIT)
+- miniaudio: public domain or MIT No Attribution, David Reid
+- stb_image: MIT or public domain, Sean Barrett
+- subprocess.h: public domain
+- xxHash: BSD 2-Clause, Copyright (C) 2012-2023 Yann Collet
+- SHA-1 and SHA-256 code: public domain
+- rotate-bits: MIT, Copyright (c) 2021 William Casarin
+- base64: public domain
+- llamafile sgemm: MIT, Copyright 2024 Mozilla Foundation
+- YaRN rope scaling: MIT, Copyright (c) 2023 Jeffrey Quesnelle and Bowen Peng;
+  licenses/yarn-MIT.txt
+- tokenizer code adapted from ggllm.cpp (https://github.com/cmp-nct/ggllm.cpp): MIT;
+  licenses/ggllm.cpp-MIT.txt
+- image resampling adapted from Pillow's src/libImaging/Resample.c (tools/mtmd/mtmd-image.cpp):
+  MIT-CMU, Copyright (c) 1997-2011 by Secret Labs AB, (c) 1995-2011 by Fredrik Lundh and
+  contributors, (c) 2010 by Jeffrey 'Alex' Clark and contributors; licenses/Pillow-MIT-CMU.txt
+- the exponential function adapted from Arm's Optimized Routines (ggml/src/ggml-cpu/vec.h):
+  MIT OR Apache-2.0 WITH LLVM-exception, Copyright (c) 1999-2022, Arm Limited;
+  licenses/arm-optimized-routines-LICENSE.txt
+- half precision conversion after FP16, which ggml/src/ggml-impl.h refers to: MIT,
+  Copyright (c) 2017 Facebook Inc., (c) 2017 Georgia Institute of Technology, 2019 Google LLC;
+  licenses/FP16-MIT.txt
+- audio processing code, part of it copied from whisper.cpp (tools/mtmd/mtmd-audio.cpp): MIT,
+  Copyright (c) 2023-2026 The ggml authors; licenses/whisper.cpp-MIT.txt
+- character tables generated from the Unicode Character Database (src/unicode-data.cpp):
+  Unicode-3.0, the text of which is above (Unicode 17.0 classification data)
+- the chat template engine (common/jinja), which llama.cpp says was originally inspired by the
+  Jinja package of huggingface.js (https://github.com/huggingface/huggingface.js) and whose parser
+  and lexer follow it: MIT, Copyright (c) 2023 Hugging Face; licenses/HuggingFace-jinja-MIT.txt
+- DeepSeek-V4-Flash-Vision image preprocessing, which llama.cpp says is a port of functions of
+  inference/image_processor.py in DeepSeek's model repository (tools/mtmd/mtmd-image.cpp, with the
+  token layout in tools/mtmd/clip.cpp): MIT, Copyright (c) 2023 DeepSeek;
+  licenses/DeepSeek-MIT.txt
+- image sizing that llama.cpp's comments tie to processors of Hugging Face Transformers
+  (https://github.com/huggingface/transformers; tools/mtmd/mtmd-image.cpp and mtmd-image.h:
+  Idefics3, LFM2-VL, Muse Glimmer and the "smart_resize" of Qwen2-VL): Apache License 2.0,
+  licenses/Apache-2.0.txt. The files of those processors say: Copyright 2024 The HuggingFace
+  Inc. team; Copyright 2025 the HuggingFace Inc. team; Copyright 2026 the HuggingFace Team;
+  Copyright 2024 The Qwen team, Alibaba Group and the HuggingFace Inc. team
+- the unigram tokenizer, which llama.cpp says is based on SentencePiece's optimized Viterbi
+  algorithm (src/llama-vocab.cpp; https://github.com/google/sentencepiece): Apache License 2.0,
+  Copyright 2016 Google Inc.; licenses/Apache-2.0.txt
+
+The further license files are unchanged copies of the LICENSE files of these repositories:
+- https://github.com/jquesnelle/yarn at 995db5b575e75230b3384d658f8b944c9662f775
+- https://github.com/cmp-nct/ggllm.cpp at 0dc65eb735f90f82143ead9dedb66e73fa25d114
+- https://github.com/python-pillow/Pillow at 665de8225ff98cd0702f2bd061dc376480bda8cc
+- https://github.com/ARM-software/optimized-routines at a90ee072f3c40d073bd6e6969771db165be01272
+- https://github.com/Maratyszcza/FP16 at 782eea126dc5c755827be751a099eb01826175cf
+- https://github.com/ggml-org/whisper.cpp at 45acbbae461c975622bdb6093176b6ddabd1b9ff
+- https://github.com/huggingface/huggingface.js at 9e6a8fa6b8d19e654250eadfb632d35543df9bce
+- https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash-Vision-Exp at
+  6821d6ad3681a4b137b066b76094fa82ebd0a380
+
+License of llama.cpp and ggml:
+
+MIT License
+
+Copyright (c) 2023-2026 The ggml authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+Offline translation model (downloaded separately, not in the installer)
+-----------------------------------------------------------------------
+
+Settings > Learning downloads it from the release tagged "translator" of
+https://github.com/dd1000001000/zhiyi_ime . NOTICE records the Apache License, Version 2.0
+(data/licenses/Apache-2.0.txt) for the weights of the offline translation models 知意输入法
+trained, naming versions 2, 3, 4 and 5.
+
+- Base model: NiuTrans LMT-60-0.6B, https://huggingface.co/NiuTrans/LMT-60-0.6B ,
+  Apache License 2.0.
+- Distilled from translations made by Tencent Hy-MT2-7B, https://huggingface.co/tencent/Hy-MT2-7B ,
+  and Hy-MT2-30B-A3B, https://huggingface.co/tencent/Hy-MT2-30B-A3B , Apache License 2.0.
+- Version 5 (V5-Preview) was trained further from version 4; the translations of candidates in
+  their context that it learned from were written by Qwen3.8-27B (Qwen team, Alibaba Cloud),
+  https://huggingface.co/Qwen , Apache License 2.0, and GlotLID,
+  https://huggingface.co/cis-lmu/glotlid , Apache License 2.0, told the language of translations
+  in its reinforcement learning.
+- https://github.com/dd1000001000/zhiyi_models lists SkyPile-150B, LCCC, C4 and mC4, SODA and
+  Tatoeba as the text of the word choice, composition and translation training data, without
+  saying which version of the translation model used which of them.
+
+
+Learning mode language packs
+----------------------------
+
+License: GPL-3.0-only (LICENSE); the word lists as text are in
+https://github.com/dd1000001000/zhiyi-glossary
+
+Their entries are words of the pinyin dictionary derived from rime-ice (above) and of the English
+word list. The translations were generated offline by large language models (GLM, Gemma),
+checked automatically and corrected by hand. The Chinese-English and English-Chinese packs come
+with the installers (in macOS packages built with offline translation, as data/glossary/ in the
+application, with licenses/glossary-NOTICE.txt); the other packs are downloaded in Settings.

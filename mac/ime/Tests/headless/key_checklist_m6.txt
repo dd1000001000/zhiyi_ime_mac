@@ -1,0 +1,112 @@
+# Group 19: learning mode with language packs (docs/learning-mode.md): the translation after each
+# candidate in the vertical layout, and the keys that type it. The packs are the small ones of
+# fixtures/ (format: fixtures/make_gloss.py); no translation model is involved (those cases:
+# translator_check.py). Syntax: HeadlessTyping.swift; directives: check.sh. Compared fields: check.sh.
+
+# ---- the translations on the page ----------------------------------------------------------------
+@file glossary/zh-en.gloss m6_zh-en.gloss.tsv
+@file glossary/zh-ja.gloss m6_zh-ja.gloss.tsv
+@file glossary/en-zh.gloss m6_en-zh.gloss.tsv
+@config {"learning":{"chinese_target":"en","english_target":"zh"},"style":{"layout":"vertical"}}
+# two senses; the emoji and the words the pack does not have get none
+pingguo
+nihao
+# page 1 of "shi" with 7 candidates, and the highlight moved
+shi
+shi{down}{down}
+# page 2: its own translations
+shi{pgdn}
+# an English word among Chinese candidates: the English pack
+wifi
+
+# ---- Ctrl+number types the translation (the first sense) -----------------------------------------
+# English is a space language and engine.auto_space is on: a space after it, none before
+shi{ctrl+1}
+shi{ctrl+2}
+nihao{ctrl+1}
+nihao{ctrl+1}shi{ctrl+3}
+# a part of speech label is not typed
+pingguo{ctrl+1}
+# the highlight does not matter, the number does
+shi{down}{down}{ctrl+1}
+# the second page: its own translations; its first word has none
+shi{pgdn}{ctrl+2}
+shi{pgdn}{ctrl+1}
+# Chinese target: not a space language
+wifi{ctrl+2}
+# the candidate itself, as ever
+shi1
+# held down: typed once, the repeats stay with the input method
+shi{ctrl+1*3}
+# a candidate without a translation: nothing is typed, the composition stays
+pingguo{ctrl+2}
+# past the page (7 rows): eaten, nothing happens; 0 needs ten rows
+shi{ctrl+8}
+shi{ctrl+9}
+shi{ctrl+0}
+# a plain number past the page is typed after the highlighted word, as without learning mode
+shi8
+# no composition: Ctrl+1 is the application's
+{ctrl+1}
+
+@config {"learning":{"chinese_target":"en"},"engine":{"page_size":10}}
+# ten rows: 0 is the tenth
+shi
+shi{ctrl+0}
+# the eighth has no translation
+shi{ctrl+8}
+
+# ---- the automatic space -------------------------------------------------------------------------
+@config {"learning":{"chinese_target":"ja"}}
+shi{ctrl+1}
+shi{ctrl+2}
+@config {"learning":{"chinese_target":"en","space_languages":["fr"]}}
+shi{ctrl+1}
+@config {"learning":{"chinese_target":"en"},"engine":{"auto_space":false}}
+shi{ctrl+1}
+
+# ---- learning.digits_type_translation: the keys trade places -------------------------------------
+@config {"learning":{"chinese_target":"en","digits_type_translation":true}}
+shi1
+shi2
+nihao1
+# Ctrl+number picks the candidate
+shi{ctrl+1}
+shi{ctrl+3}
+# without a translation the number types nothing, Ctrl+number the candidate
+pingguo2
+pingguo{ctrl+2}
+# past the page: the plain number is a number, Ctrl+number nothing
+shi8
+shi0
+shi{ctrl+8}
+# keys that are not the digit keys of the main block
+shi{kp1}
+shi{space}
+@config {"learning":{"chinese_target":"en","digits_type_translation":true},"engine":{"page_size":10}}
+shi0
+shi{ctrl+0}
+
+# ---- horizontal layout: no translations, the numbers as ever (as on Windows) ---------------------
+@config {"learning":{"chinese_target":"en","english_target":"zh"},"style":{"layout":"horizontal"}}
+pingguo
+shi
+shi1
+shi{ctrl+1}
+@config {"learning":{"chinese_target":"en","digits_type_translation":true},"style":{"layout":"horizontal"}}
+shi1
+shi{ctrl+1}
+
+# ---- learning mode off, and a target with no pack installed --------------------------------------
+@config
+pingguo
+shi{ctrl+1}
+# (a keypad digit joins the composition, with or without learning mode)
+shi{kp1}
+@config {"learning":{"chinese_target":"fr"}}
+pingguo
+shi{ctrl+1}
+shi1
+# a file that holds another language pair is not used
+@file glossary/zh-fr.gloss m6_zh-en.gloss.tsv
+pingguo

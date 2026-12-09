@@ -68,6 +68,8 @@ bool decode_lexicon_request(const std::string& payload, LexiconControlRequest* r
 bool encode_lexicon_result(const LexiconControlResult& result, std::string* payload);
 bool decode_lexicon_result(const std::string& payload, LexiconControlResult* result);
 
+#ifdef _WIN32
+// The named pipe client: Windows only (macOS runs the handler in the process, no pipe).
 class LexiconControlClient {
 public:
     explicit LexiconControlClient(int timeout_ms = 1500, const std::wstring& pipe_name = L"");
@@ -121,6 +123,7 @@ private:
     int timeout_ms_;
     std::wstring pipe_name_;
 };
+#endif  // _WIN32
 
 } // namespace cxxime
 

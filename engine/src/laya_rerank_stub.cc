@@ -38,4 +38,28 @@ LayaRerankStats LayaRerank::stats() const {
     return {};
 }
 
+#ifndef _WIN32
+// Without the model there is no continuation head, next-word decoder or comparison to capture.
+void LayaRerank::set_continuation_in_background(bool) {}
+
+std::shared_ptr<const ContinuationWork> LayaRerank::take_continuation_work(SpanScorer&) {
+    return nullptr;
+}
+
+bool LayaRerank::compute_continuation(const Config&, const ContinuationWork&) {
+    return false;
+}
+
+void LayaRerank::set_capture(CaptureFn) {}
+
+std::vector<std::string> LayaRerank::next_words(const Config&, const std::string&, const std::string&,
+                                                size_t) {
+    return {};
+}
+
+bool LayaRerank::has_next_words() const {
+    return false;
+}
+#endif
+
 }  // namespace cxxime

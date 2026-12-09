@@ -174,7 +174,12 @@ struct Config {
     // shortcuts
     KeyboardShortcut activate_ime_shortcut;
     // Switches English mode between word completion and letter-by-letter input.
+#if defined(__APPLE__)
+    // macOS takes Ctrl+Space for "Select the previous input source", so the default is Ctrl+;.
+    KeyboardShortcut english_style_shortcut = {kKeyModifierControl, 0xBA /* VK_OEM_1 */};
+#else
     KeyboardShortcut english_style_shortcut = {kKeyModifierControl, 0x20 /* VK_SPACE */};
+#endif
     // Chinese/English switch by a key combination (shortcuts.ascii_toggle, e.g. Ctrl+Shift+E),
     // instead of or next to tapping a modifier alone (ascii_composer.switch_key).
     KeyboardShortcut ascii_toggle_shortcut;
@@ -395,8 +400,8 @@ struct Config {
 // punctuation, full/half width and voice input. Valid when every combination is a valid switch key and none
 // repeats another or the IME activation shortcut.
 bool switch_keys_valid(const Config& config);
-// Defaults: tap Shift, Ctrl+Space, Ctrl+., Shift+Space, no voice key (one equal to the IME
-// activation shortcut is left unset).
+// Defaults: tap Shift, Ctrl+Space (Ctrl+; on macOS), Ctrl+., Shift+Space, no voice key (one
+// equal to the IME activation shortcut is left unset).
 void reset_switch_keys(Config& config);
 
 } // namespace cxxime

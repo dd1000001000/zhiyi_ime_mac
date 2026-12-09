@@ -1,0 +1,9 @@
+// Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
+//
+// Lets Swift write `import ZhiyiBridge` with `-I mac/bridge` (swiftc) or
+// `-Xcc -fmodule-map-file=mac/bridge/module.modulemap`. Only the Objective-C header is in the
+// module: the C++ never crosses it.
+module ZhiyiBridge {
+    header "ZhiyiBridge.h"
+    export *
+}

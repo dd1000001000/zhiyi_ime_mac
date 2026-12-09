@@ -4,6 +4,13 @@
 // words that may follow its context (LayaRerank::next_words, ~15-35 ms on the CPU); this thread
 // computes the latest request of each session and reports them back with the request's
 // generation (the session drops a result for an older one: a key came in the meantime).
+//
+// Threads: as ContinuationWorker. The constructor starts the worker thread; submit() is called
+// from any thread (the main thread through SessionManager::schedule_next_words, with a session's
+// lock held) and takes only the worker's mutex for a moment; `compute` (the model: it blocks) and
+// `done` (SessionManager::next_words_done, which calls the RefreshNotifier) run on the worker
+// thread; stop() joins it and must not be called from `done`. Not used on macOS: the model is not
+// built, schedule_next_words returns before it submits, and the thread only waits.
 #ifndef CXXIME_SERVER_NEXT_WORDS_WORKER_H_
 #define CXXIME_SERVER_NEXT_WORDS_WORKER_H_
 

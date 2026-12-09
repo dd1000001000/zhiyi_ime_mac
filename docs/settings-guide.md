@@ -280,7 +280,7 @@ an=ang 时，`zan` 仍会出“张”；wang=huang 不和其他组叠加。模�
 | `learning.translator` | false | 离线翻译：语言包里没有的候选用下载的翻译模型翻译 |
 | `learning.translator_device` | 空 | 离线翻译在哪里运行：显卡名称（同型号的第二块为 `名称 #2`）或 `cpu`；空 = 列表里的第一项 |
 | `learning.translator_min_gpu_memory_mb` | 1000 | “学习”页离线翻译列出的显卡至少要有这么多 MB 自带显存（Vulkan 的独立显卡；模型约占 1 GB） |
-| `learning.translator_context_chars` | 32 | 交给翻译模型的光标前文字（字数，0–256），帮助多义词选对意思 |
+| `learning.translator_context_chars` | 32 | 交给翻译模型的光标前文字（字数，0–256），帮助多义词选对意思。`laya.enable` 开着时从输入框读取；关着时用之前用知意上屏的文字 |
 | `learning.translator_idle_seconds` | 60 | 这么多秒没有要翻译的词就卸载翻译模型，释放显存 |
 | `learning.translator_pos_min_probability` | 0.4 | 翻译模型判断的词性（第 4 版 1026 起）至少有这么大的概率（0–1）才显示在译文前 |
 | `learning.translator_pos_max_labels` | 3 | 译文前最多显示几个词性（0–5，0 = 不显示），如 `adv./adj. fast` |
@@ -335,7 +335,7 @@ an=ang 时，`zan` 仍会出“张”；wang=huang 不和其他组叠加。模�
 | `privacy.experience_program` / `collect_input` | false / false | 用户体验改进计划两档 |
 | `update.notify` | true | 打开设置时检查更新 |
 | `startup.autostart` | true | 登录时启动后台服务；false = 第一次切换到知意输入法时再启动 |
-| `diagnostics.trace_mode` | off | 开发诊断日志（off / error / normal / verbose），见 [可观测性设计](observability.md) |
+| `diagnostics.trace_mode` | off | 开发诊断日志（off / error / normal / verbose） |
 
 ### 设置程序的命令行参数
 

@@ -12,7 +12,11 @@
 #include <utility>
 #include <vector>
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <cerrno>
+#endif
 
 #include <cxxime/logging.h>
 #include <cxxime/problem_log.h>
@@ -20,6 +24,15 @@
 #include "config_store.h"
 
 namespace {
+
+#ifndef _WIN32
+// The error codes handed back to the callers are errno values on macOS; the code below names
+// them as the Windows build does.
+constexpr unsigned long ERROR_SUCCESS = 0;
+constexpr unsigned long ERROR_INVALID_PARAMETER = EINVAL;
+constexpr unsigned long ERROR_INVALID_DATA = EILSEQ;
+constexpr unsigned long ERROR_OPERATION_ABORTED = ECANCELED;
+#endif
 
 constexpr auto kPatchBatchWindow = std::chrono::milliseconds(16);
 

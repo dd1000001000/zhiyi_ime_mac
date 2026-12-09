@@ -1,8 +1,16 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 #include "reranker.h"
 
+#ifdef _WIN32
 #include <windows.h>
 #include <intrin.h>
+#else
+#include <dlfcn.h>
+#include <sys/sysctl.h>
+#if defined(__x86_64__)
+#include <cpuid.h>
+#endif
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -15,8 +23,16 @@
 #include <stdexcept>
 
 #include <json.hpp>  // cxx-ime vendors nlohmann/json as third_party/nlohmann/json.hpp
+#if !defined(_WIN32) && !defined(ORT_API_MANUAL_INIT)
+#error "outside Windows the ONNX Runtime C++ API is built with ORT_API_MANUAL_INIT (cmake/ZhiyiMacos.cmake)"
+#endif
 #include <onnxruntime_cxx_api.h>
+#ifdef _WIN32
 #include <dml_provider_factory.h>
+#else
+#include <atomic>
+#include <mutex>
+#endif
 
 #include "text_util.h"
 
@@ -43,6 +59,75 @@ std::string guess_state(const std::string& context) { return "已输入的上文
 // which later sessions map read-only. The layout depends on the CPU and the ORT version, so the
 // copy is built on the user's machine on first start and keyed by model file, ORT version and CPU.
 
+#ifndef _WIN32
+// The OrtApiBase of the dylib load_onnx_runtime opened (nullptr before).
+std::atomic<const OrtApiBase*> g_api_base{nullptr};
+
+std::string onnx_runtime_version() {
+  const OrtApiBase* base = g_api_base.load();
+  const char* version = base && base->GetVersionString ? base->GetVersionString() : nullptr;
+  return version ? version : "";
+}
+
+// What the packed layout depends on, as the Windows build takes it from cpuid: the CPU's name and
+// the instruction set extensions MLAS picks its kernels by.
+std::string cpu_identity() {
+  std::string id;
+  char brand[256] = {};
+  size_t size = sizeof(brand) - 1;
+  if (sysctlbyname("machdep.cpu.brand_string", brand, &size, nullptr, 0) == 0) id += brand;
+#if defined(__x86_64__)
+  unsigned int a = 0, b = 0, c = 0, d = 0;
+  if (__get_cpuid_count(7, 0, &a, &b, &c, &d)) {  // AVX2 / AVX-512 / VNNI / AMX feature bits
+    const unsigned int r[4] = {a, b, c, d};
+    id.append(reinterpret_cast<const char*>(r), sizeof(r));
+  }
+  if (__get_cpuid(1, &a, &b, &c, &d)) {  // ecx, edx feature bits
+    const unsigned int r[2] = {c, d};
+    id.append(reinterpret_cast<const char*>(r), sizeof(r));
+  }
+#else
+  for (const char* feature : {"hw.optional.arm.FEAT_DotProd", "hw.optional.arm.FEAT_I8MM", "hw.optional.arm.FEAT_BF16",
+                              "hw.optional.arm.FEAT_FP16", "hw.optional.arm.FEAT_SME", "hw.optional.arm.FEAT_SME2"}) {
+    int on = 0;
+    size_t on_size = sizeof(on);
+    if (sysctlbyname(feature, &on, &on_size, nullptr, 0) != 0) on = -1;
+    id += '|' + std::to_string(on);
+  }
+#endif
+  return id;
+}
+
+std::vector<char> read_file(const std::wstring& path);
+
+// A CPU session of the model file at `path` (UTF-8; ORTCHAR_T is char here). On arm64 a model with
+// a MatMulNBits node of accuracy_level 4 is read into memory and given fp32 compute first
+// (matmulnbits_int8_compute_to_fp32, reranker.h: ONNX Runtime 1.24.4 crashes on those there);
+// `note` (may be null) then says how many. Any other model is opened by path, as on Windows.
+std::unique_ptr<Ort::Session> cpu_session(Ort::Env& env, const std::string& path, const Ort::SessionOptions& so,
+                                          std::string* note) {
+#if defined(__aarch64__) || defined(__arm64__)
+  std::vector<char> model = read_file(utf8_to_wide(path));
+  const size_t lowered = matmulnbits_int8_compute_to_fp32(model);
+  if (lowered > 0) {
+    if (note) *note += std::to_string(lowered) + " MatMulNBits with fp32 compute (arm64); ";
+    return std::make_unique<Ort::Session>(env, model.data(), model.size(), so);
+  }
+#else
+  (void)note;
+#endif
+  return std::make_unique<Ort::Session>(env, path.c_str(), so);
+}
+std::unique_ptr<Ort::Session> cpu_session(Ort::Env& env, const std::wstring& path, const Ort::SessionOptions& so,
+                                          std::string* note) {
+  return cpu_session(env, wide_to_utf8(path), so, note);
+}
+std::unique_ptr<Ort::Session> cpu_session(Ort::Env& env, const std::filesystem::path& path,
+                                          const Ort::SessionOptions& so, std::string* note) {
+  return cpu_session(env, path.string(), so, note);
+}
+
+#endif
 Ort::SessionOptions session_options(const RerankerOptions& opt) {
   Ort::SessionOptions so;
   so.SetIntraOpNumThreads(opt.intra_threads);
@@ -60,8 +145,14 @@ std::string cache_key(const std::filesystem::path& model, const std::filesystem:
   for (const auto& file : {model, tokenizer}) {
     id += wide_to_utf8(file.filename().wstring());
     id += '|' + std::to_string(std::filesystem::file_size(file, ec));
+#ifdef _WIN32
     id += '|' + std::to_string(std::filesystem::last_write_time(file, ec).time_since_epoch().count()) + '|';
+#else
+    // libc++ counts file times in a 128-bit integer (nanoseconds): its low 64 bits are as good a key.
+    id += '|' + std::to_string(static_cast<long long>(std::filesystem::last_write_time(file, ec).time_since_epoch().count())) + '|';
+#endif
   }
+#ifdef _WIN32
   id += Ort::GetVersionString();
   int r[4];
   for (int leaf : {static_cast<int>(0x80000002), static_cast<int>(0x80000003), static_cast<int>(0x80000004)}) {
@@ -72,6 +163,10 @@ std::string cache_key(const std::filesystem::path& model, const std::filesystem:
   id.append(reinterpret_cast<const char*>(r), sizeof(r));
   __cpuid(r, 1);  // ecx, edx feature bits (ebx holds the APIC id, which differs per core)
   id.append(reinterpret_cast<const char*>(r + 2), 2 * sizeof(int));
+#else
+  id += onnx_runtime_version();  // Ort::GetVersionString() calls OrtGetApiBase, which is not linked here
+  id += cpu_identity();
+#endif
   uint64_t h = 1469598103934665603ull;  // FNV-1a
   for (unsigned char c : id) {
     h ^= c;
@@ -98,7 +193,11 @@ void build_prepacked_model(Ort::Env& env, const RerankerOptions& opt, const std:
     so.AddConfigEntry("session.optimized_model_external_initializers_file_name", "laya.data");
     so.AddConfigEntry("session.optimized_model_external_initializers_min_size_in_bytes", "4096");
     so.AddConfigEntry("session.save_external_prepacked_constant_initializers", "1");
+#ifdef _WIN32
     Ort::Session saver(env, model_path.c_str(), so);  // the files are written during construction
+#else
+    auto saver = cpu_session(env, model_path, so, nullptr);  // the files are written during construction
+#endif
   }
   std::filesystem::create_directories(dir);
   std::filesystem::rename(tmp / L"laya.data", dir / L"laya.data");
@@ -108,6 +207,7 @@ void build_prepacked_model(Ort::Env& env, const RerankerOptions& opt, const std:
 
 // DirectML (laya.device): one fixed shape (see RerankerOptions::gpu_device). The DirectML
 // provider wants no memory pattern and sequential execution.
+#ifdef _WIN32
 Ort::SessionOptions gpu_session_options(int device) {
   Ort::SessionOptions so;
   so.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
@@ -124,6 +224,13 @@ Ort::SessionOptions gpu_session_options(int device) {
   Ort::ThrowOnError(dml->SessionOptionsAppendExecutionProvider_DML(so, device));
   return so;
 }
+#else
+// The CPU only outside Windows (no DirectML; CoreML is not used): a graphics card is refused, and
+// LayaRerank never asks for one (laya_rerank.cc leaves RerankerOptions::gpu_device at -1).
+Ort::SessionOptions gpu_session_options(int) {
+  throw std::runtime_error("no graphics card provider on this platform (the model runs on the CPU)");
+}
+#endif
 
 std::vector<char> read_file(const std::wstring& path) {
   std::ifstream in(std::filesystem::path(path), std::ios::binary);
@@ -201,6 +308,22 @@ void masked_ln_softmax(const float* x, size_t C, const std::vector<uint8_t>& ok,
 
 }  // namespace
 
+#ifndef _WIN32
+size_t matmulnbits_int8_compute_to_fp32(std::vector<char>& model) {
+  // AttributeProto: name (field 1) = "accuracy_level", then i (field 3, varint) = 4 (int8 compute).
+  static const char kPattern[] = {0x0a, 0x0e, 'a', 'c', 'c', 'u', 'r', 'a', 'c', 'y', '_', 'l', 'e', 'v', 'e', 'l',
+                                  0x18, 0x04};
+  const size_t n = sizeof(kPattern);
+  size_t lowered = 0;
+  for (auto it = model.begin();
+       (it = std::search(it, model.end(), kPattern, kPattern + n)) != model.end(); it += n) {
+    *(it + n - 1) = 0x01;  // fp32 compute: the same one-byte varint
+    ++lowered;
+  }
+  return lowered;
+}
+
+#endif
 size_t clear_reshape_allowzero(std::vector<char>& model) {
   // AttributeProto: name (field 1) = "allowzero", then i (field 3, varint) = 1.
   static const char kPattern[] = {0x0a, 0x09, 'a', 'l', 'l', 'o', 'w', 'z', 'e', 'r', 'o', 0x18, 0x01};
@@ -215,6 +338,10 @@ size_t clear_reshape_allowzero(std::vector<char>& model) {
 }
 
 Reranker::Reranker(const RerankerOptions& opt) {
+#ifndef _WIN32
+  std::string runtime_error_text;
+  if (!load_onnx_runtime(&runtime_error_text)) throw std::runtime_error("ONNX Runtime: " + runtime_error_text);
+#endif
   const std::string tokenizer_path = opt.model_dir + "/tokenizer.json";
   const std::wstring model_path = utf8_to_wide(opt.model_dir + "/" + opt.onnx_file);
   std::filesystem::path root, dir;  // the cache: <cache_dir>/<key>/
@@ -231,7 +358,11 @@ Reranker::Reranker(const RerankerOptions& opt) {
                                         dir.empty() ? std::string() : wide_to_utf8((dir / L"tokenizer.bin").wstring()));
   load_note_ = tok_->mapped() ? "tokenizer mapped; " : "tokenizer built from json; ";
 
+#ifdef _WIN32
   std::ifstream cf(utf8_to_wide(opt.model_dir + "/rl_agent_config.json"));
+#else
+  std::ifstream cf(opt.model_dir + "/rl_agent_config.json");
+#endif
   if (cf) {
     auto cfg = nlohmann::json::parse(cf);
     max_len_ = cfg.value("max_len", max_len_);
@@ -260,8 +391,12 @@ Reranker::Reranker(const RerankerOptions& opt) {
       std::ifstream vf(std::filesystem::path(utf8_to_wide(opt.model_dir)) / L"unified_vocab.json");
       if (nlohmann::json::parse(vf).value("choice_format", std::string()) != "ctx-first")
         throw std::runtime_error("not the ctx-first format");
+#ifdef _WIN32
       session_ = std::make_unique<Ort::Session>(*env_, utf8_to_wide(opt.model_dir + "/" + one_file).c_str(),
                                                 session_options(opt));
+#else
+      session_ = cpu_session(*env_, opt.model_dir + "/" + one_file, session_options(opt), &load_note_);
+#endif
       // past_enc_k (encoder layers, 1, heads, past, head_dim), past_choice_k (head layers, ...).
       const auto enc = input_shape(*session_, "past_enc_k");
       const auto head = input_shape(*session_, "past_choice_k");
@@ -296,10 +431,15 @@ Reranker::Reranker(const RerankerOptions& opt) {
       if (!next_graph_ && has_output(*session_, "hidden") &&
           std::filesystem::exists(model_root / utf8_to_wide(kNextHeadFile), vocab_ec) &&
           std::filesystem::exists(model_root / utf8_to_wide(kNextStepFile), vocab_ec)) {
+#ifdef _WIN32
         auto head = std::make_unique<Ort::Session>(*env_, (model_root / utf8_to_wide(kNextHeadFile)).c_str(),
                                                    session_options(opt));
         auto step = std::make_unique<Ort::Session>(*env_, (model_root / utf8_to_wide(kNextStepFile)).c_str(),
                                                    session_options(opt));
+#else
+        auto head = cpu_session(*env_, model_root / kNextHeadFile, session_options(opt), &load_note_);
+        auto step = cpu_session(*env_, model_root / kNextStepFile, session_options(opt), &load_note_);
+#endif
         const auto past = input_shape(*step, "past_k");  // (layers, N, heads, past, head_dim)
         if (past.size() == 5 && past[0] > 0 && past[2] > 0 && past[4] > 0 && has_input(*head, "hidden") &&
             has_input(*head, "input_ids") && has_output(*head, "cross_mask") && has_input(*step, "cross_mask") &&
@@ -361,7 +501,11 @@ Reranker::Reranker(const RerankerOptions& opt) {
     }
   }
   if (!session_) {
+#ifdef _WIN32
     session_ = std::make_unique<Ort::Session>(*env_, model_path.c_str(), session_options(opt));
+#else
+    session_ = cpu_session(*env_, model_path, session_options(opt), &load_note_);
+#endif
     load_note_ += "weights packed on the heap";
   }
   mem_ = std::make_unique<Ort::MemoryInfo>(Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault));
@@ -382,7 +526,11 @@ Reranker::Reranker(const RerankerOptions& opt) {
       const std::wstring decoder_path = utf8_to_wide(opt.model_dir + "/" + vocab_->decoder_file());
       std::error_code dec_ec;
       if (std::filesystem::exists(std::filesystem::path(decoder_path), dec_ec)) {
+#ifdef _WIN32
         decoder_ = std::make_unique<Ort::Session>(*env_, decoder_path.c_str(), session_options(opt));
+#else
+        decoder_ = cpu_session(*env_, decoder_path, session_options(opt), &load_note_);
+#endif
         load_note_ += "; decoder " + vocab_->decoder_file();
         const std::string& memory_file = vocab_->decoder_memory_file();
         const std::string& step_file = vocab_->decoder_step_file();
@@ -391,8 +539,13 @@ Reranker::Reranker(const RerankerOptions& opt) {
         if (!memory_file.empty() && !step_file.empty() &&
             std::filesystem::exists(std::filesystem::path(memory_path), dec_ec) &&
             std::filesystem::exists(std::filesystem::path(step_path), dec_ec)) {
+#ifdef _WIN32
           decoder_memory_ = std::make_unique<Ort::Session>(*env_, memory_path.c_str(), session_options(opt));
           decoder_step_ = std::make_unique<Ort::Session>(*env_, step_path.c_str(), session_options(opt));
+#else
+          decoder_memory_ = cpu_session(*env_, memory_path, session_options(opt), &load_note_);
+          decoder_step_ = cpu_session(*env_, step_path, session_options(opt), &load_note_);
+#endif
           load_note_ += " (KV cache: " + memory_file + ", " + step_file + ")";
         }
       } else {
@@ -1115,4 +1268,48 @@ std::vector<std::vector<float>> Reranker::decode(const Encoded& enc, const std::
   return result;
 }
 
+#ifndef _WIN32
+bool load_onnx_runtime(std::string* why) {
+  static std::mutex mutex;
+  static bool loaded = false;
+  std::lock_guard<std::mutex> lock(mutex);
+  if (loaded) return true;
+  auto fail = [why](const std::string& text) {
+    if (why) *why = text;
+    return false;
+  };
+  // "@rpath/": the executable's LC_RPATHs (the app: @executable_path/../Frameworks), never the
+  // current directory (the Windows build: the application's directory and System32). dyld still
+  // honours DYLD_LIBRARY_PATH before the rpaths (a folder in it wins over the app's own
+  // Frameworks), unless the process is restricted (hardened runtime without the
+  // allow-dyld-environment-variables entitlement, setuid). The ad-hoc signed development build has
+  // no hardened runtime, so whoever sets the environment of the process can give it another dylib;
+  // DYLD_FALLBACK_LIBRARY_PATH is not searched for an @rpath name.
+  const char* const kFile = "@rpath/libonnxruntime.dylib";
+  void* library = dlopen(kFile, RTLD_NOW | RTLD_LOCAL);
+  if (!library) {
+    const char* error = dlerror();
+    return fail(std::string("cannot open ") + kFile + ": " + (error ? error : "unknown error"));
+  }
+  // Never closed, also when it is unusable below: a library that ran its initializers is not
+  // unloaded under code that may still hold something of it, and a second dlopen of the same file
+  // only counts up.
+  using GetApiBase = const OrtApiBase* (*)();
+  const auto get_api_base = reinterpret_cast<GetApiBase>(dlsym(library, "OrtGetApiBase"));
+  if (!get_api_base) return fail(std::string(kFile) + " has no OrtGetApiBase: not ONNX Runtime");
+  const OrtApiBase* base = get_api_base();
+  if (!base || !base->GetApi) return fail(std::string(kFile) + ": OrtGetApiBase gave nothing");
+  const OrtApi* api = base->GetApi(ORT_API_VERSION);
+  if (!api) {
+    const char* version = base->GetVersionString ? base->GetVersionString() : nullptr;
+    return fail(std::string(kFile) + " (version " + (version ? version : "unknown") +
+                ") does not offer API version " + std::to_string(ORT_API_VERSION));
+  }
+  Ort::InitApi(api);
+  g_api_base.store(base);
+  loaded = true;
+  return true;
+}
+
+#endif
 }  // namespace laya

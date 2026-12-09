@@ -2,13 +2,19 @@
 
 #include <cxxime/machine_translation.h>
 
+#ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <bcrypt.h>
 #include <winhttp.h>
+#else
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <fstream>
@@ -22,18 +28,31 @@
 #include <cxxime/candidate_presentation.h>
 #include <cxxime/data_path.h>
 #include <cxxime/glossary.h>
-#include <cxxime/gpu_adapters.h>
 #include <cxxime/translator_files.h>
+#ifdef _WIN32
+#include <cxxime/gpu_adapters.h>
 
 #include "laya/text_util.h"
+#else
+#include <zhiyi/paths.h>
+#include <zhiyi/system.h>
+
+#include "machine_translation_posix.h"
+#endif
 
 namespace cxxime {
 namespace mt {
 namespace {
 
 constexpr int kContextSize = 512 * kParallel;  // tokens: 512 per slot
-constexpr int kStartTimeoutMs = 60000;
 constexpr int kMaxCharacters = 32;
+
+#ifdef _WIN32
+constexpr int kStartTimeoutMs = 60000;  // macOS: Runtime::start_timeout_ms
+using HttpStatus = DWORD;
+constexpr const wchar_t* kHealthPath = L"/health";
+constexpr const wchar_t* kCompletionPath = L"/completion";
+constexpr const wchar_t* kChatPath = L"/v1/chat/completions";
 
 std::wstring wide(const std::string& s) { return laya::utf8_to_wide(s); }
 std::string utf8(const std::wstring& s) { return laya::wide_to_utf8(s); }
@@ -42,6 +61,17 @@ bool file_exists(const std::wstring& path) {
     const DWORD attributes = GetFileAttributesW(path.c_str());
     return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
 }
+#else
+using HttpStatus = int;
+constexpr const char* kHealthPath = "/health";
+constexpr const char* kCompletionPath = "/completion";
+constexpr const char* kChatPath = "/v1/chat/completions";
+
+bool is_file(const std::string& path) {
+    struct stat info;
+    return ::stat(path.c_str(), &info) == 0 && S_ISREG(info.st_mode);
+}
+#endif
 
 // Code points of a UTF-8 string.
 std::vector<char32_t> code_points(const std::string& s) {
@@ -95,7 +125,11 @@ int cpu_threads() {
 
 std::string random_key() {
     unsigned char bytes[16] = {};
+#ifdef _WIN32
     BCryptGenRandom(nullptr, bytes, sizeof(bytes), BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+#else
+    ::zhiyi::platform::random_bytes(bytes, sizeof(bytes));
+#endif
     std::string key;
     char hex[3] = {};
     for (unsigned char b : bytes) {
@@ -105,6 +139,7 @@ std::string random_key() {
     return key;
 }
 
+#ifdef _WIN32
 // A port nobody listens on now (the OS picks it).
 int free_port() {
     WSADATA data;
@@ -225,9 +260,11 @@ struct Http {
         return response;
     }
 };
+#endif  // _WIN32
 
 }  // namespace
 
+#ifdef _WIN32
 bool find_installed(InstalledModel* installed) {
     InstalledModel found;
     found.dir = wide(local_data_dir()) + wide(kTranslatorDir) + L"\\";
@@ -252,6 +289,64 @@ bool find_installed(InstalledModel* installed) {
     if (installed) *installed = std::move(found);
     return true;
 }
+#else
+std::string bundled_server_program(const std::string& executable_path) {
+    const std::string macos = ".app/Contents/MacOS/";
+    const std::size_t slash = executable_path.rfind('/');
+    if (slash == std::string::npos) return {};
+    const std::string folder = executable_path.substr(0, slash + 1);
+    if (folder.size() <= macos.size() ||
+        folder.compare(folder.size() - macos.size(), macos.size(), macos) != 0) {
+        return {};
+    }
+    std::string app = folder.substr(0, folder.size() - std::string("/Contents/MacOS/").size());
+    // An application inside another one's Contents/Helpers (the settings program) uses that one's.
+    const std::string helpers = ".app/Contents/Helpers/";
+    const std::size_t outer = app.rfind(helpers);
+    if (outer != std::string::npos && app.find('/', outer + helpers.size()) == std::string::npos) {
+        app = app.substr(0, outer + std::string(".app").size());
+    }
+    return app + "/Contents/Helpers/llama-server";
+}
+
+std::string translator_directory() {
+    const std::string user = user_data_dir();
+    return user.empty() ? std::string() : user + kTranslatorDir + "/";
+}
+
+bool find_installed(const Runtime& runtime, InstalledModel* installed) {
+    const std::string root = runtime.translator_dir.empty() ? translator_directory() : runtime.translator_dir;
+    if (root.empty()) return false;
+    std::ifstream file(root + kTranslatorInstalled);
+    const nlohmann::json state = nlohmann::json::parse(file, nullptr, false);
+    if (!state.is_object() || !state.contains("model") || !state["model"].is_string() ||
+        !state.contains("dir") || !state["dir"].is_string()) {
+        return false;
+    }
+    InstalledModel found;
+    found.dir = root + state["dir"].get<std::string>() + "/";
+    found.model = found.dir + state["model"].get<std::string>();
+    found.server = runtime.server_program.empty()
+                       ? bundled_server_program(::zhiyi::platform::executable_path())
+                       : runtime.server_program;
+    if (state.contains("version") && state["version"].is_number_unsigned()) {
+        found.version = state["version"].get<std::uint32_t>();
+    }
+    if (state.contains("name") && state["name"].is_string()) found.name = state["name"].get<std::string>();
+    if (state.contains("prompt") && state["prompt"].is_string()) {
+        found.prompt = state["prompt"].get<std::string>();
+        if (found.prompt != kStudentPrompt) return false;  // asked in a way this version does not know
+    }
+    if (found.server.empty() || !is_file(found.model) || !is_file(found.server) ||
+        ::access(found.server.c_str(), X_OK) != 0) {
+        return false;
+    }
+    if (installed) *installed = std::move(found);
+    return true;
+}
+
+bool find_installed(InstalledModel* installed) { return find_installed(Runtime(), installed); }
+#endif
 
 bool translatable(const std::string& text) {
     const std::vector<char32_t> chars = code_points(text);
@@ -339,12 +434,42 @@ std::string clean_translation(const std::string& source, const std::string& answ
     return a == b ? std::string() : line;
 }
 
+namespace {
+
+// The text before the caret as it goes into a prompt. macOS: each run of '\r', '\n', U+2028 and
+// U+2029 is one space, because the prompts are laid out in lines and the model may take a line of
+// the context for the text to translate. Nothing else changes.
+std::string prompt_context(const std::string& context) {
+#ifndef _WIN32
+    std::string line;
+    bool in_break = false;
+    for (size_t i = 0; i < context.size(); ++i) {
+        const bool separator = context.compare(i, 3, "\xE2\x80\xA8") == 0 ||  // U+2028
+                               context.compare(i, 3, "\xE2\x80\xA9") == 0;    // U+2029
+        if (separator || context[i] == '\r' || context[i] == '\n') {
+            if (!in_break) line += ' ';
+            in_break = true;
+            if (separator) i += 2;
+        } else {
+            line += context[i];
+            in_break = false;
+        }
+    }
+    return line;
+#else
+    return context;
+#endif
+}
+
+}  // namespace
+
 std::string translation_prompt(const std::string& target, const std::string& text,
                                const std::string& context) {
     const auto found = language_names().find(target);
     const std::string language = found == language_names().end() ? target : found->second;
     if (!context.empty()) {
-        return "\xE3\x80\x90\xE8\x83\x8C\xE6\x99\xAF\xE4\xBF\xA1\xE6\x81\xAF\xE3\x80\x91\n" + context +  // 【背景信息】
+        return "\xE3\x80\x90\xE8\x83\x8C\xE6\x99\xAF\xE4\xBF\xA1\xE6\x81\xAF\xE3\x80\x91\n" +  // 【背景信息】
+               prompt_context(context) +
                "\n\n\xE8\xAF\xB7\xE7\xBB\x93\xE5\x90\x88\xE8\x83\x8C\xE6\x99\xAF\xE4\xBF\xA1\xE6\x81\xAF"  // 请结合背景信息
                "\xE5\xB0\x86\xE4\xBB\xA5\xE4\xB8\x8B\xE6\x96\x87\xE6\x9C\xAC\xE7\xBF\xBB\xE8\xAF\x91\xE4\xB8\xBA" +  // 将以下文本翻译为
                language +
@@ -370,15 +495,22 @@ std::string student_prompt(const Item& item, const std::string& context) {
     std::string prompt = "<|im_start|>system\nTranslate the input method candidate into " + name(item.target) +
                          ". Use the context only to pick the meaning. Output only the translation."
                          "<|im_end|>\n<|im_start|>user\n";
-    if (!context.empty()) prompt += "Context: " + context + "\n";
+    if (!context.empty()) prompt += "Context: " + prompt_context(context) + "\n";
     prompt += name(item.source) + ": " + item.text + "<|im_end|>\n<|im_start|>assistant\n";
     return prompt;
 }
 
 struct LlamaServer::Impl {
+#ifdef _WIN32
     HANDLE job = nullptr;
     HANDLE process = nullptr;
     Http http;
+#else
+    Runtime runtime;
+    posix::CancelSignal cancel;
+    posix::ChildProcess child;
+    posix::LoopbackHttp http;
+#endif
     std::mutex page_mutex;
     std::string last_page;  // the context and languages of the last page (page_key)
 };
@@ -408,6 +540,7 @@ void read_completion(const nlohmann::json& answer, const Item& item, Translation
 
 }  // namespace
 
+#ifdef _WIN32
 LlamaServer::LlamaServer() : impl_(new Impl) {
     impl_->http.session = WinHttpOpen(L"ZhiyiIME", WINHTTP_ACCESS_TYPE_NO_PROXY,
                                       WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
@@ -485,7 +618,7 @@ bool LlamaServer::start(const InstalledModel& installed, const std::string& devi
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kStartTimeoutMs);
     for (;;) {
         DWORD status = 0;
-        impl_->http.request(L"/health", nullptr, 1000, &status);
+        impl_->http.request(kHealthPath, nullptr, 1000, &status);
         if (status == 200) break;
         if (!running() || std::chrono::steady_clock::now() > deadline) {
             if (error) *error = running() ? "llama-server did not get ready" : "llama-server exited";
@@ -506,6 +639,105 @@ bool LlamaServer::start(const InstalledModel& installed, const std::string& devi
     }
     return true;
 }
+
+#else  // !_WIN32
+
+LlamaServer::LlamaServer() : LlamaServer(Runtime()) {}
+
+LlamaServer::LlamaServer(const Runtime& runtime) : impl_(new Impl) {
+    impl_->runtime = runtime;
+    impl_->http.child = &impl_->child;
+    impl_->http.cancel = &impl_->cancel;
+}
+
+LlamaServer::~LlamaServer() { stop(); }
+
+bool LlamaServer::running() const { return impl_->child.running(); }
+
+void LlamaServer::cancel() {
+    impl_->cancel.cancel();
+    impl_->child.kill_now();
+}
+
+std::uint64_t LlamaServer::responses() const { return impl_->http.responses.load(); }
+
+int LlamaServer::process_id() const { return impl_->child.pid(); }
+
+void LlamaServer::stop() {
+    impl_->child.stop();
+    {
+        std::lock_guard<std::mutex> lock(impl_->page_mutex);
+        impl_->last_page.clear();  // a new server holds no context
+    }
+    device_.clear();
+}
+
+// As the Windows start(), with posix_spawn instead of the job object: the server watches the
+// process named by ZHIYI_PARENT_PID and exits when it dies, however it dies (the patched runtime,
+// scripts/llama_server_pos). Differences, all towards failing (and the translator's back-off)
+// instead of going on: a server that exits or does not answer during the warm-up is not started.
+bool LlamaServer::start(const InstalledModel& installed, const std::string& device_key,
+                        std::string* error) {
+    stop();
+    const auto fail = [this, error](const char* reason) {
+        if (error) *error = impl_->cancel.cancelled() ? "cancelled" : reason;
+        stop();
+        return false;
+    };
+    const bool cpu = device_key == kCpuDevice;
+    if (!cpu && device_key != kMetalDevice) {
+        if (error) *error = "unknown translation device: " + device_key;
+        return false;
+    }
+    const int port = posix::free_port();
+    if (port == 0) return fail("no free port");
+    impl_->http.port = port;
+    impl_->http.key = random_key();
+    impl_->http.foreign.store(false);
+
+    // The Windows command line, with the key in the environment: other users can list a process's
+    // arguments here.
+    std::vector<std::string> arguments = {"-m", installed.model, "--device", cpu ? "none" : "MTL0",
+                                          "-ngl", cpu ? "0" : "99"};
+    if (cpu) arguments.insert(arguments.end(), {"-t", std::to_string(cpu_threads())});
+    arguments.insert(arguments.end(),
+                     {"-np", std::to_string(kParallel), "-c", std::to_string(kContextSize), "--cache-ram", "0",
+                      "--host", "127.0.0.1", "--port", std::to_string(port), "--no-webui", "--offline",
+                      "--log-disable"});
+    const std::vector<std::string> environment = {"ZHIYI_PARENT_PID=" + std::to_string(::getpid()),
+                                                  "LLAMA_API_KEY=" + impl_->http.key};
+    std::string spawn_error;
+    if (!impl_->child.start(installed.server, arguments, environment, impl_->cancel, &spawn_error)) {
+        return fail(spawn_error.c_str());
+    }
+
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(impl_->runtime.start_timeout_ms);
+    for (;;) {
+        HttpStatus status = 0;
+        impl_->http.request(kHealthPath, nullptr, 1000, &status);
+        if (status == 200) break;
+        if (impl_->http.foreign.load()) return fail("another process answers on the port");
+        if (!running()) return fail("llama-server exited");
+        if (std::chrono::steady_clock::now() > deadline) return fail("llama-server did not get ready");
+        if (!impl_->cancel.sleep_ms(100)) return fail("cancelled");
+    }
+    device_ = device_key;
+    prompt_ = installed.prompt;
+    std::vector<Item> warm(kParallel, Item{"en", "\xE4\xBD\xA0\xE5\xA5\xBD"});  // 你好
+    for (size_t n : {size_t{1}, size_t{3}, size_t{5}, size_t{kParallel}}) {
+        warm.resize(n, Item{"en", "\xE4\xBD\xA0\xE5\xA5\xBD"});
+        const std::uint64_t before = responses();
+        translate(warm, {}, impl_->runtime.warmup_timeout_ms);
+        if (impl_->cancel.cancelled()) return fail("cancelled");
+        if (!running()) return fail("llama-server exited");
+        if (responses() == before) return fail("llama-server does not answer");
+        if (cpu) break;
+    }
+    return true;
+}
+
+#endif  // _WIN32
 
 std::vector<Translation> LlamaServer::translate(const std::vector<Item>& items,
                                                 const std::string& context, int timeout_ms) {
@@ -541,12 +773,17 @@ std::vector<Translation> LlamaServer::translate(const std::vector<Item>& items,
             for (const Item& item : items) body["prompt"].push_back(student_prompt(item, context));
             body["shared_prefix"] = true;
             const std::string text = body.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
-            DWORD status = 0;
-            const std::string response = impl_->http.request(L"/completion", &text, timeout_ms, &status);
+            HttpStatus status = 0;
+            const std::string response = impl_->http.request(kCompletionPath, &text, timeout_ms, &status);
             const nlohmann::json answers = nlohmann::json::parse(response, nullptr, false);
             if (status == 200 && answers.is_array() && answers.size() == items.size()) {
                 for (size_t i = 0; i < items.size(); ++i) read_completion(answers[i], items[i], &results[i]);
             }
+#ifndef _WIN32
+            if (status == 0) {
+                for (Translation& result : results) result.unanswered = true;
+            }
+#endif
             return results;
         }
     }
@@ -557,8 +794,11 @@ std::vector<Translation> LlamaServer::translate(const std::vector<Item>& items,
                 nlohmann::json body = student_body;
                 body["prompt"] = student_prompt(items[i], context);
                 const std::string text = body.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
-                DWORD status = 0;
-                const std::string response = impl_->http.request(L"/completion", &text, timeout_ms, &status);
+                HttpStatus status = 0;
+                const std::string response = impl_->http.request(kCompletionPath, &text, timeout_ms, &status);
+#ifndef _WIN32
+                results[i].unanswered = status == 0;
+#endif
                 if (status != 200) return;
                 read_completion(nlohmann::json::parse(response, nullptr, false), items[i], &results[i]);
                 return;
@@ -573,15 +813,20 @@ std::vector<Translation> LlamaServer::translate(const std::vector<Item>& items,
                 {"cache_prompt", true},
             };
             const std::string text = body.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
-            DWORD status = 0;
-            const std::string response = impl_->http.request(L"/v1/chat/completions", &text, timeout_ms, &status);
+            HttpStatus status = 0;
+            const std::string response = impl_->http.request(kChatPath, &text, timeout_ms, &status);
+#ifndef _WIN32
+            results[i].unanswered = status == 0;
+#endif
             if (status != 200) return;
             const nlohmann::json answer = nlohmann::json::parse(response, nullptr, false);
             if (!answer.is_object() || !answer.contains("choices") || !answer["choices"].is_array() ||
                 answer["choices"].empty()) {
                 return;
             }
-            const auto& message = answer["choices"][0]["message"];
+            const auto& choice = answer["choices"][0];
+            if (!choice.is_object() || !choice.contains("message")) return;  // const [] needs the key
+            const auto& message = choice["message"];
             if (message.is_object() && message.contains("content") && message["content"].is_string()) {
                 results[i].text = clean_translation(items[i].text, message["content"].get<std::string>());
             }

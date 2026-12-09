@@ -5,7 +5,11 @@
 #include <algorithm>
 #include <cstring>
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <fstream>
+#endif
 
 #include <cxxime/candidate_preference.h>
 #include <cxxime/disabled_system_lexicon.h>
@@ -450,6 +454,7 @@ bool Dict::create_test_dict(const std::string& path,
 
     // Write file (a loaded dictionary is mapped: move it aside rather than truncate it)
     MappedFile::rename_away(path);
+#ifdef _WIN32
     HANDLE hFile = CreateFileA(path.c_str(), GENERIC_WRITE, 0, nullptr,
                                CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (hFile == INVALID_HANDLE_VALUE)
@@ -478,6 +483,34 @@ bool Dict::create_test_dict(const std::string& path,
     WriteFile(hFile, strings.data(), (DWORD)strings.size(), &written, nullptr);
     CloseHandle(hFile);
     return true;
+#else
+    std::ofstream file(path, std::ios::binary | std::ios::trunc);
+    if (!file)
+        return false;
+
+    DictHeader hdr = {};
+    std::memcpy(hdr.magic, DICT_MAGIC_V2, 8);
+    hdr.version = 2;
+    hdr.entry_count = count;
+    hdr.string_data_size = (uint32_t)strings.size();
+    hdr.entries_offset = entries_offset;
+    hdr.strings_offset = strings_offset;
+    file.write(reinterpret_cast<const char*>(&hdr), sizeof(hdr));
+
+    for (uint32_t i = 0; i < count; ++i) {
+        DictEntry de = {};
+        de.syllable_ids_offset = offsets[i].first;
+        de.text_offset = offsets[i].second;
+        de.syllable_ids_len = lens[i].first;
+        de.text_len = lens[i].second;
+        de.frequency = freqs[i];
+        file.write(reinterpret_cast<const char*>(&de), sizeof(de));
+    }
+
+    file.write(strings.data(), static_cast<std::streamsize>(strings.size()));
+    file.close();
+    return !file.fail();
+#endif
 }
 
 // ─── Syllable ID index (zero-copy mmap, v3 format) ────────────────────

@@ -1,5 +1,10 @@
 cmake_minimum_required(VERSION 3.15)
 
+# The oldest macOS the port targets; must be set before project().
+if(CMAKE_HOST_APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "14.0" CACHE STRING "Minimum macOS version" FORCE)
+endif()
+
 set_property(
     DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/VERSION"
 )
@@ -12,12 +17,6 @@ set(CXXIME_VERSION_BASE "${CMAKE_MATCH_1}.${CMAKE_MATCH_2}.${CMAKE_MATCH_3}")
 
 project(cxxime VERSION "${CXXIME_VERSION_BASE}" LANGUAGES C CXX)
 
-set(CXXIME_VERSION_NUMERIC
-    "${PROJECT_VERSION_MAJOR},${PROJECT_VERSION_MINOR},${PROJECT_VERSION_PATCH},0"
-)
-set(CXXIME_VERSION_NUMERIC_DOTTED
-    "${PROJECT_VERSION_MAJOR}.${PROJECT_VERSION_MINOR}.${PROJECT_VERSION_PATCH}.0"
-)
 set(CXXIME_GENERATED_INCLUDE_DIR "${CMAKE_BINARY_DIR}/generated/include")
 file(MAKE_DIRECTORY "${CXXIME_GENERATED_INCLUDE_DIR}/cxxime")
 configure_file(
@@ -25,26 +24,13 @@ configure_file(
     "${CXXIME_GENERATED_INCLUDE_DIR}/cxxime/version.h"
     @ONLY
 )
-include(cmake/CxximeVersion.cmake)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
-if(WIN32)
-    add_definitions(-DUNICODE -D_UNICODE -DWIN32_LEAN_AND_MEAN -D_CRT_SECURE_NO_WARNINGS -DNOMINMAX)
-    # Static link VC++ runtime — no vcredist dependency on target machines
-    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-    add_compile_options(/utf-8)
-endif()
-
 option(CXXIME_BUILD_TESTS "Build tests" ON)
 option(CXXIME_BUILD_TOOLS "Build development tools" ON)
-option(CXXIME_BUILD_HOST_PROBE "Build the IME host diagnostic probe" OFF)
-option(CXXIME_ENABLE_HOST_DIAGNOSTICS "Compile host diagnostic instrumentation" OFF)
-set(CXXIME_HOST_TAKEOVER_DIAGNOSTICS_DIR
-    "${CMAKE_SOURCE_DIR}/diagnostics/host_takeover"
-)
 
 # Data directory resolution:
 #   Production (default): CXXIME_PRODUCTION_BUILD=ON  → <exe_dir>/data/
@@ -55,53 +41,8 @@ if(NOT CXXIME_PRODUCTION_BUILD)
     add_compile_definitions(CXXIME_DATA_DIR="${CMAKE_SOURCE_DIR}/data/")
 endif()
 
-add_subdirectory(third_party/sqlite3)
-add_subdirectory(third_party/nlohmann)
-add_subdirectory(third_party/darts-clone)
-add_subdirectory(third_party/miniz)
-add_subdirectory(shared)
-add_subdirectory(engine)
-add_subdirectory(ipc)
-add_subdirectory(legacy_ime)
-add_subdirectory(resource)
-add_subdirectory(tsf)
-add_subdirectory(server)
-add_subdirectory(ui)
-add_subdirectory(installer)
-add_subdirectory(update)
-
-# Development tools, tests and the host probe are not in the public repository; they are built
-# when a local copy is present.
-if(CXXIME_BUILD_HOST_PROBE AND EXISTS "${CMAKE_SOURCE_DIR}/diagnostics/host_takeover/probe/CMakeLists.txt")
-    add_subdirectory(diagnostics/host_takeover/probe)
+# This repository builds on macOS only; cmake/ZhiyiMacos.cmake adds every target.
+if(NOT APPLE)
+    message(FATAL_ERROR "This repository builds on macOS only")
 endif()
-
-add_custom_target(cxxime-platform-modules
-    DEPENDS cxxime-ime cxxime-tsf
-)
-if(TARGET cxxime-ime-host-probe)
-    add_dependencies(cxxime-platform-modules cxxime-ime-host-probe)
-endif()
-
-if(CXXIME_BUILD_TESTS)
-    enable_testing()
-endif()
-
-# The release dictionary pipeline always needs topn_builder. Benchmark tools
-# remain conditional inside this subdirectory.
-add_subdirectory(tools/topn_index)
-
-if(CXXIME_BUILD_TESTS AND EXISTS "${CMAKE_SOURCE_DIR}/test/CMakeLists.txt")
-    add_subdirectory(test)
-endif()
-
-if(CXXIME_BUILD_TOOLS)
-    foreach(tool dict_query laya_smoke sqlite_query ipc_test candidate_window_tool
-                 tsf_position_tool query_bench tray_icon_tool punct_test update_tool voice_smoke)
-        if(EXISTS "${CMAKE_SOURCE_DIR}/tools/${tool}/CMakeLists.txt")
-            add_subdirectory(tools/${tool})
-        endif()
-    endforeach()
-endif()
-
-add_subdirectory(settings)
+include(cmake/ZhiyiMacos.cmake)

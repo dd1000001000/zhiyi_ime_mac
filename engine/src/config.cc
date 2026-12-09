@@ -21,17 +21,17 @@ namespace cxxime {
 
 template <typename Json>
 static void load_int(Json& obj, const char* key, int& val) {
-    if (obj.contains(key) && obj[key].is_number()) val = obj[key].get<int>();
+    if (obj.contains(key) && obj[key].is_number()) val = obj[key].template get<int>();
 }
 
 template <typename Json>
 static void load_string(Json& obj, const char* key, std::string& val) {
-    if (obj.contains(key) && obj[key].is_string()) val = obj[key].get<std::string>();
+    if (obj.contains(key) && obj[key].is_string()) val = obj[key].template get<std::string>();
 }
 
 template <typename Json>
 static void load_bool(Json& obj, const char* key, bool& val) {
-    if (obj.contains(key) && obj[key].is_boolean()) val = obj[key].get<bool>();
+    if (obj.contains(key) && obj[key].is_boolean()) val = obj[key].template get<bool>();
 }
 
 template <typename Json>

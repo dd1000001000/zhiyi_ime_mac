@@ -1,0 +1,299 @@
+// Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
+//
+// CONTRACT FILE. What the adapter needs of the engine, as plain Swift values and one
+// protocol, so that tests drive the adapter with a fake and the adapter never imports the C++
+// bridge. The real implementation, `BridgeBackedSession` (App/), wraps ZYBSession from
+// mac/bridge/ZhiyiBridge.h and converts its answers into the types below one to one.
+//
+// Everything here is for the main thread. Nothing in this file imports AppKit,
+// InputMethodKit or ZhiyiBridge.
+
+import CoreGraphics
+import Foundation
+
+// MARK: - Answers
+
+/// cxxime::IPCStatus.
+enum EngineStatus: Int, Equatable, Sendable {
+    case ok = 0
+    /// No such session: create one and send the key again (once).
+    case invalidSession = 2
+    case engineNotInitialized = 100
+    /// The engine could not use the key, or its answer was not valid text. A key rejected while a
+    /// composition is open is answered so too, and is eaten.
+    case processFailed = 101
+    /// A click on a page that is not the one shown any more; `page` is the current one.
+    case staleCandidate = 102
+}
+
+/// cxxime::ProcessResult.
+enum EngineResult: Int, Equatable, Sendable {
+    case accepted = 0
+    case rejected = 1
+    case committed = 2
+    case candidateSelected = 3
+    /// The engine switched the shape / punctuation already; the key must still be eaten by the
+    /// shell when `KeyOutput.eaten` is false (mac/core leaves them uneaten outside a
+    /// composition). The adapter eats a key down with these results. It must NOT call
+    /// toggleFullShape / togglePunctuation: that would switch back.
+    case toggleShape = 4
+    case togglePunct = 5
+    case switchInputMode = 6
+    case inputModeShortcutHandled = 7
+    case toggleEnglishStyle = 8
+    case cycleInputStyle = 9
+    case commitTranslation = 10
+}
+
+enum InputMode: Int, Equatable, Sendable {
+    case pinyin = 0
+    case wubi = 1
+    case mixed = 2
+}
+
+enum PinyinStyle: Int, Equatable, Sendable {
+    case full = 0
+    case initials = 1
+    case shuangpin = 2
+}
+
+/// The switch states (cxxime::ImeStatus), shared by every session of the process.
+struct ImeStatus: Equatable, Sendable {
+    var chineseMode = true
+    var capsLock = false
+    var fullShape = false
+    var chinesePunct = true
+    /// English mode style: word completion (true) or letter by letter.
+    var englishWords = true
+    var inputMode = InputMode.pinyin
+    var pinyinStyle = PinyinStyle.full
+    /// 0 Microsoft, 1 Xiaohe, 2 Ziranma, 3 Sogou, 4 Smart ABC.
+    var shuangpinScheme = 1
+    var revision: UInt64 = 0
+
+    init() {}
+}
+
+/// A composition as setMarkedText wants it. Every offset is in UTF-16 code units into `text`
+/// (what NSRange uses). `convertedPrefix <= cursor`, `convertedPrefix <= focusedStart <=
+/// focusedEnd <= text.utf16.count`.
+struct PreeditUnits: Equatable, Sendable {
+    var text = ""
+    var cursor = 0
+    /// The part already converted to words (the first segments of a segmented selection).
+    var convertedPrefix = 0
+    /// The segment the candidates are for.
+    var focusedStart = 0
+    var focusedEnd = 0
+
+    init() {}
+
+    init(text: String, cursor: Int, convertedPrefix: Int = 0, focusedStart: Int = 0,
+         focusedEnd: Int = 0) {
+        self.text = text
+        self.cursor = cursor
+        self.convertedPrefix = convertedPrefix
+        self.focusedStart = focusedStart
+        self.focusedEnd = focusedEnd
+    }
+}
+
+/// The page the window shows, with the page numbers of the engine's answer.
+struct CandidatePage: Equatable, Sendable {
+    /// Items, highlighted index (-1: none), page offset and extent: the types of
+    /// mac/candidate/Sources/Layout/CandidateModels.swift, which is what the window takes.
+    var input = CandidatePageInput()
+    var pageCurrent = 1
+    var pageTotal = 1
+    /// V mode: a., b., c. labels.
+    var letterLabels = false
+
+    init() {}
+}
+
+/// cxxime::kVoice*: voice input of one session.
+enum VoiceState: UInt32, Equatable, Sendable {
+    case idle = 0
+    case listening = 1
+    case recognizing = 2
+    /// The text is ready: shown as marked text.
+    case done = 3
+    /// Ready, and it goes in at once (a pause ended the recording).
+    case doneCommit = 4
+}
+
+/// What `takeVoiceStatus` found: the text, once, with one of the two "done" states.
+struct VoiceStatus: Equatable, Sendable {
+    var state = VoiceState.idle
+    var text = ""
+
+    init() {}
+
+    init(state: VoiceState, text: String = "") {
+        self.state = state
+        self.text = text
+    }
+}
+
+/// The decoded answer to a key, a click, and every other request that can change the composition
+/// (ZYBKeyResult). A failed call is `status != .ok`, `eaten == false` and everything else empty.
+struct KeyOutput: Equatable, Sendable {
+    var status = EngineStatus.invalidSession
+    var result = EngineResult.rejected
+    /// Key down: the application must not get this key (mac/core's rule; see `EngineResult`
+    /// for the two toggles the adapter adds).
+    var eaten = false
+    /// The engine used the key although it committed nothing (a mode switch, Esc closing the next
+    /// words).
+    var keyHandled = false
+    /// Key up: the key up is handled.
+    var keyUpHandled = false
+    /// Text to insert, new lines as "\n"; empty when none. Applied before the preedit, in the same
+    /// step.
+    var commitText = ""
+    /// A composition is open.
+    var composing = false
+    /// No composition, the page holds the words that may follow the last commit.
+    var predicting = false
+    /// With the syllable boundaries the engine marks (an apostrophe between pinyin syllables).
+    var displayPreedit = PreeditUnits()
+    /// Without them after the converted prefix: what stays in the field if the application ends
+    /// the composition.
+    var logicalPreedit = PreeditUnits()
+    var hasSyllableBoundaries = false
+    var page = CandidatePage()
+    /// To send back with a click on a candidate of this page.
+    var candidateRevision: UInt64 = 0
+    var imeStatus = ImeStatus()
+    /// Voice input of the session after this key; idle without voice input.
+    var voiceState = VoiceState.idle
+
+    init() {}
+}
+
+/// The answer of a request that changes only the switch states.
+struct StatusOutput: Equatable, Sendable {
+    var status = EngineStatus.invalidSession
+    var imeStatus = ImeStatus()
+
+    init() {}
+}
+
+// MARK: - Requests
+
+/// The modifier bits of cxxime::KeyEvent::modifiers. No Command bit: the engine does not know it.
+struct EngineModifiers: OptionSet, Equatable, Sendable {
+    let rawValue: UInt32
+    static let shift = EngineModifiers(rawValue: 0x01)
+    static let control = EngineModifiers(rawValue: 0x02)
+    static let alt = EngineModifiers(rawValue: 0x04)  // Option
+    /// The state of the lock (after the key, for a VK_CAPITAL event).
+    static let capsLock = EngineModifiers(rawValue: 0x08)
+}
+
+/// One key as the engine takes it (the arguments of ZYBSession.processKey).
+struct EngineKey: Equatable, Sendable {
+    /// A Windows virtual-key code (KeyMap).
+    var virtualKey: UInt32
+    var modifiers: EngineModifiers = []
+    var isKeyUp = false
+    /// The candidate window is on screen and shows `visibleCandidateCount` candidates (0 with the
+    /// window shown counts as one).
+    var candidateWindowVisible = false
+    var visibleCandidateCount = 0
+    /// The adapter has marked text open for this client now.
+    var wasComposing = false
+
+    init(virtualKey: UInt32, modifiers: EngineModifiers = [], isKeyUp: Bool = false) {
+        self.virtualKey = virtualKey
+        self.modifiers = modifiers
+        self.isKeyUp = isKeyUp
+    }
+}
+
+/// The commands of the input method's menu (cxxime::ImeMenuCommand; raw values are the same).
+enum MenuCommand: Int, Equatable, Sendable {
+    case pinyin = 1
+    case wubi = 2
+    case settings = 6
+    case about = 7
+    case chinese = 8
+    case english = 9
+    case pinyinInitials = 10
+    case englishWords = 11
+    case chinesePunct = 12
+    case fullShape = 13
+    case exit = 14
+    case shuangpin = 15
+    case englishPunct = 16
+    case halfShape = 17
+}
+
+// MARK: - The session
+
+/// What the adapter needs of one engine session (ZYBSession). All calls are for the main thread
+/// and none of them waits for long work. After `end()` every call answers
+/// `status == .invalidSession`.
+@MainActor
+protocol BridgeSession: AnyObject {
+    var sessionID: UInt32 { get }
+
+    /// The engine has a better page for this session now (never called from inside another
+    /// call of the session; the adapter answers with `refreshCandidates()`).
+    var candidatesDidChange: (@MainActor () -> Void)? { get set }
+
+    func processKey(_ key: EngineKey) -> KeyOutput
+    /// A click on candidate `index` (position on the page) of the page with `revision`.
+    func selectCandidate(index: Int, revision: UInt64) -> KeyOutput
+    /// The engine commits what the window highlights (not the raw letters) or drops it; the output
+    /// carries the text.
+    func commitComposition() -> KeyOutput
+    /// Drops what was typed without committing or learning it.
+    func clearComposition() -> KeyOutput
+    func focusIn() -> KeyOutput
+    func focusOut() -> KeyOutput
+    func refreshCandidates() -> KeyOutput
+
+    /// An open composition is committed as typed (the output carries it).
+    func setChineseMode(_ chinese: Bool) -> KeyOutput
+    func status() -> StatusOutput
+    func toggleChinese() -> StatusOutput
+    func toggleFullShape() -> StatusOutput
+    func togglePunctuation() -> StatusOutput
+    func switchInputMode(_ mode: InputMode) -> StatusOutput
+    func setPinyinStyle(_ style: PinyinStyle) -> StatusOutput
+    func setEnglishWords(_ wordCompletion: Bool) -> StatusOutput
+    func syncCapsLock(_ on: Bool) -> StatusOutput
+
+    /// `textRead`: the text was read (it replaces the context); false with `newInputBox`: another
+    /// input box that could not be read.
+    @discardableResult
+    func setContext(_ textBeforeCaret: String, textRead: Bool, newInputBox: Bool) -> Bool
+    @discardableResult
+    func setInputTarget(app: String, windowTitle: String) -> Bool
+    /// Not supported by the engine yet: always false (see mac/ime/README.md, "Secure input").
+    @discardableResult
+    func setPrivateInput(_ isPrivate: Bool) -> Bool
+
+    /// Voice input (docs/voice-input.md). Where the session's recording is, and when done its
+    /// text, once.
+    func takeVoiceStatus() -> VoiceStatus
+    /// Drops the session's recording or its untaken text.
+    func cancelVoice()
+    /// Where the caret is (screen coordinates, zeros when unknown) and the level of the client's
+    /// window, for the voice bar.
+    func setVoiceAnchor(_ caret: CGRect, clientWindowLevel: Int)
+
+    func end()
+}
+
+/// A session without voice input.
+extension BridgeSession {
+    func takeVoiceStatus() -> VoiceStatus { VoiceStatus() }
+    func cancelVoice() {}
+    func setVoiceAnchor(_ caret: CGRect, clientWindowLevel: Int) {}
+}
+
+/// Makes a session when the adapter needs one (the first key, or after `.invalidSession`). nil
+/// when the engine is not running.
+typealias BridgeSessionFactory = @MainActor () -> BridgeSession?

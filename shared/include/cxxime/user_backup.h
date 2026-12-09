@@ -64,6 +64,9 @@ struct UserBackupArchive {
     std::vector<UserBackupEntry> entries;
 };
 
+// *error_code: a Windows error code (ERROR_INVALID_DATA, ERROR_FILE_TOO_LARGE, ...) on Windows,
+// an errno value elsewhere (EILSEQ an invalid archive, EFBIG too large, ENOENT missing, ...).
+// A std::wstring path holds UTF-32 there.
 const char* user_backup_component_name(UserBackupComponent component);
 bool user_backup_component_for_path(const std::string& path, UserBackupComponent* component);
 bool write_user_backup_archive(const std::wstring& path,

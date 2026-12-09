@@ -3,6 +3,10 @@
 #ifndef CXXIME_SESSION_MANAGER_H_
 #define CXXIME_SESSION_MANAGER_H_
 
+#ifndef _WIN32
+#include <atomic>
+#include <deque>
+#endif
 #include <cstddef>
 #include <chrono>
 #include <cstdint>
@@ -170,11 +174,70 @@ struct ProcessKeyResult {
 class ContinuationWorker;
 class NextWordsWorker;
 
+// The sessions of the input method, the dictionaries and settings they share, and the work that
+// goes with them.
+//
+// Threads on macOS, where the input method process calls this in-process (Windows: the server's
+// pipe threads call it; there every call may wait for a lock up to the IPC timeout, here nothing
+// times out, so what the main thread calls must not wait for long work):
+//
+//  * The main thread (the input method's), one call at a time: initialize, create_session,
+//    destroy_session, process_key, select_candidate, commit_composition, clear_composition,
+//    focus_in, focus_out, refresh_candidates, set_chinese_mode, toggle_*, switch_input_mode,
+//    set_input_style, set_pinyin_style, sync_ascii_mode, sync_caps_lock, set_input_target,
+//    set_context, set_voice_capture, get_ime_status, client_capabilities, punctuation_table,
+//    set_config_patch_handler, start_ and stop_background_continuation, drop_legacy_initial_state,
+//    and at exit freeze_and_save_candidate_preferences, close_english_learning, save_input_state.
+//    They take mutex_ (the session map) and the session's own mutex, each for the length of the
+//    call, and the short locks (state_mutex_, SharedResources::mutex, continuation_mutex_). They
+//    never take reload_mutex_ (create_session and destroy_session did on Windows, and wait for
+//    reloads there), and they write nothing to disk but through the config patch handler (which
+//    must only queue) and the experience log's appends. Exception: the exit functions above take
+//    reload_mutex_ and so wait for a reload or an import that is running.
+//  * The config writer thread (ConfigWriteCoordinator): prepare_config, cancel_prepared_config,
+//    apply_config. They build the new runtime with no session lock and lock each session for its
+//    own apply only.
+//  * Control request threads (lexicon, backup and word list requests) and the dictionary
+//    monitor's thread: reload_dictionaries, reload_punctuation (only tests and tools call it),
+//    the user dictionary, candidate preference and candidate order functions, snapshot_user_data,
+//    validate_user_data, merge_user_data, search_candidates, record_search_result. Most of them
+//    serialize on reload_mutex_ (one reload, import or apply at a time), which can be held for
+//    seconds, and write files (F_FULLFSYNC). Never call them from the main thread.
+//  * The save worker: save_candidate_preferences(bool), save_input_state.
+//  * The continuation and next words workers: continuation_done and next_words_done, which call
+//    the RefreshNotifier.
+//
+// Long holds that remain (measured on Apple Silicon, generated bundle): reload_mutex_ across
+// reload_dictionaries (120-150 ms with no word list; the time of applying the word lists grows
+// with them, about 1.4 s for one of 300,000 words; plus the F_FULLFSYNC saves of the
+// dictionaries it replaces), across the final write and apply of a word list import or change
+// (WordListService), across a user dictionary import or merge (seconds for a large file) and across each
+// user dictionary edit (one F_FULLFSYNC, 25-30 ms); nothing on the main thread's list waits for
+// it. A session's mutex is held for one key (translation, bounded by the engine's query
+// deadline) or for one apply of a new runtime (under a millisecond; with a composition open on
+// macOS it is carried over to the new runtime: the first page and the pages turned to, queried
+// again within one deadline), and by reload_dictionaries, apply_config and merge_user_data for
+// that apply only; the other mutexes for a few lines.
+//
+// Lock order (an earlier one may be held while taking a later one, never the reverse):
+//   reload_mutex_ > mutex_ > entry->mutex > state_mutex_ > SharedResources::mutex >
+//   continuation_mutex_ (no code holds mutex_ while taking entry->mutex except
+//   cleanup_idle_sessions, which nothing calls on macOS). The word list store's mutex
+//   (word_list_service.cc, private) comes after reload_mutex_ and is a leaf otherwise: a reload
+//   takes it for apply_word_lists while it holds reload_mutex_, so WordListService takes
+//   reload_mutex_ (lock_reload) first whenever it applies a list to the live dictionaries.
 class SessionManager {
 public:
+    // Called from the main thread with a session's lock held (a style key, a language switch):
+    // it must only queue the patch (ConfigWriteCoordinator::enqueue_patch does), not wait for it.
+    // Set while no session exists and cleared after the last one is gone (not thread-safe).
     using ConfigPatchHandler = std::function<void(const std::string& merge_patch_json)>;
     // How to tell the client showing session `session_id` that its candidates changed; empty
     // when no client shows it (its page then stays as the key left it).
+    // Called on a worker thread (not the main one), with no SessionManager lock held; so is the
+    // function it returns. Neither may wait for the main thread (stop_background_continuation,
+    // called on the main thread, waits for the worker, and would deadlock), nor touch the
+    // interface off its thread: queue to the main thread and return.
     using RefreshNotifier = std::function<std::function<void()>(uint32_t session_id)>;
 
     SessionManager();
@@ -187,6 +250,9 @@ public:
     void destroy_session(uint32_t id);
 
     size_t cleanup_idle_sessions(uint32_t timeout_ms);
+    // *error_code: a Windows error code on Windows; on macOS an errno value (0: success,
+    // EILSEQ: the settings cannot be set up, as ERROR_INVALID_DATA is on Windows; the table is
+    // in ipc/include/cxxime/control_error_codes.h).
     bool prepare_config(const std::shared_ptr<const cxxime::Config>& config,
                         unsigned long* error_code = nullptr);
     void cancel_prepared_config();
@@ -234,6 +300,15 @@ public:
     // The punctuation table sessions use (Settings' custom punctuation applied); none without
     // data/punctuation.json.
     std::shared_ptr<const cxxime::PunctMapping> punctuation_table() const;
+#ifndef _WIN32
+    // For tests and tools (zhiyi-cli): the query deadline of the engines of sessions created from
+    // now on, in milliseconds (0: no deadline, so that the candidates do not depend on how fast
+    // the machine is). Without a call the engine's own default stays (30 ms). Set before the
+    // first create_session; thread-safe.
+    void set_query_deadline_ms(uint32_t milliseconds) {
+        query_deadline_ms_.store(static_cast<int64_t>(milliseconds));
+    }
+#endif
 
     // Long pinyin with the continuation model in the background (laya_rerank.h): after a key of
     // a client that can fetch a page without one (kClientCapabilityCandidateRefresh), the paths
@@ -300,6 +375,9 @@ public:
     bool validate_user_data(const std::map<std::string, std::string>& files) const;
     void merge_user_data(const std::map<std::string, std::string>& files,
                          std::size_t* imported_count, std::size_t* skipped_count);
+    // At exit, in this order (the destructor only stops the workers, it saves nothing):
+    // stop_background_continuation, freeze_and_save_candidate_preferences (and stop the save
+    // worker), close_english_learning, save_input_state.
     bool freeze_and_save_candidate_preferences();
     bool close_english_learning();
     // Chinese/English, punctuation and width (input_state.json in the user data folder): written
@@ -313,6 +391,13 @@ public:
     std::shared_ptr<cxxime::Dict> dictionary(cxxime::UserDictKind kind) const {
         return shared_.dict_for_kind(kind);
     }
+#ifndef _WIN32
+    // macOS: reload_mutex_ taken, for what must act on the dictionaries that stay live (a word
+    // list applied to them): while it is held no reload swaps them, so a dictionary() read after
+    // it is the one the sessions use until the lock is let go. Control threads only, never the
+    // main thread; see the lock order above.
+    std::unique_lock<std::mutex> lock_reload() { return std::unique_lock<std::mutex>(reload_mutex_); }
+#endif
 
 private:
     struct GlobalVisibleState {
@@ -327,6 +412,22 @@ private:
         bool chinese_mode = true;  // the switched language; Caps Lock and temporary ASCII aside
         bool full_shape = false;
         bool chinese_punct = true;
+#ifndef _WIN32
+        // macOS: what snapshot_global_state saw. A snapshot is changed and committed by one
+        // thread while another (the config writer) can commit too, so commit_global_state
+        // writes back only the fields that differ from this copy and leaves the others as they
+        // are now; the whole struct would overwrite the other thread's change (the Windows
+        // server commits it whole). The copy is of the fields above, and not part of the state.
+        struct Seen {
+            bool caps_lock = false;
+            cxxime::InputMode input_mode = cxxime::InputMode::PINYIN;
+            bool english_words = true;
+            cxxime::PinyinStyle pinyin_style = cxxime::PinyinStyle::kFull;
+            bool chinese_mode = true;
+            bool full_shape = false;
+            bool chinese_punct = true;
+        } seen;
+#endif
     };
 
     cxxime::Engine* get_engine(uint32_t id);
@@ -343,6 +444,30 @@ private:
     // engine.input_mode and engine.pinyin_initials are removed).
     void persist_input_style();
     void persist_english_word_mode(bool enabled);
+#ifndef _WIN32
+    // macOS: apply_config adopts the input style and the English words setting of the settings
+    // file. The style keys queue a patch of their own (above) and the writer applies it later,
+    // together with the patches queued within 16 ms (one write, one apply, of the last value).
+    // Applying a value after a newer key would put the user back in the style they had left until
+    // the newer patch lands. So the values queued are noted (under state_mutex_, oldest first),
+    // and apply_config, when the file shows a noted value, drops it and the older ones and leaves
+    // the shared state alone (it is that, or already further). A value that is not noted (the
+    // settings program changed it) is adopted as before, and clears the notes. A note older than
+    // two seconds is dropped (its patch was merged into a later one, or lost; the writer needs
+    // 16 ms to batch and an fsync to write, and a slower apply than two seconds is taken for a
+    // change of the settings program, as before; the notes must not hide a change of that
+    // program that comes later with a value the keys had written).
+    struct OwnPatch {
+        std::string value;
+        std::chrono::steady_clock::time_point at;
+    };
+    static void note_own_patch(std::deque<OwnPatch>& notes, const std::string& value);
+    static bool take_own_patch(std::deque<OwnPatch>& notes, const std::string& value);
+    bool style_from_own_patch(const std::string& style_name);
+    bool english_words_from_own_patch(bool value);
+    std::deque<OwnPatch> style_patches_;
+    std::deque<OwnPatch> english_words_patches_;
+#endif
     // The style key in Chinese mode: full pinyin -> initials -> Wubi -> shuangpin -> full pinyin,
     // skipping Wubi without its dictionary and shuangpin without its spelling table.
     static void cycle_input_style(const cxxime::EngineRuntimeState* runtime,
@@ -373,6 +498,9 @@ private:
     std::unique_ptr<NextWordsWorker> next_words_worker_;  // under continuation_mutex_
     RefreshNotifier refresh_notifier_;
     NextWordsSource next_words_source_;  // under continuation_mutex_
+#ifndef _WIN32
+    std::atomic<std::int64_t> query_deadline_ms_{-1};  // set_query_deadline_ms; -1: not set
+#endif
 };
 
 #endif // CXXIME_SESSION_MANAGER_H_

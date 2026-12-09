@@ -1,0 +1,16 @@
+# Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
+# The corpus files and the zhiyi-cli --schema each one is typed in (run_corpus.sh reads this).
+# file                    schema
+pinyin_full.txt           full
+pinyin_initials.txt       initials
+wubi.txt                  wubi
+shuangpin_xiaohe.txt      xiaohe
+shuangpin_ziranma.txt     ziranma
+shuangpin_microsoft.txt   microsoft
+shuangpin_sogou.txt       sogou
+shuangpin_abc.txt         abc
+english.txt               english
+uv_mode.txt               full
+punctuation.txt           full
+digits.txt                full
+editing.txt               full

@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
+"""Writes and signs latest-mac.json, the manifest the macOS application's updates read.
+
+Run by the person who releases, by hand, on their own machine (docs/macos/release.md): the private
+key is never given to CI.
+
+    /usr/bin/python3 -I mac/release/make_update_manifest.py \\
+        --pkg <product>-v<version>.pkg --key zhiyi-mac-update.key.pem --out FOLDER \\
+        [--notes-zh FILE] [--notes-en FILE] [--published YYYY-MM-DD]
+
+--pkg is the very file attached to the release tagged mac-v<version> (download it from there: a
+build of your own has other bytes). The product name, the address of the releases and the public key
+are those of the release channel of mac/package/product.env; the private key must be the pair of that
+public key. The key's password is asked for. FOLDER gets latest-mac.json and latest-mac.json.sig,
+which go to the release tagged "mac".
+
+The format is what mac/settings reads (Sources/Core/UpdateManifest.swift, PackTrust.verify): UTF-8
+JSON {"version", "file", "url", "size", "sha256", "published", "notes"}, url =
+<UPDATE_BASE_URL>mac-v<version>/<file>, and in the .sig file the base64 of r || s (64 bytes) of an
+ECDSA P-256 / SHA-256 signature of exactly the manifest's bytes. Nothing is sent anywhere.
+"""
+
+import argparse
+import base64
+import datetime
+import getpass
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+OPENSSL = "/usr/bin/openssl"
+TAG_PREFIX = "mac-v"  # UpdateRelease.tagPrefix, and the tags of .github/workflows/macos-release.yml
+MANIFEST_LIMIT = 256 * 1024  # PackDownloader.manifestLimit
+SPKI_HEADER = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")
+
+
+class Failure(Exception):
+    pass
+
+
+def product_value(repository, key):
+    """The value of KEY in the release channel of product.env."""
+    environment = dict(os.environ, ZHIYI_CHANNEL="release")
+    script = os.path.join(repository, "mac", "package", "product_env.sh")
+    done = subprocess.run(["/bin/sh", script, "get", key], env=environment, capture_output=True, text=True)
+    value = done.stdout.rstrip("\n")
+    if done.returncode != 0 or not value:
+        raise Failure("the release channel of mac/package/product.env has no %s" % key)
+    return value
+
+
+def openssl(arguments, password=None, what="openssl"):
+    done = subprocess.run([OPENSSL] + arguments, input=None if password is None else (password + "\n").encode(),
+                          capture_output=True)
+    if done.returncode != 0:
+        raise Failure(what + " failed")
+    return done.stdout
+
+
+def ask_password():
+    if sys.stdin.isatty():
+        return getpass.getpass("Password of the private update key: ")
+    return sys.stdin.readline().rstrip("\n")
+
+
+def raw_signature(der):
+    """SEQUENCE { INTEGER r, INTEGER s } -> r || s, 32 bytes each."""
+
+    def element(data, tag):
+        if len(data) < 2 or data[0] != tag or data[1] >= 0x80 or len(data) < 2 + data[1]:
+            raise Failure("openssl wrote a signature in an unexpected form")
+        return data[2 : 2 + data[1]], data[2 + data[1] :]
+
+    body, rest = element(der, 0x30)
+    out = b""
+    for _ in range(2):
+        number, body = element(body, 0x02)
+        number = number.lstrip(b"\x00")
+        if len(number) > 32:
+            raise Failure("openssl wrote a signature in an unexpected form")
+        out += number.rjust(32, b"\x00")
+    if rest or body:
+        raise Failure("openssl wrote a signature in an unexpected form")
+    return out
+
+
+def der_signature(raw):
+    """The other way, to check with openssl what is about to be published."""
+    body = b""
+    for number in (raw[:32], raw[32:]):
+        number = number.lstrip(b"\x00") or b"\x00"
+        if number[0] & 0x80:
+            number = b"\x00" + number
+        body += bytes([0x02, len(number)]) + number
+    return bytes([0x30, len(body)]) + body
+
+
+def notes_text(path):
+    with open(path, "rb") as stream:
+        data = stream.read(MANIFEST_LIMIT + 1)
+    if len(data) > MANIFEST_LIMIT:
+        raise Failure("the notes are too long: " + path)
+    return data.decode("utf-8-sig").replace("\r\n", "\n").strip()
+
+
+def write(path, data):
+    temporary = path + ".new"
+    with open(temporary, "wb") as stream:
+        stream.write(data)
+    os.replace(temporary, path)
+
+
+def make(options):
+    repository = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    product = product_value(repository, "PRODUCT_NAME")
+    base = product_value(repository, "UPDATE_BASE_URL")
+    expected_key = product_value(repository, "UPDATE_PUBLIC_KEY")
+
+    name = os.path.basename(options.pkg)
+    # Three numbers: the application offers no pre-release, and a pre-release tag has a suffix.
+    found = re.fullmatch(re.escape(product) + r"-v((?:[0-9]+\.){2}[0-9]+)\.pkg", name)
+    if not found:
+        raise Failure("the package must be named %s-v<major>.<minor>.<patch>.pkg, not %s" % (product, name))
+    version = found.group(1)
+
+    published = options.published or datetime.date.today().isoformat()
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", published):
+        raise Failure("--published is YYYY-MM-DD")
+    notes = {}
+    for language, path in (("zh-CN", options.notes_zh), ("en-US", options.notes_en)):
+        if path:
+            notes[language] = notes_text(path)
+
+    digest = hashlib.sha256()
+    size = 0
+    with open(options.pkg, "rb") as stream:
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(block)
+            size += len(block)
+    if size == 0:
+        raise Failure("the package is empty")
+
+    manifest = {
+        "version": version,
+        "file": name,
+        "url": "%s%s%s/%s" % (base, TAG_PREFIX, version, name),
+        "size": size,
+        "sha256": digest.hexdigest(),
+        "published": published,
+        "notes": notes,
+    }
+    data = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    if len(data) > MANIFEST_LIMIT:
+        raise Failure("the manifest is longer than the application reads")
+
+    password = ask_password()
+    public = openssl(["ec", "-in", options.key, "-passin", "stdin", "-pubout", "-outform", "DER"], password,
+                     "reading the private key (wrong password, or not an EC key)")
+    if len(public) != 91 or not public.startswith(SPKI_HEADER):
+        raise Failure("the private key is not an ECDSA P-256 key")
+    if base64.b64encode(public[-64:]).decode("ascii") != expected_key:
+        raise Failure("this is not the key of release.UPDATE_PUBLIC_KEY in product.env: applications built "
+                      "from it would refuse the signature")
+
+    with tempfile.TemporaryDirectory() as work:
+        manifest_file = os.path.join(work, "latest-mac.json")
+        signature_file = os.path.join(work, "signature.der")
+        public_file = os.path.join(work, "public.der")
+        write(manifest_file, data)
+        write(public_file, public)
+        openssl(["dgst", "-sha256", "-sign", options.key, "-passin", "stdin", "-out", signature_file,
+                 manifest_file], password, "signing")
+        with open(signature_file, "rb") as stream:
+            raw = raw_signature(stream.read())
+        # What is published is checked again, against the public key of product.env.
+        write(signature_file, der_signature(raw))
+        public_pem = os.path.join(work, "public.pem")
+        openssl(["ec", "-pubin", "-inform", "DER", "-in", public_file, "-out", public_pem], what="reading the public key")
+        openssl(["dgst", "-sha256", "-verify", public_pem, "-signature", signature_file, manifest_file],
+                what="checking the signature")
+
+    os.makedirs(options.out, exist_ok=True)
+    write(os.path.join(options.out, "latest-mac.json"), data)
+    write(os.path.join(options.out, "latest-mac.json.sig"), base64.b64encode(raw) + b"\n")
+    print("signed %s %s (%d bytes, SHA-256 %s)" % (product, version, size, manifest["sha256"]))
+    print("  url %s" % manifest["url"])
+    print("written: %s and latest-mac.json.sig in %s" % ("latest-mac.json", options.out))
+    print("publish the release %s%s first, then upload both files to the release tagged \"mac\"" % (TAG_PREFIX, version))
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Writes and signs latest-mac.json (see the top of this file).")
+    parser.add_argument("--pkg", required=True, help="the package attached to the release")
+    parser.add_argument("--key", required=True, help="the private update key (make_update_key.sh)")
+    parser.add_argument("--out", required=True, help="the folder for the two files")
+    parser.add_argument("--notes-zh", help="release notes in Chinese (UTF-8 text)")
+    parser.add_argument("--notes-en", help="release notes in English (UTF-8 text)")
+    parser.add_argument("--published", help="YYYY-MM-DD; default today")
+    try:
+        make(parser.parse_args())
+    except (Failure, OSError, UnicodeDecodeError) as error:
+        sys.exit("make_update_manifest: %s" % error)
+
+
+if __name__ == "__main__":
+    main()

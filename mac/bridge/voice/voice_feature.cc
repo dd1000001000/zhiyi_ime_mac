@@ -1,0 +1,95 @@
+// Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
+#include "voice_feature.h"
+
+#include <utility>
+
+#include "voice_key.h"
+
+namespace zyb {
+
+namespace {
+
+class Keys final : public VoiceKeys {
+public:
+    void configure(const cxxime::Config& config) override { reader_.configure(config); }
+    bool key_down(std::uint32_t virtual_key, std::uint32_t modifiers, bool repeat,
+                  std::uint64_t now_ms, const Send& send) override {
+        return reader_.key_down(virtual_key, modifiers, repeat, now_ms, send);
+    }
+    void modifier(std::uint32_t virtual_key, bool down, std::uint32_t modifiers, bool spoiled,
+                  std::uint64_t now_ms, const Send& send) override {
+        reader_.modifier(virtual_key, down, modifiers, spoiled, now_ms, send);
+    }
+    void other_key(std::uint64_t now_ms, const Send& send) override {
+        reader_.other_key(now_ms, send);
+    }
+    void tick(std::uint64_t now_ms, const std::function<bool(std::uint32_t)>& held,
+              const Send& send) override {
+        reader_.tick(now_ms, held, send);
+    }
+    void focus_lost(const Send& send) override { reader_.focus_lost(send); }
+    bool needs_ticks() const override { return reader_.needs_ticks(); }
+
+private:
+    zhiyi::mac::VoiceKeyReader reader_;
+};
+
+class Feature final : public VoiceFeature {
+public:
+    Feature(std::shared_ptr<zhiyi::mac::VoiceEnvironment> environment,
+            cxxime::voice::AudioSourceFactory source)
+        : source_(std::move(source)), hooks_(std::move(environment)) {}
+    ~Feature() override { stop(); }
+
+    void start(SessionManager& sessions,
+               const std::shared_ptr<const cxxime::Config>& config) override {
+        cxxime::voice::set_audio_source_factory(source_);
+        started_ = true;
+        // false: no voice bar could be made; voice input works without it.
+        hooks_.start(zhiyi::mac::voice_sessions(sessions),
+                     zhiyi::mac::VoiceKeyReader::service_config(config));
+    }
+    void stop() override {
+        if (!started_) return;
+        started_ = false;
+        hooks_.stop();
+        cxxime::voice::set_audio_source_factory({});
+    }
+    void update_config(const std::shared_ptr<const cxxime::Config>& config) override {
+        hooks_.update_config(zhiyi::mac::VoiceKeyReader::service_config(config));
+    }
+
+    void toggle(std::uint32_t id) override { hooks_.toggle(id); }
+    void finish(std::uint32_t id) override { hooks_.finish(id); }
+    void cancel(std::uint32_t id) override { hooks_.cancel(id); }
+    std::uint32_t state(std::uint32_t id) override { return hooks_.state(id); }
+    void focus_in(std::uint32_t id) override { hooks_.focus_in(id); }
+    void focus_out(std::uint32_t id) override { hooks_.focus_out(id); }
+    void session_ended(std::uint32_t id) override { hooks_.session_ended(id); }
+
+    std::uint32_t take_status(std::uint32_t id, std::string* text) override {
+        return hooks_.take_status(id, text);
+    }
+    void set_anchor(double x, double y, double width, double height,
+                    std::int32_t window_level) override {
+        hooks_.set_anchor(x, y, width, height, window_level);
+    }
+    std::unique_ptr<VoiceKeys> make_keys() override { return std::make_unique<Keys>(); }
+
+private:
+    const cxxime::voice::AudioSourceFactory source_;
+    zhiyi::mac::VoiceHooksMac hooks_;
+    bool started_ = false;
+};
+
+}  // namespace
+
+VoiceFactory make_voice_factory(
+    std::function<std::shared_ptr<zhiyi::mac::VoiceEnvironment>()> environment,
+    cxxime::voice::AudioSourceFactory source) {
+    return [environment = std::move(environment), source = std::move(source)]() {
+        return std::make_unique<Feature>(environment(), source);
+    };
+}
+
+}  // namespace zyb

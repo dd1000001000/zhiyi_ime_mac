@@ -8,14 +8,24 @@
 #include <memory>
 #include <vector>
 
+#ifndef _WIN32
+#include <zhiyi/file.h>
+#endif
+
 #include <cxxime/custom_phrases.h>
 #include <cxxime/data_path.h>
 #include <cxxime/logging.h>
 
 namespace {
 
+#ifdef _WIN32
 constexpr DWORD kSettleMs = 300;  // a save often comes as several writes
+#else
+constexpr std::uint32_t kSettleMs = 300;  // a save often comes as several writes
+#endif
 constexpr std::size_t kMaxFileBytes = 64ULL * 1024ULL * 1024ULL;
+
+#ifdef _WIN32
 
 std::wstring widen(const std::string& text) {
     if (text.empty()) return {};
@@ -25,8 +35,11 @@ std::wstring widen(const std::string& text) {
     return out;
 }
 
+#endif  // _WIN32
+
 std::string directory() { return cxxime::user_data_path("phrases"); }
 
+#ifdef _WIN32
 bool read_file(const std::string& path, std::string* contents) {
     std::ifstream in(widen(path), std::ios::binary);
     if (!in) return false;
@@ -51,10 +64,28 @@ bool write_file(const std::string& path, const std::string& contents) {
     }
     return MoveFileExW(temporary.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
 }
+#else
+// The paths are UTF-8; user_data_path() joins with '/', so there is no separator of our own in
+// the names below.
+bool read_file(const std::string& path, std::string* contents) {
+    return zhiyi::platform::read_file(path, kMaxFileBytes, contents);
+}
+
+// Written whole to a temporary file beside it, flushed to the disk (F_FULLFSYNC) and renamed over:
+// the watcher never reads half a file. Slow (tens of milliseconds): worker threads only.
+bool write_file(const std::string& path, const std::string& contents) {
+    zhiyi::platform::create_directories(directory());
+    return zhiyi::platform::write_file_atomically(path, "\xEF\xBB\xBF" + contents);
+}
+#endif
 
 }  // namespace
 
+#ifdef _WIN32
 std::string custom_phrases_path() { return cxxime::user_data_path("phrases\\phrases.ini"); }
+#else
+std::string custom_phrases_path() { return cxxime::user_data_path("phrases/phrases.ini"); }
+#endif
 
 void load_custom_phrases() {
     std::string contents;
@@ -63,9 +94,13 @@ void load_custom_phrases() {
     const std::size_t count = phrases.size();
     cxxime::CustomPhraseTable::set_shared(
         std::make_shared<const cxxime::CustomPhraseTable>(std::move(phrases)));
+#ifndef _WIN32
+    (void)count;  // only the log below reads it, and log calls are compiled out of release builds
+#endif
     CXXIME_LOG(L"custom_phrases event=load count=%zu", count);
 }
 
+#ifdef _WIN32
 void PhraseService::start() {
     load_custom_phrases();
     stop_event_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -99,6 +134,23 @@ void PhraseService::watch() {
     }
     FindCloseChangeNotification(change);
 }
+#else
+void PhraseService::start() {
+    zhiyi::platform::create_directories(directory());
+    // Watching starts before the first read, so a change in between is read twice, not missed.
+    cxxime::DictionaryMonitorOptions options;
+    options.debounce_ms = kSettleMs;
+    monitor_.start({custom_phrases_path()},
+                   []() {
+                       load_custom_phrases();
+                       return true;
+                   },
+                   options);
+    load_custom_phrases();
+}
+
+void PhraseService::stop() { monitor_.stop(); }
+#endif
 
 std::string snapshot_custom_phrases() {
     std::string contents;

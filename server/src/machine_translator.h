@@ -8,6 +8,14 @@
 // after learning.translator_idle_seconds without one, so nothing is loaded while the
 // translations or this option are off. A model updated in Settings is loaded on the next page
 // that needs translating, and the old model's translations are forgotten.
+//
+// macOS: stop() and unload() end the model server at once, also while it is loading or does not
+// answer. Of a page answered only in part, the candidates without an answer are not remembered,
+// so they are asked again. A server that answers nothing of a page is asked a trial word: with an
+// answer it stays, and a candidate that was alone on that page is not asked again for a while;
+// without one (or with the server gone) it is ended and nothing of the page is remembered. The
+// next page starts it again; when pages are lost one after another (it hangs or crashes every
+// time), the device is not tried for a while, as after a failed start.
 #ifndef CXXIME_SERVER_MACHINE_TRANSLATOR_H_
 #define CXXIME_SERVER_MACHINE_TRANSLATOR_H_
 
@@ -46,9 +54,25 @@ public:
 
     void stop();  // at server exit
 
+#ifdef _WIN32
 private:
     MachineTranslator() = default;
     ~MachineTranslator();
+#else
+    // Ends the model server and forgets a page still waiting, the back-off and the translations;
+    // unlike stop(), the next request() starts again. For the engine being stopped and started in one process (the
+    // data folder is moved). Call from the same thread as stop().
+    void unload();
+
+    // Tests: a translator of their own, with their own program, folder and times. The input
+    // method uses instance().
+    explicit MachineTranslator(const cxxime::mt::Runtime& runtime) : runtime_(runtime) {}
+    ~MachineTranslator();
+
+private:
+    MachineTranslator() = default;
+    void end_thread(bool for_good);
+#endif
     void run();
 
     struct Page {
@@ -67,9 +91,14 @@ private:
     Page page_;
     Callback callback_;
     std::unordered_map<std::string, cxxime::mt::Translation> cache_;  // target \x1F context \x1F text
-    std::wstring model_;  // run() only: the .gguf the cached translations came from
+    cxxime::mt::Path model_;  // run() only: the .gguf the cached translations came from
     std::string failed_device_;  // the model could not start there; not tried again for a while
     long long failed_at_ms_ = 0;
+#ifndef _WIN32
+    cxxime::mt::Runtime runtime_;
+    cxxime::mt::LlamaServer* active_ = nullptr;  // run()'s server, to cancel it
+    bool shut_down_ = false;                     // stop() was called
+#endif
 };
 
 #endif  // CXXIME_SERVER_MACHINE_TRANSLATOR_H_

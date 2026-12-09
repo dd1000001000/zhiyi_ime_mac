@@ -5,11 +5,17 @@
 #include <algorithm>
 #include <utility>
 
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <json.hpp>
 
+// The pipe client (the Client class at the end of this file) is Windows only; macOS keeps the
+// request/result structs and their JSON codecs, which the in-process control handlers use.
+#ifdef _WIN32
 #include <cxxime/control_client.h>
+#endif
 #include <cxxime/control_protocol.h>
 
 namespace cxxime {
@@ -346,6 +352,7 @@ bool decode_word_list_result(const std::string& payload, WordListControlResult* 
     }
 }
 
+#ifdef _WIN32
 WordListControlClient::WordListControlClient(int timeout_ms, const std::wstring& pipe_name)
     : timeout_ms_(timeout_ms), pipe_name_(pipe_name) {}
 
@@ -441,5 +448,6 @@ bool WordListControlClient::remove_words(const std::vector<MyWordInfo>& words,
     request.words = words;
     return execute(request, result);
 }
+#endif  // _WIN32
 
 }  // namespace cxxime

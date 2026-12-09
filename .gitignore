@@ -3,6 +3,7 @@ build/
 build_debug/
 build-package/
 build-package-x86/
+build-mac/
 dist/
 
 # Raw dictionary databases (too large for git; committed as .zip)
@@ -47,7 +48,7 @@ Thumbs.db
 Desktop.ini
 
 # ---- 知意输入法 ----
-# ONNX Runtime binaries: python scripts/fetch_onnxruntime.py
+# ONNX Runtime binaries (a local copy for -DLAYA_ORT_DIR)
 third_party/onnxruntime/
 # Model files (see README): python scripts/fetch_model.py
 models/

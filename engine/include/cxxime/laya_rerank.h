@@ -8,6 +8,9 @@
 #ifndef CXXIME_LAYA_RERANK_H_
 #define CXXIME_LAYA_RERANK_H_
 
+#ifndef _WIN32
+#include <chrono>
+#endif
 #include <functional>
 #include <memory>
 #include <string>
@@ -119,6 +122,25 @@ public:
 private:
     LayaRerank() = default;
 };
+
+#ifndef _WIN32
+// Outside Windows, before the process ends through exit() or a return from main. The loader thread
+// above creates ONNX Runtime sessions, and exit() destroys ONNX Runtime's static objects: a load
+// still under way then crashes the process. An atexit handler is no help, because statics that the
+// load itself makes are destroyed before a handler registered ahead of it runs; so the wait has to
+// come before exit() is called.
+//
+// Waits at most `limit` for every loader thread to end (joins it) and starts no new one for the
+// rest of the process. True: no loader is left, exit() may run. False: one is still running (a
+// load that hangs, or takes longer than `limit`): end the process with _exit(), which destroys
+// nothing, after flushing what must not be lost (stdio, the user's data).
+//
+// It waits for the loader threads only. Threads that call into the model (the server's
+// continuation and next-words workers: SessionManager::stop_background_continuation joins them) must
+// be stopped first. Only in builds with the model (ZHIYI_LAYA): the stub has no loader and does not
+// define this.
+bool finish_model_loads_for_exit(std::chrono::milliseconds limit);
+#endif
 
 }  // namespace cxxime
 

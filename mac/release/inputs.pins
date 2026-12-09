@@ -1,0 +1,20 @@
+# Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
+#
+# The third-party files a macOS package is built from, except the recommendation model and the
+# n-gram, whose pins are in scripts/fetch_model.py. Read as data by fetch_inputs.sh, never sourced.
+# One file per line: <name> <SHA-256> <size in bytes> <https address>. A file that does not match
+# stops the build. How to change a pin: docs/macos/release.md.
+
+# ONNX Runtime 1.24.4, the NuGet package Microsoft.ML.OnnxRuntime (MIT). Only the osx-arm64
+# library, the headers and the two licence files are unpacked.
+onnxruntime.nupkg 4b978d5065b85e7004b6c6f60ca494bd978fbe6836cbf0a0b52d82b61ab99638 125194303 https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/1.24.4/microsoft.ml.onnxruntime.1.24.4.nupkg
+
+# llama.cpp tag b11480, the source archive GitHub makes of the tag (MIT).
+llama.cpp-b11480.tar.gz 2a4eb433391d314e3413f09ea212473d9e42214ff290444811332808b4dd8fd6 37927749 https://github.com/ggml-org/llama.cpp/archive/refs/tags/b11480.tar.gz
+
+# The built-in language packs (zh-en and en-zh, version 2) and the manifest that lists them
+# (GPL-3.0-only). The release "glossary" is replaced when the packs change; the build then stops
+# here until these pins are updated.
+glossary.json 382efb14062adcb31df6696c5ad211a3345a9cfab8bf1d684703ae517c512ad4 4283 https://github.com/dd1000001000/zhiyi_ime/releases/download/glossary/glossary.json
+zh-en.v2.gloss ddc5e1cc2fb0ec76c53d78885e2075e24b46623e0f25e2911354e1bc9a0acac4 1748292 https://github.com/dd1000001000/zhiyi_ime/releases/download/glossary/zh-en.v2.gloss
+en-zh.v2.gloss 50fa8d877c511a47a28b2e2b64f2554fbb34f5e01ca3894f9336d8bcda51b2d2 607541 https://github.com/dd1000001000/zhiyi_ime/releases/download/glossary/en-zh.v2.gloss

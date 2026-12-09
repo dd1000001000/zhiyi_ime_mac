@@ -1,10 +1,7 @@
 # Use LF for project text, independent of each contributor's core.autocrlf.
 * text=auto eol=lf
 
-# Match the existing Windows script conventions in .editorconfig.
-*.bat text eol=crlf whitespace=trailing-space,space-before-tab,cr-at-eol
-*.nsi text eol=crlf whitespace=trailing-space,space-before-tab,cr-at-eol
-*.nsh text eol=crlf whitespace=trailing-space,space-before-tab,cr-at-eol
+# Whitespace checks for .editorconfig itself.
 .editorconfig whitespace=trailing-space,space-before-tab,cr-at-eol
 
 # Preserve upstream licenses and the pinned Unicode SHA-256 inputs.
@@ -14,6 +11,5 @@ data/unicode/**/*.txt -text
 data/unicode/**/*.json -text
 
 # Treat binary assets as binary even if their contents look like text.
-*.ico binary
 *.png binary
 *.zip binary

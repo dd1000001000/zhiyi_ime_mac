@@ -23,6 +23,7 @@
 #include <cxxime/short_code_cache.h>
 #include <cxxime/topk_collector.h>
 
+#include "laya_trace.h"
 #include "pinyin_path_filter.h"
 #include "pinyin_partial_candidates.h"
 #include "pinyin_query_key.h"
@@ -814,7 +815,7 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
     // neither served from the cache nor stored.
     if (!require_runtime_paths && !span_scorer_ &&
         lookup_query_cache(pinyin, page_index, offset, page_size, cache_versions, page, trace)) {
-        if (std::getenv("LAYA_TRACE")) std::fprintf(stderr, "[trace] %s: query cache, %zu candidates\n", pinyin.c_str(), page.candidates.size());
+        if (laya_trace_enabled()) std::fprintf(stderr, "[trace] %s: query cache, %zu candidates\n", pinyin.c_str(), page.candidates.size());
         return page;
     }
 
@@ -865,7 +866,7 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
         remove_oversized_candidates(fast.candidates);
         keep_initials_matches(pinyin, fast.candidates);
         if (finish_complete_fast_path()) {
-            if (std::getenv("LAYA_TRACE")) std::fprintf(stderr, "[trace] %s: fast path, %zu candidates\n", pinyin.c_str(), page.candidates.size());
+            if (laya_trace_enabled()) std::fprintf(stderr, "[trace] %s: fast path, %zu candidates\n", pinyin.c_str(), page.candidates.size());
             return page;
         }
     }
@@ -1356,7 +1357,7 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
             return spelled == pinyin;
         });
 
-    if (std::getenv("LAYA_TRACE"))
+    if (laya_trace_enabled())
         std::fprintf(stderr, "[trace] %s: composition specs %zu, sorted %zu need %d, deadline expired %d\n", pinyin.c_str(),
                      composition_specs.size(), sorted.size(), need, budget && budget->deadline.expired() ? 1 : 0);
     if (sentence_composition_enabled_ && !composition_specs.empty() &&
@@ -1457,12 +1458,12 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
                     composed.push_back(std::move(sentence));
                 }
             }
-            if (std::getenv("LAYA_TRACE")) {
+            if (laya_trace_enabled()) {
                 std::fprintf(stderr, "[trace] compose %s without the model: %zu sentences\n",
                              pinyin.c_str(), plain_stats.normal_path_count ? composed.size() : 0);
             }
         }
-        if (std::getenv("LAYA_TRACE")) {
+        if (laya_trace_enabled()) {
             std::fprintf(stderr, "[trace] compose %s: %zu paths offered, %u composed, %u edges, %u nodes, "
                          "%zu sentences, truncated %d deadline %d scorer %d\n", pinyin.c_str(),
                          composition_paths.size(), composition_stats.normal_path_count,
@@ -1568,7 +1569,7 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
                 }
             }
         }
-        if (std::getenv("LAYA_TRACE")) {
+        if (laya_trace_enabled()) {
             std::fprintf(stderr, "[trace] typed spans %s: scorer %d, %zu sentences\n", pinyin.c_str(),
                          typed_scorer ? 1 : 0, sentences.size());
             for (size_t i = 0; i < sentences.size() && i < 5; ++i)
@@ -1919,7 +1920,7 @@ TranslationResult PinyinTranslator::translate(const TranslationRequest& request)
         ~ScorerForCall() { slot = nullptr; }
     } scorer_for_call{span_scorer_};
     span_scorer_ = request.span_scorer;
-    if (std::getenv("LAYA_TRACE"))
+    if (laya_trace_enabled())
         std::fprintf(stderr, "[trace] translate(%s) partial %d scorer %d page %d/%d\n", request.input.c_str(),
                      request.policy.allow_partial_selection ? 1 : 0, span_scorer_ ? 1 : 0, request.page_index,
                      request.page_size);
@@ -1967,7 +1968,7 @@ TranslationResult PinyinTranslator::translate(const TranslationRequest& request)
     CandidatePage full = translate_page(request.input, 0, fetch_count, effective_request.trace,
                                         request.budget, request.scratch, 0,
                                         require_runtime_paths);
-    if (std::getenv("LAYA_TRACE")) {
+    if (laya_trace_enabled()) {
         std::fprintf(stderr, "[trace] translate %s: %zu full candidates\n", request.input.c_str(), full.candidates.size());
         for (size_t i = 0; i < full.candidates.size() && i < 5; ++i) {
             const Candidate& c = full.candidates[i];

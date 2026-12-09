@@ -2,7 +2,11 @@
 
 #include <cxxime/uv_mode_processor.h>
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <zhiyi/vk_codes.h>
+#endif
 
 #include <cxxime/input_limits.h>
 #include <cxxime/uv_mode.h>

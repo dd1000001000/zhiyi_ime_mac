@@ -11,6 +11,9 @@ target_include_directories(cxxime-topn-index-builder PUBLIC
     ${CMAKE_SOURCE_DIR}/engine/src
 )
 target_link_libraries(cxxime-topn-index-builder PUBLIC darts_clone)
+if(APPLE)
+    target_link_libraries(cxxime-topn-index-builder PUBLIC zhiyi-platform)
+endif()
 
 add_executable(topn_builder main.cc)
 target_link_libraries(topn_builder PRIVATE cxxime-topn-index-builder)
@@ -32,7 +35,7 @@ if(CXXIME_BUILD_TOOLS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/benchmark.cc")
     )
 endif()
 
-if(CXXIME_BUILD_TESTS AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/topn_index_test.cc")
+if(CXXIME_BUILD_TESTS AND NOT APPLE AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/topn_index_test.cc")
     add_executable(topn_index_test topn_index_test.cc)
     target_link_libraries(topn_index_test PRIVATE
         cxxime-topn-index-builder

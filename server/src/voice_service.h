@@ -18,6 +18,13 @@
 // the last is done and 0.5 s more was recorded (about every 0.3 s for a sentence of 10 s), and the
 // text goes to the bar (VoiceOverlay::show_partial); when recording ends the whole recording is
 // recognized once more for the text that goes in.
+//
+// On macOS the service runs in the input method (mac/voice/include/zy_voice_hooks.h): recognition is in
+// a child process, and the microphone is closed at once when a recording ends or is dropped, also
+// while the worker thread is loading the model or recognizing. A new recording ends what the
+// worker still does for an old one, so that its microphone opens at once, and the bar says
+// "listening" only when sound arrives. A microphone that fails or goes quiet ends the recording
+// with its message at once, without the worker.
 #ifndef CXXIME_SERVER_VOICE_SERVICE_H_
 #define CXXIME_SERVER_VOICE_SERVICE_H_
 
@@ -54,6 +61,11 @@ public:
             std::shared_ptr<const cxxime::PunctMapping> table;  // with the custom punctuation
         };
         std::function<Punctuation(uint32_t id)> punctuation;
+#ifndef _WIN32
+        // Asked by toggle() when a recording could start: -1 to record, else the
+        // ZY_VOICE_MESSAGE_* shown instead (secure input, the microphone permission).
+        std::function<int32_t(uint32_t id)> admit;
+#endif
     };
 
     VoiceService();
@@ -78,6 +90,14 @@ public:
     // VOICE_STATUS: as state(), and when done the text, once (the session's keys are then free).
     uint32_t take_status(uint32_t id, std::string* text);
 
+#ifndef _WIN32
+    // The session whose recording or text there is now; 0 none.
+    uint32_t active_session();
+    // The voice bar (VoiceOverlay::show_notice, set_anchor).
+    void show_notice(int32_t message);
+    void set_anchor(double x, double y, double width, double height, int32_t window_level);
+#endif
+
 private:
     enum class Phase { kIdle, kListening, kRecognizing, kDone };
 
@@ -88,13 +108,28 @@ private:
     // Recording of session `id` ends and is recognized (mutex_ held); false when it is not
     // recording.
     bool finish_locked(uint32_t id);
+    // Recording ended: macOS closes the microphone now (mutex_ not held). Windows: nothing, the
+    // worker stops the recorder.
+    void close_microphone() {
+#ifndef _WIN32
+        recorder_.halt();
+#endif
+    }
     // A pause of voice.auto_stop_ms ended recording `generation`: recognized, and the text goes
     // in at once.
     void finish_after_pause(uint64_t generation);
     void release_capture(uint32_t id);
     void begin_recording(uint64_t generation);
     void finish_recording(uint64_t generation);
+    // The microphone's failure. On the worker; macOS: also on the recorder's thread.
     void recording_failed(uint64_t generation, VoiceRecorder::Error error);
+#ifdef ZHIYI_VOICE_REMOTE
+    // A request for recording `generation` failed and that recording is no more: perhaps toggle()
+    // ended it, and the recognizer process with it. The next recording then loads the model anew
+    // while the user speaks, not when its text is wanted. A process that is still there is kept.
+    // On the worker.
+    void forget_if_given_up(uint64_t generation);
+#endif
     bool ensure_detector(std::string* error);
     bool ensure_recognizer(std::string* error);
     // The text while speaking, on the worker (Qwen only).

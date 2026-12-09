@@ -1,0 +1,50 @@
+Zhiyi voice input models
+
+No model is part of this application. The Voice input page of the settings downloads the model that
+is chosen from the release tagged "voice" of https://github.com/dd1000001000/zhiyi_ime (or imports
+an offline package of it) into the user data folder; zhiyi-asr-worker in Contents/Helpers runs it
+with the ONNX Runtime in Contents/Frameworks.
+
+SenseVoice-Small (model.int8.onnx, tokens.txt)
+  Tongyi Speech Lab, Alibaba Group (FunAudioLLM), https://github.com/FunAudioLLM/SenseVoice ;
+  the int8 ONNX export of k2-fsa sherpa-onnx,
+  https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 .
+  License: FunASR Model Open Source License, Version 1.1,
+  https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE . Unchanged.
+  The download includes the licence (LICENSE-SenseVoice.txt).
+
+Qwen3-ASR-0.6B (qwen3-asr-encoder.onnx, qwen3-asr-decoder.onnx, qwen3-asr-tokens.txt,
+qwen3-asr-mel.bin, qwen3-asr.json)
+  Qwen Team, Alibaba Group, https://huggingface.co/Qwen/Qwen3-ASR-0.6B .
+  License: the Apache License, Version 2.0 (Apache-2.0.txt beside this file; the download includes
+  LICENSE-Qwen3-ASR.txt).
+  Modified by Zhiyi IME: the official weights exported to ONNX and quantized (weight-only, 8-bit and
+  4-bit blocks of 32), the tied input embedding read from the output layer's weight; the tokenizer,
+  mel filters and prompt ids written out from the official processor (Qwen/Qwen3-ASR-0.6B-hf). No
+  retraining.
+
+Silero VAD v4 (silero_vad.onnx, the speech detector; part of both downloads)
+  Silero Team, https://github.com/snakers4/silero-vad ; the ONNX file as published at
+  https://huggingface.co/csukuangfj/vad (unchanged). License: MIT License, as follows.
+
+MIT License
+
+Copyright (c) 2020-present Silero Team
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

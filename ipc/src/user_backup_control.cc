@@ -4,11 +4,17 @@
 
 #include <utility>
 
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <json.hpp>
 
+// The pipe client (the Client class at the end of this file) is Windows only; macOS keeps the
+// request/result structs and their JSON codecs, which the in-process control handlers use.
+#ifdef _WIN32
 #include <cxxime/control_client.h>
+#endif
 #include <cxxime/control_protocol.h>
 
 namespace cxxime {
@@ -177,6 +183,7 @@ bool decode_user_backup_result(const std::string& payload, UserBackupControlResu
     }
 }
 
+#ifdef _WIN32
 UserBackupControlClient::UserBackupControlClient(int timeout_ms, const std::wstring& pipe_name)
     : timeout_ms_(timeout_ms)
     , pipe_name_(pipe_name) {}
@@ -224,5 +231,6 @@ bool UserBackupControlClient::import_backup(const std::string& path, std::uint32
                                             UserBackupControlResult* result) const {
     return execute({UserBackupOperation::kImport, path, components}, result);
 }
+#endif  // _WIN32
 
 } // namespace cxxime

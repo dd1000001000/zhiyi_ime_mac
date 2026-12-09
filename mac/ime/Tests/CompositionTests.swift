@@ -1,0 +1,454 @@
+// Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
+//
+// How one engine answer is applied (README "Composition model", rules 1 to 3): marked text and its
+// styles, the placeholder, commit before preedit in one step and in order, UTF-16 offsets, the
+// preview type, and the window calls that go with it.
+
+import CoreGraphics
+import Foundation
+
+@MainActor
+func registerCompositionTests() {
+    typealias T = TestKit
+
+    // MARK: marked text and its styles
+
+    T.test("marked text: converted prefix thin, focused part thick, the rest plain") {
+        struct Case {
+            var preedit: String
+            var prefix: Int
+            var focus: (Int, Int)
+            var styles: String
+        }
+        let cases = [
+            Case(preedit: "nihao", prefix: 0, focus: (0, 5), styles: "fffff"),
+            Case(preedit: "你hao", prefix: 1, focus: (1, 4), styles: "cfff"),
+            Case(preedit: "nihao", prefix: 0, focus: (2, 5), styles: "ppfff"),
+            Case(preedit: "nihao", prefix: 0, focus: (0, 2), styles: "ffppp"),
+            Case(preedit: "nihao", prefix: 0, focus: (1, 3), styles: "pffpp"),
+            Case(preedit: "你好ma", prefix: 2, focus: (2, 3), styles: "ccfp"),
+            Case(preedit: "你好ma", prefix: 2, focus: (3, 4), styles: "ccpf"),
+        ]
+        for item in cases {
+            let r = Rig()
+            r.answerKeyDowns([Out.composing(item.preedit, prefix: item.prefix, focus: item.focus,
+                                            candidates: ["x"])])
+            r.key(KC.n)
+            guard let marked = r.client.markedHistory.last else {
+                T.fail("no marked text for \(item.preedit)")
+                continue
+            }
+            T.expectEqual(marked.text, item.preedit)
+            T.expectEqual(styleString(marked), item.styles, "\(item.preedit) prefix \(item.prefix) focus \(item.focus)")
+        }
+    }
+
+    T.test("marked text: the cursor is the display preedit's cursor, in UTF-16 units") {
+        let r = Rig()
+        r.answerKeyDowns([Out.composing("nihao", cursor: 2, candidates: ["x"])])
+        r.key(KC.n)
+        T.expectEqual(r.client.markedHistory.last?.cursor, 2)
+        T.expectEqual(r.client.selectedRange(), NSRange(location: 2, length: 0))
+    }
+
+    T.test("marked text: it is given with 'no replacement range' and the commit too") {
+        let r = Rig()
+        r.answerKeyDowns([Out.composing("ni", candidates: ["你"]),
+                          Out.composing("h", commit: "你", candidates: ["好"])])
+        r.type("nh")
+        T.expectEqual(r.client.markReplacementRanges, [textRangeNotFound, textRangeNotFound])
+        T.expectEqual(r.client.insertReplacementRanges, [textRangeNotFound])
+    }
+
+    T.test("marked text: the display preedit is shown, not the logical one") {
+        var out = Out.composing("ni'hao", candidates: ["你好"])
+        out.logicalPreedit = PreeditUnits(text: "nihao", cursor: 5, convertedPrefix: 0, focusedStart: 0,
+                                          focusedEnd: 5)
+        out.hasSyllableBoundaries = true
+        let r = Rig()
+        r.answerKeyDowns([out])
+        r.key(KC.n)
+        T.expectEqual(r.client.markedString, "ni'hao")
+    }
+
+    // MARK: commit and preedit in one step, in order
+
+    T.test("one answer: the commit is inserted, then the preedit marked, then the window moved") {
+        let r = Rig()
+        r.answerKeyDowns([Out.composing("ni", candidates: ["你"]),
+                          Out.composing("h", commit: "你", candidates: ["好"], revision: 2)])
+        r.key(KC.n)
+        let mark = r.log.mark()
+        r.key(KC.h)
+        let events = r.log.since(mark)
+        let insert = events.firstIndex { $0.isInsert }
+        let marked = events.firstIndex { $0.isSetMarked }
+        let update = events.firstIndex { $0.isWindowUpdate }
+        let place = events.firstIndex { $0.isWindowPlacement }
+        T.expect(insert != nil && marked != nil && update != nil && place != nil, "\(events)")
+        if let insert = insert, let marked = marked, let update = update, let place = place {
+            T.expect(insert < marked, "the commit goes in before the preedit is marked")
+            T.expect(marked < update, "the window follows the text")
+            T.expect(update < place)
+        }
+        T.expectEqual(events.filter { $0.isInsert }.count, 1)
+        T.expectEqual(events.filter { $0.isSetMarked }.count, 1)
+        T.expectEqual(r.client.stableString, "你")
+        T.expectEqual(r.client.markedString, "h")
+        T.expect(r.adapter.isComposing)
+    }
+
+    T.test("one answer: a commit with no new composition inserts and leaves no marked text") {
+        let r = Rig()
+        r.answerKeyDowns([Out.composing("ni", candidates: ["你"]), Out.commit("你")])
+        r.key(KC.n)
+        let mark = r.log.mark()
+        T.expect(r.key(KC.space))
+        let events = r.log.since(mark)
+        T.expectEqual(r.client.string, "你")
+        T.expect(!r.client.hasMarkedText)
+        T.expect(!r.adapter.isComposing)
+        T.expectEqual(r.client.clearCount, 0, "a commit already ended the marking")
+        let insert = events.firstIndex { $0.isInsert }
+        let hide = events.firstIndex { $0.isWindowHide }
+        T.expect(insert != nil && hide != nil)
+        if let insert = insert, let hide = hide { T.expect(insert < hide) }
+        T.expect(!r.window.isVisible)
+    }
+
+    T.test("one answer: a composition that ends without a commit clears the marked text") {
+        let r = Rig()
+        r.answerKeyDowns([Out.composing("ni", candidates: ["你"]), Out.idle(eaten: true)])
+        r.key(KC.n)
+        T.expect(r.key(KC.escape))
+        T.expect(!r.client.hasMarkedText)
+        T.expectEqual(r.client.string, "")
+        T.expectEqual(r.client.clearCount, 1)
+        T.expect(r.client.insertedTexts.isEmpty)
+        T.expect(!r.adapter.isComposing)
+        T.expect(!r.window.isVisible)
+    }
+
+    T.test("one answer: new lines of a commit are inserted as the engine gave them") {
+        let r = Rig()
+        r.answerKeyDowns([Out.commit("a\nb")])
+        r.key(KC.returnKey)
+        T.expectEqual(r.client.insertedTexts, ["a\nb"])
+    }
+
+    T.test("one answer: a non-BMP commit text is inserted whole") {
+        let r = Rig()
+        r.answerKeyDowns([Out.commit("😀")])
+        r.key(KC.space)
+        T.expectEqual(r.client.insertedTexts, ["😀"])
+        T.expectEqual(r.client.string, "😀")
+    }
+
+    T.test("one answer: an answer that changes nothing writes nothing") {
+        let r = Rig()
+        r.answerKeyDowns([Out.idle(eaten: false)])
+        let mark = r.log.mark()
+        r.key(KC.a)
+        T.expect(r.log.since(mark).allSatisfy { !$0.isInsert && !$0.isSetMarked && !$0.isClearMarked })
+        T.expect(!r.client.hasMarkedText)
+    }
+
+    // MARK: the placeholder
+
+    T.test("placeholder: an empty preedit is marked as one full-width space with the cursor after it") {
+        let r = Rig()
+        r.answerKeyDowns([Out.composing("", candidates: ["吗"])])
+        r.key(KC.a)
+        guard let marked = r.client.markedHistory.last else { T.fail("no marked text"); return }
+        T.expectEqual(marked.text, MarkedText.placeholder)
+        T.expectEqual(marked.text, "\u{3000}")
+        T.expectEqual(marked.cursor, 1)
+        T.expect(styleString(marked) != nil, "the segments cover the placeholder")
+        T.expectEqual(r.client.markedRange(), NSRange(location: 0, length: 1))
+        T.expect(r.adapter.isComposing)
+    }
+
+    T.test("placeholder: a commit followed by an empty preedit inserts the commit and marks the placeholder") {
+        let r = Rig()
+        r.answerKeyDowns([Out.composing("", commit: "好", candidates: ["吗"])])
+        r.key(KC.a)
+        T.expectEqual(r.client.insertedTexts, ["好"])
+        T.expectEqual(r.client.markedString, "\u{3000}")
+        T.expectEqual(r.client.stableString, "好")
+    }
+
+    T.test("placeholder: it is never inserted, however the composition ends") {
+        // Ended by an answer.
+        let a = Rig()
+        a.answerKeyDowns([Out.composing("", candidates: ["吗"]), Out.idle(eaten: true)])
+        a.key(KC.a)
+        a.key(KC.delete)
+        T.expect(!a.client.insertedTexts.contains("\u{3000}"))
+        T.expectEqual(a.client.string, "")
+        // Ended by the system: the engine has nothing typed to commit.
+        let b = Rig()
+        b.answerKeyDowns([Out.composing("", candidates: ["吗"])])
+        b.key(KC.a)
+        b.commitComposition()
+        T.expect(!b.client.insertedTexts.contains("\u{3000}"))
+        T.expectEqual(b.client.string, "")
+        T.expect(!b.client.hasMarkedText)
+        // Ended by deactivation.
+        let c = Rig()
+        c.answerKeyDowns([Out.composing("", candidates: ["吗"])])
+        c.key(KC.a)
+        c.deactivate()
+        T.expect(!c.client.insertedTexts.contains("\u{3000}"))
+        T.expectEqual(c.client.string, "")
+    }
+
+    T.test("placeholder: the marked text is never empty while composing, whatever the preedit") {
+        let preedits = ["", "n", "ni'hao", "你", "😀", "", "你好ma"]
+        let r = Rig()
+        r.answerKeyDowns(preedits.map { Out.composing($0, candidates: ["x"]) })
+        for _ in preedits { r.key(KC.n) }
+        T.expectEqual(r.client.markedHistory.count, preedits.count)
+        for (index, marked) in r.client.markedHistory.enumerated() {
+            T.expect(!marked.text.isEmpty, "answer \(index)")
+            T.expect(marked.cursor >= 0 && marked.cursor <= marked.text.utf16.count, "cursor \(index)")
+            T.expect(styleString(marked) != nil, "segments cover the text \(index)")
+        }
+    }
+
+    // MARK: UTF-16
+
+    T.test("utf16: offsets with a non-BMP character are UTF-16 units all the way") {
+        let r = Rig(text: "x")
+        // "😀ab": 4 units, 3 characters; the emoji is the converted prefix.
+        r.answerKeyDowns([Out.composing("😀ab", cursor: 4, prefix: 2, focus: (2, 4), candidates: ["好"]),
+                          Out.composing("😀abc", cursor: 5, prefix: 2, focus: (2, 5), candidates: ["好"])])
+        r.key(KC.a)
+        guard let marked = r.client.markedHistory.last else { T.fail("no marked text"); return }
+        T.expectEqual(styleString(marked), "ccff")
+        T.expectEqual(marked.cursor, 4)
+        T.expectEqual(r.client.markedRange(), NSRange(location: 1, length: 4))
+        // The caret is asked for at the start of the marked text (index 0 counts from there).
+        T.expectEqual(r.client.lineRectRequests.first, 0)
+        // The next key must not find the composition stale: its length is 4 units, not 3.
+        r.key(KC.b)
+        T.expect(!r.session.has(.clearComposition), "UTF-16 length, not character count")
+        T.expectEqual(r.client.markedString, "😀abc")
+        T.expectEqual(r.client.markedRange(), NSRange(location: 1, length: 5))
+    }
+
+    T.test("utf16: the window's preedit line has UTF-8 offsets") {
+        let r = Rig()
+        r.world.settings.preeditType = "preview"
+        let answer = Out.composing("😀ab", cursor: 4, prefix: 2, focus: (2, 4), candidates: ["好"])
+        r.answerKeyDowns([answer])
+        r.key(KC.a)
+        let preedit = r.window.lastContent?.preedit
+        T.expect(preedit != nil)
+        T.expectEqual(preedit, Out.windowPreedit(answer))
+        T.expectEqual(preedit?.cursor, 6)
+        T.expectEqual(preedit?.convertedPrefix, 4)
+        T.expectEqual(preedit?.focusedStart, 4)
+        T.expectEqual(preedit?.focusedEnd, 6)
+    }
+
+    // MARK: preedit types
+
+    T.test("preview type: the marked text is the converted prefix and the highlighted candidate") {
+        let r = Rig()
+        r.world.settings.preeditType = "preview"
+        let answer = Out.composing("你hao", prefix: 1, focus: (1, 4), candidates: ["好", "号"],
+                                   highlighted: 1)
+        r.answerKeyDowns([answer])
+        r.key(KC.h)
+        guard let marked = r.client.markedHistory.last else { T.fail("no marked text"); return }
+        T.expectEqual(marked.text, "你号")
+        T.expectEqual(styleString(marked), "ff", "all of it is the focused (thick) part")
+        // And the window shows the preedit line.
+        T.expectEqual(r.window.lastContent?.preedit, Out.windowPreedit(answer))
+    }
+
+    T.test("composition type: the window shows candidates without a preedit line") {
+        let r = Rig()
+        r.answerKeyDowns([Out.composing("ni", candidates: ["你", "尼"])])
+        r.key(KC.n)
+        T.expectNil(r.window.lastContent?.preedit)
+        T.expectEqual(r.client.markedString, "ni")
+    }
+
+    T.test("preedit type: the setting is read again for every answer") {
+        let r = Rig()
+        r.answerKeyDowns([Out.composing("ni", prefix: 0, candidates: ["你"]),
+                          Out.composing("ni", prefix: 0, candidates: ["你"])])
+        r.key(KC.n)
+        T.expectEqual(r.client.markedString, "ni")
+        r.world.settings.preeditType = "preview"
+        r.key(KC.i)
+        T.expectEqual(r.client.markedString, "你")
+    }
+
+    // MARK: the window that goes with an answer
+
+    T.test("window: shown at the caret on the first answer, moved on the next, hidden at the end") {
+        let r = Rig()
+        r.client.windowLevel = 12
+        r.answerKeyDowns([Out.composing("n", candidates: ["你"]), Out.composing("ni", candidates: ["你"]),
+                          Out.commit("你")])
+        r.key(KC.n)
+        T.expectEqual(r.window.showCount, 1)
+        T.expectEqual(r.window.moveCount, 0)
+        T.expectEqual(r.window.lastShownRect, FakeTextClient.defaultRect(index: 0))
+        T.expectEqual(r.window.lastClientWindowLevel, 12)
+        r.key(KC.i)
+        T.expectEqual(r.window.showCount, 1)
+        T.expectEqual(r.window.moveCount, 1)
+        T.expectEqual(r.window.lastMovedRect, FakeTextClient.defaultRect(index: 0))
+        r.key(KC.space)
+        T.expect(!r.window.isVisible)
+        T.expect(r.window.hideCount >= 1)
+    }
+
+    T.test("window: the page, its numbers and the label style come from the answer") {
+        let r = Rig()
+        r.answerKeyDowns([Out.composing("ni", candidates: ["你", "尼", "泥"], highlighted: 2,
+                                        pages: (2, 5), letterLabels: true)])
+        r.key(KC.n)
+        guard let content = r.window.lastContent else { T.fail("the window was not updated"); return }
+        T.expectEqual(content.page.items.map { $0.text }, ["你", "尼", "泥"])
+        T.expectEqual(content.page.highlighted, 2)
+        T.expectEqual(content.pageCurrent, 2)
+        T.expectEqual(content.pageTotal, 5)
+        T.expect(content.letterLabels)
+        T.expectEqual(r.window.displayedCandidateCount, 3)
+    }
+
+    T.test("window: the window goes to the start of the marked text (index 0 counts from there)") {
+        let r = Rig(text: "已有")
+        r.answerKeyDowns([Out.composing("nihao", cursor: 2, candidates: ["你好"])])
+        r.key(KC.n)
+        T.expectEqual(r.client.markedRange(), NSRange(location: 2, length: 5))
+        T.expectEqual(r.client.lineRectRequests.first, 0)
+        // The rectangle of the character at document index 2, where the marked text starts.
+        T.expectEqual(r.window.lastShownRect, FakeTextClient.defaultRect(index: 2))
+    }
+
+    T.test("window: the same caret index for applications that put the caret at the end of the marked text") {
+        let r = Rig(text: "已有")
+        r.client.caretReport = .endOfMarked
+        r.answerKeyDowns([Out.composing("nihao", cursor: 2, candidates: ["你好"])])
+        r.key(KC.n)
+        T.expectEqual(r.client.lineRectRequests.first, 0)
+        T.expectEqual(r.window.lastShownRect, FakeTextClient.defaultRect(index: 2))
+    }
+
+    T.test("window: a missing, zero or non-finite rectangle at the start is asked again at earlier characters") {
+        // Document indexes: the marked text "ni" is at 2...3, the cursor after it. Only the
+        // character at document index 3 (marked index 1) has a rectangle.
+        let bad: [(String, CGRect?)] = [
+            ("nil", nil), ("zero", .zero),
+            ("nan", CGRect(x: CGFloat.nan, y: 0, width: 1, height: 10)),
+            ("infinite", CGRect(x: 0, y: CGFloat.infinity, width: 1, height: 10)),
+        ]
+        for (name, rect) in bad {
+            let r = Rig(text: "已有")
+            r.client.lineRectProvider = { $0 == 3 ? FakeTextClient.defaultRect(index: 3) : rect }
+            r.answerKeyDowns([Out.composing("ni", candidates: ["你"])])
+            r.key(KC.n)
+            let asked = r.client.lineRectRequests
+            T.expectEqual(Array(asked.prefix(3)), [0, 2, 1], "\(name): the start first, then back from the cursor")
+            // The rectangle of the character before the caret, or the point after it.
+            let earlier = FakeTextClient.defaultRect(index: 3)
+            if let shown = r.window.lastShownRect {
+                T.expect(shown.minX == earlier.minX || shown.minX == earlier.maxX,
+                         "\(name): x \(shown.minX) is not at character 3 (\(earlier.minX)...\(earlier.maxX))")
+                T.expectEqual(shown.minY, earlier.minY, name)
+                T.expectEqual(shown.height, earlier.height, name)
+                T.expect(shown.minX.isFinite && shown.minY.isFinite && shown.width.isFinite, name)
+            } else {
+                T.fail("\(name): the window was not shown")
+            }
+            T.expect(r.window.isVisible, name)
+        }
+    }
+
+    T.test("window: when no character has a rectangle the adapter gives up without looping") {
+        let r = Rig(text: "已有")
+        r.client.lineRectProvider = { _ in nil }
+        r.answerKeyDowns([Out.composing("ni", candidates: ["你"])])
+        r.key(KC.n)
+        T.expect(r.client.lineRectRequests.count < 50, "\(r.client.lineRectRequests.count) requests")
+        T.expect(r.adapter.isComposing)
+        T.expectEqual(r.client.markedString, "ni")
+    }
+
+    T.test("window: a client that does not report the marked range still gets a window") {
+        let r = Rig()
+        r.client.reportsMarkedRange = false
+        r.answerKeyDowns([Out.composing("ni", candidates: ["你"])])
+        r.key(KC.n)
+        T.expect(r.window.isVisible)
+        T.expect(!r.client.lineRectRequests.isEmpty)
+    }
+
+    T.test("window: an answer that is not composing and not predicting hides the window") {
+        let r = Rig()
+        r.answerKeyDowns([Out.composing("ni", candidates: ["你"]), Out.idle(eaten: true)])
+        r.key(KC.n)
+        T.expect(r.window.isVisible)
+        r.key(KC.escape)
+        T.expect(!r.window.isVisible)
+    }
+
+    T.test("window: the engine's extent reaches the window's page buttons, and a click turns the page") {
+        let rig = Rig()
+        var out = Out.composing("ni", candidates: ["你", "尼"])
+        out.page.input.extent = CandidateExtent(knownCount: 2, state: .indeterminate, complete: false)
+        rig.ensureSession().downScript = [out]
+        rig.key(KC.n)
+        guard let content = rig.window.lastContent else {
+            T.fail("no window content")
+            return
+        }
+        T.expectEqual(content.page.extent, out.page.input.extent)
+        let layout = calculateCandidateWindowLayout(
+            CandidateWindowInput(page: content.page, pageCurrent: content.pageCurrent,
+                                 pageTotal: content.pageTotal),
+            style: CandidateStyle(), theme: Theme(), measurer: FixedMeasurer())
+        T.expect(layout.canPage(.next), "the next page button is on")
+        T.expect(!layout.canPage(.previous))
+        let mark = rig.log.mark()
+        rig.window.userClicksPageButton(.next)
+        T.expectEqual(rig.engineKeys(since: mark).map(\.virtualKey), [VK.next])
+    }
+
+    T.test("window: a predicting answer never opens marked text") {
+        var predict = Out.idle(eaten: true)
+        predict.predicting = true
+        predict.page.input = CandidatePageInput(items: [CandidateItem(text: "好")], highlighted: 0)
+        let r = Rig()
+        r.answerKeyDowns([predict])
+        r.key(KC.space)
+        T.expect(!r.client.hasMarkedText)
+        T.expect(r.client.markedHistory.isEmpty)
+        T.expect(!r.adapter.isComposing)
+    }
+
+    // MARK: the engine says about the window what the window shows
+
+    T.test("engine key: the window state the engine is told is the window's, after each answer") {
+        let r = Rig()
+        r.answerKeyDowns([Out.composing("n", candidates: ["你", "尼"]),
+                          Out.composing("ni", candidates: ["你"]),
+                          Out.idle(eaten: true),
+                          Out.idle()])
+        r.key(KC.n); r.key(KC.i); r.key(KC.escape); r.key(KC.a)
+        let downs = r.session.keyDowns
+        T.expectEqual(downs.map { $0.candidateWindowVisible }, [false, true, true, false])
+        T.expectEqual(downs[1].visibleCandidateCount, 2)
+        T.expectEqual(downs[2].visibleCandidateCount, 1)
+    }
+}
+
+private struct FixedMeasurer: TextMeasuring {
+    func width(of text: String, font: FontSpec) -> CGFloat { CGFloat(text.utf16.count) * 12 }
+    func lineHeight(of font: FontSpec) -> CGFloat { 20 }
+}

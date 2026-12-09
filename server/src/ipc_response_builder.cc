@@ -6,7 +6,13 @@
 #include <cstring>
 #include <string>
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+// macOS: UTF-8 validity is checked with the platform text conversions (the strict one stands in
+// for MultiByteToWideChar with MB_ERR_INVALID_CHARS).
+#include <zhiyi/unicode.h>
+#endif
 
 #include <cxxime/candidate.h>
 #include <cxxime/candidate_presentation.h>
@@ -46,8 +52,13 @@ bool is_valid_utf8_field(const std::string& value) {
     if (value.empty()) {
         return true;
     }
+#ifdef _WIN32
     return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, value.data(),
                                static_cast<int>(value.size()), nullptr, 0) > 0;
+#else
+    std::u16string converted;
+    return zhiyi::platform::utf8_to_utf16_strict(value, &converted);
+#endif
 }
 
 bool is_valid_utf8_offset(const std::string& value, size_t offset) {

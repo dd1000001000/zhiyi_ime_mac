@@ -4,11 +4,17 @@
 
 #include <cxxime/uv_mode.h>
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <zhiyi/calendar.h>
+#include <zhiyi/unicode.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -63,6 +69,7 @@ std::string utf8_of(char32_t cp) {
     return out;
 }
 
+#ifdef _WIN32
 std::string utf8_of(const std::wstring& wide) {
     if (wide.empty()) return {};
     const int size = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()),
@@ -72,6 +79,7 @@ std::string utf8_of(const std::wstring& wide) {
                         nullptr, nullptr);
     return out;
 }
+#endif
 
 void add(std::vector<UvCandidate>& out, std::string text, std::string comment = {}) {
     if (text.empty()) return;
@@ -271,12 +279,20 @@ void add_codes(std::vector<UvCandidate>& out, std::string_view input) {
         for (std::size_t i = 2; i < input.size(); i += 2) {
             bytes += static_cast<char>(std::strtoul(std::string(input.substr(i, 2)).c_str(), nullptr, 16));
         }
+#ifdef _WIN32
         wchar_t wide[4] = {};
         const int n = MultiByteToWideChar(54936, MB_ERR_INVALID_CHARS, bytes.data(),
                                           static_cast<int>(bytes.size()), wide, 4);
         // One character (two UTF-16 units for one beyond the BMP).
         const bool one = n == 1 || (n == 2 && IS_HIGH_SURROGATE(wide[0]));
         if (one && wide[0] >= 0x20) add(out, utf8_of(std::wstring(wide, static_cast<std::size_t>(n))));
+#else
+        // One character; wchar_t holds a whole code point here.
+        std::string text;
+        if (!zhiyi::platform::decode_gb18030_strict(bytes, &text)) return;
+        const std::wstring wide = zhiyi::platform::utf8_to_wide(text);
+        if (wide.size() == 1 && wide[0] >= 0x20) add(out, std::move(text));
+#endif
     }
 }
 
@@ -532,8 +548,10 @@ std::string roman_number(int value) {
     return out;
 }
 
-// The Chinese calendar of ICU, which Windows has had since 10 version 1903 (icu.dll).
+// The Chinese calendar of ICU, which Windows has had since 10 version 1903 (icu.dll); on macOS,
+// that of CoreFoundation (zhiyi/calendar.h).
 std::string lunar_date(int year, int month, int day) {
+#ifdef _WIN32
     using UCalendar = void;
     using OpenFn = UCalendar* (*)(const wchar_t*, int32_t, const char*, int, int*);
     using CloseFn = void (*)(UCalendar*);
@@ -572,6 +590,14 @@ std::string lunar_date(int year, int month, int day) {
     const int lunar_day = icu.get(calendar, kDate, &status);
     icu.close(calendar);
     if (status > 0 || lunar_month < 1 || lunar_month > 12 || lunar_day < 1 || lunar_day > 30) return {};
+#else
+    zhiyi::platform::ChineseDate date;
+    if (!zhiyi::platform::chinese_calendar_date(year, month, day, &date)) return {};
+    const int lunar_year = date.year;
+    const int lunar_month = date.month;
+    const bool leap = date.leap_month;
+    const int lunar_day = date.day;
+#endif
     static const char* const kMonths[] = {"正", "二", "三", "四", "五", "六",
                                           "七", "八", "九", "十", "冬", "腊"};
     static const char* const kTens[] = {"初", "十", "廿", "三"};

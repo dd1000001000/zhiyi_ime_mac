@@ -9,7 +9,12 @@
 #include <string>
 #include <thread>
 #include <vector>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <condition_variable>
+#include <mutex>
+#endif
 
 namespace cxxime {
 
@@ -46,7 +51,13 @@ private:
     std::vector<std::string> paths_;
     ChangeCallback on_change_;
     DictionaryMonitorOptions options_;
+#ifdef _WIN32
     HANDLE stop_event_ = nullptr;
+#else
+    std::mutex stop_mutex_;
+    std::condition_variable stop_cv_;
+    bool stop_requested_ = false;  // under stop_mutex_
+#endif
     std::thread watcher_thread_;
     std::atomic<bool> running_{false};
 };

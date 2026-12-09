@@ -7,7 +7,13 @@
 
 namespace cxxime {
 
+#ifdef _WIN32
 constexpr const char (&kTopnIndexMagic)[8] = kShortCacheMagic;
+#else
+// A reference has external linkage even when constexpr: clang defines it in every source that
+// includes this header, and a program with two of them does not link.
+static constexpr const char (&kTopnIndexMagic)[8] = kShortCacheMagic;
+#endif
 constexpr uint32_t kTopnIndexVersion = kShortCacheVersion;
 
 using TopnIndexHeader = ShortCacheHeader;

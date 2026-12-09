@@ -8,10 +8,19 @@
 #include <limits>
 #include <string>
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <cerrno>
+
+#include <zhiyi/file.h>
+#include <zhiyi/unicode.h>
+#endif
 
 namespace cxxime {
 namespace {
+
+#ifdef _WIN32
 
 std::wstring utf8_to_wide(const std::string& value) {
     if (value.empty()) {
@@ -96,6 +105,32 @@ bool read_user_data_file_impl(const std::string& path, bool allow_missing, std::
     return true;
 }
 
+#else  // !_WIN32
+
+// What the Windows version refuses before opening: no path, or one that is not UTF-8.
+bool usable_path(const std::string& path) {
+    std::wstring wide;
+    return !path.empty() && zhiyi::platform::utf8_to_wide_strict(path, &wide);
+}
+
+bool read_user_data_file_impl(const std::string& path, bool allow_missing, std::uint64_t max_size,
+                              std::string* contents) {
+    if (!contents) {
+        return false;
+    }
+    contents->clear();
+    if (!usable_path(path)) {
+        return false;
+    }
+    int error = 0;
+    if (zhiyi::platform::read_file(path, max_size, contents, &error)) {
+        return true;
+    }
+    return allow_missing && (error == ENOENT || error == ENOTDIR);
+}
+
+#endif  // _WIN32
+
 } // namespace
 
 bool read_user_data_file(const std::string& path, std::string* contents) {
@@ -111,6 +146,8 @@ bool read_existing_user_data_file(const std::string& path, std::uint64_t max_siz
                                   std::string* contents) {
     return read_user_data_file_impl(path, false, max_size, contents);
 }
+
+#ifdef _WIN32
 
 bool write_user_data_file_atomically(const std::string& path, const std::string& contents) {
     const std::wstring wide_path = utf8_to_wide(path);
@@ -137,5 +174,18 @@ bool write_user_data_file_atomically(const std::string& path, const std::string&
     }
     return true;
 }
+
+#else  // !_WIN32
+
+bool write_user_data_file_atomically(const std::string& path, const std::string& contents) {
+    if (!usable_path(path)) {
+        return false;
+    }
+    // A temporary file beside it, flushed and renamed over it; a new file is private (0600) and a
+    // read-only one is not replaced.
+    return zhiyi::platform::write_file_atomically(path, contents);
+}
+
+#endif  // _WIN32
 
 } // namespace cxxime

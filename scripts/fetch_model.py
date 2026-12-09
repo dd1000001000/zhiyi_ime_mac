@@ -10,9 +10,12 @@ release asset of github.com/dd1000001000/zhiyi_models. The training code and dat
 """
 import argparse
 import hashlib
+import http.client
 import io
 import os
 import sys
+import time
+import urllib.error
 import urllib.request
 import zipfile
 
@@ -92,14 +95,33 @@ def matches(f):
     return os.path.exists(path) and sha256(path) == FILES[f]
 
 
+def download(url):
+    """The bytes of url. A dropped connection, a timeout or a server error (5xx) is tried again, three
+    attempts in all (5 s and 15 s apart); a client error (4xx), a missing file or a wrong checksum is not."""
+    delays = (5, 15)
+    for attempt in range(len(delays) + 1):
+        try:
+            with urllib.request.urlopen(url, timeout=600) as r:
+                return r.read()
+        except urllib.error.HTTPError as e:
+            if e.code < 500 or attempt == len(delays):
+                raise
+            why = f"HTTP {e.code}"
+        except (urllib.error.URLError, http.client.IncompleteRead, TimeoutError, ConnectionError) as e:
+            if attempt == len(delays):
+                raise
+            why = str(e) or type(e).__name__
+        print(f"download failed ({why}); trying again in {delays[attempt]} s", file=sys.stderr)
+        time.sleep(delays[attempt])
+
+
 def fetch_ngram():
     path = os.path.join(NGRAM_DEST, NGRAM_FILE)
     if os.path.exists(path) and sha256(path) == NGRAM_SHA256:
         print(f"n-gram already in {NGRAM_DEST}")
         return 0
     print(f"downloading {NGRAM_URL}")
-    with urllib.request.urlopen(NGRAM_URL, timeout=600) as r:
-        data = r.read()
+    data = download(NGRAM_URL)
     os.makedirs(NGRAM_DEST, exist_ok=True)
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         with open(path, "wb") as dst:
@@ -120,8 +142,7 @@ def fetch():
         if matches(f):
             continue
         print(f"downloading {HF_URL}{f}")
-        with urllib.request.urlopen(HF_URL + f, timeout=600) as r:
-            data = r.read()
+        data = download(HF_URL + f)
         with open(os.path.join(DEST, f), "wb") as dst:
             dst.write(data)
         if not matches(f):

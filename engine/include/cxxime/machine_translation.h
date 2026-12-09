@@ -6,6 +6,11 @@
 // key. One request per candidate; the server's parallel slots translate a page at once. On the
 // processor, the first page of a new context is one request with "shared_prefix" (the patched
 // runtime computes the prompts' common start once).
+//
+// macOS: the same, with llama-server inside the application (Contents/Helpers/llama-server, not
+// downloaded) on Metal or the CPU, started with posix_spawn (machine_translation_posix.h). The
+// model is in <user data folder>/translator/, in the layout of translator_files.h without the
+// runtime folder. Paths are UTF-8.
 #ifndef CXXIME_MACHINE_TRANSLATION_H_
 #define CXXIME_MACHINE_TRANSLATION_H_
 
@@ -24,22 +29,58 @@ constexpr int kParallel = 10;
 // learning.translator_device for the processor instead of a graphics card.
 inline constexpr char kCpuDevice[] = "cpu";
 
+#ifndef _WIN32
+// learning.translator_device for the graphics processor (Metal; llama-server's "MTL0").
+inline constexpr char kMetalDevice[] = "metal";
+#endif
+
 // How a model is asked (translator.json "prompt"; the model was trained on it):
 //   ""            Hy-MT2-1.8B (translator v1): its own Chinese template, through the chat API
 //   "zhiyi-mt-1"  the distilled models (v2, v3): student_prompt(), raw through /completion
 inline constexpr char kStudentPrompt[] = "zhiyi-mt-1";
 
+#ifdef _WIN32
+using Path = std::wstring;
+#else
+using Path = std::string;  // UTF-8
+#endif
+
 struct InstalledModel {
-    std::wstring dir;     // ...\translator\ (ends in '\')
-    std::wstring model;   // the .gguf file
-    std::wstring server;  // runtime\llama-server.exe
+    Path dir;     // ...\translator\v<N>\ (ends in the separator)
+    Path model;   // the .gguf file
+    Path server;  // Windows: runtime\llama-server.exe; macOS: the application's llama-server
     std::uint32_t version = 0;
     std::string name;     // the version as shown after "v" ("4-1026"); "" = `version`
     std::string prompt;   // "" or kStudentPrompt
 };
 
 // The model and runtime in local_data_dir()\translator, when both are there.
+// macOS: the model in translator_directory() and the application's llama-server.
 bool find_installed(InstalledModel* installed);
+
+#ifndef _WIN32
+// Where the macOS build looks and how long it waits. A default-constructed one is the product's;
+// tests give their own through the constructors. Nothing of it is read from the environment.
+struct Runtime {
+    std::string server_program;  // "": bundled_server_program(of this executable)
+    std::string translator_dir;  // "": translator_directory(); else ends in '/'
+    int start_timeout_ms = 60000;
+    int warmup_timeout_ms = 30000;
+    int page_timeout_ms = 10000;                  // MachineTranslator: one page
+    int retry_after_failure_ms = 5 * 60 * 1000;   // MachineTranslator: back-off after a failed start
+};
+
+// <App>.app/Contents/Helpers/llama-server for an executable in <App>.app/Contents/MacOS/, also
+// for one in an application nested in <App>.app/Contents/Helpers/ (the settings program); empty
+// for an executable outside an application bundle.
+std::string bundled_server_program(const std::string& executable_path);
+
+// <user data folder>/translator/ (user_data_dir(), data_path.h; not the caches). Creates nothing
+// but what user_data_dir() creates.
+std::string translator_directory();
+
+bool find_installed(const Runtime& runtime, InstalledModel* installed);
+#endif
 
 struct Item {
     std::string target;  // en ja ko fr de es ru zh
@@ -61,6 +102,10 @@ std::string clean_translation(const std::string& source, const std::string& answ
 struct Translation {
     std::string text;
     std::vector<std::pair<std::string, float>> pos;
+#ifndef _WIN32
+    // No answer came in time (or at all): not the same as an answer that holds no translation.
+    bool unanswered = false;
+#endif
 };
 
 // learning.translator_pos_min_probability and learning.translator_pos_max_labels.
@@ -76,6 +121,7 @@ struct PosLabels {
 std::string labelled_translation(const Translation& translation, const PosLabels& labels);
 
 // The prompt for one candidate (Hy-MT2's templates), with the text before it when given.
+// macOS: in both prompts each run of line breaks in that text is one space.
 std::string translation_prompt(const std::string& target, const std::string& text,
                                const std::string& context);
 
@@ -88,10 +134,13 @@ std::string translation_prompt(const std::string& target, const std::string& tex
 std::string student_prompt(const Item& item, const std::string& context);
 
 // One running llama-server.exe. Not thread-safe except translate(), which may run from several
-// threads at once.
+// threads at once (macOS: and cancel()).
 class LlamaServer {
 public:
     LlamaServer();
+#ifndef _WIN32
+    explicit LlamaServer(const Runtime& runtime);
+#endif
     ~LlamaServer();
     LlamaServer(const LlamaServer&) = delete;
     LlamaServer& operator=(const LlamaServer&) = delete;
@@ -105,9 +154,20 @@ public:
     const std::string& device() const { return device_; }
 
     // The translations, in the order of `items` (empty where it failed), asked in parallel; with
-    // their parts of speech when the model has a head.
+    // their parts of speech when the model has a head. macOS: `unanswered` where no answer came.
     std::vector<Translation> translate(const std::vector<Item>& items, const std::string& context,
                                        int timeout_ms = 10000);
+
+#ifndef _WIN32
+    // From any thread: ends the server at once and makes a start() or translate() that is running
+    // return within milliseconds. For good: this object starts nothing afterwards.
+    void cancel();
+    // HTTP answers received from the server so far: unchanged after translate() means it did not
+    // answer at all (hung, or gone).
+    std::uint64_t responses() const;
+    // The process id of the running server, or 0.
+    int process_id() const;
+#endif
 
 private:
     struct Impl;

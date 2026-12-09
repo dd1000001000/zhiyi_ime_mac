@@ -1,7 +1,9 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 #include <cxxime/qwen_asr.h>
 
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <algorithm>
 #include <cfloat>
@@ -70,7 +72,7 @@ struct MelCache {
     std::size_t frames = 0;
 };
 
-// The processor's features (make_runtime.py mel() is the same in numpy).
+// The processor's features.
 // *top_out: the maximum the features were floored by (8 below it); *stable_out: the frames that
 // stay as they are while the recording grows.
 std::vector<float> log_mel(const float* samples, std::size_t count, const std::vector<float>& filters,
@@ -367,8 +369,16 @@ bool QwenRecognizer::load(const QwenFiles& files, int threads, std::string* erro
         options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
         options.SetIntraOpNumThreads((std::max)(1, threads));
         options.SetInterOpNumThreads(1);
-        impl->encoder = std::make_unique<Ort::Session>(detail::voice_ort_env(), files.encoder.c_str(), options);
-        impl->decoder = std::make_unique<Ort::Session>(detail::voice_ort_env(), files.decoder.c_str(), options);
+#ifndef _WIN32
+        // Without ONNX Runtime's arena the memory of a long recording's tensors goes back instead
+        // of staying until the model is unloaded; the text is the same. Off Windows only.
+        options.DisableCpuMemArena();
+#endif
+        // path::c_str() is wchar_t on Windows and UTF-8 char elsewhere (ORTCHAR_T both times).
+        impl->encoder = std::make_unique<Ort::Session>(detail::voice_ort_env(),
+                                                       std::filesystem::path(files.encoder).c_str(), options);
+        impl->decoder = std::make_unique<Ort::Session>(detail::voice_ort_env(),
+                                                       std::filesystem::path(files.decoder).c_str(), options);
         Ort::AllocatorWithDefaultOptions allocator;
         for (std::size_t i = 0; i < impl->decoder->GetInputCount(); ++i) {
             impl->decoder_inputs.push_back(impl->decoder->GetInputNameAllocated(i, allocator).get());

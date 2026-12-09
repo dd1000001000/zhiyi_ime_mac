@@ -1,0 +1,384 @@
+// Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
+//
+// The wiring of the views, read from App/<Name>Page.swift (the views are not built into the tests):
+// every control's title goes with its own configuration key (two swapped bindings fail), a control
+// is greyed out exactly by the rule of its key (ControlRules), each confirmation dialog does what
+// its question says (the right destructive action; the input log is turned on only from its own
+// dialog), and the window shows each page for its own sidebar entry.
+
+import Foundation
+
+/// Reads Swift source: balanced brackets, skipping string literals and line comments. Enough for
+/// the shape the page files keep (see the note at the top of GeneralPage.swift).
+struct SourceReader {
+    let bytes: [UInt8]
+    init(_ text: String) { bytes = Array(text.utf8) }
+
+    func text(_ range: Range<Int>) -> String { String(decoding: bytes[range], as: UTF8.self) }
+
+    /// The index after the bracket that closes the one at `open`.
+    func close(of open: Int) -> Int? {
+        var depth = 0
+        var i = open
+        var inString = false
+        while i < bytes.count {
+            let c = bytes[i]
+            if inString {
+                if c == UInt8(ascii: "\\") { i += 2; continue }
+                if c == UInt8(ascii: "\"") { inString = false }
+            } else if c == UInt8(ascii: "\"") {
+                inString = true
+            } else if c == UInt8(ascii: "/"), i + 1 < bytes.count, bytes[i + 1] == UInt8(ascii: "/") {
+                while i < bytes.count, bytes[i] != UInt8(ascii: "\n") { i += 1 }
+                continue
+            } else if c == UInt8(ascii: "(") || c == UInt8(ascii: "{") || c == UInt8(ascii: "[") {
+                depth += 1
+            } else if c == UInt8(ascii: ")") || c == UInt8(ascii: "}") || c == UInt8(ascii: "]") {
+                depth -= 1
+                if depth == 0 { return i + 1 }
+            }
+            i += 1
+        }
+        return nil
+    }
+
+    func skipSpace(_ i: Int) -> Int {
+        var i = i
+        while i < bytes.count, [UInt8(ascii: " "), UInt8(ascii: "\n"), UInt8(ascii: "\t")].contains(bytes[i]) { i += 1 }
+        return i
+    }
+
+    static func isIdentifier(_ c: UInt8) -> Bool {
+        (c >= UInt8(ascii: "a") && c <= UInt8(ascii: "z")) || (c >= UInt8(ascii: "A") && c <= UInt8(ascii: "Z"))
+            || (c >= UInt8(ascii: "0") && c <= UInt8(ascii: "9")) || c == UInt8(ascii: "_")
+    }
+
+    /// Where `name(` starts as a whole word (not the end of a longer name, not inside a string).
+    func calls(_ name: String, prefix: String = "") -> [Int] {
+        let needle = Array((prefix + name + "(").utf8)
+        var found: [Int] = []
+        var i = 0
+        var inString = false
+        while i + needle.count <= bytes.count {
+            let c = bytes[i]
+            if inString {
+                if c == UInt8(ascii: "\\") { i += 2; continue }
+                if c == UInt8(ascii: "\"") { inString = false }
+                i += 1
+                continue
+            }
+            if c == UInt8(ascii: "\"") { inString = true; i += 1; continue }
+            if c == UInt8(ascii: "/"), i + 1 < bytes.count, bytes[i + 1] == UInt8(ascii: "/") {
+                while i < bytes.count, bytes[i] != UInt8(ascii: "\n") { i += 1 }
+                continue
+            }
+            if Array(bytes[i..<(i + needle.count)]) == needle,
+               i == 0 || !SourceReader.isIdentifier(bytes[i - 1]) || !prefix.isEmpty {
+                found.append(i)
+            }
+            i += 1
+        }
+        return found
+    }
+
+    /// The modifiers right after `end` (`.name(args)` chains, after an optional trailing closure).
+    func modifiers(after end: Int) -> (trailingClosure: String?, modifiers: [(name: String, args: String)]) {
+        var i = skipSpace(end)
+        var trailing: String?
+        if i < bytes.count, bytes[i] == UInt8(ascii: "{"), let closed = close(of: i) {
+            trailing = text(i..<closed)
+            i = closed
+        }
+        var result: [(String, String)] = []
+        while true {
+            i = skipSpace(i)
+            guard i < bytes.count, bytes[i] == UInt8(ascii: ".") else { break }
+            var j = i + 1
+            while j < bytes.count, SourceReader.isIdentifier(bytes[j]) { j += 1 }
+            guard j < bytes.count, bytes[j] == UInt8(ascii: "("), let closed = close(of: j) else { break }
+            result.append((text((i + 1)..<j), text((j + 1)..<(closed - 1))))
+            i = closed
+            let next = skipSpace(i)
+            if next < bytes.count, bytes[next] == UInt8(ascii: "{"), let after = close(of: next) {
+                // A modifier with a trailing closure (confirmationDialog { buttons }).
+                result[result.count - 1].1 += " " + text(next..<after)
+                i = after
+            }
+        }
+        return (trailing, result)
+    }
+}
+
+struct ScannedControl {
+    let title: String
+    let key: String?
+    let bindingText: String
+    let disabled: [String]
+}
+
+struct ScannedDialog {
+    let title: String
+    let presented: String
+    let content: String
+}
+
+func firstMatch(_ pattern: String, in text: String) -> [String]? {
+    let regex = try! NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators])
+    guard let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
+    return (0..<match.numberOfRanges).map { index in
+        Range(match.range(at: index), in: text).map { String(text[$0]) } ?? ""
+    }
+}
+
+func allMatches(_ pattern: String, in text: String) -> [[String]] {
+    let regex = try! NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators])
+    return regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).map { match in
+        (0..<match.numberOfRanges).map { Range(match.range(at: $0), in: text).map { String(text[$0]) } ?? "" }
+    }
+}
+
+func scanControls(_ source: String) -> [ScannedControl] {
+    let reader = SourceReader(source)
+    var controls: [ScannedControl] = []
+    for name in ["Toggle", "HintedToggle", "Picker", "LanguagePicker"] {
+        for start in reader.calls(name) {
+            let open = start + name.utf8.count
+            guard let end = reader.close(of: open) else { continue }
+            let args = reader.text((open + 1)..<(end - 1))
+            let title = firstMatch(#"^\s*(?:title:\s*)?text\.tr\("([^"]+)"\)"#, in: args)?[1]
+                ?? args.prefix { $0 != "(" && $0 != "," }.trimmingCharacters(in: .whitespacesAndNewlines)
+            let bindings = allMatches(#"(?:bool|choice|int|member|fontSize)Binding\("([^"]+)""#, in: args)
+            let after = reader.modifiers(after: end)
+            controls.append(ScannedControl(title: title, key: bindings.count == 1 ? bindings[0][1] : nil, bindingText: args,
+                                           disabled: after.modifiers.filter { $0.name == "disabled" }.map(\.args)))
+        }
+    }
+    return controls
+}
+
+func scanDialogs(_ source: String) -> [ScannedDialog] {
+    let reader = SourceReader(source)
+    var dialogs: [ScannedDialog] = []
+    for start in reader.calls("confirmationDialog", prefix: ".") {
+        let open = start + ".confirmationDialog".utf8.count
+        guard let end = reader.close(of: open) else { continue }
+        let args = reader.text((open + 1)..<(end - 1))
+        let content = reader.modifiers(after: end).trailingClosure ?? ""
+        dialogs.append(ScannedDialog(title: firstMatch(#"^\s*text\.tr\("([^"]+)"\)"#, in: args)?[1] ?? "?",
+                                     presented: firstMatch(#"isPresented:\s*\$(\w+)"#, in: args)?[1] ?? "?",
+                                     content: content))
+    }
+    return dialogs
+}
+
+/// The page files of App/ (<Name>Page.swift), by the name of their struct.
+@MainActor
+func pageSources() -> [String: String] {
+    let directory = TestKit.repositoryRoot + "/mac/settings/Sources/App/"
+    var sources: [String: String] = [:]
+    for file in (try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? [] where file.hasSuffix("Page.swift") {
+        sources[String(file.dropLast(".swift".count))] = readText(directory + file)
+    }
+    return sources
+}
+
+/// Each page's struct (from `struct ` on).
+@MainActor
+func pageBodies() -> [String: String] {
+    var bodies: [String: String] = [:]
+    for source in pageSources().values {
+        for part in source.components(separatedBy: "\nstruct ").dropFirst() {
+            let name = String(part.prefix { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") })
+            bodies[name] = part
+        }
+    }
+    return bodies
+}
+
+/// All page files, one after the other.
+@MainActor
+func allPageSources() -> String {
+    pageSources().sorted { $0.key < $1.key }.map(\.value).joined(separator: "\n")
+}
+
+@MainActor
+func registerViewWiringTests() {
+
+    /// Title (text key, or the expression of a title that is not a text) -> configuration key, per page.
+    let expected: [String: [String: String]] = [
+        "GeneralPage": ["general.chinese_input": "engine.input_style", "general.shuangpin_scheme": "engine.shuangpin_scheme",
+                        "general.english_input": "english.word_mode", "general.english_correction": "english.correction",
+                        "general.auto_space": "engine.auto_space", "general.emoji_candidates": "engine.emoji_candidates",
+                        "general.theme": "theme", "general.font_size": "style.font_point", "general.layout": "style.layout",
+                        "mac.general.page_size": "engine.page_size", "general.language": "ui.language",
+                        "general.laya_enable": "laya.enable", "general.exact_pinyin": "laya.exact_pinyin_first",
+                        "general.next_words": "laya.next_words"],
+        "FuzzyPage": ["fuzzy.enable": "engine.fuzzy_pinyin", "FuzzyLayout.label": "engine.fuzzy_groups"],
+        "KeysPage": ["keys.voice": "voice.key_mode", "keys.page_up": "shortcuts.page_up",
+                     "keys.page_down": "shortcuts.page_down"],
+        "DictionaryPage": ["dictionary.learning": "engine.candidate_learning"],
+        "WordListsPage": [:],
+        "PhrasesPage": ["phrases.enable": "phrases.enable", "phrases.builtin_date": "phrases.builtin_date",
+                        "phrases.builtin_time": "phrases.builtin_time", "phrases.builtin_week": "phrases.builtin_week"],
+        "AdvancedPage": ["advanced.u_mode": "advanced.u_mode", "advanced.v_mode": "advanced.v_mode"],
+        "PrivacyPage": ["privacy.experience": "privacy.experience_program", "privacy.collect_input": "privacy.collect_input"],
+        "AboutPage": [:],
+        "LearningPage": ["learning.chinese": "learning.chinese_target", "learning.english": "learning.english_target",
+                         "learning.digits_translation": "learning.digits_type_translation",
+                         "learning.translator_enable": "learning.translator",
+                         "learning.translator_device": "learning.translator_device"],
+        "VoicePage": ["voice.enable": "voice.enable", "voice.model": "voice.model", "voice.language": "voice.language",
+                      "voice.itn": "voice.itn"],
+        "UpdatePage": ["update.notify": "update.notify"],
+        // The guide's privacy switches are in GuideViews.swift (GuideTests): the keys stay the
+        // Privacy page's.
+        "GuidePage": [:],
+    ]
+
+    TestKit.test("views: the reader of the page files finds controls, modifiers and dialogs (it is not vacuous)") {
+        let sample = """
+        struct X: View {
+            var body: some View {
+                // a comment with a ) and a "
+                HintedToggle(title: text.tr("a.b"), hint: text.tr("a.c"), isOn: model.boolBinding("k.one"))
+                    .disabled(!model.isEnabled("k.one"))
+                Picker(text.tr("a.d"), selection: model.choiceBinding("k.two")) {
+                    Text(")(").tag("x")
+                }
+                .disabled(true)
+                .padding()
+                Toggle(Label.x(for: y), isOn: model.memberBinding("k.three", member: y))
+                Toggle(text.tr("a.e"), isOn: flag)
+            }
+            .confirmationDialog(text.tr("a.f"), isPresented: $ask, titleVisibility: .visible) {
+                Button(text.tr("ok")) { Task { _ = await model.perform(.clearLearningData) } }
+            }
+        }
+        """
+        let controls = scanControls(sample)
+        TestKit.expectEqual(controls.count, 4)
+        let byTitle = Dictionary(controls.map { ($0.title, $0) }, uniquingKeysWith: { a, _ in a })
+        TestKit.expectEqual(byTitle["a.b"]?.key, "k.one")
+        TestKit.expectEqual(byTitle["a.b"]?.disabled ?? [], [#"!model.isEnabled("k.one")"#])
+        TestKit.expectEqual(byTitle["a.d"]?.key, "k.two")
+        TestKit.expectEqual(byTitle["a.d"]?.disabled ?? [], ["true"], "after a trailing closure")
+        TestKit.expectEqual(byTitle["Label.x"]?.key, "k.three")
+        TestKit.expect(byTitle["a.e"] != nil && byTitle["a.e"]?.key == nil, "a binding that is not a call with a key")
+        let dialogs = scanDialogs(sample)
+        TestKit.expectEqual(dialogs.count, 1)
+        TestKit.expectEqual(dialogs.first?.title, "a.f")
+        TestKit.expectEqual(dialogs.first?.presented, "ask")
+        TestKit.expect(dialogs.first?.content.contains("perform(.clearLearningData)") == true)
+    }
+
+    TestKit.test("views: each page is a file of its own, named after it") {
+        TestKit.expectEqual(pageSources().keys.sorted(), expected.keys.sorted(), "one file per sidebar page")
+        for (name, source) in pageSources() {
+            let structs = allMatches(#"\nstruct (\w+)"#, in: source).map { $0[1] }
+            TestKit.expectEqual(structs, [name], "\(name).swift holds its page only")
+        }
+        TestKit.expect(!FileManager.default.fileExists(atPath: TestKit.repositoryRoot + "/mac/settings/Sources/App/Pages.swift"))
+    }
+
+    TestKit.test("views: every control's title goes with its own key, and each binds the key literally") {
+        let bodies = pageBodies()
+        for (name, pairs) in expected {
+            guard let body = bodies[name] else {
+                TestKit.fail("no struct \(name) in \(name).swift")
+                continue
+            }
+            var found: [String: String] = [:]
+            for control in scanControls(body) {
+                guard let key = control.key else {
+                    TestKit.fail("\(name): the control \"\(control.title)\" has no binding call with a key literal: \(control.bindingText)")
+                    continue
+                }
+                TestKit.expect(found[control.title] == nil, "\(name): two controls titled \(control.title)")
+                found[control.title] = key
+            }
+            TestKit.expectEqual(found, pairs, "title -> key of the controls of \(name)")
+            // Two controls of a page never read the same ("Candidates:" twice was a bug of the General page).
+            for language in ["zh-CN", "en-US"] {
+                let strings = UIStrings.load(language: language, from: URL(fileURLWithPath: TestKit.stagedStringsDirectory))
+                let texts = found.keys.filter { $0.contains(".") && !$0.hasPrefix("FuzzyLayout") }.map { strings($0) }
+                TestKit.expectEqual(Set(texts).count, texts.count, "\(name): two controls have the same title in \(language): \(texts.sorted())")
+            }
+        }
+        TestKit.expectEqual(expected.count, PageRegistry.sidebar.count, "every sidebar page is checked")
+        // The table covers every key a page edits, on its page.
+        for info in PageRegistry.sidebar {
+            let name = expected.keys.first { $0.lowercased().hasPrefix(info.page.rawValue) } ?? "?"
+            TestKit.expectEqual(Set(expected[name]?.values.map { $0 } ?? []), Set(info.configKeys.map(\.description)),
+                                "keys of \(info.page)")
+        }
+    }
+
+    TestKit.test("views: a control is greyed out exactly by the rule of its key") {
+        let source = allPageSources()
+        var guardedControls = 0
+        for control in scanControls(source) {
+            guard let key = control.key else { continue }
+            if ControlRules.canBeGreyed(ConfigKey(key)) {
+                guardedControls += 1
+                TestKit.expectEqual(control.disabled, [#"!model.isEnabled("\#(key)")"#], "\(control.title) (\(key))")
+            } else {
+                TestKit.expectEqual(control.disabled, [], "\(control.title) (\(key)) is never greyed out")
+            }
+        }
+        TestKit.expectEqual(guardedControls, 16,
+                            "shuangpin scheme, correction, the pair toggle, three phrases, three recommendation switches, "
+                            + "digits type the translation, the translator and its device, the four of voice input")
+        // No other `.disabled` (a container greyed out by hand) and no direct reads of a guard key for it.
+        TestKit.expectEqual(SourceReader(source).calls("disabled", prefix: ".").count, guardedControls, "every .disabled is a control's")
+    }
+
+    TestKit.test("views: each confirmation dialog does what it asks, and nothing else does it") {
+        let bodies = pageBodies()
+        let source = allPageSources()
+        struct Expect { let page: String; let performs: [String]; let turnsOnInputLog: Bool }
+        let dialogs: [String: Expect] = [
+            "dictionary.clear_confirm": Expect(page: "DictionaryPage", performs: [".clearLearningData"], turnsOnInputLog: false),
+            "privacy.delete_confirm": Expect(page: "PrivacyPage", performs: [".deleteExperienceRecords"], turnsOnInputLog: false),
+            "privacy.input_confirm": Expect(page: "PrivacyPage", performs: [], turnsOnInputLog: true),
+        ]
+        let turnOn = #"model.set("privacy.collect_input", .bool(true))"#
+        var seen: Set<String> = []
+        for (name, body) in bodies {
+            for dialog in scanDialogs(body) {
+                guard let want = dialogs[dialog.title] else {
+                    TestKit.fail("\(name): a dialog nobody expects: \(dialog.title)")
+                    continue
+                }
+                seen.insert(dialog.title)
+                TestKit.expectEqual(name, want.page, "the page of \(dialog.title)")
+                TestKit.expectEqual(allMatches(#"perform\((\.\w+)\)"#, in: dialog.content).map { $0[1] }, want.performs,
+                                    "what \(dialog.title) performs")
+                TestKit.expectEqual(dialog.content.contains(turnOn), want.turnsOnInputLog, "\(dialog.title) and the input log")
+                // The dialog is opened by its page.
+                TestKit.expect(body.contains("\(dialog.presented) = true"), "\(name): nothing opens \(dialog.title)")
+                if want.turnsOnInputLog {
+                    let toggle = scanControls(body).first { $0.key == "privacy.collect_input" }
+                    TestKit.expect(toggle?.bindingText.contains("confirm: { \(dialog.presented) = true }") == true,
+                                   "the input log switch opens \(dialog.title) instead of turning itself on")
+                }
+            }
+        }
+        TestKit.expectEqual(seen, Set(dialogs.keys), "every dialog is there")
+        // Nothing outside the dialogs performs an action, writes a key directly or talks to the backend.
+        TestKit.expectEqual(SourceReader(source).calls("perform").count, 2, "the two actions, each in its dialog")
+        TestKit.expectEqual(SourceReader(source).calls("set", prefix: "model.").count, 1, "the input log, in its dialog")
+        TestKit.expect(!source.contains("backend."), "a page goes through the model (it reports failures)")
+    }
+
+    TestKit.test("views: the window shows each page for its own sidebar entry") {
+        let root = readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/RootView.swift")
+        for (page, name) in [("general", "GeneralPage"), ("fuzzy", "FuzzyPage"), ("keys", "KeysPage"),
+                             ("dictionary", "DictionaryPage"), ("wordlists", "WordListsPage"), ("phrases", "PhrasesPage"),
+                             ("advanced", "AdvancedPage"), ("privacy", "PrivacyPage"), ("about", "AboutPage"),
+                             ("learning", "LearningPage"), ("voice", "VoicePage"), ("update", "UpdatePage"),
+                             ("guide", "GuidePage")] {
+            TestKit.expect(root.contains("case .\(page): \(name)()"), "RootView shows \(name) for .\(page)")
+        }
+        TestKit.expect(root.contains("case .ready: pageView(router.selection)"), "the ready window shows the selected page")
+    }
+}

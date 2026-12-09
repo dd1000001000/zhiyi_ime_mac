@@ -14,7 +14,13 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <limits>
+
+#include <zhiyi/file.h>
+#endif
 
 #include <cxxime/candidate_store.h>
 #include <cxxime/dict.h>
@@ -385,6 +391,7 @@ ResolvedWordList resolve_english(const WordListSource& source, const EnglishLexi
     return list;
 }
 
+#ifdef _WIN32
 std::wstring widen(const std::string& s) {
     if (s.empty()) return {};
     const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
@@ -392,6 +399,7 @@ std::wstring widen(const std::string& s) {
     if (n > 0) MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
     return w;
 }
+#endif
 
 std::string single_line(const std::string& s) {
     std::string out;
@@ -575,6 +583,7 @@ std::string word_list_contents(const ResolvedWordList& list) {
 bool write_word_list(const std::string& path, const ResolvedWordList& list) {
     const std::string out = word_list_contents(list);
     // Written beside and moved over the old file: a list is never left half written.
+#ifdef _WIN32
     const std::wstring target = widen(path);
     const std::wstring temporary = target + L".tmp";
     {
@@ -583,15 +592,26 @@ bool write_word_list(const std::string& path, const ResolvedWordList& list) {
     }
     return MoveFileExW(temporary.c_str(), target.c_str(),
                        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+#else
+    return zhiyi::platform::write_file_atomically(path, out);
+#endif
 }
 
 bool load_word_list(const std::string& path, ResolvedWordList* list) {
     *list = ResolvedWordList{};
+#ifdef _WIN32
     std::ifstream file(widen(path), std::ios::binary);
     if (!file) return false;
     std::ostringstream contents;
     contents << file.rdbuf();
     return parse_word_list_contents(contents.str(), list);
+#else
+    std::string contents;
+    if (!zhiyi::platform::read_file(path, (std::numeric_limits<std::uint64_t>::max)(), &contents)) {
+        return false;
+    }
+    return parse_word_list_contents(contents, list);
+#endif
 }
 
 bool parse_word_list_contents(const std::string& text, ResolvedWordList* list) {

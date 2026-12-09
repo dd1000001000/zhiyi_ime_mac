@@ -1,7 +1,8 @@
 """Zhiyi IME patch for llama.cpp b11480: llama-server returns the parts of speech of the text being
-translated ("pos": true in a /completion request, the head in the model's GGUF; see server-pos.h).
-Copies server-pos.h/.cpp into tools/server and edits five server files; run once on a clean
-checkout, every anchor must match exactly once.
+translated ("pos": true in a /completion request, the head in the model's GGUF; see server-pos.h),
+and on macOS ends with the process named in ZHIYI_PARENT_PID (server-parent.h).
+Copies server-pos.h/.cpp and server-parent.h into tools/server and edits six server files; run once
+on a clean checkout, every anchor must match exactly once.
 
     python apply_patch.py <llama.cpp folder>
 """
@@ -21,13 +22,31 @@ def edit(path, pairs):
 
 
 os.chdir(sys.argv[1])
-for name in ('server-pos.h', 'server-pos.cpp'):
+for name in ('server-pos.h', 'server-pos.cpp', 'server-parent.h'):
     shutil.copyfile(os.path.join(HERE, name), os.path.join('tools', 'server', name))
 
 
 edit('tools/server/CMakeLists.txt', [
     ("    server-context.cpp\n    server-context.h\n",
      "    server-context.cpp\n    server-context.h\n    server-pos.cpp\n    server-pos.h\n"),
+])
+
+# macOS: the server ends with the input method that started it (ZHIYI_PARENT_PID). Everything is
+# under __APPLE__: the Windows build compiles the same code as without these lines.
+edit('tools/server/main.cpp', [
+    ("""int main(int argc, char ** argv) {
+    return llama_server(argc, argv);
+}""",
+     """#ifdef __APPLE__
+#include "server-parent.h"
+#endif
+
+int main(int argc, char ** argv) {
+#ifdef __APPLE__
+    zhiyi_watch_parent();
+#endif
+    return llama_server(argc, argv);
+}"""),
 ])
 
 edit('tools/server/server-task.h', [

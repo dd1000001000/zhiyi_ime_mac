@@ -1,0 +1,55 @@
+# Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
+#
+# Cases for `ZhiyiDev --headless-typing --cases` (script syntax: the top of mac/ime/App/HeadlessTyping.swift).
+# Run with mac/ime/Tests/headless/run.sh <app>. Learning carries over from case to case, so the order matters.
+# full pinyin
+nihao
+nihao{space}
+nihao{enter}
+nihao2
+nihao{select:2}
+nihao{pgdn}
+nihao{pgdn}{pgup}
+nihao{esc}
+nihao{bs}
+nihao{bs}{bs}{bs}{bs}{bs}
+nihaoshijie{space}
+woaini1
+zhongguo{space}
+# punctuation
+nihao,
+# wubi
+{menu:wubi}gggg
+{menu:wubi}wwww
+{menu:wubi}tgbg{space}
+{menu:wubi}ggll
+{menu:wubi}gg{space}
+{menu:wubi}ggg
+{menu:wubi}jj{space}
+# shuangpin (xiaohe by default)
+{menu:shuangpin}nihc
+{menu:shuangpin}nihc{space}
+{menu:shuangpin}vsgs{space}
+{menu:initials}nh
+# switch Chinese / English
+{shift}nihao
+{shift}nihao{shift}
+{shift}hello world
+{menu:english}hello
+{menu:english}hello{space}
+nihao{shift}hello
+# the style key: Ctrl+; (macOS takes Ctrl+Space for the input source); Ctrl+Space and Option+key pass through
+{ctrl+;}nihao
+{ctrl+space}nihao
+nihao{ctrl+space}
+{alt+a}
+nihao{alt+a}
+{caps}nihao
+nihao{caps}x
+nihao{caps}{enter}
+nihao{ctrl}
+nihao{alt}
+nihao{menu:wubi}
+nihao{menu:pinyin}{space}
+# uppercase and selection
+Nihao

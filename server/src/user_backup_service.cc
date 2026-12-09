@@ -13,7 +13,18 @@
 #include <utility>
 #include <vector>
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <sys/stat.h>
+
+#include <cctype>
+#include <cerrno>
+#include <filesystem>
+#include <system_error>
+
+#include <zhiyi/unicode.h>
+#endif
 
 #include <json.hpp>
 
@@ -28,6 +39,20 @@
 #include "word_list_service.h"
 
 namespace {
+
+#ifndef _WIN32
+// The error codes in the results (UserBackupControlResult::error_code) are errno values on macOS;
+// the code below names them as the Windows build does. The settings window maps them as the
+// Windows one maps the original codes: ENOENT (the backup has no such part, or no file),
+// EILSEQ (invalid data or a path that is not UTF-8), EACCES (an export onto the user's own
+// files), EBADF (the service is not set up).
+constexpr unsigned long ERROR_SUCCESS = 0;
+constexpr unsigned long ERROR_INVALID_DATA = EILSEQ;
+constexpr unsigned long ERROR_NO_UNICODE_TRANSLATION = EILSEQ;
+constexpr unsigned long ERROR_INVALID_HANDLE = EBADF;
+constexpr unsigned long ERROR_ACCESS_DENIED = EACCES;
+constexpr unsigned long ERROR_FILE_NOT_FOUND = ENOENT;
+#endif
 
 struct UserDataMapping {
     const char* archive_path;
@@ -56,6 +81,7 @@ bool includes(std::uint32_t components, cxxime::UserBackupComponent component) {
     return (components & cxxime::user_backup_component_flag(component)) != 0;
 }
 
+#ifdef _WIN32
 std::wstring utf8_to_wide(const std::string& text) {
     if (text.empty()) {
         return {};
@@ -101,6 +127,60 @@ bool export_path_overwrites_user_data(const std::wstring& path) {
                                   _wcsicmp(destination.c_str(), managed.c_str()) == 0;
                        });
 }
+#else
+
+// Empty when the text is not valid UTF-8 (as above), a std::wstring holding UTF-32 here.
+std::wstring utf8_to_wide(const std::string& text) {
+    std::wstring result;
+    return zhiyi::platform::utf8_to_wide_strict(text, &result) ? result : std::wstring();
+}
+
+// The absolute path with its symbolic links resolved as far as it exists; empty on failure.
+std::string canonical_path(const std::string& path) {
+    std::error_code error;
+    const std::filesystem::path absolute = std::filesystem::absolute(path, error);
+    if (error) {
+        return {};
+    }
+    const std::filesystem::path canonical = std::filesystem::weakly_canonical(absolute, error);
+    return error ? std::string() : canonical.string();
+}
+
+std::string ascii_lower(std::string text) {
+    for (char& c : text) {
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return text;
+}
+
+// The same file, named differently (a symbolic link, a hard link, another spelling on a volume
+// that ignores case) or, where nothing is there yet, the same name up to case, as Windows
+// compares them.
+bool same_file(const std::string& a, const std::string& b) {
+    struct stat first = {};
+    struct stat second = {};
+    if (::stat(a.c_str(), &first) == 0 && ::stat(b.c_str(), &second) == 0 &&
+        first.st_dev == second.st_dev && first.st_ino == second.st_ino) {
+        return true;
+    }
+    return ascii_lower(canonical_path(a)) == ascii_lower(canonical_path(b));
+}
+
+bool export_path_overwrites_user_data(const std::wstring& path) {
+    const std::string destination = zhiyi::platform::wide_to_utf8(path);
+    if (destination.empty() || canonical_path(destination).empty()) {
+        return true;
+    }
+    if (same_file(destination, cxxime::user_data_path("default.json"))) {
+        return true;
+    }
+    return std::any_of(std::begin(kUserDataMappings), std::end(kUserDataMappings),
+                       [&](const UserDataMapping& mapping) {
+                           return same_file(destination,
+                                            cxxime::user_data_path(mapping.file_name));
+                       });
+}
+#endif  // _WIN32
 
 nlohmann::json take_device_settings(nlohmann::json* config) {
     nlohmann::json device = nlohmann::json::object();

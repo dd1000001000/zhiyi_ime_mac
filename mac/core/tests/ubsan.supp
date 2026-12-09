@@ -1,0 +1,7 @@
+# UndefinedBehaviorSanitizer: the findings this suite knows and does not fix here.
+#
+# The vendored miniz (third_party/miniz/miniz_zip.c, mz_zip_mem_read_func) adds an offset that is
+# out of range to the start of the archive in memory, before it clamps the size to 0 and copies
+# nothing: pointer arithmetic that overflows, no byte is read. Seen on archives shorter than the
+# scan buffer (a backup cut short, user_backup_service_test.cc "flipped and truncated archives").
+pointer-overflow:miniz_zip.c

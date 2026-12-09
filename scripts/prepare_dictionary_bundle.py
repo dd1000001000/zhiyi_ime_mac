@@ -8,7 +8,7 @@
 #
 # Usage:
 #   python scripts/prepare_dictionary_bundle.py --data-dir data/ --output-dir dist/data/ \
-#       --topn-builder build/tools/topn_index/Release/topn_builder.exe
+#       --topn-builder build/tools/topn_index/topn_builder
 
 from __future__ import annotations
 

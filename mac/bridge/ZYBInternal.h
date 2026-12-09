@@ -1,0 +1,343 @@
+// Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
+//
+// Private to the bridge (mac/bridge/*.mm): the C++ side of ZhiyiBridge.h. Never imported by Swift.
+//
+//  * zyb::Core         one running engine service: SessionManager, the settings (ConfigStore and
+//                      ConfigWriteCoordinator), the control server (ZYBControl.mm) and the worker
+//                      threads of ServerApp, started and stopped in the order of
+//                      ServerApp::initialize / finalize. Pure C++ (the sources are Objective-C++
+//                      only for the logging).
+//  * conversions       cxxime / zhiyi::mac values -> the immutable ZYB value objects, and the
+//                      failed answers.
+//  * ZYBSession (initWithCore:...) the private initializer ZYBService uses.
+#ifndef ZHIYI_BRIDGE_INTERNAL_H_
+#define ZHIYI_BRIDGE_INTERNAL_H_
+
+#import "ZhiyiBridge.h"
+
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <string>
+#include <vector>
+#include <unordered_set>
+
+#include <cxxime/control_protocol.h>
+#include <cxxime/control_server.h>
+#include <cxxime/ipc_protocol.h>
+
+#include "ZYBDataMove.h"
+#include "candidate_preference_save_worker.h"
+#include "config_store.h"
+#include "config_write_coordinator.h"
+#include "diagnostic_log_maintenance_worker.h"
+#include "phrase_service.h"
+#include "process_key_dispatch.h"
+#include "session_manager.h"
+#include "zyb_voice.h"
+
+#include <cxxime/dictionary_monitor.h>
+
+NS_ASSUME_NONNULL_BEGIN
+
+namespace zyb {
+
+// ---- Logging: os_log, subsystem "zhiyi.ime", category "bridge". Never typed text. ----
+
+// `message` is a static or non-sensitive string (an event name, an error code).
+void log_info(const char* message);
+void log_error(const char* message);
+void log_error_code(const char* message, long code);
+
+// ---- The service core ----
+
+struct StartParams {
+    std::string data_dir;   // with a trailing '/'
+    std::string user_dir;   // with a trailing '/'
+    bool runs_background_workers = true;
+    bool background_refresh = false;
+    std::int64_t query_deadline_ms = -1;  // < 0: the engine's own
+    // Tests only: where the next words come from instead of the model (SessionManager::
+    // set_next_words_source, set before the continuation workers start).
+    SessionManager::NextWordsSource next_words_source;
+    // The control channel (ZYBControl.mm): "dev" or "release" (CHANNEL of
+    // mac/package/product.env). Empty: no control server. The server runs only with
+    // runs_background_workers (the input method process, not the tests that drive the saves).
+    std::string control_channel;
+    // Tests only: the folder of the socket instead of confstr(_CS_DARWIN_USER_TEMP_DIR). It must
+    // be the user's, mode 0700 (mac/control/README.md).
+    std::string control_socket_dir;
+    // Tests only: called on the server's client thread at the start of every control mutation
+    // (kPatchUserConfig / kReplaceUserConfig) and request (kLexiconRequest ...), before the
+    // product handler runs; lets a test hold a request in flight.
+    std::function<void(cxxime::ControlMessageType type)> control_handler_hook;
+    // Voice input (zyb_voice.h; ZYBServiceConfiguration.voiceDevices). Empty: none.
+    VoiceFactory voice;
+    // The data folder (ZYBDataMove.h): the channel's support folder name when user_dir is that
+    // channel's folder (then kDataFolderRequest can move it), else empty; the app bundle (for the
+    // "inside the app" refusal), empty outside an app.
+    std::string data_folder_name;
+    std::string bundle_dir;
+    // Tests only: the writer's apply handler treats the apply as failed while this returns true
+    // (nothing may be published then).
+    std::function<bool()> fail_apply_for_testing;
+    // Tests only: called on the main thread with the name of each step of the exit sequence as
+    // it begins ("control", "voice" (with voice input only), "translator", "continuation", "maintenance", "monitor", "phrases",
+    // "english_learning", "experience_log", "candidate_preferences", "saver", "input_state",
+    // "patch_handler", "writer").
+    std::function<void(const char* step)> exit_step_hook;
+};
+
+// Whether this build has the context model (-DZHIYI_LAYA=ON: the bridge is compiled with
+// ZYB_LAYA_MODEL_BUILT=1). Without it, settings that turn laya.enable on are logged at start.
+bool laya_model_built();
+bool laya_enable_needs_log(bool laya_enable);
+
+// The context model's loader before the process ends (cxxime::finish_model_loads_for_exit,
+// laya_rerank.h): true when exit() may run; true at once in a build without the model.
+bool finish_model_loads_for_exit(std::chrono::milliseconds limit);
+
+// The socket the control server of `channel` listens on (ZYBControl.mm): in `socket_dir` when it
+// is not empty (tests), else in the user's temporary folder (confstr(_CS_DARWIN_USER_TEMP_DIR)).
+// Empty when the channel is not a name or the path does not fit sun_path. Core::start uses this
+// and nothing else to choose the path.
+std::string control_socket_path_for(const std::string& channel, const std::string& socket_dir);
+
+struct StartFailure {
+    ZYBErrorCode code = ZYBErrorInternal;
+    std::string description;  // no path, no user name
+    int os_error = 0;         // errno, 0 when none
+    // For the screen only (ZYBStartStepErrorKey, ZYBStartPathsErrorKey).
+    ZYBStartStep step = ZYBStartStepOther;
+    std::vector<std::string> paths;
+};
+
+class Core {
+public:
+    Core() = default;
+    ~Core();
+    Core(const Core&) = delete;
+    Core& operator=(const Core&) = delete;
+
+    // Set before start(); called on worker threads (they only hop to the main queue).
+    //  on_config_changed: after the writer applied new settings, with the new runtime JSON.
+    //  on_candidates_changed: the engine has a better page for the session (the notifier of
+    //  SessionManager::start_background_continuation, for sessions that asked for it; offline
+    //  translations that arrived or a dictionary reload, for every session that notifies).
+    std::function<void(const std::string& runtime_json)> on_config_changed;
+    std::function<void(std::uint32_t session_id)> on_candidates_changed;
+    // A data folder move was accepted (kDataFolderRequest "move", on a control client thread,
+    // after the status became "scheduled"): the service must stop this core and run the move
+    // (ZYBService.mm). It only queues to the main queue; the answer is sent after it returns.
+    std::function<void(const datamove::Plan& plan)> on_data_move;
+
+    // The order of ServerApp::initialize. Main thread. false: *failure says why, nothing runs.
+    bool start(const StartParams& params, StartFailure* failure);
+    // Ends every session, then the exit sequence (ServerApp::finalize / prepare_user_data_shutdown).
+    // Main thread, idempotent, blocks.
+    void stop();
+
+    bool running() const { return running_.load(std::memory_order_acquire); }
+    // The last start() logged that laya.enable is on in a build without the model. Main thread.
+    bool logged_laya_not_built() const { return logged_laya_not_built_; }
+    bool background_refresh() const { return background_refresh_; }
+    SessionManager& sessions() { return mgr_; }
+    // Voice input of this run; nullptr without it, and from the exit sequence on. Main thread.
+    VoiceFeature* voice() const { return voice_started_ ? voice_.get() : nullptr; }
+    // The settings in force. Any thread.
+    std::shared_ptr<const cxxime::Config> config() const;
+
+    // Capabilities the shell cannot have are dropped. 0: no session could be made.
+    std::uint32_t create_session(std::uint64_t capabilities);
+    void end_session(std::uint32_t session_id);
+    // Whether `session_id` is a session of this run that was not ended.
+    bool session_alive(std::uint32_t session_id);
+    // The bridge notifies sessions whose shell installed candidatesDidChange.
+    void set_session_notifies(std::uint32_t session_id, bool notifies);
+
+    // Any thread.
+    bool enqueue_patch(const std::string& merge_patch_json);
+    std::string runtime_json() const;
+    std::string ui_language() const;
+    // One pass of the periodic save; serialized with the save worker. Any thread but main.
+    bool save_tick();
+
+    // The control server (ZYBControl.mm). Any thread.
+    //  control_running: it was started by start() and not stopped yet.
+    //  control_socket_path: the socket it listens on (also when it failed: the path it tried).
+    //  control_start_error: 0, or the errno of the failed start (EADDRINUSE: another process owns
+    //  the channel; EINVAL: the channel name is not valid).
+    bool control_running() const { return control_started_.load(std::memory_order_acquire); }
+    std::string control_socket_path() const;
+    int control_start_error() const { return control_error_.load(std::memory_order_acquire); }
+    // The user data folder this core was started with (trailing '/').
+    const std::string& user_dir() const { return user_dir_; }
+    // Tests only: a control request as the server's client thread makes it (the same handler).
+    bool handle_control_request_for_testing(cxxime::ControlMessageType request_type,
+                                            const std::string& payload,
+                                            cxxime::ControlMessageType* response_type,
+                                            std::string* response_payload) {
+        return handle_control_request(request_type, payload, response_type, response_payload);
+    }
+
+private:
+    void exit_sequence();
+    // The user data folder is made again when something removed it while the service runs (the
+    // saves and the exit sequence write into it). Cheap when it is there.
+    void ensure_user_dir();
+    // After a dictionary reload, and when offline translations arrived (the translator's thread):
+    // every session that installed candidatesDidChange is told, so that its shell asks for the
+    // page again; refresh_candidates adds the translations to the page without moving it. A reload
+    // rebuilds the engine of each session and keeps a
+    // composition that is open where it can be read again in the new dictionaries (letters,
+    // cursor, picks, page, highlight: Engine::apply_runtime_state(.., true)); one that cannot be
+    // (English words, inline ASCII, letters that would mean something else) is dropped and the
+    // shell finds out by the answer (any thread).
+    void notify_sessions();
+    // ZYBControl.mm. start_control_server never fails the start: a server that cannot start is
+    // logged and the engine runs without it. stop_control_server waits for the handlers that run.
+    void start_control_server(const StartParams& params);
+    void stop_control_server();
+    // From the writer's apply handler (the writer thread), after runtime_json_ was set.
+    void publish_control_snapshot(const std::string& runtime_json);
+    bool handle_control_mutation(cxxime::UserConfigMutationKind kind, const std::string& payload,
+                                 std::string* config_json, unsigned long* error_code);
+    bool handle_control_request(cxxime::ControlMessageType request_type, const std::string& payload,
+                                cxxime::ControlMessageType* response_type,
+                                std::string* response_payload);
+    // ZYBDataMove.mm: query, check and move of the user data folder.
+    bool handle_data_folder_request(const std::string& payload, std::string* response_payload);
+    void exit_step(const char* name, const std::function<void()>& step);
+    std::string user_dir_;
+    std::string data_dir_;
+    std::string data_folder_name_;
+    std::string bundle_dir_;
+    std::function<bool()> fail_apply_;
+    std::function<void(const char*)> exit_step_hook_;
+
+    SessionManager mgr_;
+    // Before writer_ as control_ below: the writer's thread gives it the new settings. After
+    // mgr_: it uses the SessionManager until its stop().
+    std::unique_ptr<VoiceFeature> voice_;
+    bool voice_started_ = false;  // main thread
+    ConfigStore store_;
+    // Before writer_: the writer's thread publishes to it, so it must be destroyed after the
+    // writer (members are destroyed in reverse order). Its handlers use mgr_ and writer_: the exit
+    // sequence stops it first, while both still run.
+    cxxime::ControlServer control_;
+    ConfigWriteCoordinator writer_;
+    CandidatePreferenceSaveWorker saver_;
+    cxxime::DictionaryMonitor monitor_;
+    PhraseService phrases_;
+    DiagnosticLogMaintenanceWorker maintenance_;
+
+    std::atomic<bool> running_{false};
+    bool background_refresh_ = false;
+    bool logged_laya_not_built_ = false;
+    // What was started, so that a failed start and stop undo exactly that.
+    bool writer_started_ = false;
+    bool patch_handler_set_ = false;
+    bool continuation_started_ = false;
+    bool monitor_started_ = false;
+    bool phrases_started_ = false;
+    bool maintenance_started_ = false;
+    bool saver_started_ = false;
+    bool exit_done_ = true;
+    std::atomic<bool> control_started_{false};
+    std::atomic<int> control_error_{0};
+    std::function<void(cxxime::ControlMessageType)> control_hook_;  // set before the server starts
+
+    mutable std::mutex mutex_;  // the fields below
+    std::string runtime_json_;
+    std::shared_ptr<const cxxime::Config> config_;
+    std::string ui_language_ = "auto";
+    std::set<std::uint32_t> live_sessions_;
+    std::unordered_set<std::uint32_t> notifying_sessions_;
+    std::string control_path_;
+
+    std::mutex save_mutex_;
+};
+
+// ---- Conversions (ZYBValues.mm) ----
+
+NSString* ns_from_utf8(const std::string& text);
+NSString* ns_from_utf16(const std::u16string& text);
+std::string utf8_from_ns(NSString* text);
+
+ZYBStatus zyb_status(cxxime::IPCStatus status);
+
+// A key result of this status with everything else empty and eaten NO.
+ZYBKeyResult* failed_key_result(ZYBStatus status);
+ZYBStatusResult* failed_status_result(ZYBStatus status);
+ZYBKeyResult* key_result_from(const zhiyi::mac::KeyDispatchOutput& output);
+ZYBStatusResult* status_result_from(const zhiyi::mac::StatusOutput& output);
+ZYBImeStatus* ime_status_from(const cxxime::ImeStatus& status);
+cxxime::ImeStatus engine_status_from(ZYBImeStatus* status);
+
+}  // namespace zyb
+
+// The initializers of the value classes (ZYBValues.mm); the properties are readonly in the
+// public header, so nothing outside the bridge can change a value.
+@interface ZYBImeStatus ()
+- (instancetype)initWithEngineStatus:(const cxxime::ImeStatus&)status;
+- (cxxime::ImeStatus)engineStatus;
+@end
+@interface ZYBKeyResult ()
+- (instancetype)initWithOutput:(const zhiyi::mac::KeyDispatchOutput&)output;
+@end
+@interface ZYBStatusResult ()
+- (instancetype)initWithOutput:(const zhiyi::mac::StatusOutput&)output;
+@end
+@interface ZYBMenuItem ()
+- (instancetype)initWithCommand:(ZYBMenuCommand)command
+                          title:(NSString*)title
+                        checked:(BOOL)checked
+                    startsGroup:(BOOL)startsGroup
+                 isStateCommand:(BOOL)isStateCommand;
+@end
+
+// Tests only (mac/bridge/tests): the next words source of the engine, the folder of the control
+// socket (instead of the user's temporary folder), a hook called at the start of every control
+// handler (StartParams::control_handler_hook; the argument is a cxxime::ControlMessageType), a
+// failing settings apply and the steps of the exit sequence. Not in the public header.
+@interface ZYBServiceConfiguration ()
+@property (nonatomic, copy, nullable) NSArray<NSString*>* (^nextWordsSourceForTesting)(NSString* language);
+@property (nonatomic, copy, nullable) NSString* controlSocketDirectoryForTesting;
+@property (nonatomic, copy, nullable) void (^controlHandlerHookForTesting)(NSInteger messageType);
+// StartParams::fail_apply_for_testing and exit_step_hook.
+@property (nonatomic, copy, nullable) BOOL (^failApplyForTesting)(void);
+@property (nonatomic, copy, nullable) void (^exitStepHookForTesting)(const char* step);
+@end
+
+@interface ZYBVoiceDevices ()
+- (instancetype)initWithFactory:(zyb::VoiceFactory)factory;
+- (zyb::VoiceFactory)factory;
+@end
+@interface ZYBVoiceStatus ()
+- (instancetype)initWithState:(uint32_t)state text:(NSString*)text;
+@end
+
+@interface ZYBService ()
+// The engine core of the running (or last) start (any thread).
+- (std::shared_ptr<zyb::Core>)currentCore;
+// Tests only: the engine core of the running (or last) start; nullptr before the first start.
+- (std::shared_ptr<zyb::Core>)coreForTesting;
+@end
+
+@interface ZYBSession ()
+// Tests only: the engine core behind the session (its SessionManager).
+- (std::shared_ptr<zyb::Core>)coreForTesting;
+// Called by ZYBService on the main thread. `core` keeps the engine alive while the session lives.
+- (instancetype)initWithCore:(std::shared_ptr<zyb::Core>)core sessionID:(uint32_t)sessionID;
+// The main-queue delivery of the notifier: calls candidatesDidChange unless the session ended or
+// is inside a call (then later).
+- (void)deliverCandidatesChanged;
+@end
+
+NS_ASSUME_NONNULL_END
+
+#endif  // ZHIYI_BRIDGE_INTERNAL_H_

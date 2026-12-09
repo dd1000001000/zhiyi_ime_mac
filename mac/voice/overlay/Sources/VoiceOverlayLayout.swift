@@ -1,0 +1,123 @@
+// Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
+//
+// Where everything on the voice bar is, and where the bar is on the screens. The numbers are those
+// of server/src/voice_overlay.cc, one Windows DIP being one point. No AppKit.
+//
+// The bar's own coordinates have the origin at its top left, y down (the view is flipped). The
+// window is exactly the bar: the shadow is the system's, so there is no margin around it.
+
+import CoreGraphics
+import Foundation
+
+enum VoiceOverlayMetrics {
+    static let barHeight: CGFloat = 52
+    static let barWidth: CGFloat = 236
+    static let button: CGFloat = 34       // the microphone and stop circles
+    static let sideGap: CGFloat = 9       // from the bar's end to a circle
+    static let bottomGap: CGFloat = 72    // above the bottom of the visible area
+    static let waveBars = voiceOverlayLevelCount
+    static let partialBarWidth: CGFloat = 560
+    static let partialWaveBars = 8
+    static let textSize: CGFloat = 13
+    static let messageMinWidth: CGFloat = 200
+    static let messageMaxWidth: CGFloat = 560
+    static let frameInterval: TimeInterval = 0.033
+    static let messageDuration: TimeInterval = 2.2
+
+    static var middle: CGFloat { barHeight / 2 }
+    static var microphoneCenter: CGPoint { CGPoint(x: sideGap + button / 2, y: middle) }
+    static func stopCenter(width: CGFloat) -> CGPoint { CGPoint(x: width - sideGap - button / 2, y: middle) }
+
+    /// The click area of the stop button: a little larger than its circle.
+    static func isOverStop(_ point: CGPoint, width: CGFloat) -> Bool {
+        let center = stopCenter(width: width)
+        let dx = point.x - center.x, dy = point.y - center.y, radius = button / 2 + 2
+        return dx * dx + dy * dy <= radius * radius
+    }
+
+    /// The width of the bar. `messageTextWidth` is read for a message only.
+    static func width(mode: VoiceOverlayMode, hasPartial: Bool, messageTextWidth: CGFloat) -> CGFloat {
+        if mode == .message {
+            let wanted = sideGap + button + 12 + messageTextWidth + 22
+            return ceil(min(messageMaxWidth, max(messageMinWidth, wanted)))
+        }
+        return mode == .listening && hasPartial ? partialBarWidth : barWidth
+    }
+
+    /// Where a message's text starts and ends.
+    static func messageText(width: CGFloat) -> (from: CGFloat, to: CGFloat) {
+        (microphoneCenter.x + button / 2 + 12, width - 16)
+    }
+
+    /// The waveform: newest on the right. With text, a short one.
+    static func waveform(width: CGFloat, hasPartial: Bool) -> (from: CGFloat, to: CGFloat, bars: Int) {
+        let from = microphoneCenter.x + button / 2 + 14
+        if hasPartial { return (from, from + 7 * CGFloat(partialWaveBars), partialWaveBars) }
+        return (from, stopCenter(width: width).x - button / 2 - 14, waveBars)
+    }
+
+    /// The rectangles of the waveform's bars for `levels` (voiceOverlayLevelCount of them).
+    static func waveBarRects(width: CGFloat, hasPartial: Bool, levels: [Float]) -> [CGRect] {
+        let wave = waveform(width: width, hasPartial: hasPartial)
+        let step = (wave.to - wave.from) / CGFloat(wave.bars)
+        return (0..<wave.bars).map { i in
+            let x = wave.from + step * (CGFloat(i) + 0.5)
+            let level = CGFloat(levels[levels.count - wave.bars + i])
+            let height = 3 + level * (barHeight - 22)
+            return CGRect(x: x - 1.5, y: middle - height / 2, width: 3, height: height)
+        }
+    }
+
+    /// Where the text while speaking starts and ends: between the waveform and the stop button.
+    static func partialText(width: CGFloat) -> (from: CGFloat, to: CGFloat) {
+        (waveform(width: width, hasPartial: true).to + 10, stopCenter(width: width).x - button / 2 - 12)
+    }
+}
+
+/// Bars rise at once and fall back slowly.
+func voiceOverlaySmoothedLevels(wanted: [Float], shown: [Float]) -> [Float] {
+    zip(wanted, shown).map { max($0, $1 * 0.82) }
+}
+
+struct VoiceOverlayScreen: Equatable, Sendable {
+    var frame: CGRect
+    var visibleFrame: CGRect
+}
+
+/// The screen of the caret: the one it overlaps most (a caret on no screen: the nearest). Without
+/// a caret, `focused` (the screen with the keyboard focus), else the first.
+func voiceOverlayScreenIndex(caret: CGRect?, screens: [VoiceOverlayScreen], focused: Int?) -> Int? {
+    guard !screens.isEmpty else { return nil }
+    guard let caret else {
+        if let focused, screens.indices.contains(focused) { return focused }
+        return 0
+    }
+    // A caret has no width; give it one so that it has an area.
+    let area = CGRect(x: caret.minX, y: caret.minY, width: max(caret.width, 1), height: max(caret.height, 1))
+    var best = 0
+    var bestOverlap: CGFloat = 0
+    var bestDistance = CGFloat.greatestFiniteMagnitude
+    for (i, screen) in screens.enumerated() {
+        let common = screen.frame.intersection(area)
+        let overlap = common.isNull ? 0 : common.width * common.height
+        let dx = max(screen.frame.minX - area.midX, 0, area.midX - screen.frame.maxX)
+        let dy = max(screen.frame.minY - area.midY, 0, area.midY - screen.frame.maxY)
+        let distance = dx * dx + dy * dy
+        if overlap > bestOverlap || (bestOverlap == 0 && overlap == 0 && distance < bestDistance) {
+            best = i
+            bestOverlap = overlap
+            bestDistance = distance
+        }
+    }
+    return best
+}
+
+/// The window's frame (screen coordinates, y up): centred at the bottom of the visible area of the
+/// screen, `bottomGap` above it.
+func voiceOverlayFrame(width: CGFloat, visibleFrame: CGRect) -> CGRect {
+    let height = VoiceOverlayMetrics.barHeight
+    let x = (visibleFrame.minX + (visibleFrame.width - width) / 2).rounded(.down)
+    // A very low screen: as high as the bar still fits.
+    let gap = max(0, min(VoiceOverlayMetrics.bottomGap, visibleFrame.height - height))
+    return CGRect(x: x, y: (visibleFrame.minY + gap).rounded(.down), width: width, height: height)
+}

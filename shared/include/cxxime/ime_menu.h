@@ -12,7 +12,11 @@
 #include <cstdint>
 #include <string>
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <zhiyi/system.h>
+#endif
 
 #include <cxxime/ipc_protocol.h>
 
@@ -66,7 +70,11 @@ inline constexpr ImeMenuItem kImeMenuItems[] = {
 inline bool ime_menu_uses_chinese(const std::string& ui_language) {
     if (ui_language == "zh-CN") return true;
     if (ui_language == "en-US") return false;
+#ifdef _WIN32
     return PRIMARYLANGID(GetUserDefaultUILanguage()) == LANG_CHINESE;
+#else
+    return zhiyi::platform::user_interface_is_chinese();
+#endif
 }
 
 // ImeStatus::shuangpin_scheme(): the scheme's name.

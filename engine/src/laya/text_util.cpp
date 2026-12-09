@@ -1,7 +1,11 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 #include "text_util.h"
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <zhiyi/unicode.h>
+#endif
 
 namespace laya {
 
@@ -38,6 +42,7 @@ std::string utf8_tail(const std::string& s, size_t n) {
   return out;
 }
 
+#ifdef _WIN32
 std::wstring utf8_to_wide(const std::string& s) {
   if (s.empty()) return {};
   int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
@@ -53,6 +58,12 @@ std::string wide_to_utf8(const std::wstring& w) {
   WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), n, nullptr, nullptr);
   return s;
 }
+#else
+// wchar_t is UTF-32 here (platform/include/zhiyi/unicode.h): the same text, one element a code point.
+std::wstring utf8_to_wide(const std::string& s) { return zhiyi::platform::utf8_to_wide(s); }
+
+std::string wide_to_utf8(const std::wstring& w) { return zhiyi::platform::wide_to_utf8(w); }
+#endif
 
 std::string replace_all(std::string s, const std::string& from, const std::string& to) {
   if (from.empty()) return s;

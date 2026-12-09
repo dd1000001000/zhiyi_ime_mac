@@ -6,12 +6,18 @@
 // "qwen3-asr") the text recognized so far, its end when it is long; then that the speech is being
 // turned into text; or a short message ("No speech detected") that goes away by itself. It never
 // takes the focus. It runs on a thread of its own and follows the candidate window's theme.
+//
+// On macOS (mac/voice/voice_overlay_mac.cc) the window is that of mac/voice/overlay, driven
+// through zy_voice_overlay.h.
 #ifndef CXXIME_SERVER_VOICE_OVERLAY_H_
 #define CXXIME_SERVER_VOICE_OVERLAY_H_
 
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <atomic>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -52,6 +58,13 @@ public:
     void show_recognizing();
     void show_message(Message message);
     void hide();
+
+#ifndef _WIN32
+    // A ZY_VOICE_MESSAGE_* number (zy_voice_overlay.h): also the messages only macOS has.
+    void show_notice(int32_t message);
+    // Where the caret is and the level of the client's window (zy_voice_overlay_set_anchor).
+    void set_anchor(double x, double y, double width, double height, int32_t window_level);
+#endif
 
 private:
     struct Impl;

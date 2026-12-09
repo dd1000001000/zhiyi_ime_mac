@@ -1,0 +1,319 @@
+// Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
+//
+// Typing with the real model: SessionManager over the real dictionaries (mac/core's bundle,
+// ZHIYI_TEST_DATA_DIR) and laya.feather.onnx (ZHIYI_LAYA_MODEL_DIR), the n-gram when given
+// (ZHIYI_NGRAM_PATH), as the input method runs them (background continuation started, a client
+// that can refresh its page).
+//
+// Built twice (CMakeLists.txt):
+//   laya_model_session_test             the runtime found: the keystroke's word choice and the
+//                                       paused composition's sentence are the model's (fixed
+//                                       cases, four of them where the dictionary alone says
+//                                       otherwise), commits and next words; and the model folder
+//                                       missing: every page is the dictionary's
+//   laya_model_session_no_runtime_test  no rpath, so no libonnxruntime.dylib, with the real model
+//                                       folder: every page is the dictionary's, typing goes on
+// Skipped (77) without the model or the dictionaries.
+
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include <cxxime/laya_rerank.h>
+
+#include "laya_model_util.h"
+#undef CHECK  // world_support.h brings test_support.h's CHECK, which counts its own failures
+#include "world_support.h"
+
+#ifndef LAYA_SESSION_RUNTIME
+#error "LAYA_SESSION_RUNTIME is set by CMakeLists.txt"
+#endif
+
+using namespace world_support;
+using namespace zhiyi::mac;
+
+namespace {
+
+constexpr std::uint64_t kRefreshCapabilities = kMacCapabilities | cxxime::kClientCapabilityCandidateRefresh;
+constexpr std::uint64_t kNextWordsCapabilities = kRefreshCapabilities | cxxime::kClientCapabilityNextWords;
+
+// The refresh notifier as the shell has it: counts what it was told.
+struct Notes {
+    std::mutex mutex;
+    std::condition_variable signal;
+    size_t fired = 0;
+    SessionManager::RefreshNotifier make() {
+        return [this](std::uint32_t) -> std::function<void()> {
+            return [this] {
+                std::lock_guard<std::mutex> lock(mutex);
+                ++fired;
+                signal.notify_all();
+            };
+        };
+    }
+    size_t count() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return fired;
+    }
+    bool wait(size_t count, int milliseconds = laya_model_test::kBackgroundMs) {
+        std::unique_lock<std::mutex> lock(mutex);
+        return signal.wait_for(lock, std::chrono::milliseconds(milliseconds), [&] { return fired >= count; });
+    }
+};
+
+std::vector<std::string> texts(const KeyDispatchOutput& page) {
+    std::vector<std::string> out;
+    for (const auto& item : page.presentation.candidates.items) out.push_back(item.text);
+    return out;
+}
+
+bool first_recommended(const KeyDispatchOutput& page) {
+    const auto& items = page.presentation.candidates.items;
+    return !items.empty() && items.front().recommended;
+}
+
+// The shell's side of the background model: after each telling, a refresh, until `done` says the
+// page is the one expected. With continuation_delay_ms 0 the keys before the last one start
+// background passes of their own, and a slow build (ThreadSanitizer) tells the client about one of
+// those first: the page of the whole input comes with a later telling. False when no telling
+// brings it within kBackgroundMs.
+bool refresh_until(Notes& notes, size_t before, Typist& t, KeyDispatchOutput& page,
+                   const std::function<bool(const KeyDispatchOutput&)>& done) {
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(laya_model_test::kBackgroundMs);
+    size_t seen = before;
+    while (std::chrono::steady_clock::now() < deadline) {
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+        if (!notes.wait(seen + 1, static_cast<int>(left.count()) + 1)) break;
+        seen = notes.count();
+        page = t.refresh();
+        if (done(page)) return true;
+    }
+    return false;
+}
+
+std::string join(const std::vector<std::string>& v, size_t n = 5) {
+    std::string out;
+    for (size_t i = 0; i < v.size() && i < n; ++i) out += (i ? " " : "") + v[i];
+    return out;
+}
+
+struct WordCase {
+    const char* context;
+    const char* keys;
+    const char* model_first;  // the first candidate with the model
+    bool dictionary_differs;  // the dictionary alone puts another word first
+};
+
+// The keystroke's word choice (LayaRerank::apply, synchronous).
+const std::vector<WordCase>& word_cases() {
+    static const std::vector<WordCase> list = {
+        {"数学", "gongshi", "公式", true},        // the dictionary: 公示
+        {"我想吃", "shuijiao", "水饺", true},     // 睡觉
+        {"股市的", "zhangfu", "涨幅", true},      // 丈夫
+        {"医院给病人", "shuxue", "输血", true},   // 数学
+        {"她的", "zhangfu", "丈夫", false},
+        {"下雨了带", "yusan", "雨伞", false},
+        {"这本书的", "zuozhe", "作者", false},
+    };
+    return list;
+}
+
+struct SentenceCase {
+    const char* context;
+    const char* keys;
+    const char* model_first;  // the first candidate once the background model is in
+};
+
+// Long pinyin: after the pause, the composition with the model's continuation scores.
+const std::vector<SentenceCase>& sentence_cases() {
+    static const std::vector<SentenceCase> list = {
+        {"我觉得", "jintiantianqihenhao", "今天天气很好"},
+        {"下周一", "womenmingtianqubeijing", "我们明天去北京"},
+        {"他说", "shijianjiushijinqian", "时间就是金钱"},
+        {"我们要", "baohuhuanjing", "保护环境"},
+    };
+    return list;
+}
+
+WorldOptions model_world(const std::string& model_dir, const std::string& ngram) {
+    WorldOptions options;
+    options.laya = true;
+    options.tweak = [model_dir, ngram](cxxime::Config& config) {
+        config.laya.model_dir = model_dir;
+        config.laya.ngram = ngram;
+        config.laya.continuation_delay_ms = 0;
+        config.laya.next_words = true;
+    };
+    return options;
+}
+
+// The first page of `keys` after `context`, then Escape.
+std::vector<std::string> page_of(SessionManager& mgr, const char* context, const char* keys) {
+    Typist t(mgr, kRefreshCapabilities);
+    mgr.set_context(t.id(), context, cxxime::kContextTextRead);
+    t.text(keys);
+    const std::vector<std::string> out = texts(t.last());
+    t.key(VK_ESCAPE);
+    t.end();
+    return out;
+}
+
+// The dictionary's pages (the model off), the reference of the other parts.
+std::vector<std::vector<std::string>> dictionary_pages() {
+    World off;
+    std::vector<std::vector<std::string>> pages;
+    for (const auto& c : word_cases()) pages.push_back(page_of(off.mgr(), c.context, c.keys));
+    for (const auto& c : sentence_cases()) pages.push_back(page_of(off.mgr(), c.context, c.keys));
+    return pages;
+}
+
+// The leading candidates of a page: the ones the model reorders (it compares the first
+// 2 * page_size and moves its pick to the front).
+std::vector<std::string> head(const std::vector<std::string>& page) {
+    return std::vector<std::string>(page.begin(), page.begin() + static_cast<std::ptrdiff_t>(std::min<size_t>(5, page.size())));
+}
+
+// With the model unavailable (no runtime, or no model folder): the leading candidates as without
+// it, none recommended, and typing and committing go on. (Further down the page laya.enable itself
+// changes what the composer lists, model or not: the reference has it off, so only the head is
+// compared.)
+void check_without_model(const WorldOptions& options, const std::vector<std::vector<std::string>>& reference) {
+    World world(options);
+    Notes notes;
+    world.mgr().start_background_continuation(notes.make());
+    size_t i = 0;
+    auto check_case = [&](const char* context, const char* keys) {
+        Typist t(world.mgr(), kRefreshCapabilities);
+        world.mgr().set_context(t.id(), context, cxxime::kContextTextRead);
+        t.text(keys);
+        const std::vector<std::string> page = texts(t.last());
+        CHECK(head(page) == head(reference[i]));
+        if (head(page) != head(reference[i]))
+            std::printf("  differs: %s | %s\n", join(page).c_str(), join(reference[i]).c_str());
+        for (const auto& item : t.last().presentation.candidates.items) CHECK(!item.recommended);
+        t.key(VK_SPACE);
+        CHECK(!reference[i].empty() && t.committed() == reference[i].front());
+        t.end();
+        ++i;
+    };
+    for (const auto& c : word_cases()) check_case(c.context, c.keys);
+    for (const auto& c : sentence_cases()) check_case(c.context, c.keys);
+    const cxxime::LayaRerankStats stats = cxxime::LayaRerank::instance().stats();
+    CHECK(!stats.model_ready);
+    CHECK(stats.model_failed);
+    CHECK(!cxxime::LayaRerank::instance().has_next_words());
+    Typist t(world.mgr(), kNextWordsCapabilities);
+    t.text("nihao");
+    t.key(VK_SPACE);
+    CHECK(t.committed() == "你好");
+    CHECK(!t.refresh().predicting);
+    world.mgr().stop_background_continuation();
+    CHECK(notes.count() == 0);  // no model: nothing in the background to tell the client about
+}
+
+void test_with_model(const std::string& dir, const std::string& ngram,
+                     const std::vector<std::vector<std::string>>& reference) {
+    World world(model_world(dir, ngram));
+    SessionManager& mgr = world.mgr();
+    Notes notes;
+    mgr.start_background_continuation(notes.make());
+    // stats() still say failed (the missing folder's part): the wait ends on the engine's log
+    // instead, at once if this load fails (wait_for_model).
+    const size_t mark = laya_model_test::LogWatch::instance().mark();
+    { Typist warm(mgr, kRefreshCapabilities); }  // a session's engine starts loading the model
+    const bool loaded = laya_model_test::wait_for_model([] { return cxxime::LayaRerank::instance().stats().model_ready; }, mark);
+    CHECK(loaded);
+    if (!loaded) {  // the rest waits for the model's answers (kBackgroundMs each): nothing to wait for
+        mgr.stop_background_continuation();
+        return;
+    }
+    CHECK(cxxime::LayaRerank::instance().stats().ngram_ready == !ngram.empty());
+
+    // The keystroke: the model's pick first and recommended, on the page of the key itself.
+    for (size_t i = 0; i < word_cases().size(); ++i) {
+        const WordCase& c = word_cases()[i];
+        Typist t(mgr, kRefreshCapabilities);
+        mgr.set_context(t.id(), c.context, cxxime::kContextTextRead);
+        t.text(c.keys);
+        const std::vector<std::string> page = texts(t.last());
+        std::printf("  key   %s|%s: %s (dictionary: %s)\n", c.context, c.keys, join(page).c_str(),
+                    join(reference[i]).c_str());
+        CHECK(!page.empty() && page.front() == c.model_first);
+        CHECK(first_recommended(t.last()));
+        CHECK(!reference[i].empty() && (reference[i].front() != c.model_first) == c.dictionary_differs);
+        t.key(VK_SPACE);
+        CHECK(t.committed() == c.model_first);  // what is shown first is what space commits
+        t.end();
+    }
+
+    // The pause: the background model's sentence, told to the client, fetched with a refresh.
+    for (size_t i = 0; i < sentence_cases().size(); ++i) {
+        const SentenceCase& c = sentence_cases()[i];
+        Typist t(mgr, kRefreshCapabilities);
+        mgr.set_context(t.id(), c.context, cxxime::kContextTextRead);
+        const size_t before = notes.count();
+        t.text(c.keys);
+        KeyDispatchOutput page;
+        CHECK(refresh_until(notes, before, t, page, [](const KeyDispatchOutput& p) { return first_recommended(p); }));
+        const std::vector<std::string> after = texts(page);
+        std::printf("  pause %s|%s: %s (dictionary: %s)\n", c.context, c.keys, join(after).c_str(),
+                    join(reference[word_cases().size() + i]).c_str());
+        CHECK(!after.empty() && after.front() == c.model_first);
+        CHECK(first_recommended(page));
+        // The page is the model's: not the dictionary's composer's page.
+        CHECK(after != reference[word_cases().size() + i]);
+        t.key(VK_SPACE);
+        CHECK(t.committed() == c.model_first);
+        t.end();
+    }
+
+    // Next words after a commit: the model's decoder (with the n-gram), fetched with a refresh.
+    {
+        Typist t(mgr, kNextWordsCapabilities);
+        mgr.set_context(t.id(), "", cxxime::kContextTextRead);
+        const size_t before = notes.count();
+        t.text("jintiantianqi");
+        t.key(VK_SPACE);
+        CHECK(t.committed() == "今天天气");
+        KeyDispatchOutput page;
+        CHECK(refresh_until(notes, before, t, page, [](const KeyDispatchOutput& p) { return p.predicting; }));
+        std::printf("  next words after 今天天气: %s\n", join(texts(page)).c_str());
+        CHECK(page.predicting && !page.composing);
+        const std::vector<std::string> words = texts(page);
+        CHECK(!words.empty());
+        CHECK(std::find(words.begin(), words.end(), "不错") != words.end());
+        t.end();
+    }
+    mgr.stop_background_continuation();
+}
+
+}  // namespace
+
+int main() {
+    laya_model_test::LogWatch::instance().start();
+    const std::string dir = laya_model_test::model_dir();
+    if (dir.empty()) return laya_model_test::kSkipped;
+    if (const int skip = init_world_tests("laya-session")) return skip;
+    laya_model_test::remove_at_exit(root());
+    const std::string ngram = laya_model_test::ngram_path();
+
+    std::vector<std::vector<std::string>> reference;
+    laya_model_test::part("the dictionary's pages", [&] { reference = dictionary_pages(); });
+    if (LAYA_SESSION_RUNTIME) {
+        laya_model_test::part("the model folder missing", [&] {
+            check_without_model(model_world(root() + "/no model here", ngram), reference);
+        });
+        laya_model_test::part("with the model", [&] { test_with_model(dir, ngram, reference); });
+    } else {
+        laya_model_test::part("no runtime, the model folder there", [&] {
+            check_without_model(model_world(dir, ngram), reference);
+        });
+    }
+    laya_model_test::failures().fetch_add(test_support::failures().load());
+    return laya_model_test::finish("laya_model_session_test");
+}

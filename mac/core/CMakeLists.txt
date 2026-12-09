@@ -1,0 +1,215 @@
+# Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
+#
+# cxxime-mac-core: what the macOS input method calls around SessionManager (the PROCESS_KEY
+# dispatch of the server and the decoding of its answers, process_key_dispatch.h). Portable C++17
+# with no Cocoa, so that it builds and tests without the shell. Included by cmake/ZhiyiMacos.cmake.
+
+add_library(cxxime-mac-core STATIC process_key_dispatch.cc)
+target_include_directories(cxxime-mac-core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(cxxime-mac-core PUBLIC cxxime-session)
+
+# The voice key as an input box reads it (voice_key.h), for a build with voice input only.
+if(ZHIYI_VOICE)
+    add_library(cxxime-mac-voice-key STATIC voice_key.cc)
+    target_include_directories(cxxime-mac-voice-key PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+    target_link_libraries(cxxime-mac-voice-key PUBLIC cxxime-engine cxxime-shared zhiyi-platform)
+    target_compile_options(cxxime-mac-voice-key PRIVATE -Wall -Wextra -Werror -Wno-unused-parameter
+        -Wno-unused-lambda-capture -Wno-missing-field-initializers)  # as the engine headers need
+    if(CXXIME_BUILD_TESTS)
+        # Every binding and gesture of the voice key, with a made-up clock.
+        add_executable(mac_voice_key_test tests/voice_key_test.cc)
+        target_link_libraries(mac_voice_key_test PRIVATE cxxime-mac-voice-key)
+        add_test(NAME mac_voice_key_test COMMAND mac_voice_key_test)
+        set_tests_properties(mac_voice_key_test PROPERTIES TIMEOUT 60)
+    endif()
+endif()
+
+if(CXXIME_BUILD_TESTS)
+    # The answers of the engine decoded as the Windows server and text service do, on made-up
+    # answers (no dictionaries).
+    add_executable(mac_core_decode_test tests/dispatch_decode_test.cc)
+    target_link_libraries(mac_core_decode_test PRIVATE cxxime-mac-core)
+    add_test(NAME mac_core_decode_test COMMAND mac_core_decode_test)
+
+    # The default switch keys of the macOS port (Ctrl+; for the style key, Ctrl+Space not taken),
+    # and the fallback of a bad "shortcuts" block. No dictionaries.
+    add_executable(mac_core_shortcut_defaults_test tests/shortcut_defaults_test.cc)
+    target_link_libraries(mac_core_shortcut_defaults_test PRIVATE cxxime-mac-core)
+    target_compile_definitions(mac_core_shortcut_defaults_test PRIVATE
+        ZHIYI_DEFAULT_JSON="${CMAKE_SOURCE_DIR}/data/default.json")
+    add_test(NAME mac_core_shortcut_defaults_test COMMAND mac_core_shortcut_defaults_test)
+
+    # What a refused settings change leaves in problems.log: the error's tag, nothing that was in
+    # the change. No dictionaries.
+    add_executable(mac_core_problem_log_test tests/problem_log_test.cc)
+    target_link_libraries(mac_core_problem_log_test PRIVATE cxxime-mac-core)
+    target_compile_definitions(mac_core_problem_log_test PRIVATE
+        ZHIYI_DEFAULT_JSON="${CMAKE_SOURCE_DIR}/data/default.json"
+        ZHIYI_THEMES_JSON="${CMAKE_SOURCE_DIR}/data/themes.json")
+    add_test(NAME mac_core_problem_log_test COMMAND mac_core_problem_log_test)
+    set_tests_properties(mac_core_problem_log_test PROPERTIES TIMEOUT 60)
+
+    # Everything the session libraries need is in the libraries: every object of each is linked
+    # into one executable, so that an unresolved symbol stops the build.
+    add_executable(mac_core_link_check tests/link_check.cc)
+    target_link_libraries(mac_core_link_check PRIVATE cxxime-mac-core)
+    target_link_options(mac_core_link_check PRIVATE
+        "LINKER:-force_load,$<TARGET_FILE:cxxime-mac-core>"
+        "LINKER:-force_load,$<TARGET_FILE:cxxime-session>"
+        "LINKER:-force_load,$<TARGET_FILE:cxxime-ipc-protocol>"
+        "LINKER:-force_load,$<TARGET_FILE:cxxime-engine>"
+        "LINKER:-force_load,$<TARGET_FILE:cxxime-shared>"
+        "LINKER:-force_load,$<TARGET_FILE:zhiyi-platform>")
+    add_test(NAME mac_core_link_check COMMAND mac_core_link_check)
+
+    # SessionManager and the dispatch code over the real dictionaries: the bundle is made once
+    # under the build directory (platform/README.md, "Runtime data"; about a minute).
+    find_program(ZHIYI_TEST_PYTHON python3)
+    set(ZHIYI_TEST_DATA_DIR "${CMAKE_BINARY_DIR}/mac-core-test-data")
+    add_test(NAME mac_core_test_data
+        COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=${CMAKE_SOURCE_DIR} -DOUTPUT_DIR=${ZHIYI_TEST_DATA_DIR}
+                -DTOPN_BUILDER=$<TARGET_FILE:topn_builder> -DPYTHON=${ZHIYI_TEST_PYTHON}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/prepare_test_data.cmake)
+    set_tests_properties(mac_core_test_data PROPERTIES FIXTURES_SETUP mac_core_data TIMEOUT 900)
+
+    add_executable(mac_core_session_test tests/session_test.cc)
+    target_link_libraries(mac_core_session_test PRIVATE cxxime-mac-core)
+    add_test(NAME mac_core_session_test COMMAND mac_core_session_test)
+    set_tests_properties(mac_core_session_test PROPERTIES
+        FIXTURES_REQUIRED mac_core_data
+        ENVIRONMENT "ZHIYI_TEST_DATA_DIR=${ZHIYI_TEST_DATA_DIR}"
+        TIMEOUT 900
+        SKIP_RETURN_CODE 77)
+
+    # The Wubi rows of private use characters (no glyph: an empty cell, "gggg") are left out of
+    # the answers of Dict::lookup, on the same bundle.
+    add_executable(mac_core_wubi_private_use_test tests/wubi_private_use_test.cc)
+    target_link_libraries(mac_core_wubi_private_use_test PRIVATE cxxime-mac-core)
+    add_test(NAME mac_core_wubi_private_use_test COMMAND mac_core_wubi_private_use_test)
+    set_tests_properties(mac_core_wubi_private_use_test PROPERTIES
+        FIXTURES_REQUIRED mac_core_data
+        ENVIRONMENT "ZHIYI_TEST_DATA_DIR=${ZHIYI_TEST_DATA_DIR}"
+        TIMEOUT 900
+        SKIP_RETURN_CODE 77)
+
+    # The macOS DictionaryMonitor notices a file that was replaced by another with the same size
+    # and the same modification time (its signature has the inode). No dictionaries.
+    add_executable(mac_core_dictionary_monitor_test tests/dictionary_monitor_test.cc)
+    target_link_libraries(mac_core_dictionary_monitor_test PRIVATE cxxime-mac-core)
+    add_test(NAME mac_core_dictionary_monitor_test COMMAND mac_core_dictionary_monitor_test)
+    set_tests_properties(mac_core_dictionary_monitor_test PROPERTIES TIMEOUT 120)
+
+    # Dictionaries replaced by a new inode (a clone renamed over the path) while the process has
+    # them mapped and keeps typing, and the negative control: shortened in place, the process dies
+    # with SIGBUS. On its own copy of the bundle (clonefile), so it joins the same data fixture.
+    add_executable(mac_core_dict_replace_test tests/dict_replace_test.cc)
+    target_link_libraries(mac_core_dict_replace_test PRIVATE cxxime-mac-core)
+    add_test(NAME mac_core_dict_replace_test COMMAND mac_core_dict_replace_test)
+    set_tests_properties(mac_core_dict_replace_test PROPERTIES
+        FIXTURES_REQUIRED mac_core_data
+        ENVIRONMENT "ZHIYI_TEST_DATA_DIR=${ZHIYI_TEST_DATA_DIR}"
+        TIMEOUT 900
+        SKIP_RETURN_CODE 77)
+
+    # A new generation of the dictionaries put in place while they are being loaded: a set opened
+    # once (descriptors) is one generation, never a mix of the old manifest and new files. Made-up
+    # files in its own temporary folder: no dictionary bundle, so it needs no fixture.
+    add_executable(mac_core_dictionary_manifest_race_test tests/dictionary_manifest_race_test.cc)
+    target_link_libraries(mac_core_dictionary_manifest_race_test PRIVATE cxxime-mac-core)
+    target_compile_options(mac_core_dictionary_manifest_race_test PRIVATE -Wall -Wextra -Werror)
+    add_test(NAME mac_core_dictionary_manifest_race_test COMMAND mac_core_dictionary_manifest_race_test)
+    set_tests_properties(mac_core_dictionary_manifest_race_test PROPERTIES TIMEOUT 300)
+
+    # ---- More tests of the core (mac/core/tests/README.md) ----
+
+    # Warnings are errors in these tests. Three kinds are switched off because engine headers have
+    # them: an unused lambda capture (candidate_store.h), an unused
+    # parameter (translator.h) and a missing field initializer (translation_result.h).
+    set(ZHIYI_W2_WARNINGS -Wall -Wextra -Werror -Wno-unused-lambda-capture -Wno-unused-parameter
+                          -Wno-missing-field-initializers)
+
+    # ContinuationWorker and NextWordsWorker on their own: no dictionaries, no model.
+    add_executable(mac_core_worker_test tests/worker_test.cc)
+    target_link_libraries(mac_core_worker_test PRIVATE cxxime-mac-core)
+    target_compile_options(mac_core_worker_test PRIVATE ${ZHIYI_W2_WARNINGS})
+    add_test(NAME mac_core_worker_test COMMAND mac_core_worker_test)
+    set_tests_properties(mac_core_worker_test PROPERTIES TIMEOUT 300)
+
+    # SessionManager's background model paths (the long-pinyin refresh, next words) over the
+    # dictionaries, with the test-only model: this executable lists fake_laya_rerank.cc, which
+    # defines every LayaRerank member the engine's stub does, so the stub is never linked into it
+    # (fake_laya_link_check.cmake proves it with nm and the linker's map).
+    add_executable(mac_core_continuation_test tests/continuation_test.cc tests/fake_laya_rerank.cc)
+    target_link_libraries(mac_core_continuation_test PRIVATE cxxime-mac-core)
+    target_compile_options(mac_core_continuation_test PRIVATE ${ZHIYI_W2_WARNINGS})
+    target_link_options(mac_core_continuation_test PRIVATE
+        "LINKER:-map,${CMAKE_CURRENT_BINARY_DIR}/mac_core_continuation_test.map")
+    add_test(NAME mac_core_continuation_test COMMAND mac_core_continuation_test)
+    set_tests_properties(mac_core_continuation_test PROPERTIES
+        FIXTURES_REQUIRED mac_core_data
+        ENVIRONMENT "ZHIYI_TEST_DATA_DIR=${ZHIYI_TEST_DATA_DIR}"
+        TIMEOUT 900
+        SKIP_RETURN_CODE 77)
+
+    # One LayaRerank::instance in the executable with the fake, the stub's object not linked in,
+    # and the stub's in an executable without it (so that the check can fail).
+    if(CMAKE_NM)
+        set(ZHIYI_NM "${CMAKE_NM}")
+    else()
+        find_program(ZHIYI_NM nm)
+    endif()
+    if(ZHIYI_NM)
+        add_test(NAME mac_core_fake_laya_link_check
+            COMMAND ${CMAKE_COMMAND} -DNM=${ZHIYI_NM} -DFAKE=$<TARGET_FILE:mac_core_continuation_test>
+                    -DPLAIN=$<TARGET_FILE:mac_core_session_test>
+                    -DMAP=${CMAKE_CURRENT_BINARY_DIR}/mac_core_continuation_test.map
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/fake_laya_link_check.cmake)
+    endif()
+
+    # The encodings of the files a user brings (word lists, .scel, phrase files). No dictionaries.
+    add_executable(mac_core_text_encoding_test tests/text_encoding_test.cc)
+    target_link_libraries(mac_core_text_encoding_test PRIVATE cxxime-mac-core)
+    target_compile_options(mac_core_text_encoding_test PRIVATE ${ZHIYI_W2_WARNINGS})
+    add_test(NAME mac_core_text_encoding_test COMMAND mac_core_text_encoding_test)
+    set_tests_properties(mac_core_text_encoding_test PROPERTIES TIMEOUT 300)
+
+    # The lexicon control requests, the word lists and the custom phrases file over a running
+    # SessionManager (the encodings of the files, the error codes against control_error_codes.h).
+    add_executable(mac_core_lexicon_control_test tests/lexicon_control_test.cc)
+    target_link_libraries(mac_core_lexicon_control_test PRIVATE cxxime-mac-core)
+    target_compile_options(mac_core_lexicon_control_test PRIVATE ${ZHIYI_W2_WARNINGS})
+    target_compile_definitions(mac_core_lexicon_control_test PRIVATE
+        ZHIYI_ERROR_CODES_H="${CMAKE_SOURCE_DIR}/ipc/include/cxxime/control_error_codes.h")
+    add_test(NAME mac_core_lexicon_control_test COMMAND mac_core_lexicon_control_test)
+    set_tests_properties(mac_core_lexicon_control_test PROPERTIES
+        FIXTURES_REQUIRED mac_core_data
+        ENVIRONMENT "ZHIYI_TEST_DATA_DIR=${ZHIYI_TEST_DATA_DIR}"
+        TIMEOUT 900
+        SKIP_RETURN_CODE 77)
+
+    # UserBackupService: export, inspect and import over a running SessionManager and the settings
+    # writer; the archive as a file that can be wrong; the errors of the files; the codes against
+    # control_error_codes.h.
+    add_executable(mac_core_user_backup_service_test tests/user_backup_service_test.cc)
+    target_link_libraries(mac_core_user_backup_service_test PRIVATE cxxime-mac-core)
+    target_compile_options(mac_core_user_backup_service_test PRIVATE ${ZHIYI_W2_WARNINGS})
+    target_compile_definitions(mac_core_user_backup_service_test PRIVATE
+        ZHIYI_ERROR_CODES_H="${CMAKE_SOURCE_DIR}/ipc/include/cxxime/control_error_codes.h")
+    add_test(NAME mac_core_user_backup_service_test COMMAND mac_core_user_backup_service_test)
+    set_tests_properties(mac_core_user_backup_service_test PROPERTIES
+        FIXTURES_REQUIRED mac_core_data
+        ENVIRONMENT "ZHIYI_TEST_DATA_DIR=${ZHIYI_TEST_DATA_DIR}"
+        TIMEOUT 1800
+        SKIP_RETURN_CODE 77)
+
+    # The offline translator against a fake llama-server (mac/core/tests/translation).
+    if(ZHIYI_TRANSLATION AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/translation/CMakeLists.txt")
+        add_subdirectory(tests/translation)
+    endif()
+
+    # The tests of the portable laya units (mac/core/tests/laya, with a CMakeLists.txt of its own
+    # that makes its libraries and tests).
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/laya/CMakeLists.txt")
+        add_subdirectory(tests/laya)
+    endif()
+endif()

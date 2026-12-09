@@ -8,6 +8,8 @@
 #include <cwchar>
 #include <utility>
 
+#ifdef _WIN32
+
 namespace cxxime {
 namespace {
 
@@ -305,3 +307,181 @@ void DictionaryMonitor::watcher_func() {
 }
 
 } // namespace cxxime
+
+#else  // !_WIN32
+
+// macOS: no change notifications; the files are polled every poll_ms. The debounce, retry and
+// stop behaviour is that of the Windows version.
+
+#include <filesystem>
+#include <system_error>
+
+#include <zhiyi/file.h>
+
+namespace cxxime {
+namespace {
+
+struct FileSignature {
+    bool exists = false;
+    std::uint64_t size = 0;
+    std::int64_t modified_ns = 0;
+    // The inode: an atomic replace (the way every writer must replace a mapped dictionary) can
+    // keep the size and the modification time and still brings new contents.
+    std::uint64_t device = 0;
+    std::uint64_t inode = 0;
+};
+
+struct WatchedPath {
+    std::string path;
+    FileSignature signature;
+};
+
+// Absolute and without "." / "..", so a later change of the working directory does not matter.
+std::string normalize_path(const std::string& path) {
+    if (path.empty()) return {};
+    std::error_code error;
+    const std::filesystem::path absolute = std::filesystem::absolute(path, error);
+    return error ? path : absolute.lexically_normal().string();
+}
+
+FileSignature read_signature(const std::string& path) {
+    zhiyi::platform::FileInfo info;
+    FileSignature signature;
+    if (!zhiyi::platform::get_file_info(path, &info) || info.is_directory) return signature;
+    signature.exists = true;
+    signature.size = info.size;
+    signature.modified_ns = info.modified_ns;
+    signature.device = info.device;
+    signature.inode = info.inode;
+    return signature;
+}
+
+bool operator!=(const FileSignature& a, const FileSignature& b) {
+    return a.exists != b.exists || a.size != b.size || a.modified_ns != b.modified_ns ||
+           a.device != b.device || a.inode != b.inode;
+}
+
+std::vector<WatchedPath> make_watched_paths(const std::vector<std::string>& raw_paths) {
+    std::vector<WatchedPath> watched;
+    watched.reserve(raw_paths.size());
+    for (const auto& raw : raw_paths) {
+        const std::string path = normalize_path(raw);
+        const bool known = std::any_of(watched.begin(), watched.end(),
+                                       [&](const WatchedPath& item) { return item.path == path; });
+        if (path.empty() || known) continue;
+        watched.push_back({path, read_signature(path)});
+    }
+    return watched;
+}
+
+bool refresh_signatures(std::vector<WatchedPath>& watched) {
+    bool changed = false;
+    for (auto& item : watched) {
+        FileSignature current = read_signature(item.path);
+        if (current != item.signature) {
+            item.signature = current;
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+} // namespace
+
+DictionaryMonitor::DictionaryMonitor() = default;
+
+DictionaryMonitor::~DictionaryMonitor() {
+    stop();
+}
+
+bool DictionaryMonitor::start(const std::vector<std::string>& paths,
+                              ChangeCallback on_change,
+                              DictionaryMonitorOptions options) {
+    if (running_.load(std::memory_order_acquire))
+        return true;
+    if (paths.empty() || !on_change)
+        return false;
+
+    {
+        std::lock_guard<std::mutex> lock(stop_mutex_);
+        stop_requested_ = false;
+    }
+    paths_ = paths;
+    on_change_ = std::move(on_change);
+    options_ = options;
+    running_.store(true, std::memory_order_release);
+    watcher_thread_ = std::thread([this] { watcher_func(); });
+    return true;
+}
+
+void DictionaryMonitor::stop() {
+    if (!running_.exchange(false))
+        return;
+    {
+        std::lock_guard<std::mutex> lock(stop_mutex_);
+        stop_requested_ = true;
+    }
+    stop_cv_.notify_all();
+    if (watcher_thread_.joinable())
+        watcher_thread_.join();
+}
+
+bool DictionaryMonitor::running() const {
+    return running_.load(std::memory_order_acquire);
+}
+
+void DictionaryMonitor::watcher_func() {
+    auto watched = make_watched_paths(paths_);
+
+    uint32_t remaining_retries = 0;
+    bool retry_pending = false;
+
+    // True when stop() was called during the wait.
+    const auto wait_for_stop = [this](uint32_t timeout_ms) {
+        std::unique_lock<std::mutex> lock(stop_mutex_);
+        return stop_cv_.wait_for(lock, std::chrono::milliseconds(timeout_ms),
+                                 [this] { return stop_requested_; });
+    };
+
+    CXXIME_LOG(L"DictionaryMonitor: started paths=%u", static_cast<unsigned>(watched.size()));
+
+    while (running_.load(std::memory_order_acquire)) {
+        if (wait_for_stop(retry_pending ? options_.retry_ms : options_.poll_ms))
+            break;
+
+        bool changed = refresh_signatures(watched);
+        if (!changed && !retry_pending)
+            continue;
+
+        if (changed) {
+            // Let a publisher finish; what changes meanwhile belongs to this reload.
+            if (wait_for_stop(options_.debounce_ms))
+                break;
+            refresh_signatures(watched);
+            remaining_retries = options_.max_retries;
+            retry_pending = false;
+        }
+
+        CXXIME_LOG(L"%s", L"DictionaryMonitor: dictionary files changed");
+        bool ok = on_change_();
+        if (ok) {
+            refresh_signatures(watched);
+            retry_pending = false;
+            remaining_retries = 0;
+            CXXIME_LOG(L"%s", L"DictionaryMonitor: reload succeeded");
+        } else if (remaining_retries > 0) {
+            --remaining_retries;
+            retry_pending = true;
+            CXXIME_LOG(L"%s", L"DictionaryMonitor: reload failed, retrying");
+        } else {
+            retry_pending = false;
+            CXXIME_LOG(L"%s", L"DictionaryMonitor: reload failed, old resources kept");
+        }
+    }
+
+    CXXIME_LOG(L"%s", L"DictionaryMonitor: stopped");
+}
+
+} // namespace cxxime
+
+#endif  // _WIN32

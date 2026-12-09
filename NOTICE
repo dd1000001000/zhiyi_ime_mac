@@ -4,6 +4,26 @@ Copyright (c) 2026 知意输入法 Contributors
 知意输入法 is free software, distributed under the GNU General Public License,
 version 3 only (GPL-3.0-only); see LICENSE.
 
+MODIFIED VERSION: the macOS port. This source tree, and the packages built from it for
+macOS, are a modified version of 知意输入法 1.7.4 for Windows
+(https://github.com/dd1000001000/zhiyi_ime), changed to run on macOS on Apple silicon.
+The changes were made from 2026-12-05 on. The modified work is released under the GNU
+General Public License, version 3 only (GPL-3.0-only); see LICENSE.
+
+Changes made for macOS (2026-12):
+- The engine and the shared code ported to macOS over a platform layer (platform/,
+  cmake/ZhiyiMacos.cmake).
+- The input method written for InputMethodKit, running the server's session code in its own
+  process, with a candidate window drawn with AppKit (mac/ime/, mac/bridge/, mac/core/,
+  mac/candidate/).
+- A settings program of its own (mac/settings/), talking to the input method over a local
+  socket (ipc/).
+- The Laya recommendation model run by ONNX Runtime on the CPU only (engine/src/laya/).
+- Offline translation with a llama-server built from llama.cpp for Metal, which also ends when
+  the input method does (scripts/llama_server_pos/).
+- Voice input with the recognition in a process of its own (mac/voice/).
+- The application, the installer package and the release scripts (mac/package/, mac/release/).
+
 This product is a modified version of CxxIME
 (https://github.com/deanxyuan/cxx-ime), Copyright (c) 2026 CxxIME Contributors,
 licensed under the Apache License, Version 2.0 (data/licenses/Apache-2.0.txt).
@@ -12,10 +32,10 @@ from CxxIME; files added by 知意输入法 carry a GPL-3.0-only notice.
 
 Changes made to CxxIME (2026-10):
 - Laya context reranking: a Laya decision model (fine-tuned, then distilled into
-  mmBERT-small; ONNX Runtime, CPU or DirectML) picks the
+  mmBERT-small; ONNX Runtime) picks the
   first candidate for pinyin homophones and English completions from the preceding text;
   the pick is marked with a sparkle in the candidate window
-  (engine/src/laya_rerank.cc, engine/src/laya/, ui/src/sparkle.h).
+  (engine/src/laya_rerank.cc, engine/src/laya/, mac/candidate/Sources/Layout/Sparkle.swift).
 - A word n-gram next to that choice (engine/src/laya/ngram.h): Youmo IME's pinyin language
   model (LGPL-2.1-or-later, based on libime's) with science text mixed in, in ngram/zh.ngram,
   distributed under LGPL-2.1-or-later as its base.
@@ -25,11 +45,11 @@ Changes made to CxxIME (2026-10):
 - Three input modes (Chinese / English words / English letters) with a configurable
   English style shortcut (settings, server session state).
 - Removed the floating status window; the right-click menu of the taskbar input indicator
-  switches the input states (tsf/src/language_bar.cpp, shared/include/cxxime/ime_menu.h).
+  switches the input states (shared/include/cxxime/ime_menu.h).
 - Relicensed the combined work under GPL-3.0-only.
 - The weights of the models trained by 知意输入法 (the Laya recommendation models, including
-  the one in models/laya/, and the offline translation models v2, v3 and v4) are licensed under the
-  Apache License, Version 2.0 (data/licenses/Apache-2.0.txt) since 2026-10-20 (GPL-3.0-only
+  the one in models/laya/, and the offline translation models v2, v3, v4 and v5) are licensed under
+  the Apache License, Version 2.0 (data/licenses/Apache-2.0.txt) since 2026-10-20 (GPL-3.0-only
   before). The word n-gram in ngram/ keeps LGPL-2.1-or-later, as its base.
 - Renamed to 知意输入法 / Zhiyi IME with new text service and UI GUIDs, pipe, mutex,
   window class, registry, file and data directory names, and new icons.

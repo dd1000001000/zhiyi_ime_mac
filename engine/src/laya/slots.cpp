@@ -7,10 +7,17 @@
 #include <json.hpp>
 
 #include "text_util.h"
+#ifndef _WIN32
+#include <zhiyi/file.h>
+#endif
 
 namespace laya {
 
 namespace {
+#ifndef _WIN32
+// unified_vocab.json is about 1 MB; a bigger file is not one.
+constexpr uint64_t kMaxVocabJsonBytes = uint64_t{64} << 20;
+#endif
 
 bool walk(const std::vector<std::string>& syl, const std::string& code, size_t i, size_t pos,
           std::vector<Unit>& out, uint32_t* erhua) {
@@ -88,9 +95,17 @@ std::vector<std::string> split_syllables(std::string_view syllables) {
 }
 
 UnifiedVocab::UnifiedVocab(const std::string& json_path) {
+#ifdef _WIN32
   std::ifstream in(utf8_to_wide(json_path));
   if (!in) throw std::runtime_error("cannot read " + json_path);
   const auto j = nlohmann::json::parse(in);
+#else
+  std::string text;
+  if (!zhiyi::platform::read_file(json_path, kMaxVocabJsonBytes, &text))
+    throw std::runtime_error("cannot read " + json_path);
+  const auto j = nlohmann::json::parse(text);
+  std::string().swap(text);
+#endif
   unit_names_ = j.at("units").get<std::vector<std::string>>();
   for (size_t i = 0; i < unit_names_.size(); ++i) units_[unit_names_[i]] = static_cast<int64_t>(i);
   letters_ = j.value("letters", std::string());
