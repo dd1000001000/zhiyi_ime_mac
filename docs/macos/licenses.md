@@ -73,7 +73,7 @@ macOS 版另外只使用系统自带的框架。设置程序不含第三方代�
 | 词 n-gram `zh.ngram` | LGPL-2.1-or-later（见下文“词 n-gram 的来源与许可”） | 包内 `LGPL-2.1.txt`；说明和署名见包内 `THIRD_PARTY_NOTICES.txt` |
 | ONNX Runtime 1.24.4（`libonnxruntime.dylib`） | MIT | 包内 `onnxruntime-LICENSE.txt`、`onnxruntime-ThirdPartyNotices.txt`（取自下载的 NuGet 包） |
 | `llama-server`（llama.cpp b11480 加知意的补丁，静态链接） | MIT；补丁同。其中的第三方代码见下 | 包内 `llama.cpp-LICENSE.txt`、`llama-server-ThirdPartyNotices.txt`，另有下一段列出的文件 |
-| 中英、英中语言包 | GPL-3.0-only | 包内 `glossary-NOTICE.txt` 和 `rime-ice-GPL-3.0.txt`；文本词表在 github.com/dd1000001000/zhiyi-glossary |
+| 中英、英中语言包 | GPL-3.0-only | 包内 `glossary-NOTICE.txt` 和 `rime-ice-GPL-3.0.txt`；文本词表在 github.com/dd1000001000/zhiyi-glossary（版本 2 对应提交 c878e01067d7bcfa85a8523c88f7e9b8afb81372） |
 | 语音识别程序 `zhiyi-asr-worker` | 知意代码，GPL-3.0-only | 同上“知意输入法的程序” |
 
 推荐模型的来历按 `THIRD_PARTY_NOTICES.txt`：这一系列模型登记的上游是 Laya（`convaiinnovations/laya`，Apache-2.0），
@@ -84,7 +84,7 @@ macOS 版另外只使用系统自带的框架。设置程序不含第三方代�
 
 - mmBERT-small 的模型卡写明它的分词器是 Gemma 2 的分词器，包内的 `tokenizer.json` 是其词表的 32k 子集。Google 以
   “Gemma Terms of Use”（https://ai.google.dev/gemma/terms ）发布 Gemma；mmBERT 标注 MIT。
-- `THIRD_PARTY_NOTICES.txt` 记载推荐模型的训练文本用过 LCCC。LCCC 的数据集标注 MIT，它的作者另外声明数据集仅限
+- `THIRD_PARTY_NOTICES.txt` 记载推荐模型和翻译模型的训练文本用过 LCCC。LCCC 的数据集标注 MIT，它的作者另外声明数据集仅限
   科研用途（`zhiyi_models` 仓库的 `benchmarks/neutral-v4/LICENSE-LCCC.txt` 记有这句话）。
 
 `llama-server-ThirdPartyNotices.txt` 由 `mac/package/translation_files.py` 从所用的 llama.cpp 源码里摘出：
@@ -125,7 +125,9 @@ HighwayHash 的 VSX / AVX2 代码。换 llama.cpp 版本时要重新查。
 使用者应当知道的两点：
 
 - `src/llama-sampler.cpp` 注明 DRY 采样的一部分移植自 KoboldCpp（原作者 pi6am）。KoboldCpp 仓库的 `LICENSE.md` 是
-  AGPL-3.0；llama.cpp 以 MIT 发布这个文件。
+  AGPL-3.0，但 pi6am 已公开许可把他的 DRY 实现按 MIT 并入 llama.cpp（2024-10-18，
+  https://github.com/ggml-org/llama.cpp/pull/9702#discussion_r1805786189 ；合并提交
+  `ff252ea48e90e6552010fd74584334fb41bdd387`）。
 - llama.cpp 里另有很多地方只在注释里指向参考实现（ref、see、implementation of、“和某某一致”等），例如 Hugging Face
   Transformers 的模型代码、OpenAI Whisper 的 `audio.py`、LLaVA-UHD 的切片逻辑（`tools/mtmd/mtmd-image.h`）、多个模型
   仓库的预处理代码、PyTorch、segment-anything、mamba、CompVis stable-diffusion。这些地方没有逐行与所指代码比对，
@@ -185,12 +187,12 @@ SkyPile-150B 的科技类网页（Skywork Community License）、C4 中文部分
 Qwen3-ASR 的下载带 `LICENSE-Qwen3-ASR.txt`，其中的 Silero VAD 没有单独的许可文件，它的 MIT 原文在应用内的
 `voice-models-NOTICE.txt`。
 
-翻译模型的下载本身只有模型（和 Windows 版用的运行库），不带许可文本和署名；它们在应用内的 `zhiyi-mt-NOTICE.txt`。
+Mac 版只下载模型文件，下载里不带许可文本和署名；它们在应用内的 `zhiyi-mt-NOTICE.txt`。清单里给 Windows 版的运行库
+压缩包带有 `licenses/LICENSE-zhiyi-mt.txt`（写的是 v4）。
 
-翻译模型的训练数据：根目录 [README](../../README.md) 的致谢只为 v3 列出了原文语料（Tatoeba、C4、SkyPile-150B）。
-[zhiyi_models](https://github.com/dd1000001000/zhiyi_models) 仓库写明现在提供的 v5（V5-Preview）在 v4 基础上续训，
-带上文的译文由 Qwen3.8-27B 写成，强化学习时用 GlotLID 判断语种；它的致谢把 SkyPile-150B、LCCC、C4 与 mC4、SODA、
-Tatoeba 列为选词、组句和翻译训练数据的文本，没有分版本。`zhiyi-mt-NOTICE.txt` 照此写。
+翻译模型的训练数据：zhiyi_models 仓库 translator-v3、translator-v4 的发布说明写明被翻译的原文取自 SkyPile-150B、
+LCCC、C4 和 Tatoeba；v5（V5-Preview）由 v4 一系续训而来，带上文的译文由 Qwen3.8-27B 写成，强化学习时用 GlotLID
+判断语种。之后几版的发布说明没有写新增数据的原文来源。`zhiyi-mt-NOTICE.txt` 照此写。
 
 ## 只在构建时用、不进包
 

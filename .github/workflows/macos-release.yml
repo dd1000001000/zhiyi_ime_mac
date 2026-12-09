@@ -179,6 +179,10 @@ jobs:
             echo "self-signed certificate (below); it is not an Apple Developer ID, and the package is not"
             echo "signed or notarized, so macOS asks before it opens it."
             echo
+            echo "Source of the program (GPL-3.0-only): the \"Source code\" archives of this release (tag $TAG)."
+            echo "llama.cpp b11480 and ONNX Runtime 1.24.4: addresses in THIRD_PARTY_NOTICES.txt."
+            echo "Language pack sources: https://github.com/dd1000001000/zhiyi-glossary"
+            echo
             echo "Verify: \`shasum -a 256 -c SHA256SUMS\` and"
             echo "\`gh attestation verify <file> --repo $GITHUB_REPOSITORY --signer-workflow $GITHUB_REPOSITORY/.github/workflows/macos-release.yml --source-ref refs/tags/$TAG\`."
             echo

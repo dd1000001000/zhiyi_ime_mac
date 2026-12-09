@@ -12,17 +12,28 @@ Base model: NiuTrans LMT-60-0.6B, https://huggingface.co/NiuTrans/LMT-60-0.6B ,
 Apache License 2.0, with fewer of its layers.
 
 Distilled from translations made by Tencent Hy-MT2-7B, https://huggingface.co/tencent/Hy-MT2-7B ,
-and Hy-MT2-30B-A3B, https://huggingface.co/tencent/Hy-MT2-30B-A3B , both Apache License 2.0.
+and Hy-MT2-30B-A3B, https://huggingface.co/tencent/Hy-MT2-30B-A3B , both Apache License 2.0,
+Copyright (C) 2026 Tencent.
 
 Version 5 (V5-Preview) was trained further from version 4. The translations of candidates in their
 context that it learned from were written by Qwen3.8-27B (Qwen team, Alibaba Cloud,
 https://huggingface.co/Qwen , Apache License 2.0), and GlotLID
-(https://huggingface.co/cis-lmu/glotlid , Apache License 2.0) told the language of translations in
-its reinforcement learning.
+(https://huggingface.co/cis-lmu/glotlid , Apache License 2.0 with its authors' additional notices)
+told the language of translations in its reinforcement learning.
 
-The project's model pages, https://github.com/dd1000001000/zhiyi_models , list SkyPile-150B, LCCC,
-C4 and mC4, SODA and Tatoeba as the text of the word choice, composition and translation training
-data, without saying which version of the translation model used which of them.
+Text translated for training. The release notes of versions 3 and 4
+(https://github.com/dd1000001000/zhiyi_models/releases) say that the source texts came from the
+following. Version 5 was trained further from the version 4 line; the release notes of the later
+versions do not name the sources of the text added after version 4.
+- SkyPile-150B (Skywork), https://huggingface.co/datasets/Skywork/SkyPile-150B,
+  Skywork Community License;
+- LCCC (Wang et al., 2020), https://github.com/thu-coai/CDial-GPT, MIT License;
+- C4 (Raffel et al., 2020), https://huggingface.co/datasets/allenai/c4, ODC-By 1.0
+  (https://opendatacommons.org/licenses/by/1-0/), also subject to Common Crawl's Terms of Use
+  (https://commoncrawl.org/terms-of-use);
+- Tatoeba, https://tatoeba.org, CC BY 2.0 FR (https://creativecommons.org/licenses/by/2.0/fr/).
+The project's model pages also list mC4 and SODA (https://huggingface.co/datasets/allenai/soda,
+CC BY 4.0) among the training text of its models, without saying which model used them.
 
 The llama-server in Contents/Helpers
 ------------------------------------

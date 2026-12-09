@@ -94,8 +94,9 @@ Qwen3-ASR 在同一个发布里另有一份签名清单 `voice-qwen3-asr.json`�
 `voice-qwen3-asr\v<版本>\`。1.6.6 之前的版本只读 `voice.json`，也不会动这个文件夹。
 
 许可：SenseVoice-Small 为 FunASR 模型开源协议 1.1（可以使用、复制、修改和分享，须注明出处和作者并保留模型名称），
-Qwen3-ASR-0.6B 为 Apache-2.0，Silero VAD 为 MIT 许可；许可证全文随模型下载（`LICENSE-SenseVoice.txt`、
-`LICENSE-Qwen3-ASR.txt`、`LICENSE-silero-vad.txt`）。
+Qwen3-ASR-0.6B 为 Apache-2.0，Silero VAD 为 MIT 许可；许可证全文随模型下载：SenseVoice 带
+`LICENSE-SenseVoice.txt` 和 `LICENSE-silero-vad.txt`，Qwen3-ASR 带 `LICENSE-Qwen3-ASR.txt`（macOS 版里 Silero VAD 的
+MIT 原文在应用内的 `voice-models-NOTICE.txt`）。
 
 ## 实现
 

@@ -12,3 +12,5 @@ Gemma 4 26B), checked automatically and corrected by hand.
 License: GNU General Public License, version 3 only (GPL-3.0-only), the text of which is in
 rime-ice-GPL-3.0.txt beside this file. The word lists as text, and the corrections, are in
 https://github.com/dd1000001000/zhiyi-glossary .
+Version 2 of both packs is made from base/, corrections/ and tools/ of that repository at commit
+c878e01067d7bcfa85a8523c88f7e9b8afb81372.

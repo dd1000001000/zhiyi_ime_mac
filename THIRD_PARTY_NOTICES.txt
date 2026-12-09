@@ -133,7 +133,9 @@ License: Apache License 2.0
 The Wubi dictionary and symbol categories distributed with 知意输入法 are derived
 from this project. The Apache License 2.0 text is included in
 data/licenses/Apache-2.0.txt in source distributions and licenses/Apache-2.0.txt
-in binary packages.
+in binary packages. The data were taken while that project was under the Apache
+License 2.0; it changed its LICENSE to MIT on 2026-10-29 (commit
+33a1f9430fa9bcb30b2f32b698e4e497f8864091).
 
 
 U mode character data (data/uv_chars.tsv)
@@ -354,6 +356,10 @@ luna_pinyin, libpinyin, libime, Qingjian and Microsoft Pinyin), readings from py
 and librime with the Rime schemas. These only produced training rows; none of them is in the
 model.
 
+C4, FineWeb and FineWeb-2 are web text from Common Crawl; their dataset cards say that use of
+them is also subject to Common Crawl's Terms of Use, https://commoncrawl.org/terms-of-use. The
+ODC Attribution License 1.0 is at https://opendatacommons.org/licenses/by/1-0/ .
+
 
 Word n-gram (ngram/zh.ngram)
 ----------------------------
@@ -369,6 +375,15 @@ in n-grams counted on CSL, the Chinese Scientific Literature dataset (Li et al.,
 https://github.com/ydli-ai/CSL, Apache License 2.0, and on the science and technology pages of
 SkyPile-150B (Skywork Community License), the Chinese portion of C4 (ODC-BY 1.0) and FineWeb-2
 (ODC-By 1.0), then pruned it by relative entropy to 4 million bigrams and trigrams.
+Changed by 知意输入法 in 2026-10 (science text mixed in, pruned, converted to the binary format of
+engine/src/laya/ngram.h).
+libime's language model data is Copyright 2022~2026 CSSlayer <wengxt@gmail.com>,
+LGPL-2.1-or-later (REUSE.toml of https://github.com/fcitx/libime at commit
+53df6a248793f9a00c1769e658630de313f3e419). Youmo IME's mixed model is the file lm.tar.zst of the
+engine-data releases of https://github.com/Sraw/youmo-ime .
+The Common Crawl pages, and the C4 and FineWeb-2 text, which comes from Common Crawl, are also
+subject to Common Crawl's Terms of Use, https://commoncrawl.org/terms-of-use. The ODC
+Attribution License 1.0 is at https://opendatacommons.org/licenses/by/1-0/ .
 
 
 Voice input models (downloaded separately, not in the installer)
@@ -443,6 +458,9 @@ llama.cpp (offline translation runtime)
 Upstream: https://github.com/ggml-org/llama.cpp
 Version: b11480
 License: MIT
+Source: https://github.com/ggml-org/llama.cpp/archive/refs/tags/b11480.tar.gz (commit
+d6cf9acb25e6c657d6c6a4645ab7b69fce119995, SHA-256
+2a4eb433391d314e3413f09ea212473d9e42214ff290444811332808b4dd8fd6)
 
 知意输入法 runs llama.cpp's llama-server with a small patch of its own under the same license
 (scripts/llama_server_pos). macOS packages built with offline translation carry their own build,
@@ -545,15 +563,26 @@ trained, naming versions 2, 3, 4 and 5.
 - Base model: NiuTrans LMT-60-0.6B, https://huggingface.co/NiuTrans/LMT-60-0.6B ,
   Apache License 2.0.
 - Distilled from translations made by Tencent Hy-MT2-7B, https://huggingface.co/tencent/Hy-MT2-7B ,
-  and Hy-MT2-30B-A3B, https://huggingface.co/tencent/Hy-MT2-30B-A3B , Apache License 2.0.
+  and Hy-MT2-30B-A3B, https://huggingface.co/tencent/Hy-MT2-30B-A3B , Apache License 2.0,
+  Copyright (C) 2026 Tencent.
 - Version 5 (V5-Preview) was trained further from version 4; the translations of candidates in
   their context that it learned from were written by Qwen3.8-27B (Qwen team, Alibaba Cloud),
   https://huggingface.co/Qwen , Apache License 2.0, and GlotLID,
-  https://huggingface.co/cis-lmu/glotlid , Apache License 2.0, told the language of translations
-  in its reinforcement learning.
-- https://github.com/dd1000001000/zhiyi_models lists SkyPile-150B, LCCC, C4 and mC4, SODA and
-  Tatoeba as the text of the word choice, composition and translation training data, without
-  saying which version of the translation model used which of them.
+  https://huggingface.co/cis-lmu/glotlid , Apache License 2.0 with its authors' additional
+  notices, told the language of translations in its reinforcement learning.
+- Text translated for training. The release notes of versions 3 and 4
+  (https://github.com/dd1000001000/zhiyi_models/releases) say that the source texts came from the
+  following. Version 5 was trained further from the version 4 line; the release notes of the later
+  versions do not name the sources of the text added after version 4.
+  - SkyPile-150B (Skywork), https://huggingface.co/datasets/Skywork/SkyPile-150B, Skywork
+    Community License;
+  - LCCC (Wang et al., 2020), https://github.com/thu-coai/CDial-GPT, MIT License;
+  - C4 (Raffel et al., 2020), https://huggingface.co/datasets/allenai/c4, ODC-By 1.0
+    (https://opendatacommons.org/licenses/by/1-0/), also subject to Common Crawl's Terms of Use
+    (https://commoncrawl.org/terms-of-use);
+  - Tatoeba, https://tatoeba.org, CC BY 2.0 FR (https://creativecommons.org/licenses/by/2.0/fr/).
+  The project's model pages also list mC4 and SODA (https://huggingface.co/datasets/allenai/soda,
+  CC BY 4.0) among the training text of its models, without saying which model used them.
 
 
 Learning mode language packs
