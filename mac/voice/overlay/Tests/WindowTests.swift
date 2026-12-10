@@ -325,6 +325,8 @@ func registerWindowTests() {
         T.expect(panel.becomesKeyOnlyIfNeeded && !panel.hidesOnDeactivate && !panel.ignoresMouseEvents)
         T.expect(panel.collectionBehavior.contains(.fullScreenAuxiliary))
         T.expect(panel.collectionBehavior.contains(.canJoinAllSpaces))
+        // A stationary window stays lost from full screen Spaces once one of them has closed.
+        T.expect(panel.collectionBehavior.contains(.transient) && !panel.collectionBehavior.contains(.stationary))
         T.expectEqual(panel.level.rawValue, NSWindow.Level.statusBar.rawValue)
         T.expect(!panel.isOpaque && panel.hasShadow)
         T.expect(panel.contentView === panel.view)

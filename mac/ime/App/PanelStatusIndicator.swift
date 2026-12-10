@@ -138,7 +138,8 @@ private final class IndicatorPanel: NSPanel {
         hasShadow = true
         ignoresMouseEvents = true
         animationBehavior = .none
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        // `.transient`, not `.stationary`: see CandidatePanel.
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
         level = .floating
     }
 

@@ -61,7 +61,10 @@ final class CandidatePanel: NSPanel {
         acceptsMouseMovedEvents = true
         isMovableByWindowBackground = false
         animationBehavior = .none
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        // `.transient`, not `.stationary`: a stationary window was lost from other full screen Spaces
+        // when one of them closed (macOS 27), and showing it again did not bring it back; the
+        // candidates were then missing over a full screen application.
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
         level = .floating
 
         self.contentView = backdrop

@@ -40,7 +40,8 @@ final class VoiceOverlayPanel: NSPanel, VoiceOverlayPresenting {
         acceptsMouseMovedEvents = true
         isMovableByWindowBackground = false
         animationBehavior = .none
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+        // `.transient`, not `.stationary`: see CandidatePanel.
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
         level = NSWindow.Level(rawValue: Self.minimumLevel)
         setAccessibilityLabel("Zhiyi IME Voice")
         contentView = view
