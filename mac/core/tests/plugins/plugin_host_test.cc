@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <future>
 #include <set>
@@ -647,8 +648,22 @@ int run_host(const std::string& root) {
     for (;;) pause();
 }
 
+// What `csrutil status` says of System Integrity Protection, its first line; "" when it cannot be run.
+std::string integrity_protection_status() {
+    FILE* pipe = popen("/usr/bin/csrutil status 2>/dev/null", "r");
+    if (!pipe) return "";
+    char line[256] = {};
+    const bool read = std::fgets(line, sizeof line, pipe) != nullptr;
+    pclose(pipe);
+    std::string status = read ? line : "";
+    while (!status.empty() && (status.back() == '\n' || status.back() == '\r')) status.pop_back();
+    return status;
+}
+
 // The reason a plugin is kept apart at all: the loader's variables put nobody's code into a program
-// with the hardened runtime, which this one is.
+// with the hardened runtime, which this one is. macOS holds that only while System Integrity
+// Protection is on; with it off (GitHub's hosted runners) the last check says nothing about us and
+// is left out. Any other status keeps it.
 void test_hardened_program_takes_no_library(const std::string& self) {
     World world;
     const std::string marker = world.temp.path + "/injected";
@@ -662,6 +677,12 @@ void test_hardened_program_takes_no_library(const std::string& self) {
     fs::remove(marker);
     child = start({self, "--nothing"}, environment);
     CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    const std::string protection = integrity_protection_status();
+    std::printf("%s\n", protection.empty() ? "csrutil status: no answer" : protection.c_str());
+    if (protection == "System Integrity Protection status: disabled.") {
+        std::printf("NOT CHECKED here: the hardened runtime refuses no library while protection is off\n");
+        return;
+    }
     CHECK(!fs::exists(marker));
 }
 
