@@ -189,6 +189,25 @@ bool valid_utf8_path(const std::string& path) {
 // default.json, which is the file being read), so a user of a new installation whose settings
 // were saved once without a fuzzy_groups entry would get en=eng and in=ing switched on at the
 // next start. A Mac installation has no versions before 1.5.16 to carry over.
+
+// The Windows settings editor writes the whole configuration, so a settings file there always has
+// schema.version, a "learning" section and a "context" section. The engine reads a file without
+// them as one written by an older version (Config::load_user_json, apply_config_json):
+//  - without "learning" it drops the user's style.layout (the candidate window stays vertical);
+//  - without "context" it migrates the numbers of the model roles from the old keys, and a role
+//    served by a plugin gets 32 characters, not the 128 / 256 the Models page offers;
+//  - without schema.version every migration for files older than 1.1 ... 1.4 runs again at
+//    every load.
+// The Mac settings program writes only what the user changed, and never a version.
+// ConfigStore::engine_user_json adds what is missing, as Windows would have written it, to the
+// copy the engine reads; the file, and the backups made from it, keep only what the user changed.
+bool object_member(const nlohmann::json& j, const char* section) {
+    return j.contains(section) && j[section].is_object();
+}
+
+bool has_member(const nlohmann::json& j, const char* section, const char* key) {
+    return object_member(j, section) && j[section].contains(key);
+}
 #endif  // _WIN32
 
 } // namespace
@@ -417,6 +436,39 @@ bool ConfigStore::commit_update(const PreparedConfigUpdate& update, unsigned lon
     return true;
 }
 
+#ifndef _WIN32
+std::string ConfigStore::engine_user_json(const cxxime::Config& package,
+                                          const std::string& user_config_json) {
+    try {
+        nlohmann::json user = nlohmann::json::parse(user_config_json);
+        if (!user.is_object()) return user_config_json;
+        const bool has_version = object_member(user, "schema") && user["schema"].contains("version") &&
+                                 user["schema"]["version"].is_string();
+        // A file with a version and no "learning" is one Windows wrote before that section
+        // existed: it is read as Windows reads it (the layout dropped).
+        const bool learning_given = has_version || object_member(user, "learning");
+        // A context given through the old keys (an older Windows file, or a backup of one) is
+        // migrated from them, as Windows reads that file.
+        const bool context_given = object_member(user, "context") ||
+                                   has_member(user, "plugins", "context_chars") ||
+                                   has_member(user, "laya", "context_chars") ||
+                                   has_member(user, "learning", "translator_context_chars");
+        if (has_version && learning_given && context_given) return user_config_json;
+
+        const nlohmann::json whole = nlohmann::json::parse(package.to_user_json());
+        if (!has_version) {
+            if (!object_member(user, "schema")) user["schema"] = nlohmann::json::object();
+            user["schema"]["version"] = whole.at("schema").at("version");
+        }
+        if (!learning_given) user["learning"] = nlohmann::json::object();
+        if (!context_given) user["context"] = whole.at("context");
+        return user.dump();
+    } catch (const nlohmann::json::exception&) {
+        return user_config_json;  // load_user_json reports what it cannot read
+    }
+}
+#endif
+
 bool ConfigStore::build_effective_config(const std::string& user_config_json,
                                          std::shared_ptr<const cxxime::Config>* config,
                                          unsigned long* error_code,
@@ -429,7 +481,13 @@ bool ConfigStore::build_effective_config(const std::string& user_config_json,
         }
         return false;
     }
+#ifdef _WIN32
     if (!candidate->load_user_json(user_config_json)) {
+#else
+    // Read as Windows would have written it (engine_user_json); the candidate holds the package's
+    // settings here.
+    if (!candidate->load_user_json(engine_user_json(*candidate, user_config_json))) {
+#endif
         set_failure(failure, ConfigStoreFailure::kUserConfig);
         if (error_code) {
             *error_code = ERROR_INVALID_DATA;

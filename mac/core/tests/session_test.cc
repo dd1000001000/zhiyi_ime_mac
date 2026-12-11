@@ -31,6 +31,8 @@
 
 #include <zhiyi/vk_codes.h>
 
+#include <json.hpp>
+
 #include <cxxime/aux_code.h>
 #include <cxxime/config.h>
 #include <cxxime/context_budget.h>
@@ -2061,6 +2063,212 @@ void test_shared_state_updates_are_not_lost() {
     for (auto& typist : typists) end_session(mgr, typist->id());
 }
 
+// The Mac settings program writes only what the user changed. Windows writes the whole
+// configuration, so its files always have schema.version, "learning" and "context"; without them
+// the engine reads a file as an older version's (the user's horizontal layout dropped, the model
+// roles' context numbers migrated, the old migrations run again). ConfigStore gives the engine the
+// file as Windows would have written it (ConfigStore::engine_user_json): each file here gives the
+// same effective settings as that whole file. The file itself, and so a backup, keeps only what
+// the user changed.
+void test_settings_file_read_as_windows_writes_it() {
+    World world;
+    const std::string base = cxxime::data_path("default.json");
+    const std::string user = cxxime::user_data_path("default.json");
+    cxxime::Config package_config;
+    CHECK(package_config.load(base));
+    const nlohmann::json package = nlohmann::json::parse(package_config.to_user_json());
+
+    // A member of a parsed file, or null: the checks below report a missing one, they do not throw.
+    const auto member = [](const nlohmann::json& j, const char* a, const char* b = nullptr) -> nlohmann::json {
+        if (!j.is_object() || !j.contains(a)) return nullptr;
+        const nlohmann::json& x = j.at(a);
+        if (!b) return x;
+        if (!x.is_object() || !x.contains(b)) return nullptr;
+        return x.at(b);
+    };
+    CHECK(member(package, "schema", "version").is_string() && member(package, "context").is_object());
+    const auto write_user = [&](const std::string& text) {
+        std::ofstream file(user, std::ios::binary | std::ios::trunc);
+        file << text;
+    };
+    const auto start = [&](ConfigStore* store, std::shared_ptr<const cxxime::Config>* loaded) {
+        unsigned long error = 0;
+        return store->initialize(base, user, cxxime::data_path("themes.json"), loaded, &error);
+    };
+    // What the engine makes of `text` as the user layer of a whole Windows file: the package's
+    // settings written out in full, with `text` merged over them.
+    const auto as_windows = [&](const std::string& text) {
+        nlohmann::json whole = package;
+        whole.merge_patch(nlohmann::json::parse(text));
+        auto config = std::make_shared<cxxime::Config>();
+        CHECK(config->load(base) && config->load_user_json(whole.dump()));
+        return config;
+    };
+    const auto same_effect = [&](const cxxime::Config& a, const cxxime::Config& b) {
+        return a.layout == b.layout && a.context.rank == b.context.rank &&
+               a.context.compose == b.context.compose && a.context.next == b.context.next &&
+               a.context.translate == b.context.translate && a.to_user_json() == b.to_user_json();
+    };
+    const auto engine_reads = [&](const std::string& text) {
+        return nlohmann::json::parse(ConfigStore::engine_user_json(package_config, text));
+    };
+
+    // The candidate window made horizontal on the Skins page, the Learning page never touched.
+    {
+        const std::string text = R"({"style":{"layout":"horizontal"}})";
+        write_user(text);
+        ConfigStore store;
+        std::shared_ptr<const cxxime::Config> loaded;
+        CHECK(start(&store, &loaded));
+        CHECK(loaded && loaded->layout == "horizontal");
+        CHECK(loaded && same_effect(*loaded, *as_windows(text)));
+        // The settings stay as the user wrote them (a backup carries only this).
+        CHECK(nlohmann::json::parse(store.user_config_json()) == nlohmann::json::parse(text));
+        CHECK(read_file(user) == text);
+        const nlohmann::json read = engine_reads(text);
+        CHECK(member(read, "schema", "version") == member(package, "schema", "version"));
+        CHECK(member(read, "learning") == nlohmann::json::object());
+        CHECK(member(read, "context") == member(package, "context"));
+        CHECK(member(read, "style", "layout") == "horizontal");
+
+        // A change: the file gets only the change; the engine still reads the layout.
+        PreparedConfigUpdate update;
+        unsigned long error = 0;
+        CHECK(store.prepare_update({{cxxime::UserConfigMutationKind::kMergePatch, R"({"engine":{"page_size":5}})"}},
+                                   &update, &error));
+        CHECK(nlohmann::json::parse(update.user_config_json) ==
+              nlohmann::json::parse(R"({"style":{"layout":"horizontal"},"engine":{"page_size":5}})"));
+        CHECK(update.config && update.config->layout == "horizontal" && update.config->page_size == 5);
+        CHECK(store.prepare_update({{cxxime::UserConfigMutationKind::kReplace, text}}, &update, &error));
+        CHECK(nlohmann::json::parse(update.user_config_json) == nlohmann::json::parse(text));
+        CHECK(update.config && update.config->layout == "horizontal");
+    }
+
+    // A plugin chosen for word choice and next words on the Models page: the roles keep the numbers
+    // of the package. A plugin counts only where plugin_barrier() is kNone (a hardened build with
+    // the zhiyi-plugin-guard helper): only there would the engine migrate the roles to 32. On this
+    // test build the effect checks pass either way; the check of what the engine reads is the one
+    // that guards the completion (the first case checks that the engine is given it).
+    {
+        const std::string text = R"({"plugins":{"enable":true,"rank":"example.rank","next":"example.next"}})";
+        write_user(text);
+        ConfigStore store;
+        std::shared_ptr<const cxxime::Config> loaded;
+        CHECK(start(&store, &loaded));
+        CHECK(loaded && same_effect(*loaded, *as_windows(text)));
+        CHECK(loaded && member(package, "context", "rank") == loaded->context.rank &&
+              member(package, "context", "next") == loaded->context.next);
+        CHECK(member(engine_reads(text), "context") == member(package, "context"));
+    }
+
+    // No schema.version: the migrations for older files do not run again. A rank_prior_weight of
+    // 0.4 is what a file older than 1.1 meant by the default, and is reset only there.
+    {
+        const std::string text = R"({"laya":{"rank_prior_weight":0.4}})";
+        write_user(text);
+        ConfigStore store;
+        std::shared_ptr<const cxxime::Config> loaded;
+        CHECK(start(&store, &loaded));
+        CHECK(loaded && same_effect(*loaded, *as_windows(text)));
+        CHECK(member(nlohmann::json::parse(loaded ? loaded->to_user_json() : "{}"), "laya", "rank_prior_weight") == 0.4);
+    }
+
+    // No settings file yet: the same as the package; nothing is written.
+    {
+        std::remove(user.c_str());
+        ConfigStore store;
+        std::shared_ptr<const cxxime::Config> loaded;
+        CHECK(start(&store, &loaded));
+        CHECK(loaded && same_effect(*loaded, package_config));
+        CHECK(nlohmann::json::parse(store.user_config_json()) == nlohmann::json::object());
+        CHECK(!file_exists(user));
+    }
+
+    // What the file already says is kept: its own version (a backup from Windows, migrated as that
+    // version), its "learning" and "context".
+    {
+        const std::string text =
+            R"({"schema":{"version":"1.2"},"learning":{"chinese_target":""},"context":{"rank":100}})";
+        CHECK(engine_reads(text) == nlohmann::json::parse(text));
+        write_user(text);
+        ConfigStore store;
+        std::shared_ptr<const cxxime::Config> loaded;
+        CHECK(start(&store, &loaded));
+        CHECK(loaded && loaded->context.rank == 100);
+    }
+
+    // The old keys of an older Windows file: its context is still migrated from them (64, not the
+    // package's numbers).
+    {
+        const std::string text = R"({"schema":{"version":"1.2"},"laya":{"context_chars":64}})";
+        CHECK(member(package, "context", "rank") != 64);
+        CHECK(engine_reads(text) == nlohmann::json::parse(text));
+        write_user(text);
+        ConfigStore store;
+        std::shared_ptr<const cxxime::Config> loaded;
+        CHECK(start(&store, &loaded));
+        CHECK(loaded && loaded->context.rank == 64 && loaded->context.compose == 64);
+    }
+    // (A whole file of a later Windows has a "context" section, so it is no model for these.)
+    for (const char* text : {R"({"plugins":{"context_chars":64}})",
+                             R"({"learning":{"translator_context_chars":200}})"}) {
+        const nlohmann::json read = engine_reads(text);
+        CHECK(!read.contains("context") && member(read, "schema", "version").is_string());
+    }
+    {
+        CHECK(member(package, "context", "translate") != 200);
+        write_user(R"({"learning":{"translator_context_chars":200}})");
+        ConfigStore store;
+        std::shared_ptr<const cxxime::Config> loaded;
+        CHECK(start(&store, &loaded));
+        CHECK(loaded && loaded->context.translate == 200);
+    }
+
+    // A file Windows wrote before the "learning" section existed (it has a version): read as
+    // Windows reads it, the layout dropped.
+    {
+        const std::string text = R"({"schema":{"version":"1.0"},"style":{"layout":"horizontal"}})";
+        const nlohmann::json read = engine_reads(text);
+        CHECK(!read.contains("learning") && member(read, "context") == member(package, "context"));
+        write_user(text);
+        ConfigStore store;
+        std::shared_ptr<const cxxime::Config> loaded;
+        CHECK(start(&store, &loaded));
+        CHECK(loaded && loaded->layout == "vertical");
+    }
+
+    // A "learning" section, no version (a Learning page change): the version and the context are
+    // added, the section is the user's.
+    {
+        const std::string text = R"({"learning":{"chinese_target":""},"style":{"layout":"horizontal"}})";
+        const nlohmann::json read = engine_reads(text);
+        CHECK(member(read, "learning") == member(nlohmann::json::parse(text), "learning"));
+        CHECK(member(read, "schema", "version") == member(package, "schema", "version") &&
+              member(read, "context") == member(package, "context"));
+        write_user(text);
+        ConfigStore store;
+        std::shared_ptr<const cxxime::Config> loaded;
+        CHECK(start(&store, &loaded));
+        CHECK(loaded && loaded->layout == "horizontal" && same_effect(*loaded, *as_windows(text)));
+    }
+
+    // Another migration: next_min_probability 0.01 is kept in a file of this program, migrated in
+    // a file that says it is older than 1.3.
+    {
+        const auto next_min = [&](const std::string& text) {
+            write_user(text);
+            ConfigStore store;
+            std::shared_ptr<const cxxime::Config> loaded;
+            CHECK(start(&store, &loaded));
+            return member(nlohmann::json::parse(loaded ? loaded->to_user_json() : "{}"), "laya",
+                          "next_min_probability");
+        };
+        CHECK(next_min(R"({"laya":{"next_min_probability":0.01}})") == 0.01);
+        CHECK(next_min(R"({"schema":{"version":"1.2"},"laya":{"next_min_probability":0.01}})") != 0.01);
+    }
+    std::remove(user.c_str());
+}
+
 // A style key writes a patch that the writer applies later (patches within 16 ms go together).
 // Two keys in a row, the second after the writer took the first patch: the first patch, applied
 // after the second key, does not put the user back in the first style.
@@ -2576,6 +2784,7 @@ int main() {
         {"word list import during a reload", test_word_list_import_during_reload},
         {"shared state updates are not lost", test_shared_state_updates_are_not_lost},
         {"style keys are not echoed back", test_style_keys_are_not_echoed_back},
+        {"settings file read as Windows", test_settings_file_read_as_windows_writes_it},
         {"caps lock key is eaten", test_caps_lock_key_is_eaten},
         {"default shortcuts on macOS", test_default_shortcuts_on_macos},
         {"apostrophe separates syllables", test_apostrophe_separates_syllables},

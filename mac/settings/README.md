@@ -884,8 +884,10 @@ test program, not in the built app; no upgrade has been tried.
 | `learning.translator_device` | menu: graphics processor (`metal`), `cpu` | greyed as the switch, and while it is off; any other value is shown as an entry of its own |
 
 * **Why the layout is stated.** `Config::load_user_json` ignores `style.layout` of a settings file
-  without a "learning" section. The patch that adds that section would otherwise bring back a
-  horizontal layout of the user's file that nothing shows before.
+  without a "learning" section. The Mac input method reads this program's file with one added
+  (`ConfigStore::engine_user_json`, which also adds the version and the "context" numbers that
+  Windows always writes), but Windows reading a backup of it, and the Mac versions up to 1.8.0, do
+  not: there the patch that adds the section would bring back a horizontal layout nobody saw.
 * **The preview** reads the chosen language's pack from the data folder (Chinese candidates, else
   English ones). The General page says that translations show in the vertical layout only
   (`general.layout_hint`, as Windows); the Learning page says it when the layout hides them.

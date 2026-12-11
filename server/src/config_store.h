@@ -55,6 +55,17 @@ public:
     bool commit_update(const PreparedConfigUpdate& update, unsigned long* error_code);
     const std::string& user_config_json() const { return user_config_json_; }
 
+#ifndef _WIN32
+    // The user's settings as the engine reads them (macOS): the settings program writes only what
+    // the user changed, Windows the whole configuration; what Windows always writes and the engine
+    // reads as "an older version" when it is missing (schema.version, "learning", "context") is
+    // added from `package`, the package's settings. "learning" only to a file without a version: one
+    // with a version and without it was written by Windows before the section existed, and is read
+    // as Windows reads it. The file itself is not changed.
+    static std::string engine_user_json(const cxxime::Config& package,
+                                        const std::string& user_config_json);
+#endif
+
 private:
     bool build_effective_config(const std::string& user_config_json,
                                 std::shared_ptr<const cxxime::Config>* config,

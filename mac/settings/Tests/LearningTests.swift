@@ -188,8 +188,9 @@ func registerLearningTests() {
         TestKit.expect(!page.learning.layoutHidesTranslations)
         _ = await page.sent()
 
-        // The window shows vertical already: the patch states it all the same, because the input
-        // method ignores the layout of a settings file without a "learning" section.
+        // The window shows vertical already: the patch states it all the same, because a reader of
+        // the file that does not add a "learning" section (Windows, the Mac up to 1.8.0) ignores
+        // the layout of a settings file without one.
         initial = ConfigSchema.defaultDocument()
         let vertical = await Page.make(initial: initial)
         vertical.model.set("learning.english_target", .string("zh"))

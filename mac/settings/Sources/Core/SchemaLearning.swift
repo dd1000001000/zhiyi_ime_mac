@@ -70,9 +70,12 @@ enum LearningRules {
     }
 
     /// A patch that chooses a translation language says the layout too, even when the window already
-    /// showed the vertical one: for a settings file without a "learning" section the input method
-    /// ignores its style.layout (Config::load_user_json), and the section this patch adds would
-    /// bring back a horizontal layout nobody sees now. (Windows writes the whole configuration.)
+    /// showed the vertical one, so that the file says what the window shows to every reader:
+    /// Config::load_user_json ignores the style.layout of a settings file without a "learning"
+    /// section. The Mac input method reads a file of this program with one added
+    /// (ConfigStore::engine_user_json); Windows, reading a backup of it, and the Mac versions up to
+    /// 1.8.0 do not, and there the section this patch adds would bring back a horizontal layout
+    /// nobody saw. (Windows writes the whole configuration.)
     static func completing(_ patch: JSONValue, from document: JSONValue) -> JSONValue {
         let chooses = [LearningKeys.chineseTarget, LearningKeys.englishTarget].contains {
             !(patch.value(at: $0.path)?.stringValue ?? "").isEmpty

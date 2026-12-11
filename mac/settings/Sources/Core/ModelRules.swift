@@ -159,8 +159,10 @@ enum ModelRules {
         return .key("models.context_builtin_cap", args: [String(builtin)])
     }
 
-    /// A patch that sets one of the numbers says all four: a settings file whose "context" section
-    /// has only one of them loses the numbers the input method migrated from the older keys.
+    /// A patch that sets one of the numbers says all four, as the window shows them: a "context"
+    /// section stops the input method from reading the package's numbers for it
+    /// (ConfigStore::engine_user_json), and the roles a partial section leaves out would be migrated
+    /// from the older keys instead (32 characters for a role a plugin serves).
     static func completing(_ patch: JSONValue, from document: JSONValue) -> JSONValue {
         guard patch.value(at: ["context"])?.objectValue != nil else { return patch }
         var out = patch
