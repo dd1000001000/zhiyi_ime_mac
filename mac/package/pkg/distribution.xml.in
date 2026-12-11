@@ -18,5 +18,7 @@
     <choice id="main" title="@PRODUCT_NAME@" visible="false">
         <pkg-ref id="@PKG_IDENTIFIER@"/>
     </choice>
-    <pkg-ref id="@PKG_IDENTIFIER@" onConclusion="None">component.pkg</pkg-ref>
+    <!-- A log out at the end, as Squirrel and Mozc ask: the input menu and the Caps Lock switch to ABC
+         keep what they read at login until then. -->
+    <pkg-ref id="@PKG_IDENTIFIER@" onConclusion="RequireLogout">component.pkg</pkg-ref>
 </installer-gui-script>

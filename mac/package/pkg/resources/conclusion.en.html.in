@@ -8,6 +8,7 @@ h2 { font-size: 16px; }
 <body>
 <h2>@DISPLAY_NAME@ is installed</h2>
 <p>After a first installation the settings program opens its setup guide by itself (not after an upgrade; if it does not open, the installation is fine: follow the steps below).</p>
+<p>The installation ends with a <b>log out</b> (the installer asks for it): after logging in again the menu bar icon and the Caps Lock switch to ABC work. Save your work in other programs first; on a first installation you can add the input method as below before logging out.</p>
 <p>Add it once (not needed when upgrading):</p>
 <ol>
 <li>Open System Settings, Keyboard, Text Input, Edit...</li>

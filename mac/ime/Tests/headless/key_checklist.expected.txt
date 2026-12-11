@@ -17,9 +17,9 @@
 {"composing": false, "indicator": ["大写"], "line": "{caps}a", "marked": "", "passed": ["a"], "text": ""}
 {"composing": false, "indicator": ["大写"], "line": "{caps}nihao", "marked": "", "passed": ["n", "i", "h", "a", "o"], "text": ""}
 {"composing": true, "indicator": ["大写", "中"], "line": "{caps}{caps}nihao", "marked": "ni'hao", "passed": [], "text": "ni'hao"}
-{"composing": false, "indicator": ["大写"], "line": "nihao{caps}", "marked": "", "passed": [], "text": ""}
-{"composing": false, "indicator": ["大写"], "line": "nihao{caps}x", "marked": "", "passed": ["x"], "text": ""}
-{"composing": false, "indicator": ["大写"], "line": "nihao{caps}{enter}", "marked": "", "passed": ["enter"], "text": ""}
+{"composing": false, "indicator": ["大写"], "line": "nihao{caps}", "marked": "", "passed": [], "text": "nihao"}
+{"composing": false, "indicator": ["大写"], "line": "nihao{caps}x", "marked": "", "passed": ["x"], "text": "nihao"}
+{"composing": false, "indicator": ["大写"], "line": "nihao{caps}{enter}", "marked": "", "passed": ["enter"], "text": "nihao"}
 {"composing": false, "indicator": ["大写"], "line": "{caps}A", "marked": "", "passed": ["A"], "text": ""}
 {"composing": false, "config": {"ui": {"language": "en-US"}}, "indicator": ["Caps"], "line": "{caps}", "marked": "", "passed": [], "text": ""}
 {"composing": false, "config": {"ui": {"language": "en-US"}}, "indicator": ["Caps"], "line": "{caps}a", "marked": "", "passed": ["a"], "text": ""}

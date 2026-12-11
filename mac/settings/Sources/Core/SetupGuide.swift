@@ -26,12 +26,25 @@ enum InputSourceState: String, Equatable, Sendable {
     /// Added and the current one.
     case selected
 
-    /// The state of the input sources the system gave for the input method's identifier (one, or
-    /// more when it has input modes): added when any is, current when any is.
+    /// The state of the input sources given as enabled and selected: added when any is, current when
+    /// any is. With input modes, `of(parts:)` decides which of them count.
     static func of(_ sources: [(enabled: Bool, selected: Bool)]) -> InputSourceState {
         if sources.isEmpty { return .notListed }
         if sources.contains(where: { $0.selected }) { return .selected }
         return sources.contains(where: { $0.enabled }) ? .enabled : .notEnabled
+    }
+
+    /// Every source listed for the identifier. With input modes there is the input method itself
+    /// (`holdsModes`, which cannot be chosen) and its modes (`selectable`). It is added only when
+    /// both are on: a mode that is on by default reads "enabled" before the user has added the input
+    /// method. (The query for enabled sources only cannot tell them apart: once a process has asked
+    /// for all installed ones, it returns such a mode too.) A system input method also lists
+    /// keyboard layouts, which are neither and do not count.
+    static func of(parts: [(holdsModes: Bool, selectable: Bool, enabled: Bool, selected: Bool)]) -> InputSourceState {
+        if parts.isEmpty { return .notListed }
+        let offered = parts.filter(\.selectable)
+        if offered.isEmpty || parts.contains(where: { $0.holdsModes && !$0.enabled }) { return .notEnabled }
+        return of(offered.map { (enabled: $0.enabled, selected: $0.selected) })
     }
 
     var isAdded: Bool { self == .enabled || self == .selected }

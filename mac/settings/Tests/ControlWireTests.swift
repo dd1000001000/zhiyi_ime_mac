@@ -124,6 +124,26 @@ func registerControlWireTests() {
         TestKit.expect(script.contains("plutil -extract \(ControlChannelConfig.infoKey) raw"), "and checks the key it wrote")
     }
 
+    TestKit.test("input method: its Info.plist declares the one input mode the Caps Lock switch needs") {
+        let template = readText(TestKit.repositoryRoot + "/mac/package/Info.plist.template")
+        let filled = template.replacingOccurrences(of: "@@BUNDLE_ID@@", with: "x.inputmethod.y")
+            .replacingOccurrences(of: "@@[A-Z_]+@@", with: "z", options: .regularExpression)
+        let plist = try? PropertyListSerialization.propertyList(from: Data(filled.utf8), format: nil) as? [String: Any]
+        let modes = plist?["ComponentInputModeDict"] as? [String: Any]
+        let list = modes?["tsInputModeListKey"] as? [String: [String: Any]]
+        TestKit.expectEqual(list.map { Array($0.keys) }, ["x.inputmethod.y.Hans"], "one mode, under the bundle identifier")
+        TestKit.expectEqual(modes?["tsVisibleInputModeOrderedArrayKey"] as? [String], ["x.inputmethod.y.Hans"])
+        let mode = list?["x.inputmethod.y.Hans"]
+        TestKit.expectEqual(mode?["TISInputSourceID"] as? String, "x.inputmethod.y.Hans")
+        TestKit.expectEqual(mode?["tsInputModeDefaultStateKey"] as? Bool, true, "on when the input method is added")
+    }
+
+    TestKit.test("input method: its Info.plist lets Caps Lock switch to and from ABC") {
+        let template = readText(TestKit.repositoryRoot + "/mac/package/Info.plist.template")
+        TestKit.expect(firstMatch(#"<key>TICapsLockLanguageSwitchCapable</key>\s*<true/>"#, in: template) != nil,
+                       "as Apple's Pinyin declares it: without it the key only locks capitals")
+    }
+
     TestKit.test("wire: the reconnect pause doubles up to the maximum and starts again after a good connection") {
         var options = SocketBackendOptions()
         options.reconnectMin = 0.1

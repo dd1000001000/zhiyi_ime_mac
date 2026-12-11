@@ -384,8 +384,8 @@ final class InputAdapter {
         }
         guard let answer = send(key, client: client),
               answer.status == .ok || answer.status == .staleCandidate else { return false }
-        // The answer to a modifier event is believed as it is: a switch key bound to "clear" and
-        // Caps Lock (default "clear") end a composition without committing anything, and an
+        // The answer to a modifier event is believed as it is: a switch key or Caps Lock bound to
+        // "clear" ends a composition without committing anything, and an
         // answer that were skipped for that would leave marked text the engine no longer has.
         apply(answer, client: client, lenient: false)
         return false
@@ -1579,7 +1579,7 @@ final class InputAdapter {
     /// composition by committing it: an answer that says "no composition and nothing committed"
     /// is not believed there (the answer to the key down that follows carries the truth), and one
     /// that changes nothing shown is not applied again. The answers to modifier events are not
-    /// lenient: nothing follows them, and Caps Lock (or a switch key bound to "clear") really
+    /// lenient: nothing follows them, and a switch key or Caps Lock bound to "clear" really
     /// ends a composition without a commit.
     ///
     /// `commitMayBringNextWords` false: the call that answered never makes the engine compute next

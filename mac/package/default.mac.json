@@ -1,4 +1,5 @@
 {
+    "ascii_composer": { "switch_key": { "Caps_Lock": "code" } },
     "laya": { "enable": false },
     "style": { "font_face": "PingFang SC" }
 }

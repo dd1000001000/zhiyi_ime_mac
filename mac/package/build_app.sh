@@ -1262,14 +1262,22 @@ printf '%s\n' "$plist" >"$contents/Info.plist"
 if [ "$voice" = 1 ]; then plutil -replace NSMicrophoneUsageDescription -string "$MIC_EN" "$contents/Info.plist"; fi
 printf 'APPL????' >"$contents/PkgInfo"
 
-# The strings: the bundle name, and the name of the input source (its identifier is the key).
+# The strings: the bundle name, and the names of the input source and its input mode (their
+# identifiers are the keys).
 write_strings() {  # lproj name
     mkdir -p "$contents/Resources/$1.lproj"
-    printf 'CFBundleName = "%s";\nCFBundleDisplayName = "%s";\n"%s" = "%s";\n' \
-        "$2" "$2" "$BUNDLE_ID" "$2" >"$contents/Resources/$1.lproj/InfoPlist.strings"
+    printf 'CFBundleName = "%s";\nCFBundleDisplayName = "%s";\n"%s" = "%s";\n"%s.Hans" = "%s";\n' \
+        "$2" "$2" "$BUNDLE_ID" "$2" "$BUNDLE_ID" "$2" >"$contents/Resources/$1.lproj/InfoPlist.strings"
 }
 write_strings en "$DISPLAY_NAME_EN"
 write_strings zh-Hans "$DISPLAY_NAME_ZH"
+# The one input mode (Info.plist.template): without it Caps Lock does not switch to ABC.
+[ "$(plutil -extract ComponentInputModeDict.tsVisibleInputModeOrderedArrayKey.0 raw "$contents/Info.plist")" = "$BUNDLE_ID.Hans" ] ||
+    die "the input method's Info.plist does not declare the input mode $BUNDLE_ID.Hans"
+for lang in en zh-Hans; do
+    grep -q -F "\"$BUNDLE_ID.Hans\" = " "$contents/Resources/$lang.lproj/InfoPlist.strings" ||
+        die "$lang.lproj/InfoPlist.strings does not name the input mode"
+done
 if [ "$voice" = 1 ]; then
     printf 'NSMicrophoneUsageDescription = "%s";\n' "$MIC_EN" >>"$contents/Resources/en.lproj/InfoPlist.strings"
     printf 'NSMicrophoneUsageDescription = "%s";\n' "$MIC_ZH" >>"$contents/Resources/zh-Hans.lproj/InfoPlist.strings"
@@ -1345,7 +1353,8 @@ zy_write_licenses "$root" "$contents/Resources/licenses"
 
 # default.json with the macOS overlay applied (a JSON merge patch: objects merge, other values
 # replace). The overlay turns the reranking model off (the default build has no model; embed_laya
-# below turns it on when the model is embedded) and names a font that exists on macOS.
+# below turns it on when the model is embedded), names a font that exists on macOS, and binds Caps
+# Lock to "code" (the letters typed so far are committed: the key also switches to ABC).
 "$python" -I - "$root/data/default.json" "$overlay" "$data_out/default.json" <<'PY'
 import json, sys
 base_path, overlay_path, out_path = sys.argv[1:4]

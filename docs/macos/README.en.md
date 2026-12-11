@@ -64,7 +64,8 @@ differ between macOS versions:
    "Move to Trash".
 2. Open System Settings > Privacy & Security, scroll down to the message about the package and click
    "Open Anyway".
-3. Confirm, enter an administrator password and finish the installation.
+3. Confirm, enter an administrator password and finish the installation. The installer ends with a log out, after
+   which the menu bar icon and the Caps Lock switch to ABC work.
 4. Add the input method (next section). The installer does not enable it for you.
 
 A package downloaded with a browser is blocked every time, upgrades included. You do not need to turn
@@ -96,7 +97,7 @@ guide" page: whether the input method is added and in use, and the two privacy c
 installation the installer script also tries to open that page itself; the window the
 installer opens checks neither for language pack updates nor for a new version of the application.
 
-**Upgrading** (from 1.7.4 beta not tried yet): run the new package; there is nothing to add again. A text field that had the focus
+**Upgrading** (from 1.7.4 beta not tried yet): run the new package; there is nothing to add again; the installer ends with a log out here too. A text field that had the focus
 before the upgrade may not reconnect: open a new window or reopen the program. Every release is signed
 with the same certificate, so by design the microphone permission survives an upgrade, but macOS may still ask again after this
 update (see [Microphone permission](#microphone-permission)). An ad hoc signed build of your own has a new identity every time, so the
@@ -160,12 +161,19 @@ copied or removed; a check for updates does not hold it up.
 | Action | macOS default | Windows default |
 |---|---|---|
 | Chinese / English | tap Shift | tap Shift |
+| Zhiyi / system English (ABC) | tap Caps Lock | none |
+| Capitals locked | hold Caps Lock | Caps Lock |
 | Input style (full pinyin, initials, Wubi, shuangpin; in English: words / letters) | **Control + ;** | Ctrl + Space |
 | Chinese / English punctuation | Control + . | Ctrl + . |
 | Full / half width | Shift + Space | Shift + Space |
 | Voice input | none, set your own | none, set your own |
 
 - Control + Space is not the default because macOS uses it to switch input sources.
+- Both uses of Caps Lock are handled by macOS, as for Apple's Pinyin: "Use Caps Lock to switch to and from ABC" has
+  to be on in System Settings > Keyboard > Text Input > Edit (the wording differs a little between macOS versions and
+  keyboards), with the ABC input source kept. With it off the key only locks capitals. A tap leads to the system's ABC,
+  which has no Zhiyi English word mode; Zhiyi's own Chinese / English is still Shift. Pressed while typing (tapped or held),
+  the pinyin letters typed so far are entered as they are.
 - Combinations with Command always go to the program and cannot be bound. Option is not used by
   default. F12, Caps Lock and shortcuts the system takes for itself cannot be recorded.
 - A modifier held longer than 0.5 s, or with the selection moved meanwhile, does not count as a tap.

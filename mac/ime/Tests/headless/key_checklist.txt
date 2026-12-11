@@ -20,7 +20,7 @@ nihao{ctrl}x
 {ralt}nihao
 {rctrl}nihao
 
-# 2. Caps Lock: English with the "大写" indicator, a second press returns, a composition is cleared
+# 2. Caps Lock: English with the "大写" indicator, a second press returns, the typed letters are committed
 {caps}
 {caps}a
 {caps}nihao

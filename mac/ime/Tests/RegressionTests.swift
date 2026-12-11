@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
 // Regression tests, one for each fixed defect. Every test here fails without its fix:
-//   * Caps Lock (default binding "clear") during a composition,
+//   * Caps Lock (bound to "clear") during a composition,
 //   * a Command change while Shift is down, and the tap limits (time, selection),
 //   * a failure of the bridge while composing,
 //   * an application that pins its selection or does not tell its marked range,

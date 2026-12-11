@@ -42,6 +42,19 @@ func registerGuideTests() {
         TestKit.expectEqual(InputSourceState.of([(false, false), (true, true), (true, false)]), .selected)
         TestKit.expect(InputSourceState.enabled.isAdded && InputSourceState.selected.isAdded)
         TestKit.expect(!InputSourceState.notEnabled.isAdded && !InputSourceState.notListed.isAdded && !InputSourceState.unknown.isAdded)
+        // With an input mode: the input method itself (holds the modes) and the mode (selectable).
+        TestKit.expectEqual(InputSourceState.of(parts: []), .notListed)
+        TestKit.expectEqual(InputSourceState.of(parts: [(true, false, false, false), (false, true, true, false)]), .notEnabled,
+                            "never added, although a mode that is on by default reads enabled")
+        TestKit.expectEqual(InputSourceState.of(parts: [(true, false, true, false), (false, true, false, false)]), .notEnabled,
+                            "added without its mode: nothing to choose")
+        TestKit.expectEqual(InputSourceState.of(parts: [(true, false, true, false)]), .notEnabled)
+        TestKit.expectEqual(InputSourceState.of(parts: [(true, false, true, false), (false, true, true, false)]), .enabled)
+        TestKit.expectEqual(InputSourceState.of(parts: [(true, false, true, false), (false, true, true, true)]), .selected)
+        TestKit.expectEqual(InputSourceState.of(parts: [(false, true, true, false)]), .enabled, "an input method without modes")
+        TestKit.expectEqual(InputSourceState.of(parts: [(true, false, true, false), (false, true, true, false),
+                                                        (false, false, false, false)]), .enabled,
+                            "a keyboard layout that is off does not count")
     }
 
     TestKit.test("guide: every state has its own text, with the input method's name, in both languages") {

@@ -37,7 +37,7 @@ mac/package/             the app bundle, the installer and the install scripts
   product.env            the identity (bundle id, names, support dir): the only place
   product_env.sh         loader: `get KEY`, `export`
   Info.plist.template, build_app.sh, dev_install.sh (run by hand, never by a build), pkg scripts,
-  default.mac.json       settings overlay (laya.enable=false, font PingFang SC)
+  default.mac.json       settings overlay (laya.enable=false, font PingFang SC, Caps Lock "code")
 ```
 
 Build directories are under `build-mac/<name>` (git-ignored). No build or test script installs or
@@ -75,7 +75,7 @@ registers the input method.
   `mac/core/tests/prepare_test_data.cmake`, which is the recipe) and copied together with
   `default.json`, `punctuation.json`, `english.words.tsv`, `uv_chars.tsv`, `themes.json`, the
   `ui.*.json` files and the package overlay into `<app>/Contents/Resources/data/`. The app passes
-  that folder as `dataDirectory`. `default.mac.json` (laya off, font PingFang SC) replaces the
+  that folder as `dataDirectory`. `default.mac.json` (laya off, font PingFang SC, Caps Lock "code") replaces the
   `default.json` of the bundle at packaging time, not at run time.
 * ZHIYI_HOME: an environment variable, read by `platform/macos/paths.cc` and
   `+[ZYBService defaultUserDataDirectoryNamed:]`. When set it REPLACES the home directory for the
@@ -236,8 +236,7 @@ Otherwise send one engine key:
 for Shift, Control, Option; for Caps Lock one key down `VK_CAPITAL` with the lock bit after the
 event for EVERY change of the lock (macOS sends one event per change; the engine toggles on the
 key down; the key up is never sent), the same as the Windows event. Apply the answer as it is (not
-leniently: the default Caps Lock binding is "clear", which resets a composition and commits nothing,
-and a switch key bound to "clear" does the same; an answer that said "composing: false" and was
+leniently: a switch key or Caps Lock bound to "clear" resets a composition and commits nothing; an answer that said "composing: false" and was
 skipped would leave marked text the engine no longer has). A switch that commits ends the composition
 by inserting the typed letters. Always return false. The tap itself (down, up with no non-modifier
 key code in between) is recognised inside the engine (`AsciiComposer`), which has no clock; the
@@ -256,8 +255,10 @@ combination, a key with no engine code, the tap limits above, the selection move
 composition (stale check). Only when a modifier is currently considered
 down in the tracker. After it the tracker's previous flags are the current ones.
 
-Caps Lock also: with the system setting "use Caps Lock to switch to ABC" the event may not reach the
-input method (not checked); the lock bit on every key keeps the engine in step.
+Caps Lock also: the input method declares `TICapsLockLanguageSwitchCapable` (Info.plist.template), so with the system
+setting "use Caps Lock to switch to and from ABC" on, a tap changes the input source and only a long press locks
+capitals, as for Apple's Pinyin. What of the tap reaches the input method is not checked; the lock bit on every key
+keeps the engine in step.
 
 ### Translation table (by position, ANSI key codes; the controller never looks at characters)
 
@@ -321,7 +322,7 @@ A user config that sets a shortcut keeps it.
 | Action | Default | Config key | Why / notes |
 |---|---|---|---|
 | Chinese / English | tap Shift (left or right; "code": the letters typed so far are committed first) | `ascii_composer.switch_key.Shift_L` / `Shift_R` | The Mac convention. A tap is a Shift down and up with no other key between (limits: Key model) |
-| Chinese / English, second way | Caps Lock = "clear" | `ascii_composer.switch_key.Caps_Lock` | Existing: resets the composition, commits nothing |
+| Capitals (a long press where the system switches input sources with it) | Caps Lock = "code" (`default.mac.json`) | `ascii_composer.switch_key.Caps_Lock` | The letters typed so far are committed first, as Apple's Pinyin does: the same key switches to ABC, which must not drop them. Windows keeps "clear" |
 | Input style cycle (Chinese mode); English word style (English mode) | Ctrl+; | `shortcuts.english_style` | Replaces Ctrl+Space, which macOS takes. No system or Cocoa binding on ; |
 | Chinese / English punctuation | Ctrl+. | `shortcuts.punct_toggle` | No system binding |
 | Full / half width | Shift+Space | `shortcuts.shape_toggle` | No system binding. As on Windows, a Shift still held after a capital letter makes the next space a width toggle |
@@ -412,7 +413,7 @@ written `{shift+2}` and `{shift+3}`.
 | # | Behaviour | Status | Notes |
 |---|---|---|---|
 | 1 | Shift tap: Chinese / English, letters committed first (`code`); `inline_ascii`, `candidate`, `clear`, `set_ascii_mode`, `unset_ascii_mode`, `noop`; left and right told apart; Shift+letter is no tap; Control and Option taps | works | Control and Option taps are `noop` by default; set `Control_L` / `Alt_L` to act |
-| 2 | Caps Lock: English with the "大写" indicator, a second press returns; during a composition `clear` | works | Letters pass to the application while it is on |
+| 2 | Caps Lock: English with the "大写" indicator, a second press returns; during a composition the typed letters are committed (`code`) | works | Letters pass to the application while it is on |
 | 3 | Ctrl / Alt combinations: idle ones pass; while composing the ones the engine does not know are eaten; configured ones fire by key position (F6, Alt+Z, Ctrl+Shift+E) | works | Command combinations are never taken (Key model, step 4) |
 | 4 | Tab / Shift+Tab move the highlight (wrapping); Ctrl+Tab and Alt+Tab are eaten while composing | works | Idle Tab passes |
 | 5 | Up / Down move the highlight and flip the page at its edge; Left / Right move the cursor in the preedit | works | |

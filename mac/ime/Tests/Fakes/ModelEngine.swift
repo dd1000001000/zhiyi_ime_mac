@@ -22,7 +22,7 @@ struct ModelEngine {
     var highlighted = 0
     var revision: UInt64 = 1
     var ime = ImeStatus()
-    /// The default "Caps_Lock: clear" binding: turning the lock on resets a composition without
+    /// The "Caps_Lock: clear" binding: turning the lock on resets a composition without
     /// committing anything.
     var capsClearsComposition = false
 

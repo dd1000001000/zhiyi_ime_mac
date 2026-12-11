@@ -42,6 +42,36 @@
     <!-- The input source: how System Settings lists it -->
     <key>TISInputSourceID</key><string>@@BUNDLE_ID@@</string>
     <key>TISIntendedLanguage</key><string>zh-Hans</string>
+    <!-- Lets the system's "use Caps Lock to switch to and from ABC" apply, as for Apple's Pinyin:
+         a tap changes between this input method and ABC, holding the key locks capitals. -->
+    <key>TICapsLockLanguageSwitchCapable</key><true/>
+    <!-- One input mode, declared as Apple's Pinyin declares its modes: with none, macOS lists the
+         capability above but a tap of Caps Lock only locks capitals. -->
+    <key>ComponentInputModeDict</key>
+    <dict>
+        <key>tsInputModeListKey</key>
+        <dict>
+            <key>@@BUNDLE_ID@@.Hans</key>
+            <dict>
+                <key>TISInputSourceID</key><string>@@BUNDLE_ID@@.Hans</string>
+                <key>TISIntendedLanguage</key><string>zh-Hans</string>
+                <key>tsInputModeCharacterRepertoireKey</key>
+                <array>
+                    <string>Hans</string>
+                </array>
+                <key>tsInputModeDefaultStateKey</key><true/>
+                <key>tsInputModeIsVisibleKey</key><true/>
+                <key>tsInputModeMenuIconFileKey</key><string>menu.tiff</string>
+                <key>tsInputModePaletteIconFileKey</key><string>menu.tiff</string>
+                <key>tsInputModePrimaryInScriptKey</key><true/>
+                <key>tsInputModeScriptKey</key><string>smSimpChinese</string>
+            </dict>
+        </dict>
+        <key>tsVisibleInputModeOrderedArrayKey</key>
+        <array>
+            <string>@@BUNDLE_ID@@.Hans</string>
+        </array>
+    </dict>
     <key>tsInputMethodCharacterRepertoireKey</key>
     <array>
         <string>Hans</string>
