@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<!-- Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only. Filled in by make_pkg.sh. -->
+<html lang="zh-Hans">
+<head><meta charset="utf-8"><style>
+body { font-family: -apple-system, "PingFang SC", sans-serif; font-size: 13px; line-height: 1.6; }
+h2 { font-size: 16px; }
+</style></head>
+<body>
+<h2>安装 @DISPLAY_NAME@ 之前</h2>
+<p>安装过程中没有需要选择的隐私选项。收集记录默认关闭；要开启，到设置的“启用指南”页或“隐私”页勾选。记录只保存在本机，不会自动上传。</p>
+<h2>实验性功能：自定义模型插件</h2>
+<p>自定义模型插件让你另外安装的程序做选词、组句、联想、翻译或语音识别。默认不用任何插件。只有在设置的“模型”页选中它，并在输入法弹出的确认窗口里同意之后（默认是“不允许”），插件才会运行。</p>
+<p>插件会收到用它时输入的拼音、候选词和整句，以及光标前的文字（字数按每一项的“上文”设置）；语音插件收到的是录音。</p>
+<p>插件是以你账户权限运行的程序，不在沙盒里，可能联网或写文件。知意无法对第三方插件作任何保证。</p>
+<p>密码框（系统处于“安全键盘输入”时）、终端类程序和认不出是哪个程序的输入框里，什么都不发给插件，也不能用语音插件。认不出来的有：编辑器里内嵌的终端、浏览器的隐私（无痕）窗口，插件在那里照常工作。</p>
+<p><a href="@PRIVACY_URL@">查看隐私说明</a></p>
+</body>
+</html>

@@ -36,6 +36,10 @@ indirect enum LocalText: Equatable, Sendable {
     case joined([LocalText], separator: String)
     /// The message of an error (ErrorMessages).
     case failure(SettingsError)
+    /// A message that comes in both languages (zhiyi-skin, the input method): the interface's one.
+    case byLanguage(chinese: LocalText, english: LocalText)
+    /// A text of the strings files whose {0}, {1}... are texts themselves.
+    case filled(String, [LocalText])
 
     func resolve(_ strings: UIStrings) -> String {
         switch self {
@@ -43,6 +47,8 @@ indirect enum LocalText: Equatable, Sendable {
         case let .literal(text): return text
         case let .joined(parts, separator): return parts.map { $0.resolve(strings) }.joined(separator: separator)
         case let .failure(error): return ErrorMessages.text(for: error, strings: strings)
+        case let .byLanguage(chinese, english): return (strings.language.hasPrefix("zh") ? chinese : english).resolve(strings)
+        case let .filled(key, args): return strings.format(key, args.map { $0.resolve(strings) })
         }
     }
 
@@ -52,6 +58,7 @@ indirect enum LocalText: Equatable, Sendable {
     /// The key of the text (tests: which message it is).
     var key: String? {
         if case let .key(key, _, _) = self { return key }
+        if case let .filled(key, _) = self { return key }
         if case let .failure(error) = self { return ErrorMessages.message(for: error).key }
         return nil
     }
@@ -674,10 +681,19 @@ final class UserFiles {
     /// same data folder as the phrases.
     let punctuation: PunctuationController
     /// Language packs and models (Core/PackLogic.swift), in the same data folder, and what the
-    /// Learning and Voice input pages do with them (Core/LearningLogic.swift, VoiceLogic.swift).
+    /// Learning and Models pages do with them (Core/LearningLogic.swift, VoiceLogic.swift).
     let packs: PackController
     let learning: LearningController
     let voice: VoiceController
+    /// The Models page: which model serves what, and the installed plugins (Core/ModelsLogic.swift).
+    let models: ModelsController
+    /// The Skins page, through the input method's zhiyi-skin (Core/SkinLogic.swift).
+    let skins: SkinController
+    let schemeManager: SchemeController
+    /// The search box of the window (Core/SettingsSearch.swift).
+    let search: SearchController
+    /// The input schemes in the same data folder and the aux-code tables (Core/SchemeChoices.swift).
+    let schemes: SchemeCatalog
     /// The application's own updates (Core/UpdateLogic.swift); not given: a window without releases.
     let updates: UpdateController
     /// The setup guide (Core/SetupGuide.swift) and the diagnostics export (Core/DiagnosticsLogic.swift);
@@ -692,7 +708,7 @@ final class UserFiles {
          packApplication: PackApplication = PackApplication(), appVersion: String = "", hasTranslator: Bool = true,
          hasRecognizer: Bool = true, openPane: @escaping @MainActor (URL) -> Bool = { _ in false },
          updates: UpdateController? = nil, guide: GuideController? = nil, diagnostics: DiagnosticsController? = nil,
-         trials: ModelTrials = .none) {
+         trials: ModelTrials = .none, skinTool: (any HelperTool)? = nil, schemeTool: (any HelperTool)? = nil) {
         self.staging = staging
         self.guide = guide ?? GuideController()
         self.diagnostics = diagnostics ?? DiagnosticsController()
@@ -707,10 +723,21 @@ final class UserFiles {
         phrases = PhrasesController(locator: locator)
         punctuation = PunctuationController(model: model, locator: locator, defaultsURL: punctuationDefaults)
         packs = PackController(folder: locator, application: packApplication, appVersion: appVersion)
+        schemes = SchemeCatalog(locator: locator, builtInAuxFolder: packApplication.builtinAuxCodes, tool: schemeTool,
+                                openFolder: openPane)
+        schemeManager = SchemeController(model: model, catalog: schemes, tool: schemeTool, staging: staging,
+                                         openFolder: openPane)
         backup.packs = packs
         learning = LearningController(model: model, packs: packs, hasTranslator: hasTranslator, trials: trials)
         // After `learning`: it passes the events on.
         voice = VoiceController(model: model, packs: packs, available: hasRecognizer, openPane: openPane,
                                 trials: trials)
+        // After `voice`, for the same reason.
+        models = ModelsController(model: model, packs: packs, voice: voice, hasTranslator: hasTranslator,
+                                  requester: requester, locator: locator, openFolder: openPane)
+        // The Learning page offers a translation plugin's languages from the list this one reads.
+        learning.follow(models.$plugins)
+        skins = SkinController(model: model, tool: skinTool, staging: staging, locator: locator, openFolder: openPane)
+        search = SearchController(readings: packApplication.characterReadings)
     }
 }

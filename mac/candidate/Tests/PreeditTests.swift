@@ -17,9 +17,107 @@ private func windowLayout(_ preedit: PreeditInput, style: CandidateStyle = Candi
         style: style, theme: Theme(style: style, catalog: ThemeCatalog()), measurer: measurer)
 }
 
+/// A page of `texts` with the first highlighted, and an aux suffix of `suffix` bytes on `text`.
+@MainActor
+private func auxLayout(_ text: String, suffix: Int, error: Bool, texts: [String] = ["candidate", "two"],
+                       cursor: Int? = nil, pageCurrent: Int = 1, highContrast: Bool = false,
+                       preedit: Bool = true) -> CandidateWindowLayout {
+    let style = CandidateStyle()
+    var theme = Theme(style: style, catalog: ThemeCatalog())
+    theme.highContrast = highContrast
+    let input = CandidateWindowInput(
+        page: CandidatePageInput(items: texts.map { CandidateItem(text: $0) }, highlighted: 0),
+        pageCurrent: pageCurrent, pageTotal: pageCurrent + 1,
+        preedit: preedit ? PreeditInput(text: text, cursor: cursor ?? text.utf8.count, auxSuffixBytes: suffix) : nil,
+        auxError: error)
+    return calculateCandidateWindowLayout(input, style: style, theme: theme, measurer: measurer)
+}
+
 @MainActor
 func registerPreeditTests() {
     typealias T = TestKit
+
+    T.test("aux code: the suffix runs are split off in their own kind, the rest stays") {
+        let layout = auxLayout("ni'hao;ab", suffix: 3, error: false)
+        let runs = layout.preedit?.runs ?? []
+        T.expectEqual(runs.map(\.text).joined(), "ni'hao;ab")
+        T.expectEqual(runs.filter { $0.kind == .auxSuffix }.map(\.text).joined(), ";ab")
+        T.expectEqual(runs.filter { $0.kind == .active }.map(\.text), ["ni'hao"])
+        // The split runs meet: the suffix starts where its prefix ends.
+        if runs.count == 2 { T.expectEqual(runs[1].rect.left, runs[0].rect.left + 6 * 8) }
+        T.expectEqual(layout.highlighted, 0)
+        T.expect(!layout.candidatesGreyed)
+    }
+
+    T.test("aux code matching nothing: error runs, no highlight, a greyed list, no other change of size") {
+        let fine = auxLayout("ni;zz", suffix: 3, error: false)
+        let layout = auxLayout("ni;zz", suffix: 3, error: true)
+        T.expectEqual(layout.preedit?.runs.filter { $0.kind == .auxError }.map(\.text).joined() ?? "", ";zz")
+        T.expectEqual(layout.highlighted, -1)
+        T.expect(layout.candidatesGreyed)
+        T.expectEqual(layout.rows.count, 2)
+        T.expectEqual(layout.size, fine.size)
+        // Without the preedit line (composition mode) the list is greyed all the same.
+        let listOnly = auxLayout("", suffix: 0, error: true, preedit: false)
+        T.expect(listOnly.preedit == nil && listOnly.candidatesGreyed && listOnly.highlighted == -1)
+    }
+
+    T.test("aux code: page 2 of a greyed list keeps its page buttons and has no highlight") {
+        let layout = auxLayout("ni;zz", suffix: 3, error: true, pageCurrent: 2)
+        T.expect(layout.showsPageButtons && layout.canPage(.previous) && layout.canPage(.next))
+        T.expectEqual(layout.highlighted, -1)
+        T.expect(layout.candidatesGreyed)
+    }
+
+    T.test("aux code: with Increase contrast an error also has a cross after the text, inside the window") {
+        let plain = auxLayout("ni;zz", suffix: 3, error: true, texts: ["a"])
+        let marked = auxLayout("ni;zz", suffix: 3, error: true, texts: ["a"], highContrast: true)
+        T.expect(plain.preedit?.runs.contains { $0.text == "\u{00D7}" } == false)
+        guard let runs = marked.preedit?.runs, let last = runs.last, runs.count > 1 else {
+            T.expect(false, "no runs")
+            return
+        }
+        T.expectEqual(last.text, "\u{00D7}")
+        T.expectEqual(last.kind, .auxError)
+        T.expect(last.rect.left >= runs[runs.count - 2].rect.left + 3 * 8, "after the suffix")
+        T.expect(last.rect.width >= 8, "not clipped away: \(last.rect)")
+        // No mark on a suffix that matches.
+        let matching = auxLayout("ni;zz", suffix: 3, error: false, highContrast: true)
+        T.expect(matching.preedit?.runs.contains { $0.text == "\u{00D7}" } == false)
+        // The cursor inside the text moves the mark with the runs.
+        let cursor = auxLayout("ni;zz", suffix: 3, error: true, texts: ["a"], cursor: 1, highContrast: true)
+        T.expect((cursor.preedit?.runs.last?.rect.left ?? 0) > last.rect.left)
+    }
+
+    T.test("aux code: a suffix that does not fit the text is none, and it starts on a character") {
+        T.expectEqual(PreeditInput(text: "abc", cursor: 3, auxSuffixBytes: 4).auxSuffixBytes, 0)
+        T.expectEqual(PreeditInput(text: "abc", cursor: 3, auxSuffixBytes: -1).auxSuffixBytes, 0)
+        T.expectEqual(PreeditInput(text: "ab;", cursor: 3, convertedPrefix: 2, auxSuffixBytes: 2).auxSuffixBytes, 0)
+        T.expectEqual(PreeditInput(text: "a\u{4F60}", cursor: 4, auxSuffixBytes: 2).auxSuffixBytes, 3)
+    }
+
+    T.test("preedit icon of a skin: the text moves right by the icon and its gap, the line is as tall as it") {
+        let style = CandidateStyle()
+        let theme = Theme()
+        let page = CandidatePageInput(items: [CandidateItem(text: "candidate")])
+        let preedit = PreeditInput(text: "abc", cursor: 1)
+        let without = calculateCandidateWindowLayout(
+            CandidateWindowInput(page: page, preedit: preedit), style: style, theme: theme, measurer: measurer)
+        let with = calculateCandidateWindowLayout(
+            CandidateWindowInput(page: page, preedit: preedit,
+                                 preeditIcon: PreeditIconMetrics(width: 30, height: 30, gap: 6)),
+            style: style, theme: theme, measurer: measurer)
+        guard let a = without.preedit, let b = with.preedit else {
+            T.expect(false, "no preedit")
+            return
+        }
+        T.expectEqual(a.iconRect, .zero)
+        T.expectEqual(b.contentHeight, 30)
+        T.expectRect(b.iconRect, left: 12, top: 12, right: 42, bottom: 42)
+        T.expectEqual(b.runs[0].rect.left, a.runs[0].rect.left + 36)
+        T.expectEqual(b.cursorRect.left, a.cursorRect.left + 36)
+        T.expectEqual(with.rows[0].textRect.top - without.rows[0].textRect.top, 30 - a.contentHeight)
+    }
 
     T.test("preedit input: offsets move to character boundaries and bad focus means none") {
         let text = "你好ab"   // 3 + 3 + 2 bytes

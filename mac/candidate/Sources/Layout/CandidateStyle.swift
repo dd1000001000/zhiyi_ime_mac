@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
 // The settings the candidate window reads from the configuration: the "style" and "layout"
-// sections and "theme" of default.json (engine/include/cxxime/config.h, engine/src/config.cc).
+// sections, "theme" and "theme_follow_system" of default.json, and "skin_applied" / "skin_glass" of
+// the runtime configuration (engine/include/cxxime/config.h, engine/src/config.cc).
 // All lengths are in points of the macOS coordinate space (one Windows pixel at 100% scaling
 // is one point); nothing is scaled by a DPI.
 
@@ -73,6 +74,16 @@ struct CandidateStyle: Equatable {
     /// "vertical" or "horizontal"; anything else is vertical, as on Windows.
     var orientation = CandidateOrientation.vertical
     var themeName = "moon_light"
+    /// theme_follow_system: the built-in look is light or dark by the system's appearance, and
+    /// `themeName` waits for the time it is turned off.
+    var followSystem = false
+    /// A skin is applied: the scheme named `themeName` holds its colours (engine/src/config_skin.cc).
+    var skinApplied = false
+    /// The applied skin asks for the material behind its background.
+    var skinGlass = false
+    /// "skin_look" of the runtime configuration: what the engine could not fold into the colours,
+    /// the layout and the font (SkinLook.swift).
+    var skin: SkinLook?
     var layout = LayoutConfig()
 
     init() {}
@@ -116,6 +127,22 @@ struct CandidateStyle: Equatable {
             if let value = section["label_font_point"]?.int32Value { layout.labelFontPoint = Int(value) }
         }
         if let name = root["theme"]?.stringValue { themeName = name }
+        func flag(_ key: String) -> Bool {
+            if case .bool(let value)? = root[key] { return value }
+            return false
+        }
+        followSystem = flag("theme_follow_system")
+        skinApplied = flag("skin_applied")
+        skinGlass = flag("skin_glass")
+        if skinApplied, let look = root["skin_look"] { skin = SkinLook(json: look) }
+    }
+
+    /// The scheme to draw with (resolve_candidate_scheme, ui/src/candidate_glass.cc): following the
+    /// system it is moon_light or moon_dark by `systemIsDark`; a skin has one look only and never
+    /// follows.
+    func schemeName(systemIsDark: Bool) -> String {
+        guard followSystem && !skinApplied else { return themeName }
+        return systemIsDark ? "moon_dark" : "moon_light"
     }
 
     /// The font size of the preedit text in points: two less than the candidate font unless

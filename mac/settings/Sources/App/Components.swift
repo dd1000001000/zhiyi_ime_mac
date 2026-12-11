@@ -9,12 +9,22 @@ import SwiftUI
 struct PageScaffold<Content: View>: View {
     let title: String
     @ViewBuilder var content: () -> Content
+    @Environment(\.searchTarget) private var target
 
     var body: some View {
-        Form { content() }
-            .formStyle(.grouped)
-            .glassPage()
-            .navigationTitle(title)
+        ScrollViewReader { proxy in
+            Form { content() }
+                .formStyle(.grouped)
+                .glassPage()
+                .navigationTitle(title)
+                // The row a search result named (SearchViews.swift), once the page has its rows.
+                .task(id: target) {
+                    guard let target else { return }
+                    try? await Task.sleep(for: .milliseconds(150))
+                    if Task.isCancelled { return }
+                    proxy.scrollTo(target.anchor, anchor: .center)
+                }
+        }
     }
 }
 

@@ -45,11 +45,11 @@ palette-appearance-ignored|Sources/AppKit/AppKitText.swift|s/appearance\.perform
 palette-translucent-text|Sources/AppKit/AppKitText.swift|s/windowText: text\.composited\(over: opaqueWindow\)/windowText: text/
 view-no-text-clip|Sources/AppKit/CandidatePanelView.swift|s/NSBezierPath\(rect: rect\)\.addClip\(\)/_ = rect/
 view-text-3pt-low|Sources/AppKit/CandidatePanelView.swift|s/\.draw\(at: rect\.origin\)/.draw(at: CGPoint(x: rect.origin.x, y: rect.origin.y + 3))/
-view-wrong-highlight|Sources/AppKit/CandidatePanelView.swift|s/\(highlighted \? theme\.hilitedBack : theme\.hoverBack\)/theme.hoverBack/
+view-wrong-highlight|Sources/AppKit/CandidatePanelView.swift|s/theme\.hilitedBack\.nsColor\.setFill\(\)\n            box\.fill\(\)/theme.hoverBack.nsColor.setFill()\n            box.fill()/
 view-no-border|Sources/AppKit/CandidatePanelView.swift|s/if cfg\.borderWidth > 0 \{/if cfg.borderWidth > 99 {/
 view-divider-colour|Sources/AppKit/CandidatePanelView.swift|s/theme\.preeditDivider\.nsColor\.setStroke/theme.text.nsColor.setStroke/
 view-disabled-button-colour|Sources/AppKit/CandidatePanelView.swift|s/\(button\.enabled \? button\.color : theme\.preeditText\)/(button.enabled ? theme.preeditText : button.color)/
-view-corner-radius|Sources/AppKit/CandidatePanelView.swift|s/NSBezierPath\(roundedRect: bounds, xRadius: radius, yRadius: radius\)\n        theme\.background/NSBezierPath(roundedRect: bounds, xRadius: radius + 3, yRadius: radius + 3)\n        theme.background/
+view-corner-radius|Sources/AppKit/CandidatePanelView.swift|s/NSBezierPath\(roundedRect: bounds, xRadius: radius, yRadius: radius\)\n        drawBox/NSBezierPath(roundedRect: bounds, xRadius: radius + 3, yRadius: radius + 3)\n        drawBox/
 theme-red-blue-swapped|Sources/Layout/Theme.swift|s/red = UInt8\(truncatingIfNeeded: value\)\n/red = UInt8(truncatingIfNeeded: value >> 16)\n/; s/blue = UInt8\(truncatingIfNeeded: value >> 16\)/blue = UInt8(truncatingIfNeeded: value)/
 glass-radius-ignored|Sources/Layout/PanelGlass.swift|s/surface == \.glass \? cornerRadius : configured/configured/
 glass-scrim-light-weak|Sources/Layout/PanelGlass.swift|s/lightScrimAlpha = 0\.60/lightScrimAlpha = 0.20/
@@ -60,12 +60,25 @@ glass-selected-comment-weak|Sources/Layout/PanelGlass.swift|s/selectedCommentMix
 glass-appearance-inverted|Sources/Layout/PanelGlass.swift|s/relativeLuminance\(background\.bgr\) < 0\.5 \? \.dark : \.light/relativeLuminance(background.bgr) < 0.5 ? .light : .dark/
 glass-fallback-ignores-contrast|Sources/Layout/PanelGlass.swift|s/reduceTransparency \|\| increaseContrast \? \.opaque/reduceTransparency ? .opaque/
 glass-view-stays-opaque|Sources/AppKit/CandidatePanelView.swift|s/surface == \.glass \? theme\.forGlass\(\) : theme/theme/
-glass-no-clear|Sources/AppKit/CandidatePanelView.swift|s/if surface == \.glass \{ context\.cgContext\.clear\(dirtyRect\) \}/_ = dirtyRect/
+glass-no-clear|Sources/AppKit/CandidatePanelView.swift|s/if surface == \.glass \|\| theme\.skinned \{ context\.cgContext\.clear\(dirtyRect\) \}/_ = dirtyRect/
 backdrop-wrong-material|Sources/AppKit/PanelBackdrop.swift|s/view\.material = \.menu/view.material = .sidebar/
-backdrop-no-mask|Sources/AppKit/PanelBackdrop.swift|s/view\.maskImage = Self\.maskImage\(radius: PanelGlass\.cornerRadius\)/view.maskImage = nil/
+backdrop-no-mask|Sources/AppKit/PanelBackdrop.swift|s/view\.maskImage = Self\.maskImage\(radius: radius\)/view.maskImage = nil/
 backdrop-content-not-fitted|Sources/AppKit/PanelBackdrop.swift|s/        content\.frame = area\n/        _ = area\n/
 backdrop-never-liquid-glass|Sources/AppKit/PanelBackdrop.swift|s/hasLiquidGlass\(\) \? \.liquidGlass : \.visualEffect/.visualEffect/
 backdrop-observer-deaf|Sources/AppKit/DisplayOptionsObserver.swift|s/forName: Self\.notification/forName: NSWorkspace.didWakeNotification/
+glass-pill-veiled|Sources/Layout/PanelGlass.swift|s/if !builtIn \{/if true {/
+look-labels-full-size|Sources/Layout/CandidateLayout.swift|s/static let builtIn = TypeScale\(label: 0\.80, comment: 0\.74\)/static let builtIn = TypeScale()/
+look-no-baseline|Sources/AppKit/CandidatePanelView.swift|s/max\(0, font\.ascender\.rounded\(\) - small\.ascender\.rounded\(\)\)/0/
+aux-error-keeps-highlight|Sources/Layout/WindowLayout.swift|s/lr\.rows\.isEmpty \|\| input\.auxError \? -1/lr.rows.isEmpty ? -1/
+aux-list-not-greyed|Sources/AppKit/CandidatePanelView.swift|s/layout\.candidatesGreyed \? /false ? /
+aux-no-error-colour|Sources/AppKit/CandidatePanelView.swift|s/theme\.preeditText : theme\.auxErrorText/theme.preeditText : theme.preeditText/
+skin-no-hide-on-caret-line|Sources/Layout/SkinGeometry.swift|s/placement\.reason = \.caretLine/placement.visible = placement.rect.intersection(monitor)/
+skin-overlay-takes-clicks|Sources/AppKit/SkinOverlays.swift|s/ignoresMouseEvents = true/ignoresMouseEvents = false/
+skin-guard-not-ended|Sources/AppKit/SkinPictures.swift|s/defer \{ crashGuard\.end\(key\.signature\) \}/_ = 0/
+skin-keeps-system-shadow|Sources/AppKit/CandidatePanel.swift|s/hasShadow = drawnSkin == nil/hasShadow = true/
+skin-ignores-increase-contrast|Sources/AppKit/SkinPictures.swift|s/options\.increaseContrast \? nil : style\.skin/style.skin/
+skin-box-not-clickable|Sources/AppKit/CandidatePanelView.swift|s/alpha: 1\.0 \/ 255\)\.setFill/alpha: 0).setFill/
+skin-picture-follows-links|Sources/AppKit/SkinPictures.swift|s/O_RDONLY \| O_NOFOLLOW \| /O_RDONLY | /
 MUTATIONS
 
 run_one() {

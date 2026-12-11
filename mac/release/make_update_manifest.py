@@ -2,8 +2,8 @@
 # Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 """Writes and signs latest-mac.json, the manifest the macOS application's updates read.
 
-Run by the person who releases, by hand, on their own machine (docs/macos/release.md): the private
-key is never given to CI.
+The release workflow runs it (mac/release/ci_sign_manifest.sh, with the key of the protected
+environment "update-signing"); the person who releases can run it by hand too (docs/macos/release.md).
 
     /usr/bin/python3 -I mac/release/make_update_manifest.py \\
         --pkg <product>-v<version>.pkg --key zhiyi-mac-update.key.pem --out FOLDER \\
@@ -12,8 +12,13 @@ key is never given to CI.
 --pkg is the very file attached to the release tagged mac-v<version> (download it from there: a
 build of your own has other bytes). The product name, the address of the releases and the public key
 are those of the release channel of mac/package/product.env; the private key must be the pair of that
-public key. The key's password is asked for. FOLDER gets latest-mac.json and latest-mac.json.sig,
-which go to the release tagged "mac".
+public key. The key's password is asked for (or read from standard input). FOLDER gets
+latest-mac.json and latest-mac.json.sig, which go to the release tagged "mac".
+
+    /usr/bin/python3 -I mac/release/make_update_manifest.py --verify FOLDER --public-key KEY
+
+only checks that FOLDER's signature is one of FOLDER's manifest by KEY, a public key as the
+application has it built in (ZhiyiUpdatePublicKey). It needs no private key and writes nothing.
 
 The format is what mac/settings reads (Sources/Core/UpdateManifest.swift, PackTrust.verify): UTF-8
 JSON {"version", "file", "url", "size", "sha256", "published", "notes"}, url =
@@ -100,6 +105,36 @@ def der_signature(raw):
     return bytes([0x30, len(body)]) + body
 
 
+def check_signature(data, raw, point):
+    """Fails unless raw (r || s) is a signature of data by the public key point (X || Y)."""
+    with tempfile.TemporaryDirectory() as work:
+        manifest_file = os.path.join(work, "latest-mac.json")
+        signature_file = os.path.join(work, "signature.der")
+        public_file = os.path.join(work, "public.der")
+        public_pem = os.path.join(work, "public.pem")
+        write(manifest_file, data)
+        write(signature_file, der_signature(raw))
+        write(public_file, SPKI_HEADER + b"\x04" + point)
+        openssl(["ec", "-pubin", "-inform", "DER", "-in", public_file, "-out", public_pem], what="reading the public key")
+        openssl(["dgst", "-sha256", "-verify", public_pem, "-signature", signature_file, manifest_file],
+                what="checking the signature")
+
+
+def verify(folder, public_key):
+    """The two files of FOLDER against PUBLIC_KEY, the base64 of X || Y."""
+    point = base64.b64decode(public_key, validate=True)
+    if len(point) != 64:
+        raise Failure("the public key is not the base64 of 64 bytes (X || Y)")
+    with open(os.path.join(folder, "latest-mac.json"), "rb") as stream:
+        data = stream.read(MANIFEST_LIMIT + 1)
+    with open(os.path.join(folder, "latest-mac.json.sig"), "rb") as stream:
+        raw = base64.b64decode(stream.read(1024).strip(), validate=True)
+    if len(data) > MANIFEST_LIMIT or len(raw) != 64:
+        raise Failure("the manifest or its signature has the wrong length")
+    check_signature(data, raw, point)
+    print("latest-mac.json.sig is a signature of latest-mac.json by that public key")
+
+
 def notes_text(path):
     with open(path, "rb") as stream:
         data = stream.read(MANIFEST_LIMIT + 1)
@@ -170,19 +205,13 @@ def make(options):
     with tempfile.TemporaryDirectory() as work:
         manifest_file = os.path.join(work, "latest-mac.json")
         signature_file = os.path.join(work, "signature.der")
-        public_file = os.path.join(work, "public.der")
         write(manifest_file, data)
-        write(public_file, public)
         openssl(["dgst", "-sha256", "-sign", options.key, "-passin", "stdin", "-out", signature_file,
                  manifest_file], password, "signing")
         with open(signature_file, "rb") as stream:
             raw = raw_signature(stream.read())
-        # What is published is checked again, against the public key of product.env.
-        write(signature_file, der_signature(raw))
-        public_pem = os.path.join(work, "public.pem")
-        openssl(["ec", "-pubin", "-inform", "DER", "-in", public_file, "-out", public_pem], what="reading the public key")
-        openssl(["dgst", "-sha256", "-verify", public_pem, "-signature", signature_file, manifest_file],
-                what="checking the signature")
+    # What is published is checked again, against the public key of product.env.
+    check_signature(data, raw, base64.b64decode(expected_key))
 
     os.makedirs(options.out, exist_ok=True)
     write(os.path.join(options.out, "latest-mac.json"), data)
@@ -190,20 +219,31 @@ def make(options):
     print("signed %s %s (%d bytes, SHA-256 %s)" % (product, version, size, manifest["sha256"]))
     print("  url %s" % manifest["url"])
     print("written: %s and latest-mac.json.sig in %s" % ("latest-mac.json", options.out))
-    print("publish the release %s%s first, then upload both files to the release tagged \"mac\"" % (TAG_PREFIX, version))
+    print("both files go to the release tagged \"mac\", only once the release %s%s is published" % (TAG_PREFIX, version))
 
 
 def main():
     parser = argparse.ArgumentParser(description="Writes and signs latest-mac.json (see the top of this file).")
-    parser.add_argument("--pkg", required=True, help="the package attached to the release")
-    parser.add_argument("--key", required=True, help="the private update key (make_update_key.sh)")
-    parser.add_argument("--out", required=True, help="the folder for the two files")
+    parser.add_argument("--pkg", help="the package attached to the release")
+    parser.add_argument("--key", help="the private update key (make_update_key.sh)")
+    parser.add_argument("--out", help="the folder for the two files")
+    parser.add_argument("--verify", metavar="FOLDER", help="only check the two files of FOLDER against --public-key")
+    parser.add_argument("--public-key", help="with --verify: the base64 of X || Y")
     parser.add_argument("--notes-zh", help="release notes in Chinese (UTF-8 text)")
     parser.add_argument("--notes-en", help="release notes in English (UTF-8 text)")
     parser.add_argument("--published", help="YYYY-MM-DD; default today")
+    options = parser.parse_args()
+    if options.verify is not None:
+        if not options.public_key or options.pkg or options.key or options.out:
+            parser.error("--verify takes --public-key and nothing else")
+    elif not (options.pkg and options.key and options.out) or options.public_key:
+        parser.error("--pkg, --key and --out are required (or --verify FOLDER --public-key KEY)")
     try:
-        make(parser.parse_args())
-    except (Failure, OSError, UnicodeDecodeError) as error:
+        if options.verify is not None:
+            verify(options.verify, options.public_key)
+        else:
+            make(options)
+    except (Failure, OSError, ValueError) as error:
         sys.exit("make_update_manifest: %s" % error)
 
 

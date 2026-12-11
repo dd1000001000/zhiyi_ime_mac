@@ -16,10 +16,8 @@ struct SettingsRootView: View {
 
     var body: some View {
         NavigationSplitView {
-            List(PageRegistry.sidebar, id: \.page, selection: selectionBinding) { info in
-                Label(text.tr(info.titleKey), systemImage: info.symbol).tag(info.page)
-            }
-            .navigationSplitViewColumnWidth(min: 170, ideal: 190, max: 240)
+            SettingsSidebar(search: files.search, router: router, text: text, hiddenRows: hiddenRows)
+                .navigationSplitViewColumnWidth(min: 170, ideal: 190, max: 240)
         } detail: {
             GlassPane {
                 VStack(spacing: 0) {
@@ -39,7 +37,8 @@ struct SettingsRootView: View {
                 }
             }
         }
-        // Light or dark as General > Theme says, also for its questions and panels.
+        .environment(\.searchTarget, router.target)
+        // Light or dark as General > Settings window theme says, also for its questions and panels.
         .onChange(of: model.windowLook, initial: true) { _, look in
             switch look {
             case .system: NSApplication.shared.appearance = nil
@@ -56,9 +55,13 @@ struct SettingsRootView: View {
         .environmentObject(files.wordLists)
         .environmentObject(files.phrases)
         .environmentObject(files.punctuation)
+        .environmentObject(files.schemes)
+        .environmentObject(files.schemeManager)
         .environmentObject(files.packs)
         .environmentObject(files.learning)
         .environmentObject(files.voice)
+        .environmentObject(files.models)
+        .environmentObject(files.skins)
         .environmentObject(files.guide)
         .environmentObject(files.diagnostics)
         .environmentObject(router)
@@ -67,22 +70,27 @@ struct SettingsRootView: View {
         .navigationTitle(text.tr("window.title"))
     }
 
-    private var selectionBinding: Binding<SettingsPage?> {
-        Binding(get: { MainActor.assumeIsolated { router.selection } },
-                set: { page in MainActor.assumeIsolated { if let page { router.select(page) } } })
+    /// The rows a search result may name that are not on their page as things are.
+    private func hiddenRows() -> Set<String> {
+        var hidden: Set<String> = []
+        if !model.bool("advanced.aux_code") { hidden.insert("aux-scheme") }
+        if !files.models.showsModel(.translate) { hidden.insert("translator-device") }
+        if !files.models.showsModel(.voice) { hidden.formUnion(["voice-language", "voice-itn"]) }
+        return hidden
     }
 
     @ViewBuilder
     func pageView(_ page: SettingsPage) -> some View {
         switch page {
         case .general: GeneralPage()
+        case .skin: SkinPage()
         case .fuzzy: FuzzyPage()
         case .keys: KeysPage()
         case .dictionary: DictionaryPage()
         case .wordlists: WordListsPage()
         case .phrases: PhrasesPage()
-        case .voice: VoicePage()
         case .learning: LearningPage()
+        case .models: ModelsPage()
         case .advanced: AdvancedPage()
         case .privacy: PrivacyPage()
         case .about: AboutPage()

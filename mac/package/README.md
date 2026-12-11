@@ -25,6 +25,7 @@
 | `license_files.sh` | 每个 app 都必须带的许可证清单、写入和核对（`build_app.sh`、`make_pkg.sh` 都读它，清单只写在这里，见“许可证”） |
 | `dsyms.sh` | 调试符号：列出 app 里的原生二进制、按 UUID 核对 dSYM（两个脚本共用，见“调试符号”） |
 | `package_common.sh` | 三个安装类脚本共用：读身份、检查名字、`--dry-run` / `DESTDIR`、登记缓存检查、结束进程 |
+| `signing.sh` | 签名时的 hardened runtime 和 entitlement，及其核对（`build_app.sh`、`make_pkg.sh` 用），见“hardened runtime” |
 | `app_processes.sh` | 按 **app 的路径**找出并结束它的进程（输入法、设置程序、`llama-server`、`zhiyi-asr-worker`），见“结束已安装 app 的进程”；`make_pkg.sh` 把它的全文放进 `preinstall`/`postinstall` |
 | `voice/voice-models-NOTICE.txt` | 带语音输入时放进 app 的 `licenses/`：下载的语音模型是什么、什么许可（见“语音输入”） |
 | `dev_install.sh` | 开发安装 / 升级（`sudo`） |
@@ -80,7 +81,7 @@ Swift 编译器的模块缓存（`-module-cache-path`）和 `TMPDIR` 都指到�
 所以不会写 `/var/folders` 下的每用户缓存，也不会在 `TMPDIR` 里留下 `TemporaryDirectory.*`。
 
 签名前先 `xattr -cr` 整个 `.app`（从 Finder 碰过的源文件 `cp` 过来会带上 `com.apple.FinderInfo`，`codesign` 拒绝这种“detritus”），
-然后由内到外签：ONNX Runtime 的 dylib（有模型或语音时）→ `llama-server`（有翻译时）→ `zhiyi-asr-worker`（有语音时）→ 嵌套的设置程序 → 外层；每一次 `codesign` 都用 `SIGN_IDENTITY`（默认临时签名）。
+然后由内到外签：ONNX Runtime 的 dylib（有模型或语音时）→ `llama-server`（有翻译时）→ `zhiyi-asr-worker`（有语音时）→ `zhiyi-plugin-guard` → `zhiyi-skin` → `zhiyi-scheme` → 嵌套的设置程序 → 外层；每一次 `codesign` 都用 `SIGN_IDENTITY`（默认临时签名），都带 hardened runtime（见“hardened runtime”一节）。
 
 ### 许可证
 
@@ -199,7 +200,7 @@ ZHIYI_VOICE=1 LAYA_ORT_DIR=<ONNX Runtime for macOS 的根目录> mac/package/bui
   - `Contents/Frameworks/libonnxruntime.dylib`，`licenses/onnxruntime-LICENSE.txt`、`onnxruntime-ThirdPartyNotices.txt`；
   - `NSMicrophoneUsageDescription`：`Info.plist`，以及英文和简体中文的 `InfoPlist.strings`（只在带语音的包里）；
   - `licenses/voice-models-NOTICE.txt`。
-- **模型不随包**：设置程序的“语音输入”页下载或导入到用户数据的 `local/voice`、`local/voice-qwen3-asr`。许可证随下载内容走，
+- **模型不随包**：设置程序的“模型”页下载或导入到用户数据的 `local/voice`、`local/voice-qwen3-asr`。许可证随下载内容走，
   包里另放一份声明（SenseVoice-Small：FunASR Model License 1.1；Qwen3-ASR-0.6B：Apache 2.0 和做过的改动；Silero VAD v4：MIT 全文。
   Qwen3 的下载包里没有 Silero 的许可文本，所以声明里附了全文）。
 - 构建之后 `verify_voice` 两个方向都查。带语音：麦克风文字与预期逐字相同、识别进程是 755 的普通文件、签名和标识符对、arm64 / 最低系统 / 只链接系统库、
@@ -275,7 +276,7 @@ mac/package/build_app.sh --nest-settings <app>  # 只把设置程序放进已有
 - `SystemSettingsWorkspace` 的默认参数（真正调用 `NSWorkspace.shared.openApplication`、`NSRunningApplication.runningApplications`、
   `NSApp.yieldActivation` 的三个闭包）在测试里不执行：执行就会真的去找、去启动程序。它们只是原样转发，改坏了（例如不把配置传下去）测试发现不了。
 - 升级和卸载时结束进程的做法见下面“结束已安装 app 的进程”。
-- 没有做 Developer ID 签名、公证和 hardened runtime（需要什么见“hardened runtime”一节）。
+- 没有做 Developer ID 签名和公证（见“hardened runtime”一节）。
 - macOS 14 到 26 上没有运行过。
 
 ## 结束已安装 app 的进程
@@ -480,18 +481,33 @@ DESTDIR=$SCRATCH/root mac/package/uninstall.sh --purge --yes
 - 这样不用 root、不碰 `/Library`、`~/Library`、钥匙串、TCC 和 launchd，就能验证文件布局、替换/回滚、幂等、`--purge` 只删本产品的目录、
   以及各步骤的先后顺序。
 
-## hardened runtime（没有开启）
+## hardened runtime
 
-现在是临时签名、没有 hardened runtime。开启（为 Developer ID 签名和公证）要做的事：
+所有程序、库和 `.app` 都带 hardened runtime 签名（`codesign --options runtime`）：模型插件只在带它的输入法里运行
+（`platform/include/zhiyi/plugin.h`）。做法在 `signing.sh`，`build_app.sh` 的 `sign_app` 和 `make_pkg.sh --resign` 都用它。每个程序只给它需要的 entitlement：
 
-- 每一层嵌套代码都用 `codesign --options runtime --timestamp` 签，由内到外：ONNX Runtime、`llama-server`、`zhiyi-asr-worker`、设置程序、输入法
-  （`build_app.sh` 的 `sign_app` 和 `make_pkg.sh --resign` 两处）。
-- 输入法要带 entitlement `com.apple.security.device.audio-input`（麦克风用途说明已经有了）；现在签名时没有任何 entitlements 文件。
-- 库校验：hardened runtime 下进程只能载入同一 Team ID 或系统签名的库。`dlopen` 的 ONNX Runtime 必须用同一个身份重签（现在的做法就是重签）；
-  临时签名没有 Team ID，与库校验不兼容（要么用真实身份，要么给输入法和识别进程加 `com.apple.security.cs.disable-library-validation`）。
-- `mac/ime/Tests/headless/check.sh` 的 `@clock` 用 `DYLD_INSERT_LIBRARIES`，开启后会被系统忽略，这些用例要在未开启的构建上跑。
-- 逐个确认各辅助程序需要什么 entitlements（例如 `llama-server` 用 Metal），开启后在真机上重跑录音、翻译、模型载入。
-- `.pkg` 用 Developer ID Installer 证书签名，送公证并 staple。
+| 程序 | entitlement | 什么时候 |
+| --- | --- | --- |
+| 输入法 | `com.apple.security.device.audio-input` | 它录音（`Info.plist` 有 `NSMicrophoneUsageDescription`） |
+| 输入法、`zhiyi-asr-worker` | `com.apple.security.cs.disable-library-validation` | 应用里有 ONNX Runtime（两者都 `dlopen` 它），而且签名没有 Team ID（临时签名、自签名证书） |
+| 其他（`llama-server`、`zhiyi-plugin-guard`、设置程序、ONNX Runtime） | 无 | |
+
+- 没有 Team ID 的签名与库校验不兼容：不关掉时，识别进程打开 ONNX Runtime 会失败（“mapping process and mapped file (non-platform) have different Team IDs”）。
+  换成带 Team ID 的身份时库校验自动保持开启。
+- 没有 `allow-dyld-environment-variables`、没有 `allow-jit`、没有 `get-task-allow`：系统忽略这些程序的 `DYLD_*` 环境变量，调试器也不能附加到它们上面。
+- `build_app.sh`（每一种会签名的方式）和 `make_pkg.sh` 都用 `zy_check_signing` 核对包里每个 Mach-O、应用和嵌套的 `.app`：缺 hardened runtime，
+  或 entitlement 与上表不同（多了少了都算），构建或打包失败。
+- 模型插件的守护进程在 `Contents/Helpers/zhiyi-plugin-guard`（755，签名标识符 `<BUNDLE_ID>.plugin-guard`）。完整构建一定要有它；其他方式和 `make_pkg.sh`
+  对可执行文件里写着 `../Helpers/zhiyi-plugin-guard`（带插件功能编出来的）的应用也一定要有它。
+- 皮肤命令行工具在 `Contents/Helpers/zhiyi-skin`（755，签名标识符 `<BUNDLE_ID>.skin-tool`），设置程序用它列出和管理皮肤（`mac/bridge/README.md`
+  “User skins”）。完整构建一定要有它，并在临时 HOME 里跑一次 `list --json`；皮肤格式和模板（`data/skins`）随数据目录进包；模板里给 AI 助手看的 `AGENTS.md` 换成 macOS 版（`mac/package/skins`）。
+- 输入方案命令行工具在 `Contents/Helpers/zhiyi-scheme`（755，签名标识符 `<BUNDLE_ID>.scheme-tool`），设置程序用它导入、检查、导出和删除双拼与辅助码方案包
+  （`mac/bridge/README.md` “Input schemes”）。完整构建一定要有它，并在临时 HOME 里跑一次 `list`；准备词库时也用它编译内置双拼表。
+- `mac/ime/Tests/headless/check.sh` 的 `@clock` 用 `DYLD_INSERT_LIBRARIES`，hardened runtime 的程序忽略它：这些用例在临时目录里复制一份应用、
+  去掉 hardened runtime 重新临时签名后运行，被检查的应用本身不改动。
+- 还没有做：Developer ID 签名、`--timestamp`、公证和 staple、`.pkg` 签名。
+- 只能在装好的系统上验证的：麦克风授权提示和授权后的录音、插件进程在系统设置里记在自己名下而不是输入法名下、插件确认窗口、
+  由 launchd/IMK 启动的输入法能否正常运行插件。
 
 ## 这套脚本验证不了的
 
@@ -515,6 +531,6 @@ DESTDIR=$SCRATCH/root mac/package/uninstall.sh --purge --yes
   数出的行数为准。
 - 临时签名和固定证书对升级后麦克风授权的影响，没有用发布的安装包试过。
 - 浏览器下载的安装包被拦和放行的步骤没有在一台干净的系统上验证过。
-- ONNX Runtime 的 dylib 没有 hardened runtime，所以 `DYLD_LIBRARY_PATH` 能把它换掉（`engine/src/laya/reranker.cpp` 的注释）；
-  Developer ID 签名、公证、hardened runtime 都没有做。模型和数据的来历与许可见 [docs/macos/licenses.md](../../docs/macos/licenses.md)。
+- 临时签名或自签名时输入法和识别进程关掉了库校验：能改写应用包（或它的副本）的人换掉 ONNX Runtime 后，换上的库会被加载（在临时签名的应用副本上试过：`codesign --verify` 不通过，但并不阻止运行）；系统是否仍按原身份给它授权（例如麦克风）没有验证过。带 Team ID 的签名才能防住。
+  Developer ID 签名和公证没有做。模型和数据的来历与许可见 [docs/macos/licenses.md](../../docs/macos/licenses.md)。
 - 把数据挪到别处的用户：`--purge` 在那里保留设置和学到的词，只删下载的模型数据。

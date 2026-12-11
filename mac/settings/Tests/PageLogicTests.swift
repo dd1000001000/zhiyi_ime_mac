@@ -47,6 +47,13 @@ func registerPageLogicTests() {
         TestKit.expect(f.model.isEnabled("english.word_mode"))
         f.model.set("phrases.enable", .bool(true))
         TestKit.expect(f.model.isEnabled("phrases.builtin_week"))
+        // Aux codes are off by default: nothing to show then (their switch is on the General page).
+        TestKit.expect(!f.model.isEnabled("advanced.aux_code_show"))
+        for key in ["advanced.aux_code_key", "advanced.aux_code_match"] {
+            TestKit.expect(f.model.isEnabled(key), "\(key) can be set before aux codes are on")
+        }
+        f.model.set("advanced.aux_code", .bool(true))
+        TestKit.expect(f.model.isEnabled("advanced.aux_code_show"))
     }
 
     TestKit.test("page logic: allowing the input log asks first and changes nothing until it is confirmed") {

@@ -10,6 +10,13 @@ writes goes under `$TMPDIR` (and `ZHIYI_HOME` points there); nothing touches `~/
 
 ## What is here
 
+`plugins/` holds the tests of the plugin host (ctest names `mac_plugin_...`), run from an app bundle
+built for them whose host program and guard are signed with the hardened runtime, as plugins need.
+The one with the SDK's examples is skipped unless CMake got `-DZHIYI_PLUGIN_SDK_DIR=<the SDK>`.
+`mac_plugin_admin_test` holds what the settings program may ask about plugins and that nothing is on
+record or runs without a yes to the input method's own question; the same through the whole process
+is `zhiyi_bridge_plugin_test` (`mac/bridge/README.md`).
+
 | test (ctest name `mac_core_...`) | what it holds | needs the dictionary bundle |
 |---|---|---|
 | `worker_test` | `ContinuationWorker` and `NextWordsWorker` on their own: due times and order, a newer job replacing an older one, which waiting session of the next words is served first (the lowest id; written down), `stop()` from every state (idle, waiting for a delayed job, in the middle of a job, from the job's own callback), destroying a worker that never ran, results after the session ended, cancellation, many start/stop/destroy rounds with threads submitting | no |

@@ -417,7 +417,13 @@ final class FakeBridgeSession: BridgeSession {
     @discardableResult
     func setPrivateInput(_ isPrivate: Bool) -> Bool {
         log(.setPrivate(isPrivate))
-        return false
+        return true
+    }
+
+    @discardableResult
+    func setPluginsAllowed(_ allowed: Bool) -> Bool {
+        log(.setPluginsAllowed(allowed))
+        return !(ended || invalid)
     }
 
     func end() {

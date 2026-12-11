@@ -29,6 +29,8 @@ target_link_libraries(zhiyi-voice-remote PRIVATE zhiyi-onnxruntime-headers nlohm
 
 add_library(zhiyi-voice-service STATIC
     ${CMAKE_SOURCE_DIR}/server/src/voice_service.cc
+    ${CMAKE_SOURCE_DIR}/server/src/voice_plugin_backend.cc
+    voice_builtin_mac.cc
     voice_recorder_mac.cc
     voice_overlay_mac.cc
     voice_hooks_mac.cc

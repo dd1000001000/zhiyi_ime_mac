@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
-// What the learning page (language packs, offline translation) and the voice input page (the voice
+// What the Learning page (language packs) and the Models page (offline translation, the voice
 // models) do with downloads: editor_learning_panel.cc, editor_translator.cc, editor_voice_panel.cc
 // and editor_offline.cc of the Windows settings program, without a view. The pages show
 // `PackController`'s rows and cards, call its actions, present its question and notice, and change
@@ -250,6 +250,9 @@ final class PackController: ObservableObject {
     private let locator: any PhraseFolderLocator
 
     private var tasks: [PackSubject: Task<Void, Never>] = [:]
+    /// What the last check of a model found: Update installs that, as the rows of the language packs
+    /// do, whichever source answers first later.
+    private var checked: [PackSubject: ModelPlan] = [:]
     /// The subjects whose task only asks the server: no file of theirs changes.
     private var onlyChecking: Set<PackSubject> = []
     private var tokens: [PackSubject: Int] = [:]
@@ -685,7 +688,9 @@ final class PackController: ObservableObject {
                     guard let remote else { throw PackError.notFound }
                     try store.prepare()
                     let path = store.downloadPath(remote)
-                    try await downloader.download("glossary/" + remote.file, remote.packFile, to: path, progress: report)
+                    try await downloader.download("glossary/" + remote.file, remote.packFile, to: path,
+                                                  mirror: "glossary/" + remote.file, checkedFrom: remote.checkedFrom,
+                                                  progress: report)
                     try await unchanged()
                     try store.install(path, source: row.source, target: row.target)
                     return remote
@@ -706,14 +711,16 @@ final class PackController: ObservableObject {
     private func checkModel(_ subject: PackSubject) -> Task<Void, Never> {
         updateCard(subject) { $0.note = nil }
         let downloader = self.downloader
+        checked[subject] = nil
         return start([subject], .checking, changesNothing: true) { [weak self] _ in
             do {
-                let remote = try await packOffMain { () -> (UInt32, String) in
-                    if case let .voice(kind) = subject { return (try await downloader.checkVoice(kind).version, "") }
+                let remote = try await packOffMain { () -> (ModelPlan, String) in
+                    if case let .voice(kind) = subject { return (ModelPlan(try await downloader.checkVoice(kind)), "") }
                     let manifest = try await downloader.checkTranslator()
-                    return (manifest.version, manifest.name)
+                    return (ModelPlan(manifest), manifest.name)
                 }
-                self?.updateCard(subject) { $0.remoteVersion = remote.0; $0.remoteName = remote.1 }
+                self?.checked[subject] = remote.0
+                self?.updateCard(subject) { $0.remoteVersion = remote.0.version; $0.remoteName = remote.1 }
             } catch {
                 let invalid = (error as? PackError) == .invalid
                 self?.updateCard(subject) { $0.note = .key(invalid ? "learning.failed_invalid" : "learning.failed_network") }
@@ -729,8 +736,10 @@ final class PackController: ObservableObject {
         var files: [PackFile]
         var extra: [String: JSONValue]
         var unsupported = false
+        var checkedFrom: PackSource?
 
         init(_ manifest: TranslatorManifest) {
+            checkedFrom = manifest.checkedFrom
             version = manifest.version
             shownVersion = manifest.shownVersion
             minApp = manifest.minApp
@@ -742,6 +751,7 @@ final class PackController: ObservableObject {
         }
 
         init(_ manifest: VoiceManifest) {
+            checkedFrom = manifest.checkedFrom
             version = manifest.version
             shownVersion = String(manifest.version)
             minApp = manifest.minApp
@@ -760,8 +770,11 @@ final class PackController: ObservableObject {
         updateCard(subject) { $0.note = nil }
         let downloader = self.downloader
         let appVersion = self.appVersion
-        let known = package.map { $0.translator.map(ModelPlan.init) ?? $0.voice.map(ModelPlan.init) } ?? nil
-        let total = known?.files.reduce(0) { $0 &+ $1.size } ?? 0
+        // Of a download: what the check that offered Update found.
+        let offered = checked[subject].flatMap { $0.version == card(subject)?.remoteVersion ? $0 : nil }
+        checked[subject] = nil
+        let known = package.map { $0.translator.map(ModelPlan.init) ?? $0.voice.map(ModelPlan.init) } ?? offered
+        let total = package == nil ? 0 : known?.files.reduce(0) { $0 &+ $1.size } ?? 0
         let importing = package != nil
         let activity: PackActivity = importing ? .importing(done: 0, total: total) : .downloading(done: 0, total: 0)
         return start([subject], activity) { [weak self] token in
@@ -781,14 +794,23 @@ final class PackController: ObservableObject {
                         plan = ModelPlan(try await downloader.checkTranslator())
                     }
                     if let refusal = plan.refusal(appVersion: appVersion) { throw refusal }
-                    let release: String
-                    if case .voice = subject { release = "voice/" } else { release = "translator/" }
+                    // The mirror keeps each version's files in a folder of its own.
+                    let release: String, mirrored: String
+                    if case let .voice(kind) = subject {
+                        release = "voice/"
+                        mirrored = (kind == .qwen ? "voice-qwen3-asr" : "voice") + "/v\(plan.version)/"
+                    } else {
+                        release = "translator/"
+                        mirrored = "translator/v\(plan.version)/"
+                    }
                     try await store.install(version: plan.version, files: plan.files, extra: plan.extra, progress: report,
                                             fetch: { file, destination, progress in
                         if let package {
                             try package.extract(file, to: destination, progress: progress, freeBytes: downloader.freeBytes)
                         } else {
-                            try await downloader.download(release + file.file, file, to: destination, progress: progress)
+                            try await downloader.download(release + file.file, file, to: destination,
+                                                          mirror: mirrored + file.file, checkedFrom: plan.checkedFrom,
+                                                          progress: progress)
                         }
                     }, beforeCommit: unchanged)
                 }

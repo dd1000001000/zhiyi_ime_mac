@@ -68,7 +68,7 @@ enum SelfTest {
         report.check(true, "the engine starts")
 
         let json = host.runtimeConfigJSON
-        let settings = AppSettings(runtimeJSON: json, uiLanguageIsChinese: host.uiLanguageIsChinese)
+        let settings = host.appSettings(runtimeJSON: json)
         report.check(JSONValue.parse(json) != nil, "the runtime settings parse")
         report.check(settings.adapter.preeditType == "composition", "preedit type is composition",
                      detail: settings.adapter.preeditType)
@@ -77,8 +77,13 @@ enum SelfTest {
         let laya = JSONValue.parse(json)?["laya"]
         let layaOn: Bool = { if case .bool(true)? = laya?["enable"] { return true } else { return false } }()
         let nextOn: Bool = { if case .bool(true)? = laya?["next_words"] { return true } else { return false } }()
+        // The package has neither a model plugin nor the offline translator on: the engine wants
+        // the text before the caret for the model only.
         report.check(settings.adapter.readsContext == layaOn,
                      "context reading follows laya.enable (\(layaOn ? "on" : "off"))")
+        report.check((settings.adapter.contextReadUnits > 0) == layaOn,
+                     "context units are read for the model only",
+                     detail: "\(settings.adapter.contextReadUnits)")
         report.check(settings.adapter.showsNextWords == (layaOn && nextOn),
                      "next words follow laya.enable and laya.next_words")
 
@@ -86,7 +91,8 @@ enum SelfTest {
         // The sessions ask for the refresh after `candidatesDidChange` and for next words
         // (the service runs the workers that answer them: ServiceHost.start).
         report.check(ServiceHost.clientCapabilities.contains([.segmentedSelection, .segmentedPreeditPresentation,
-                                                              .candidateRefresh, .nextWords]),
+                                                              .candidateRefresh, .nextWords,
+                                                              .auxCode, .longContext]),
                      "the sessions ask for the refresh and the next words")
         // ... and the service runs the workers that answer them: without `backgroundRefresh` the
         // bridge drops both bits of every session (usable_capabilities), and next words never come.

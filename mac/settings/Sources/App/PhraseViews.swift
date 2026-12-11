@@ -36,6 +36,7 @@ struct PhrasesSection: View {
                     Text(text.tr("mac.working")).foregroundStyle(.secondary)
                 }
             }
+            .searchAnchor("phrases-list")
             if let blocked = phrases.blocked {
                 Text(blocked.resolve(text.strings))
                     .foregroundStyle(.red)

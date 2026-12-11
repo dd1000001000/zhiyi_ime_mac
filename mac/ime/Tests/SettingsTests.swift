@@ -38,6 +38,22 @@ func registerSettingsTests() {
         }
     }
 
+    T.test("settings: the colour schemes and the follow and skin flags of the runtime JSON") {
+        let json = #"{"theme": "moon_light", "theme_follow_system": true, "skin_applied": true, "# +
+            #""resolved_color_schemes": {"moon_light": {"back_color": 66051, "text_color": 0}}}"#
+        let parsed = AppSettings(runtimeJSON: json, uiLanguageIsChinese: false)
+        T.expect(parsed.style.followSystem && parsed.style.skinApplied && !parsed.style.skinGlass)
+        T.expectEqual(parsed.colorSchemes.order, ["moon_light"])
+        T.expectEqual(parsed.colorSchemes.schemes["moon_light"]?.backColor, 66051)
+        // The skin's colours are the ones drawn, not those of themes.json under the same name.
+        let file = ThemeCatalog(json: JSONValue.parse(#"{"preset_color_schemes": {"moon_light": {"back_color": 255}}}"#)!)!
+        let theme = Theme(style: parsed.style, catalog: file.overlaid(with: parsed.colorSchemes), systemIsDark: true)
+        T.expectEqual(theme.background, RGBColor(bgr: 66051))
+        for none in [#"{}"#, #"{"resolved_color_schemes": {}}"#, #"{"resolved_color_schemes": 3}"#, "{not json"] {
+            T.expect(AppSettings(runtimeJSON: none, uiLanguageIsChinese: false).colorSchemes.isEmpty, none)
+        }
+    }
+
     T.test("settings: the other adapter settings are read as before") {
         let parsed = adapter(#"{"style": {"preedit_type": "preview"}, "privacy": {"collect_input": true}, "laya": {"enable": true}}"#)
         T.expectEqual(parsed.preeditType, "preview")

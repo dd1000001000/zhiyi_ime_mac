@@ -50,6 +50,7 @@ registerFixTests()
 registerVoiceTests()
 registerWatchTests()
 registerStartFailureTests()
+registerPluginConfirmationTests()
 registerFuzzTests(seedCount: fuzzSeeds, steps: fuzzSteps, firstSeed: firstSeed)
 #if HAS_LOCAL_TESTS
 // test/mac/ime/*.swift: local, git-ignored tests (see build_and_test.sh).

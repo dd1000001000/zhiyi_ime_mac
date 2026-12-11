@@ -1,10 +1,10 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
-// The glassy look of the window. General > Theme still says light or dark (WindowLook); both are
-// translucent now, "glassy light" and "glassy dark". The window is a blurred material over what is
-// behind it, the sidebar keeps the system's own sidebar material, the pages are grouped forms on top
-// of it (their cards are the system's, which stay readable on any material), and from macOS 26 the
-// page is a floating tile of Liquid Glass.
+// The glassy look of the window. General > Settings window theme says light, dark or the system's
+// (WindowLook); both are translucent, "glassy light" and "glassy dark". The window is a blurred
+// material over what is behind it, the sidebar keeps the system's own sidebar material, the pages
+// are grouped forms on top of it (their cards are the system's, which stay readable on any
+// material), and from macOS 26 the page is a floating tile of Liquid Glass.
 //
 //   macOS 26 and later  material window, system sidebar, the page a floating glass tile (GlassPane)
 //   macOS 15            material window (containerBackground), system sidebar

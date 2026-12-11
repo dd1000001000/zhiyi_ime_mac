@@ -43,7 +43,12 @@ actor PunctServer: SettingsBackend {
 
     private func snapshot() -> JSONValue {
         let items = user.value(at: ["punctuation", "keys"])?.arrayValue ?? []
-        return ConfigSchema.defaultDocument().setting(["punctuation", "keys"], to: .array(punctEngineKeys(items)))
+        var document = ConfigSchema.defaultDocument()
+        // The page keys the user saved, as the input method's answer has them.
+        for name in ["page_up", "page_down"] {
+            if let saved = user.value(at: ["shortcuts", name]) { document = document.setting(["shortcuts", name], to: saved) }
+        }
+        return document.setting(["punctuation", "keys"], to: .array(punctEngineKeys(items)))
     }
 
     func loadConfig() async throws -> JSONValue { snapshot() }
@@ -127,6 +132,41 @@ func registerPunctuationControllerTests() {
         TestKit.expect(!w.table.isChanged(code("["), .join) && w.table.isChanged(code("["), nil))
         TestKit.expect(w.table.isChanged(code("@"), .join) && !w.table.isChanged(code("."), nil))
         TestKit.expect(w.table.canResetAll)
+    }
+
+    TestKit.test("punct table: the page keys are marked and their join behaviour cannot be switched") {
+        // The defaults, - and =.
+        let w = await PunctWindow()
+        await w.table.open()
+        for key in [code("-"), code("=")] {
+            TestKit.expect(w.table.isPageKey(key))
+            TestKit.expectEqual(w.table.joinKey(key), "punct.join_page_key")
+            w.table.toggleJoin(key)
+            TestKit.expect(!w.table.isChanged(key, nil), "nothing to switch")
+        }
+        TestKit.expect(!w.table.isPageKey(code("[")))
+        await w.table.okPressed(byKey: false)
+        let patches = await w.server.patches
+        TestKit.expectEqual(patches.count, 0)
+
+        // The keys of "Keys > Candidate pages" as they are when the table is opened; a key's other
+        // cells and the reset of a join stored earlier still work.
+        let user = #"{"punctuation": {"keys": [{"key": "[", "join_code": true}]}}"#
+        let other = await PunctWindow(user)
+        TestKit.expectEqual(other.model.request("shortcuts.page_up", .string("[")), .done)
+        TestKit.expectEqual(other.model.request("shortcuts.page_down", .string("]")), .done)
+        await other.table.open()
+        TestKit.expect(other.table.isPageKey(code("[")) && other.table.isPageKey(code("]")))
+        TestKit.expect(!other.table.isPageKey(code("-")) && other.table.joinKey(code("-")) != "punct.join_page_key")
+        TestKit.expectEqual(other.table.joinKey(code("[")), "punct.join_page_key")
+        TestKit.expect(other.table.isChanged(code("["), .join))
+        other.table.reset(code("["), .join)
+        TestKit.expect(!other.table.isChanged(code("["), .join))
+        await other.enter("]", "」")  // Return in the cell keeps the text; not the default 】
+        await other.table.okPressed(byKey: false)
+        TestKit.expectEqual(other.table.table, nil, "saved")
+        TestKit.expect(other.text.contains("」"), other.text)
+        TestKit.expect(!other.text.contains("join_code"), other.text)
     }
 
     TestKit.test("punct table: OK writes the changed cells into the user's list; the rest stays") {

@@ -29,6 +29,7 @@ struct SwitchKeysCard<VoiceMode: View>: View {
                 SwitchKeyRow(slot: slot, editor: editor, recorder: recorder) {
                     if slot == .voice { voiceMode }
                 }
+                .searchAnchor(slot.searchAnchor)
             }
             HintText(text.tr("keys.capture_hint"))
             if editor.notKept {
@@ -40,6 +41,7 @@ struct SwitchKeysCard<VoiceMode: View>: View {
                 recorder.stop()
                 editor.askRestore()
             }
+            .searchAnchor("keys-restore")
             .alert(question.title, isPresented: $editor.confirmingRestore) {
                 Button(text.tr("keys.restore"), role: .destructive) { editor.restoreDefaults(in: model) }
                 Button(text.tr("button.cancel"), role: .cancel) {}

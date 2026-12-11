@@ -7,38 +7,43 @@ import CoreGraphics
 import Foundation
 import ZhiyiVoiceOverlayC
 
-/// The L"..." literals between `start` and the next "};" of the Windows source.
+/// The voice.bar_* strings of a data/ui.*.json file.
 @MainActor
-private func windowsStrings(_ source: String, after start: String) -> [String] {
-    guard let from = source.range(of: start), let to = source.range(of: "};", range: from.upperBound..<source.endIndex)
-    else { return [] }
-    var result: [String] = []
-    var rest = source[from.upperBound..<to.lowerBound]
-    while let open = rest.range(of: "L\""), let close = rest[open.upperBound...].firstIndex(of: "\"") {
-        result.append(String(rest[open.upperBound..<close]))
-        rest = rest[rest.index(after: close)...]
-    }
-    return result
+private func windowsStrings(_ path: String) -> [String: String] {
+    let data = Data(TestKit.repositoryFile(path).utf8)
+    return (try? JSONSerialization.jsonObject(with: data)) as? [String: String] ?? [:]
+}
+
+/// The keys of the messages, in VoiceOverlayMessage order: kKeys of server/src/voice_bar_text.cc.
+@MainActor
+private func windowsKeys() -> [String] {
+    let source = TestKit.repositoryFile("server/src/voice_bar_text.cc")
+    guard let from = source.range(of: "kKeys[kVoiceMessageCount] = {"),
+          let to = source.range(of: "};", range: from.upperBound..<source.endIndex) else { return [] }
+    return source[from.upperBound..<to.lowerBound].split(separator: "\"").filter { $0.hasPrefix("voice.") }
+        .map(String.init)
 }
 
 @MainActor
 func registerTextTests() {
     typealias T = TestKit
 
-    T.test("strings: the Windows ones, but for the Windows settings page") {
-        let source = T.repositoryFile("server/src/voice_overlay.cc")
-        for (name, mine) in [("kChinese", VoiceOverlayStrings.chinese), ("kEnglish", VoiceOverlayStrings.english)] {
-            let windows = windowsStrings(source, after: "const Strings \(name) = {")
-            T.expectEqual(windows.count, 10, "recognizing and nine messages in voice_overlay.cc")
-            guard windows.count == 10 else { continue }
-            T.expectEqual(mine.recognizing, windows[0])
+    T.test("strings: the Windows ones, but for the names of this system's pages") {
+        let keys = windowsKeys()
+        T.expectEqual(keys.count, 16, "the messages of voice_bar_text.cc")
+        guard keys.count == 16 else { return }
+        for (path, mine) in [("data/ui.zh-CN.json", VoiceOverlayStrings.chinese),
+                             ("data/ui.en-US.json", VoiceOverlayStrings.english)] {
+            let windows = windowsStrings(path)
+            T.expectEqual(mine.recognizing, windows["voice.bar_recognizing"])
+            T.expectEqual(mine.pluginWait, windows["voice.bar_plugin_wait"])
             T.expectEqual(mine.messages.count, VoiceOverlayMessage.allCases.count)
-            for i in 0..<9 {
+            for (i, key) in keys.enumerated() {
+                // The Windows privacy page is not here.
                 if i == Int(VoiceOverlayMessage.microphoneDenied.rawValue) {
-                    T.expect(windows[i + 1].contains("Windows"), "the Windows string names Windows")
-                    T.expect(!mine.messages[i].contains("Windows"), mine.messages[i])
+                    T.expect(windows[key] != nil && mine.messages[i] != windows[key], key)
                 } else {
-                    T.expectEqual(mine.messages[i], windows[i + 1])
+                    T.expectEqual(mine.messages[i], windows[key], key)
                 }
             }
             for text in mine.messages { T.expect(!text.isEmpty && !text.contains("Windows"), text) }
@@ -46,7 +51,7 @@ func registerTextTests() {
     }
 
     T.test("messages: the order of VoiceOverlay::Message, and the values of the C header") {
-        let header = T.repositoryFile("server/src/voice_overlay.h")
+        let header = T.repositoryFile("server/src/voice_ui.h")
         guard let from = header.range(of: "enum class Message {"),
               let to = header.range(of: "};", range: from.upperBound..<header.endIndex) else {
             T.expect(false, "enum class Message not found")
@@ -56,14 +61,48 @@ func registerTextTests() {
             let word = line.trimmingCharacters(in: .whitespaces).prefix { $0.isLetter }
             return word.hasPrefix("k") ? String(word.dropFirst()).lowercased() : nil
         }
-        let mine = VoiceOverlayMessage.allCases.prefix(9).map { "\($0)".lowercased() }
+        T.expectEqual(names.count, 16)
+        let mine = VoiceOverlayMessage.allCases.prefix(names.count).map { "\($0)".lowercased() }
         T.expectEqual(mine, names)
         let constants = [ZY_VOICE_MESSAGE_NO_SPEECH, ZY_VOICE_MESSAGE_NO_TEXT, ZY_VOICE_MESSAGE_NO_MICROPHONE,
                          ZY_VOICE_MESSAGE_MICROPHONE_DENIED, ZY_VOICE_MESSAGE_MICROPHONE_FAILED,
                          ZY_VOICE_MESSAGE_NO_MODEL, ZY_VOICE_MESSAGE_DISABLED, ZY_VOICE_MESSAGE_RESTART_PROGRAM,
-                         ZY_VOICE_MESSAGE_FAILED, ZY_VOICE_MESSAGE_MICROPHONE_ASK,
-                         ZY_VOICE_MESSAGE_SECURE_INPUT].map { Int32($0) }
+                         ZY_VOICE_MESSAGE_FAILED, ZY_VOICE_MESSAGE_PLUGIN_NOT_READY,
+                         ZY_VOICE_MESSAGE_PLUGIN_LOADING, ZY_VOICE_MESSAGE_PLUGIN_FAILED,
+                         ZY_VOICE_MESSAGE_PLUGIN_TIMEOUT, ZY_VOICE_MESSAGE_PLUGIN_PRIVATE,
+                         ZY_VOICE_MESSAGE_PLUGIN_SETTINGS_CHANGED, ZY_VOICE_MESSAGE_PLUGIN_LANGUAGE,
+                         ZY_VOICE_MESSAGE_MICROPHONE_ASK, ZY_VOICE_MESSAGE_SECURE_INPUT].map { Int32($0) }
         T.expectEqual(constants, VoiceOverlayMessage.allCases.map(\.rawValue))
+    }
+
+    T.test("plugin: the label while it recognizes, and the text that is kept") {
+        let strings = VoiceOverlayStrings.english
+        let width: (String) -> CGFloat = { CGFloat($0.count) }
+        T.expectEqual(voiceOverlayRecognizingLabel(strings, seconds: 3, name: "Echo {0}", room: 500, width: width),
+                      "Recognizing 3 s · Echo {0} · Esc cancels")
+        let long = String(repeating: "n", count: 90)
+        T.expectEqual(voiceOverlayRecognizingLabel(strings, seconds: 0, name: long, room: 500, width: width),
+                      "Recognizing 0 s · " + String(repeating: "n", count: 40) + " · Esc cancels")
+        let cut = voiceOverlayRecognizingLabel(strings, seconds: 0, name: long, room: 45, width: width)
+        T.expectEqual(width(cut), 45)
+        T.expect(cut.contains("n\u{2026} · Esc"), cut)
+
+        var state = VoiceOverlayState()
+        T.expect(state.showListening())
+        T.expect(state.showPartial("\u{2192} Echo"))
+        // Nothing but the name was shown: nothing to keep.
+        T.expect(state.showRecognizing(plugin: VoiceOverlayWait(name: "Echo", seconds: 0), keepText: true))
+        T.expect(!state.keepsText && state.mode == .recognizing)
+        T.expect(state.showListening())
+        T.expect(state.wait == nil && !state.keepsText)
+        T.expect(state.showPartial("hello"))
+        T.expect(state.showRecognizing(plugin: VoiceOverlayWait(name: "Echo", seconds: 0), keepText: true))
+        let serial = state.serial
+        T.expect(state.showRecognizing(plugin: VoiceOverlayWait(name: "Echo", seconds: 1), keepText: true))
+        T.expect(state.keepsText && state.serial == serial && state.wait?.seconds == 1,
+                 "the next second does not start the animation over")
+        T.expect(state.showRecognizing(plugin: VoiceOverlayWait(name: "Echo", seconds: 2), keepText: false))
+        T.expect(!state.keepsText)
     }
 
     T.test("language: ui.language, else the system's") {
@@ -192,12 +231,16 @@ func registerLayoutTests() {
     }
 
     T.test("layout: the Windows sizes") {
-        T.expectEqual(M.width(mode: .listening, hasPartial: false, messageTextWidth: 0), 236)
-        T.expectEqual(M.width(mode: .listening, hasPartial: true, messageTextWidth: 0), 560)
-        T.expectEqual(M.width(mode: .recognizing, hasPartial: true, messageTextWidth: 0), 236)
-        T.expectEqual(M.width(mode: .message, hasPartial: false, messageTextWidth: 10), 200)
-        T.expectEqual(M.width(mode: .message, hasPartial: false, messageTextWidth: 250), 9 + 34 + 12 + 250 + 22)
-        T.expectEqual(M.width(mode: .message, hasPartial: false, messageTextWidth: 900), 560)
+        T.expectEqual(M.width(mode: .listening, hasPartial: false, textWidth: 0), 236)
+        T.expectEqual(M.width(mode: .listening, hasPartial: true, textWidth: 0), 560)
+        T.expectEqual(M.width(mode: .recognizing, hasPartial: false, textWidth: 0), 236)
+        // A plugin: as wide as its label asks, and as while speaking when its text is kept.
+        T.expectEqual(M.width(mode: .recognizing, hasPartial: false, textWidth: 300), 9 + 34 + 14 + 300 + 50)
+        T.expectEqual(M.width(mode: .recognizing, hasPartial: false, textWidth: 900), 560)
+        T.expectEqual(M.width(mode: .recognizing, hasPartial: true, textWidth: 0), 560)
+        T.expectEqual(M.width(mode: .message, hasPartial: false, textWidth: 10), 200)
+        T.expectEqual(M.width(mode: .message, hasPartial: false, textWidth: 250), 9 + 34 + 12 + 250 + 22)
+        T.expectEqual(M.width(mode: .message, hasPartial: false, textWidth: 900), 700)
         T.expectEqual(M.microphoneCenter, CGPoint(x: 26, y: 26))
         T.expectEqual(M.stopCenter(width: 236), CGPoint(x: 210, y: 26))
         T.expect(M.isOverStop(CGPoint(x: 210, y: 26), width: 236))

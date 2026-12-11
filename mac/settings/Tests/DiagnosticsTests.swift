@@ -210,6 +210,11 @@ func registerDiagnosticsTests() {
         TestKit.expectEqual(message("cannot load the spellings of xiaohe-shuangpin"), "cannot load the spellings of xiaohe-shuangpin")
         TestKit.expectEqual(message("dictionary files for full are missing or damaged: missing /Users/zhangsan/a.bin"),
                             "dictionary files for full are missing or damaged: missing ~/a.bin")
+        TestKit.expectEqual(message("shuangpin scheme custom:mine cannot be loaded (scheme.err_not_package: no folder /Users/zhangsan/x); using xiaohe_shuangpin"),
+                            "shuangpin scheme custom:mine cannot be loaded (scheme.err_not_package, details left out); using xiaohe_shuangpin")
+        TestKit.expectEqual(message("shuangpin scheme SECRET TYPED cannot be loaded (scheme.err_field: not a scheme id); using xiaohe_shuangpin"),
+                            "shuangpin scheme <scheme> cannot be loaded (scheme.err_field, details left out); using xiaohe_shuangpin")
+        TestKit.expectEqual(message("cannot load the skin: SECRETTYPED"), "cannot load the skin: (details left out)")
         TestKit.expectEqual(message("anything else SECRETTYPED"), DiagnosticsFilters.messageLeftOut)
         TestKit.expectEqual(message("A dictionary does not load. SECRETTYPED"), DiagnosticsFilters.messageLeftOut)
         TestKit.expectEqual(DiagnosticsFilters.problems("2026-12-07 21:00:00 ZhiyiDev [config] no dictionaries are loaded\r\nSECRETTYPED\n", redactor: r),
@@ -249,8 +254,8 @@ func registerDiagnosticsTests() {
         TestKit.expect(calls >= 15, "the scan found only \(calls) calls")
         let starts = ["the new settings are not valid JSON: ", "saving the settings failed: ", "cannot write ",
                       "cannot read the package settings ", "cannot read the themes ", "cannot load the spellings of ",
-                      "dictionary files for "]
-        let pieces: Set<String> = [": ", " are missing or damaged: "]
+                      "dictionary files for ", "shuangpin scheme ", "cannot load the skin: "]
+        let pieces: Set<String> = [": ", " are missing or damaged: ", " cannot be loaded (", "); using "]
         var unknown: [String] = []
         for (file, literal) in literals
         where !DiagnosticsFilters.fixedMessages.contains(literal) && !starts.contains(literal) && !pieces.contains(literal) {

@@ -68,7 +68,8 @@ if(CXXIME_BUILD_TESTS)
     set(ZHIYI_TEST_DATA_DIR "${CMAKE_BINARY_DIR}/mac-core-test-data")
     add_test(NAME mac_core_test_data
         COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=${CMAKE_SOURCE_DIR} -DOUTPUT_DIR=${ZHIYI_TEST_DATA_DIR}
-                -DTOPN_BUILDER=$<TARGET_FILE:topn_builder> -DPYTHON=${ZHIYI_TEST_PYTHON}
+                -DTOPN_BUILDER=$<TARGET_FILE:topn_builder>
+                -DSCHEME_TOOL=$<TARGET_FILE:cxxime-scheme-tool> -DPYTHON=${ZHIYI_TEST_PYTHON}
                 -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/prepare_test_data.cmake)
     set_tests_properties(mac_core_test_data PROPERTIES FIXTURES_SETUP mac_core_data TIMEOUT 900)
 
@@ -206,6 +207,13 @@ if(CXXIME_BUILD_TESTS)
     if(ZHIYI_TRANSLATION AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/translation/CMakeLists.txt")
         add_subdirectory(tests/translation)
     endif()
+
+    # The model plugin host and what it accepts, with made-up plugins (mac/core/tests/plugins).
+    add_subdirectory(tests/plugins)
+    # User skins: management, pictures, loader, the shell's look, zhiyi-skin (mac/core/tests/skins).
+    add_subdirectory(tests/skins)
+    # Input-scheme packs: the scheme manager's commands of zhiyi-scheme (mac/core/tests/schemes).
+    add_subdirectory(tests/schemes)
 
     # The tests of the portable laya units (mac/core/tests/laya, with a CMakeLists.txt of its own
     # that makes its libraries and tests).

@@ -198,7 +198,9 @@ voice->start(zhiyi::mac::voice_sessions(session_manager),
 ## Overlay
 
 `overlay/include/zy_voice_overlay.h` (`overlay/README.md`). `VoiceOverlay::Message` is
-`ZY_VOICE_MESSAGE_*` in the same order, plus `MICROPHONE_ASK` and `SECURE_INPUT`. `show_partial`
+`ZY_VOICE_MESSAGE_*` in the same order (the plugin messages among them), plus `MICROPHONE_ASK` and
+`SECURE_INPUT`. With a voice plugin the bar shows its name while recording and, while it
+recognizes, the seconds waited, its name and the text it had sent so far. `show_partial`
 takes UTF-8 here. The shell gives the caret's place (`VoiceHooksMac::set_anchor`) before a voice key
 is handled. `voice_overlay_mac.cc` keeps the settings given before the window exists and ignores
 calls after it is gone. No window is made unless `zy_voice_overlay_enable_window()` was called
@@ -256,7 +258,10 @@ typedef NS_ENUM(uint32_t, ZYBVoiceState) {  // cxxime::kVoice*
 5. signs the worker with an identifier of its own and checks it
    (`zhiyi-asr-worker --selftest`).
 
-A hardened runtime would also need the entitlement `com.apple.security.device.audio-input`.
+The app is signed with the hardened runtime (`mac/package/signing.sh`): the input method, which
+records, has the entitlement `com.apple.security.device.audio-input`; it and the worker, which open
+ONNX Runtime, have `com.apple.security.cs.disable-library-validation` when the signature names no
+team.
 
 ## Differences from Windows in the shared sources
 

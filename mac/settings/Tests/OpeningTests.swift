@@ -310,22 +310,20 @@ func registerOpeningTests() {
 
     // MARK: Light and dark
 
-    TestKit.test("theme: the window is light or dark as General > Theme says, as the Windows window") {
-        TestKit.expect(source("settings/editor_general_panel.cc").contains("const bool dark = config_.theme == kDarkTheme;"))
-        TestKit.expect(firstMatch(#"kDarkTheme(\[\])? = "moon_dark""#,
-                                  in: source("settings/editor_general_panel.cc") + source("settings/editor_app_internal.h")
-                                    + source("settings/editor_app.h")) != nil)
-        TestKit.expect(ConfigSchema.themes.contains("moon_dark"))
+    TestKit.test("theme: the window is light or dark as its own setting says, whatever the candidate box looks like") {
         let fixture = await Fixture.make(load: false)
         TestKit.expectEqual(fixture.model.windowLook, .system)
         await fixture.model.load()
-        TestKit.expectEqual(fixture.model.windowLook, .light)
+        TestKit.expectEqual(fixture.model.windowLook, .system, "a file that never chose follows the system")
+        for (value, look) in [("light", WindowLook.light), ("dark", .dark), ("system", .system)] {
+            TestKit.expect(fixture.model.set("ui.settings_theme", .string(value)))
+            TestKit.expectEqual(fixture.model.windowLook, look, value)
+        }
         fixture.model.set("theme", .string("moon_dark"))
-        TestKit.expectEqual(fixture.model.windowLook, .dark)
-        fixture.model.receive(external: ConfigSchema.defaultDocument())  // changed elsewhere
-        await fixture.settle()
-        fixture.model.set("theme", .string("moon_light"))
+        TestKit.expectEqual(fixture.model.windowLook, .system, "the candidate box's colors are not the window's")
+        fixture.model.set("ui.settings_theme", .string("light"))
         TestKit.expectEqual(fixture.model.windowLook, .light)
+        TestKit.expect(!fixture.model.set("ui.settings_theme", .string("blue")), "not a value of the key")
         // Applied to the whole program; clicked through in Tests/alerts/.
         TestKit.expect(source("mac/settings/Sources/App/RootView.swift")
             .contains(".onChange(of: model.windowLook, initial: true)"))
@@ -344,7 +342,8 @@ func registerOpeningTests() {
         TestKit.expect(link.contains(".contextMenu") && link.contains(#"text.tr("about.copy_link")"#))
         TestKit.expect(link.contains("Self.copy(url, to: .general)") && link.contains(#"text.tr("about.copy_failed")"#))
         // The links the Windows program gives that menu.
-        for (file, count) in [("AboutPage", 1), ("PrivacyPage", 1), ("UpdateViews", 1), ("LearningViews", 1)] {
+        for (file, count) in [("AboutPage", 1), ("PrivacyPage", 1), ("UpdateViews", 1), ("LearningViews", 1),
+                              ("ModelsViews", 1)] {
             TestKit.expectEqual(allMatches(#"WebLink\("#, in: source("mac/settings/Sources/App/\(file).swift")).count, count, file)
         }
     }

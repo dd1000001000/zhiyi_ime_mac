@@ -73,6 +73,35 @@ struct Theme: Equatable {
     /// solid selection of the opaque window draws them in `hilitedText`.
     var selectedCommentText = RGBColor(red: 255, green: 255, blue: 255)
 
+    /// The built-in 1.8.0 look (moon_light or moon_dark without a skin): smaller labels and
+    /// comments, and a solid accent selection on the glass path too.
+    var builtIn = false
+    /// The dark variant of the built-in look, or of a skin's base.
+    var dark = false
+    /// A user skin is drawn (`applying(_:backgroundPicture:)`).
+    var skinned = false
+    /// The colours are the system's ("Increase contrast").
+    var highContrast = false
+    /// The label on the selected row; nil: `hilitedText`.
+    var selectedLabelText: RGBColor?
+    /// The comment and the gloss on the selected row; nil: `hilitedText`, or
+    /// `selectedCommentText` on a soft selection.
+    var selectedAnnotationText: RGBColor?
+    /// In place of the computed `hoverBack` and `preeditDivider`.
+    var hoverFill: RGBColor?
+    var dividerFill: RGBColor?
+    /// The candidates while the aux code matches nothing; nil: the comment colour.
+    var greyedText: RGBColor?
+    /// The aux suffix that matches nothing (kAuxErrorColor).
+    var auxErrorText = RGBColor(red: 196, green: 43, blue: 28)
+    /// The reranking mark's colours; nil: the ones the Mac window always had.
+    var recommendation: RecommendationColors?
+
+    var typeScale: TypeScale { builtIn ? .builtIn : TypeScale() }
+    /// The selected row of a glass window is a veil that keeps the text colour. The built-in look
+    /// and skins have a solid selection of their own colour.
+    var softSelection: Bool { glass && !builtIn && !skinned }
+
     /// The colour of the preedit cursor while it is at rest (between the preedit text and the
     /// accent colour); the accent colour itself shows for a moment after the cursor moved.
     var preeditCursorIdle: RGBColor {
@@ -82,6 +111,7 @@ struct Theme: Equatable {
     /// The colour under the pointer for a candidate that is not highlighted: half way between
     /// the background and the highlight.
     var hoverBack: RGBColor {
+        if let hoverFill { return hoverFill }
         if glass { return PanelGlass.veil(appearance, alpha: PanelGlass.hoverAlpha(appearance)) }
         func middle(_ a: UInt8, _ b: UInt8) -> UInt8 { UInt8((Int(a) + Int(b)) / 2) }
         return RGBColor(red: middle(background.red, hilitedBack.red),
@@ -92,11 +122,44 @@ struct Theme: Equatable {
     /// The colour of the line between the preedit and the candidates: a quarter of the way from
     /// the background to the text colour.
     var preeditDivider: RGBColor {
+        if let dividerFill { return dividerFill }
         if glass { return text.withAlpha(PanelGlass.byte(PanelGlass.dividerAlpha)) }
         func quarter(_ b: UInt8, _ t: UInt8) -> UInt8 { UInt8((Int(b) * 3 + Int(t)) / 4) }
         return RGBColor(red: quarter(background.red, text.red),
                         green: quarter(background.green, text.green),
                         blue: quarter(background.blue, text.blue))
+    }
+}
+
+/// The reranking mark: the gradient under (or as) a recommended candidate and the star.
+struct RecommendationColors: Equatable {
+    var from: RGBColor
+    var to: RGBColor
+    /// The gradient as the selection itself.
+    var selectedFrom: RGBColor
+    var selectedTo: RGBColor
+    var starFrom: RGBColor
+    var starTo: RGBColor
+    /// The star on a selection that is the gradient.
+    var selectedStarFrom: RGBColor
+    var selectedStarTo: RGBColor
+    /// The wash under a recommended candidate that is not selected.
+    var washOpacity: Double
+
+    /// The built-in 1.8.0 look (GlassColors, ui/src/candidate_glass.cc).
+    static func builtIn(dark: Bool) -> RecommendationColors {
+        func c(_ r: UInt8, _ g: UInt8, _ b: UInt8, _ a: UInt8 = 255) -> RGBColor {
+            RGBColor(red: r, green: g, blue: b, alpha: a)
+        }
+        let from = dark ? c(161, 196, 247) : c(19, 99, 216)
+        let to = dark ? c(198, 179, 250) : c(116, 80, 228)
+        let white = c(255, 255, 255, 245)
+        return RecommendationColors(
+            from: from, to: to, selectedFrom: from, selectedTo: to,
+            starFrom: dark ? c(152, 189, 246) : c(35, 82, 172),
+            starTo: dark ? c(195, 171, 251) : c(96, 62, 182),
+            selectedStarFrom: dark ? c(36, 89, 201) : white,
+            selectedStarTo: dark ? c(106, 63, 214) : white, washOpacity: 0.10)
     }
 }
 
@@ -128,6 +191,16 @@ extension Theme {
         result.border = palette.windowText
         result.prevPage = palette.windowText
         result.nextPage = palette.windowText
+        // Nothing of a skin or of the built-in colours stays; sizes do.
+        result.highContrast = true
+        result.skinned = false
+        result.selectedLabelText = nil
+        result.selectedAnnotationText = nil
+        result.hoverFill = nil
+        result.dividerFill = nil
+        result.greyedText = nil
+        result.auxErrorText = palette.windowText
+        result.recommendation = nil
         return result
     }
 }
@@ -316,7 +389,15 @@ struct ThemeCatalog: Equatable {
     }
 
     init?(json root: JSONValue) {
-        guard let entries = root["preset_color_schemes"]?.entries, !entries.isEmpty else { return nil }
+        guard let section = root["preset_color_schemes"] else { return nil }
+        self.init(schemes: section)
+    }
+
+    /// The schemes of one object {name: scheme, ...}: "preset_color_schemes" of themes.json, or
+    /// "resolved_color_schemes" of the runtime configuration (the schemes as the engine has them,
+    /// a skin's colours among them).
+    init?(schemes section: JSONValue) {
+        guard let entries = section.entries, !entries.isEmpty else { return nil }
         var parsed: [String: SchemeColors] = [:]
         var names: [String] = []
         for (name, value) in entries {
@@ -330,6 +411,17 @@ struct ThemeCatalog: Equatable {
 
     var isEmpty: Bool { schemes.isEmpty }
 
+    /// These schemes with those of `other` in place of the ones of the same name; names only
+    /// `other` has come after these.
+    func overlaid(with other: ThemeCatalog) -> ThemeCatalog {
+        var result = self
+        for name in other.order {
+            if result.schemes[name] == nil { result.order.append(name) }
+            result.schemes[name] = other.schemes[name]
+        }
+        return result
+    }
+
     /// The name that is used for `requested`: itself, or the first scheme of the file.
     func resolvedName(_ requested: String) -> String? {
         if schemes[requested] != nil { return requested }
@@ -338,12 +430,14 @@ struct ThemeCatalog: Equatable {
 }
 
 extension Theme {
-    /// Port of build_theme_from_config. `style` supplies the font and the theme name.
+    /// Port of build_theme_from_config. `style` supplies the font and the theme name; `systemIsDark`
+    /// counts only while the style follows the system.
     ///
     /// An unknown theme name falls back to the first scheme of the catalog (Config::load_themes);
     /// with an empty catalog (themes.json could not be read) the built-in blue theme is used.
-    init(style: CandidateStyle, catalog: ThemeCatalog) {
-        let requested = catalog.resolvedName(style.themeName) ?? style.themeName
+    init(style: CandidateStyle, catalog: ThemeCatalog, systemIsDark: Bool = false) {
+        let wanted = style.schemeName(systemIsDark: systemIsDark)
+        let requested = catalog.resolvedName(wanted) ?? wanted
         let scheme = catalog.schemes[requested] ?? catalog.schemes["aqua"]
         guard let s = scheme else {
             self = Theme.azureFallback(style: style)
@@ -367,7 +461,23 @@ extension Theme {
         t.fontSize = style.fontSize
         t.preeditFontSize = style.preeditFontSize
         t.fontName = style.fontName
+        if !style.skinApplied && (requested == "moon_light" || requested == "moon_dark") {
+            t.useBuiltInLook(dark: requested == "moon_dark")
+        }
         self = t
+    }
+
+    /// What the 1.8.0 look has beyond the colours of the scheme (GlassColors).
+    private mutating func useBuiltInLook(dark: Bool) {
+        builtIn = true
+        self.dark = dark
+        // Labels, comments and glosses on the accent pill: the pill's text colour, a little weaker.
+        selectedLabelText = hilitedText.withAlpha(dark ? 194 : 235)
+        selectedAnnotationText = selectedLabelText
+        hoverFill = preeditCursor.withAlpha(dark ? 20 : 26)  // the accent, faint
+        greyedText = dark ? RGBColor(red: 166, green: 173, blue: 185) : RGBColor(red: 81, green: 86, blue: 96)
+        auxErrorText = dark ? RGBColor(red: 255, green: 200, blue: 206) : RGBColor(red: 119, green: 24, blue: 19)
+        recommendation = .builtIn(dark: dark)
     }
 
     /// The theme used when no scheme file could be read.

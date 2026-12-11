@@ -148,7 +148,9 @@ func registerMenuBarTests() {
         T.expectEqual(bar.detached.count, 0)
     }
 
-    T.test("menu bar: a left click leaves next words, as the Windows button does") {
+    // Changed with the fix of the Windows defect (owner: known defects are fixed on the Mac): the
+    // Windows button leaves the next words, and a later digit picks one of them.
+    T.test("menu bar: a left click closes next words, as every switch of the mode does") {
         let world = World()
         world.settings.showsNextWords = true
         let bar = MenuBarRig(world: world)
@@ -165,8 +167,9 @@ func registerMenuBarTests() {
         r.session.responder = nil
         T.expect(r.adapter.isPredicting, "setup: next words shown")
         bar.item.clicked?(.toggle)
-        T.expect(r.adapter.isPredicting && r.window.isVisible)
-        T.expectEqual(r.session.count(of: .clearComposition), 0)
+        T.expect(!r.adapter.isPredicting && !r.window.isVisible)
+        T.expectEqual(r.session.count(of: .clearComposition), 1)
+        T.expect(r.session.has(.toggleChinese))
     }
 
     T.test("menu bar: a left click with no input box switches through a session of its own") {

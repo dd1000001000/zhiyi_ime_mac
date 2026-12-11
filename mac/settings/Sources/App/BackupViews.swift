@@ -36,6 +36,7 @@ struct BackupSection: View {
     var body: some View {
         Section(text.tr("backup.card")) {
             HintText(text.tr("backup.hint"))
+                .searchAnchor("backup")
             HStack {
                 Button(text.tr("backup.export")) { chooseExportFile() }
                 Button(text.tr("backup.import")) { chooseBackupToImport() }

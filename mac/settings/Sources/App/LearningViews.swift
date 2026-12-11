@@ -1,9 +1,9 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
 // The parts of the Learning page that are not one configuration value: the two candidate language
-// menus, the preview, the language packs, the translation model's rows, and the questions and
-// notices of the downloads. What they show and do is Core/PackLogic.swift and
-// Core/LearningLogic.swift. The Voice input page uses the downloads' parts too (VoiceViews.swift).
+// menus, the preview, the language packs, the translation model's rows (shown on the Models page),
+// and the questions and notices of the downloads. What they show and do is Core/PackLogic.swift and
+// Core/LearningLogic.swift. The voice models use the downloads' parts too (VoiceViews.swift).
 
 import AppKit
 import SwiftUI
@@ -20,6 +20,7 @@ struct LanguagePicker: View {
     @EnvironmentObject var model: ConfigModel
     @EnvironmentObject var text: Localizer
     @EnvironmentObject var packs: PackController
+    @EnvironmentObject var learning: LearningController
 
     var body: some View {
         LabeledContent(title) {
@@ -30,7 +31,8 @@ struct LanguagePicker: View {
 
     private var items: [LanguagePopUp.Item] {
         LearningMenus.languages(source: source, selected: selection.wrappedValue,
-                                installed: packs.installedTargets(of: source), ready: packs.ready)
+                                installed: packs.installedTargets(of: source), ready: packs.ready,
+                                byPlugin: learning.pluginTargets(of: source))
             .map { LanguagePopUp.Item(code: $0.code, title: $0.title.resolve(text.strings), enabled: $0.enabled) }
     }
 }
@@ -188,13 +190,13 @@ struct OfflinePackagesLink: View {
     }
 }
 
-/// "Import from file…": a .zip, a manifest, or a folder of the files (editor_offline.cc).
+/// "Import from file…": a .zip or a manifest, files only as on Windows (editor_offline.cc).
 @MainActor
 func chooseOfflinePackage(_ place: PackImportPlace, for packs: PackController, title: String) {
     let panel = NSOpenPanel()
     panel.message = title
     panel.canChooseFiles = true
-    panel.canChooseDirectories = true
+    panel.canChooseDirectories = false
     panel.allowsMultipleSelection = false
     panel.allowedContentTypes = [.zip, .json]
     guard panel.runModal() == .OK, let url = panel.url else { return }
@@ -229,6 +231,7 @@ struct LanguagePackSection: View {
                 Button(text.tr("learning.check_all")) { packs.checkAllPacks() }
                     .disabled(!packs.ready || !packs.canCheckAll)
             }
+            .searchAnchor("packs")
         }
     }
 }
@@ -335,6 +338,7 @@ struct TranslatorModelRows: View {
             }
             .disabled(!packs.ready || !learning.canImportTranslator)
         }
+        .searchAnchor("translator-offline")
         HintText(learning.translatorHint.resolve(text.strings))
         if let note = learning.translatorNote { HintText(note.resolve(text.strings)) }
     }

@@ -1,9 +1,9 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
-// The real Laya model (laya.feather.onnx, ZHIYI_LAYA_MODEL_DIR) through laya::Reranker and
-// laya::NextWords on macOS: it loads (the one graph with the context's cache and the next-word
-// decoder), the arm64 workaround is applied, fixed word choices, long-pinyin sentences and next
-// words give the expected first answer, the answers do not change between runs, thread counts,
+// The real Laya model (laya.feather.onnx, ZHIYI_LAYA_MODEL_DIR) through laya::Reranker,
+// laya::DecoderComposer and laya::NextWords on macOS: it loads (the one graph with the context's
+// cache, the next-word decoder and the composition decoder), the arm64 workaround is applied, fixed
+// word choices, long-pinyin sentences and next words give the expected first answer, the answers do not change between runs, thread counts,
 // loads and paths, and two threads can use one model (and two models) at once. Skipped (77) when
 // the model is not given. The synthetic half of the matmulnbits test runs without it.
 
@@ -26,6 +26,7 @@
 #include <thread>
 #include <vector>
 
+#include "laya/decoder_composer.h"
 #include "laya/model_sentences.h"
 #include "laya/next_words.h"
 #include "laya/ngram.h"
@@ -60,7 +61,7 @@ const std::vector<Choice>& choices() {
 struct Sentence {
     const char* context;
     std::vector<const char*> syllables;  // typed in full
-    const char* expected;                // the head's best row
+    const char* expected;                // the decoder's best sentence
 };
 
 const std::vector<Sentence>& sentences() {
@@ -87,8 +88,17 @@ laya::RerankerOptions options(const std::string& dir, int threads) {
     return opt;
 }
 
-// Everything the checks compare: the choices' probabilities, the sentences' head scores (best
-// rows) and the next words.
+// The decoder's sentences for one input, as the engine asks for them (run_compose, laya_rerank.cc):
+// the config's beam, sentences and language-model weight; none when the model fails.
+std::vector<laya::ScoredSentence> composed(const laya::DecoderComposer& composer, const Sentence& s) {
+    const std::vector<laya::Unit> units = full_units(s.syllables);
+    return composer
+        .compose_scored(s.context, composer.sequence(s.context, units), {}, laya::kComposeLmWeightSimplified, {})
+        .value_or(std::vector<laya::ScoredSentence>{});
+}
+
+// Everything the checks compare: the choices' probabilities, the decoder's sentences (best rows)
+// and the next words.
 struct Answers {
     std::vector<std::vector<float>> choice;
     std::vector<std::vector<laya::ScoredSentence>> rows;
@@ -97,13 +107,12 @@ struct Answers {
 
 const char* const kNextContexts[] = {"今天天气", "我们明天去", "谢谢你的"};
 
-Answers answers(const laya::Reranker& model, const laya::NextWords* next) {
+// `dir`: the folder the model was loaded from (the composer reads its tokenizer there too).
+Answers answers(const laya::Reranker& model, const std::string& dir, const laya::NextWords* next) {
     Answers a;
     for (const auto& c : choices()) a.choice.push_back(model.score(c.context, c.candidates, {}));
-    for (const auto& s : sentences()) {
-        const auto scores = model.continuation(s.context, full_units(s.syllables));
-        a.rows.push_back(laya::best_sentences(scores, model.vocab()->chars(), 3, 3));
-    }
+    const laya::DecoderComposer composer(model, dir);
+    for (const auto& s : sentences()) a.rows.push_back(composed(composer, s));
     if (next) {
         for (const char* ctx : kNextContexts) a.next.push_back(next->predict(ctx, "zh", 5, 12));
     }
@@ -155,7 +164,9 @@ void check_answers(const Answers& a) {
         CHECK(rows[0].ln_p > rows[1].ln_p + 1.0);  // not a near tie: stable across builds
     }
     if (a.next.empty()) return;
-    CHECK(!a.next[0].empty() && a.next[0][0].text == "不错");
+    // The decoder alone, its list of words (predict: dec_word's word mode), after 今天天气.
+    CHECK(!a.next[0].empty() && a.next[0][0].text == "怎么样");
+    CHECK(std::any_of(a.next[0].begin(), a.next[0].end(), [](const laya::NextWord& w) { return w.text == "不错"; }));
     for (const auto& words : a.next) {
         CHECK(!words.empty());
         for (const auto& w : words) {
@@ -191,28 +202,29 @@ void test_matmulnbits_patch_model(const std::string& dir) {
     std::vector<char> bytes((std::istreambuf_iterator<char>(in)), {});
     const std::vector<char> original = bytes;
     CHECK(bytes.size() > (10u << 20));
-    CHECK(laya::matmulnbits_int8_compute_to_fp32(bytes) == 78);
+    CHECK(laya::matmulnbits_int8_compute_to_fp32(bytes) == 119);
     size_t changed = 0;
     for (size_t i = 0; i < bytes.size(); ++i) {
         if (bytes[i] == original[i]) continue;
         ++changed;
         CHECK(original[i] == 4 && bytes[i] == 1);
     }
-    CHECK(changed == 78);
+    CHECK(changed == 119);
 }
 
 void test_load(const laya::Reranker& model) {
     std::printf("  %s\n", model.load_note().c_str());
     CHECK(model.has_slots());
     CHECK(model.has_continuation());
+    CHECK(model.composes_by_decoder());
     CHECK(model.has_next());
     CHECK(model.context_cached());
     CHECK(!model.on_gpu());
     CHECK(!model.has_decoder());
-    CHECK(model.load_note().find("laya.feather.onnx with the context's cache and the next-word decoder") !=
-          std::string::npos);
+    CHECK(model.load_note().find("laya.feather.onnx with the context's cache and the next-word decoder and the "
+                                 "composition decoder") != std::string::npos);
 #if defined(__aarch64__) || defined(__arm64__)
-    CHECK(model.load_note().find("78 MatMulNBits with fp32 compute (arm64)") != std::string::npos);
+    CHECK(model.load_note().find("119 MatMulNBits with fp32 compute (arm64)") != std::string::npos);
 #endif
     CHECK(model.vocab()->char_count() > 5000);
 }
@@ -245,7 +257,7 @@ void test_non_ascii_path(const std::string& dir, const Answers& reference) {
     }
     laya::Reranker model(options(linked, 4));
     laya::NextWords next(model, linked + "/next_rows.json");
-    CHECK(same(answers(model, &next), reference, 0.0));
+    CHECK(same(answers(model, linked, &next), reference, 0.0));
 }
 
 // The key of the model's cache (laya.cache/<key>/, reranker.cpp cache_key) on macOS, computed here
@@ -380,7 +392,7 @@ void test_reload(const std::string& dir, const Answers& reference) {
     for (int i = 0; i < 5; ++i) {
         auto model = std::make_unique<laya::Reranker>(options(dir, 4));
         auto next = std::make_unique<laya::NextWords>(*model, dir + "/next_rows.json");
-        CHECK(same(answers(*model, next.get()), reference, 0.0));
+        CHECK(same(answers(*model, dir, next.get()), reference, 0.0));
         next.reset();
         model.reset();
     }
@@ -389,8 +401,9 @@ void test_reload(const std::string& dir, const Answers& reference) {
 // One model, two threads (the key path's word choice and the background's sentences and next
 // words), each answer the same as alone. The contexts of the two threads differ, so the model's
 // small cache of contexts (four) is filled and evicted under both.
-void test_two_threads(const laya::Reranker& model, const laya::NextWords& next, const Answers& reference,
-                      int rounds) {
+void test_two_threads(const laya::Reranker& model, const std::string& dir, const laya::NextWords& next,
+                      const Answers& reference, int rounds) {
+    const laya::DecoderComposer composer(model, dir);
     std::atomic<int> mismatches{0};
     std::thread keys([&] {
         for (int r = 0; r < rounds; ++r) {
@@ -403,9 +416,8 @@ void test_two_threads(const laya::Reranker& model, const laya::NextWords& next, 
     std::thread background([&] {
         for (int r = 0; r < rounds; ++r) {
             for (size_t i = 0; i < sentences().size(); ++i) {
-                const auto scores = model.continuation(sentences()[i].context, full_units(sentences()[i].syllables));
-                const auto rows = laya::best_sentences(scores, model.vocab()->chars(), 3, 3);
-                if (rows.size() != reference.rows[i].size() || rows[0].text != reference.rows[i][0].text ||
+                const auto rows = composed(composer, sentences()[i]);
+                if (rows.empty() || rows.size() != reference.rows[i].size() || rows[0].text != reference.rows[i][0].text ||
                     rows[0].ln_p != reference.rows[i][0].ln_p)
                     mismatches.fetch_add(1);
             }
@@ -426,7 +438,7 @@ void test_two_models(const std::string& dir, const laya::Reranker& running, cons
     std::atomic<bool> loaded{false};
     std::thread loader([&] {
         laya::Reranker second(options(dir, 2));
-        if (!same(answers(second, nullptr), Answers{reference.choice, reference.rows, {}}, 1e-3)) mismatches.fetch_add(1);
+        if (!same(answers(second, dir, nullptr), Answers{reference.choice, reference.rows, {}}, 1e-3)) mismatches.fetch_add(1);
         loaded = true;
     });
     int rounds = 0;
@@ -458,10 +470,10 @@ int main() {
     Answers reference;
     part("load", [&] { test_load(model); });
     part("answers", [&] {
-        reference = answers(model, &next);
+        reference = answers(model, dir, &next);
         check_answers(reference);
         // Asked again: the same, to the bit (the context cache serves them now).
-        CHECK(same(answers(model, &next), reference, 0.0));
+        CHECK(same(answers(model, dir, &next), reference, 0.0));
     });
     part("english", [&] { test_english(model); });
     part("next words with the n-gram", [&] { test_next_with_ngram(model, next); });
@@ -471,7 +483,7 @@ int main() {
     if (!threads_only) part("one thread", [&] {
         laya::Reranker single(options(dir, 1));
         laya::NextWords single_next(single, dir + "/next_rows.json");
-        const Answers a = answers(single, &single_next);
+        const Answers a = answers(single, dir, &single_next);
         check_answers(a);
         CHECK(same(a, reference, 1e-3));
     });
@@ -480,7 +492,7 @@ int main() {
 #if defined(__aarch64__) || defined(__arm64__)
     if (!threads_only) part("the cache key", [&] { test_cache_key(dir); });
 #endif
-    part("two threads, one model", [&] { test_two_threads(model, next, reference, rounds); });
+    part("two threads, one model", [&] { test_two_threads(model, dir, next, reference, rounds); });
     part("two models", [&] { test_two_models(dir, model, reference); });
     return finish("laya_model_reranker_test");
 }

@@ -13,9 +13,13 @@
 #include <mutex>
 #include <vector>
 
+#include <cxxime/config.h>
+#include <cxxime/context_budget.h>
 #include <cxxime/ime_menu.h>
+#include <cxxime/model_provider.h>
 
 #include <zhiyi/paths.h>
+#include <zhiyi/unicode.h>
 
 namespace {
 
@@ -94,6 +98,7 @@ bool is_state_command(cxxime::ImeMenuCommand command) {
     void (^_controlHandlerHookForTesting)(NSInteger);
     BOOL (^_failApplyForTesting)(void);
     void (^_exitStepHookForTesting)(const char*);
+    BOOL (^_trashForTesting)(NSString*);
 }
 
 @synthesize nextWordsSourceForTesting = _nextWordsSourceForTesting;
@@ -101,6 +106,7 @@ bool is_state_command(cxxime::ImeMenuCommand command) {
 @synthesize controlHandlerHookForTesting = _controlHandlerHookForTesting;
 @synthesize failApplyForTesting = _failApplyForTesting;
 @synthesize exitStepHookForTesting = _exitStepHookForTesting;
+@synthesize trashForTesting = _trashForTesting;
 
 - (instancetype)init {
     self = [super init];
@@ -109,7 +115,7 @@ bool is_state_command(cxxime::ImeMenuCommand command) {
         _userDataDirectory = @"";
         _runsBackgroundWorkers = YES;
         _backgroundRefresh = NO;
-        _queryDeadlineMilliseconds = -1;  // the engine's own (30 ms); 0 is "no deadline"
+        _queryDeadlineMilliseconds = -1;  // the engine's own (500 ms); 0 is "no deadline"
         _controlChannel = @"";            // no control server
     }
     return self;
@@ -121,6 +127,8 @@ bool is_state_command(cxxime::ImeMenuCommand command) {
 
 @interface ZYBService ()
 - (void)deliverConfig:(NSString*)json from:(zyb::Core*)source;
+- (void)askPlugin:(const cxxime::plugin::Question&)question answer:(std::function<void(bool)>)answer from:(zyb::Core*)source;
+- (void)withdrawPluginQuestionFrom:(zyb::Core*)source;
 - (void)deliverCandidates:(std::uint32_t)sessionID from:(zyb::Core*)source;
 - (void)runDataMove:(const zyb::datamove::Plan&)plan from:(zyb::Core*)source;
 - (void)finishDataMoveCopy:(std::shared_ptr<MoveRun>)run;
@@ -139,6 +147,8 @@ bool is_state_command(cxxime::ImeMenuCommand command) {
     // The live sessions of this run, to deliver notifications to. Main thread only; weak values.
     NSMapTable<NSNumber*, ZYBSession*>* _sessions;
     void (^_configDidChange)(NSString*);
+    void (^_pluginQuestionHandler)(ZYBPluginQuestion*, void (^)(BOOL));
+    void (^_pluginQuestionWithdrawn)(void);
     // What the running core was started with; a data folder move starts the next core with the
     // same, but the new folder.
     zyb::StartParams _params;
@@ -148,6 +158,8 @@ bool is_state_command(cxxime::ImeMenuCommand command) {
 }
 
 @synthesize configDidChange = _configDidChange;
+@synthesize pluginQuestionHandler = _pluginQuestionHandler;
+@synthesize pluginQuestionWithdrawn = _pluginQuestionWithdrawn;
 @synthesize engineLost = _engineLost;
 
 - (instancetype)init {
@@ -226,6 +238,9 @@ bool is_state_command(cxxime::ImeMenuCommand command) {
         if (void (^step)(const char*) = configuration.exitStepHookForTesting) {
             params.exit_step_hook = [step](const char* name) { step(name); };
         }
+        if (BOOL (^trash)(NSString*) = configuration.trashForTesting) {
+            params.trash_for_testing = [trash](const std::string& path) { return trash(zyb::ns_from_utf8(path)) == YES; };
+        }
         if (NSArray<NSString*>* (^source)(NSString*) = configuration.nextWordsSourceForTesting) {
             params.next_words_source = [source](const std::string&, const std::string& language,
                                                 std::size_t) {
@@ -294,6 +309,26 @@ bool is_state_command(cxxime::ImeMenuCommand command) {
           [service runDataMove:scheduled from:raw_core];
         });
     };
+    // The admin's thread: the question goes to the screen from the main queue. A core that is
+    // gone by then, or a shell that cannot ask, answers no.
+    core->on_plugin_question = [weak_self, raw_core](const cxxime::plugin::Question& question,
+                                                     std::function<void(bool)> answer) {
+        const cxxime::plugin::Question asked = question;
+        dispatch_async(dispatch_get_main_queue(), ^{
+          ZYBService* service = weak_self;
+          if (!service) {
+              answer(false);
+              return;
+          }
+          [service askPlugin:asked answer:answer from:raw_core];
+        });
+        return true;
+    };
+    core->on_plugin_question_withdrawn = [weak_self, raw_core] {
+        dispatch_async(dispatch_get_main_queue(), ^{
+          [weak_self withdrawPluginQuestionFrom:raw_core];
+        });
+    };
     if (!core->start(params, failure)) return NO;
     {
         std::lock_guard<std::mutex> lock(_coreMutex);
@@ -339,6 +374,27 @@ bool is_state_command(cxxime::ImeMenuCommand command) {
 // folder; a pointer that cannot be written, or a new folder whose core does not start, switch
 // back and do the same. Sessions of the stopped core answer ZYBStatusInvalidSession; the shell
 // makes new ones.
+
+- (void)askPlugin:(const cxxime::plugin::Question&)question
+           answer:(std::function<void(bool)>)answer
+             from:(zyb::Core*)source {
+    const std::shared_ptr<zyb::Core> core = [self currentCore];
+    void (^handler)(ZYBPluginQuestion*, void (^)(BOOL)) = _pluginQuestionHandler;
+    if (!core || core.get() != source || !core->running() || !handler) {
+        answer(false);
+        return;
+    }
+    const std::function<void(bool)> reply = answer;
+    handler([[ZYBPluginQuestion alloc] initWithQuestion:question], ^(BOOL yes) {
+      reply(yes == YES);
+    });
+}
+
+// Also from a core that is being stopped: its question must leave the screen.
+- (void)withdrawPluginQuestionFrom:(zyb::Core*)source {
+    (void)source;
+    if (void (^block)(void) = _pluginQuestionWithdrawn) block();
+}
 
 - (void)runDataMove:(const zyb::datamove::Plan&)plan from:(zyb::Core*)source {
     using namespace zyb::datamove;
@@ -586,6 +642,34 @@ bool is_state_command(cxxime::ImeMenuCommand command) {
     return zyb::ns_from_utf8(core->runtime_json());
 }
 
+// The settings in force; null when the service does not run.
+- (std::shared_ptr<const cxxime::Config>)runningConfig {
+    std::shared_ptr<zyb::Core> core = [self currentCore];
+    return core && core->running() ? core->config() : nullptr;
+}
+
+- (BOOL)contextWanted {
+    const std::shared_ptr<const cxxime::Config> config = [self runningConfig];
+    return config && cxxime::context_wanted(*config);
+}
+
+- (NSInteger)contextReadUnits {
+    const std::shared_ptr<const cxxime::Config> config = [self runningConfig];
+    return config ? cxxime::context_read_units(*config) : 0;
+}
+
+- (BOOL)nextWordsWanted {
+    const std::shared_ptr<const cxxime::Config> config = [self runningConfig];
+    // SessionManager::schedule_next_words: one switch for the built-in model and a plugin.
+    return config && config->laya.next_words &&
+           (config->laya.enable || cxxime::plugin_chosen(*config, cxxime::ModelScenario::kNext));
+}
+
+- (BOOL)voicePluginChosen {
+    const std::shared_ptr<const cxxime::Config> config = [self runningConfig];
+    return config && cxxime::voice_plugin_chosen(*config);
+}
+
 - (BOOL)enqueueConfigPatch:(NSString*)mergePatchJSON {
     std::shared_ptr<zyb::Core> core = [self currentCore];
     if (!core || mergePatchJSON.length == 0) return NO;
@@ -604,12 +688,22 @@ bool is_state_command(cxxime::ImeMenuCommand command) {
 
 // ---- Menu ----
 
+// The short name of the shuangpin scheme loaded, which the menu shows for an imported one
+// (GET_SCHEME_NAME on Windows); empty when none is loaded.
+- (std::wstring)importedSchemeName:(bool)chinese {
+    std::shared_ptr<zyb::Core> core = [self currentCore];
+    if (!core || !core->running()) return {};
+    const SessionManager::SchemeNames names = core->sessions().loaded_scheme_names();
+    return zhiyi::platform::utf8_to_wide(chinese ? names.chinese : names.english);
+}
+
 - (NSArray<ZYBMenuItem*>*)menuItemsForStatus:(ZYBImeStatus*)status includeSettings:(BOOL)includeSettings {
     NSMutableArray<ZYBMenuItem*>* items = [NSMutableArray array];
     try {
         const cxxime::ImeStatus engine_status = zyb::engine_status_from(status);
         const bool chinese = [self uiLanguageIsChinese];
         bool carry_group = false;  // a skipped item's separator goes to the next one
+        const std::wstring imported = [self importedSchemeName:chinese];
         for (const cxxime::ImeMenuItem& item : cxxime::kImeMenuItems) {
             if (item.command == cxxime::ImeMenuCommand::kSettings && !includeSettings) {
                 carry_group = carry_group || item.starts_group;
@@ -620,7 +714,7 @@ bool is_state_command(cxxime::ImeMenuCommand command) {
             [items addObject:[[ZYBMenuItem alloc]
                                  initWithCommand:static_cast<ZYBMenuCommand>(item.command)
                                            title:ns_from_wide(
-                                                     cxxime::ime_menu_item_label(item, chinese, engine_status))
+                                                     cxxime::ime_menu_item_label(item, chinese, engine_status, imported))
                                          checked:cxxime::ime_menu_command_checked(item.command, engine_status)
                                      startsGroup:starts_group
                                   isStateCommand:is_state_command(item.command)]];
@@ -633,8 +727,9 @@ bool is_state_command(cxxime::ImeMenuCommand command) {
 
 - (NSString*)summaryForStatus:(ZYBImeStatus*)status {
     try {
-        return ns_from_wide(cxxime::ime_status_summary(zyb::engine_status_from(status),
-                                                       [self uiLanguageIsChinese]));
+        const bool chinese = [self uiLanguageIsChinese];
+        return ns_from_wide(cxxime::ime_status_summary(zyb::engine_status_from(status), chinese,
+                                                       [self importedSchemeName:chinese]));
     } catch (...) {
         zyb::log_error("summary failed: exception");
     }

@@ -124,6 +124,92 @@ func registerVoiceTests() {
         T.expectEqual(v.session.count(of: .cancelVoice), 0)
     }
 
+    // Windows `_report_box_for_voice`: the engine lets a voice plugin hear the box it was last
+    // told of, and the voice key types nothing.
+    T.test("voice: a press after a password field tells the box before the engine gets the key") {
+        let world = World()
+        world.settings.readsContext = true
+        world.settings.voicePluginChosen = true
+        let v = VoiceRig(world: world, text: "ab")
+        v.client.isSecureInputActive = true
+        v.rig.flagsChanged(KC.rightOption, Flags.rightOptionDown)
+        T.expect(v.session.has(.setPrivateInput(true)), "setup: the password field was reported")
+        T.expectEqual(v.voiceCodes, [])
+        v.client.isSecureInputActive = false
+        v.session.forgetCalls()
+        v.engineAnswers(.listening)
+        v.keys.onModifier = { _, _, send in _ = send(VoiceKeyCode.press) }
+        v.rig.flagsChanged(KC.rightOption, [])
+        let calls = v.session.calls
+        let lifted = calls.firstIndex(of: .setPrivateInput(false))
+        let told = calls.firstIndex(of: .setContext("ab", textRead: true, newInputBox: false))
+        let press = calls.firstIndex { call in
+            if case .key(let key) = call { return key.virtualKey == VoiceKeyCode.press }
+            return false
+        }
+        T.expect(lifted != nil && told != nil && press != nil, "\(calls)")
+        if let lifted, let told, let press { T.expect(lifted < told && told < press, "\(calls)") }
+    }
+
+    // The context is wanted for the model, but no voice plugin is chosen: nothing would use the
+    // text, so the press reads none (as on Windows). The private state is still lifted.
+    T.test("voice: without a voice plugin a press reads no text, and still lifts the private state") {
+        let world = World()
+        world.settings.readsContext = true
+        let v = VoiceRig(world: world, text: "ab")
+        v.client.isSecureInputActive = true
+        v.rig.flagsChanged(KC.rightOption, Flags.rightOptionDown)
+        T.expect(v.session.has(.setPrivateInput(true)), "setup: the password field was reported")
+        v.client.isSecureInputActive = false
+        v.session.forgetCalls()
+        v.engineAnswers(.listening)
+        v.keys.onModifier = { _, _, send in _ = send(VoiceKeyCode.press) }
+        v.rig.flagsChanged(KC.rightOption, [])
+        T.expect(v.voiceCodes.contains(VoiceKeyCode.press))
+        T.expect(v.session.has(.setPrivateInput(false)), "\(v.session.calls)")
+        T.expect(!v.session.calls.contains { call in
+            if case .setContext = call { return true }
+            return false
+        }, "\(v.session.calls)")
+        T.expectEqual(v.client.totalTextReads, 0)
+    }
+
+    T.test("voice: a press while composing or recording does not tell the box again") {
+        let world = World()
+        world.settings.readsContext = true
+        world.settings.voicePluginChosen = true
+        let v = VoiceRig(world: world)
+        @MainActor func reports() -> Int {
+            v.session.calls.filter { call in
+                if case .setContext = call { return true }
+                return false
+            }.count
+        }
+        v.startRecording()
+        v.session.forgetCalls()
+        v.engineAnswers(.recognizing)
+        v.keys.onKeyDown = { _, send in
+            _ = send(VoiceKeyCode.press)
+            return true
+        }
+        v.rig.key(KC.v, Flags.controlDown)
+        T.expectEqual(reports(), 0, "recording: the press stops it")
+
+        let composing = VoiceRig(world: world, label: "B")
+        composing.rig.startComposition("ni")
+        composing.session.forgetCalls()
+        composing.keys.onKeyDown = { _, send in
+            _ = send(VoiceKeyCode.press)
+            return true
+        }
+        composing.rig.key(KC.v, Flags.controlDown)
+        T.expect(composing.voiceCodes.contains(VoiceKeyCode.press))
+        T.expect(!composing.session.calls.contains { call in
+            if case .setContext = call { return true }
+            return false
+        }, "composing: its first key told it")
+    }
+
     T.test("voice: a key that is not the shortcut goes to the engine as usual") {
         let v = VoiceRig()
         v.rig.key(KC.n)

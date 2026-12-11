@@ -24,6 +24,7 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <sys/stat.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -1459,8 +1460,11 @@ void test_partial_copy_is_not_data() {
     // Complete: the same files, no marker.
     dm::set_test_hooks(base_hooks());
     cancel.store(false);
+    const char mark[] = "0083;00000000;Safari;";  // a downloaded file stays marked
+    CHECK(setxattr((source + "default.json").c_str(), "com.apple.quarantine", mark, sizeof(mark) - 1, 0, 0) == 0);
     CHECK(dm::copy_data(plan, &undo, &error, &cancel, nullptr));
     CHECK(same_tree(tree(source), tree(plan.to)));
+    CHECK(getxattr((plan.to + "default.json").c_str(), "com.apple.quarantine", nullptr, 0, 0, 0) > 0);
     CHECK(dm::has_zhiyi_data(plan.to));
     CHECK(dm::check(context, chosen, false, dm::Mode::kNone).existing);
     remove_all(plan.to);

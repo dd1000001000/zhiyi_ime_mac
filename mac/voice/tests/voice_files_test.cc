@@ -6,6 +6,7 @@
 #include <cxxime/voice_files.h>
 
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include <cstdio>
 
@@ -13,6 +14,7 @@
 #include <zhiyi/unicode.h>
 
 #include "test_support.h"
+#include "zy_voice_vad.h"
 
 namespace {
 
@@ -90,6 +92,32 @@ int main() {
             write(root + "voice.json", state);
             CHECK(!voice::find_installed(kind, nullptr));
         }
+    }
+
+    // The speech detector of a recording: the chosen model's, else (a voice plugin) any installed
+    // model's; none without a model.
+    {
+        const std::string sense = local + "voice/";
+        const std::string qwen = local + "voice-qwen3-asr/";
+        auto install = [&](const std::string& root, const std::vector<std::string>& files) {
+            std::remove((root + "voice.json").c_str());
+            for (const std::string& file : files) {
+                rmdir((root + "v7/" + file).c_str());
+                write(root + "v7/" + file, "x");
+            }
+        };
+        install(sense, {"silero_vad.onnx", "model.int8.onnx", "tokens.txt"});
+        install(qwen, {"silero_vad.onnx", "qwen3-asr-encoder.onnx", "qwen3-asr-decoder.onnx",
+                       "qwen3-asr-tokens.txt", "qwen3-asr-mel.bin", "qwen3-asr.json"});
+        CHECK(zhiyi::find_voice_vad(voice::VoiceModel::kSenseVoice).empty());
+        CHECK(zhiyi::find_voice_vad(voice::VoiceModel::kQwen).empty());
+        write(qwen + "voice.json", "{\"dir\":\"v7\"}");
+        CHECK(utf8(zhiyi::find_voice_vad(voice::VoiceModel::kSenseVoice)) == qwen + "v7/silero_vad.onnx");
+        write(sense + "voice.json", "{\"dir\":\"v7\"}");
+        CHECK(utf8(zhiyi::find_voice_vad(voice::VoiceModel::kSenseVoice)) == sense + "v7/silero_vad.onnx");
+        CHECK(utf8(zhiyi::find_voice_vad(voice::VoiceModel::kQwen)) == qwen + "v7/silero_vad.onnx");
+        std::remove((qwen + "voice.json").c_str());
+        CHECK(utf8(zhiyi::find_voice_vad(voice::VoiceModel::kQwen)) == sense + "v7/silero_vad.onnx");
     }
 
     test_support::remove_tree(temp);

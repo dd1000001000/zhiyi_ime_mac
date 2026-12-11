@@ -26,6 +26,8 @@
 # a certificate's, mutants.
 # Section 8c puts voice input together on fake apps (a stand-in worker and runtime, the microphone
 # texts) and runs --embed-laya, --nest-settings and make_pkg.sh on them, with mutants.
+# Section 8d runs --nest-settings and make_pkg.sh on fake apps for the hardened runtime, the
+# entitlements (signing.sh) and the guard of the model plugins, with mutants.
 # Section 9 ends stand-ins of the processes of an app in the scratch folder (the input method, the
 # settings program, llama-server, zhiyi-asr-worker) with the code that does it for the installed
 # app (app_processes.sh: by the path of the app, never by name; processes of the same names in
@@ -194,6 +196,12 @@ bundle=$(get BUNDLE_ID)
 support=$(get APP_SUPPORT_DIR)
 install_dir=$(get INSTALL_DIR)
 
+# The fixtures stand for built apps, so they are signed as those are (signing.sh): the hardened
+# runtime and, by what the app holds, its entitlements.
+# sign_as IDENTIFIER PATH [APP PART]: zy_sign, ad-hoc.
+sign_as() { bash -c '. "$1"; shift; zy_sign - "$@"' _ "$pkg/signing.sh" "$@" >/dev/null 2>&1; }
+# seal APP [IDENTIFIER]: the app signed (again), its nested code left as it is.
+seal() { sign_as "${2:-$bundle}" "$1" "$1" app; }
 # A fake app of the channel (or of another one), signed ad-hoc with its bundle id as identifier.
 make_app() { # folder, bundle id, executable, version
     local app="$1/$3.app"
@@ -220,7 +228,7 @@ PLIST
         /bin/mkdir -p "$app/Contents/Resources/data"
         /usr/bin/head -c "$5" /dev/zero | /usr/bin/tr '\0' 'x' >"$app/Contents/Resources/data/dict.bin"
     fi
-    /usr/bin/codesign --force --sign - --identifier "$2" "$app" >/dev/null 2>&1
+    seal "$app" "$2"
 }
 
 make_app "$scratch/app1" "$bundle" "$name" 0.1.0
@@ -686,7 +694,7 @@ lic_try() { # script, how (rm | change), file
     /usr/bin/ditto "$scratch/app2" "$scratch/licapp"
     if [ "$2" = rm ]; then /bin/rm -f "$scratch/licapp/$name.app/Contents/Resources/licenses/$3"
     else printf 'x\n' >>"$scratch/licapp/$name.app/Contents/Resources/licenses/$3"; fi
-    /usr/bin/codesign --force --sign - --identifier "$bundle" "$scratch/licapp/$name.app" >/dev/null 2>&1
+    seal "$scratch/licapp/$name.app"
     "$pkg/$1" --app "$scratch/licapp/$name.app" --out-dir "$scratch/licout" >"$scratch/lic.txt" 2>&1
     lic_status=$?
 }
@@ -741,6 +749,20 @@ done
 expect "the conclusion pages mention the setup guide and logging out (zh)" test -n "$(/usr/bin/grep -F '启用指南' "$res/zh-Hans.lproj/conclusion.html")" -a -n "$(/usr/bin/grep -F '注销再登录' "$res/zh-Hans.lproj/conclusion.html")"
 expect "the conclusion pages mention the setup guide and logging out (en)" test -n "$(/usr/bin/grep -F 'setup guide' "$res/en.lproj/conclusion.html")" -a -n "$(/usr/bin/grep -F 'log out and log in' "$res/en.lproj/conclusion.html")"
 expect "the conclusion pages say where a second copy of the user's own goes" /usr/bin/grep -q -F "Application Support/$support/replaced-copies" "$res/en.lproj/conclusion.html"
+# The page before the licence: the privacy notes and the model plugins, as the Windows installer says them.
+expect "the installer shows a page about privacy and model plugins" /usr/bin/grep -q -F '<readme file="readme.html"' "$scratch/expanded/Distribution"
+for lang in zh-Hans en; do
+    expect "$lang: the page is in the package, with no marker left" test -f "$res/$lang.lproj/readme.html" -a -z "$(/usr/bin/grep -E '@[A-Z][A-Z0-9_]*@' "$res/$lang.lproj/readme.html")"
+done
+# $1 = language, $2.. = what its page must say.
+readme_says() {
+    local page="$res/$1.lproj/readme.html" said
+    shift
+    for said; do /usr/bin/grep -q -F -- "$said" "$page" || return 1; done
+}
+expect "the page says what plugins get and where they get nothing, and links the notes (zh)" readme_says zh-Hans '默认关闭' '不在沙盒里' '光标前的文字' '收到的是录音' '“不允许”' '密码框' '终端类程序' '浏览器的隐私（无痕）窗口' 'https://github.com/dd1000001000/zhiyi_ime_mac/blob/main/docs/privacy.md"'
+expect "the page says what plugins get and where they get nothing, and links the notes (en)" readme_says en 'off by default' 'not sandboxed' 'text before the caret' 'gets the recording' '"Don'"'"'t Allow"' 'password fields' 'terminal programs' "browser's private window" 'https://github.com/dd1000001000/zhiyi_ime_mac/blob/main/docs/privacy.en.md"'
+expect "the notes the page links are in the repository" test -f "$src_root/docs/privacy.md" -a -f "$src_root/docs/privacy.en.md"
 /bin/cp "$pkg/product.env" "$pkg/product.env.orig"
 src_url=https://example.invalid/zhiyi/source/
 with_key() { /bin/cp "$pkg/product.env.orig" "$pkg/product.env"; printf '%s\n' "$@" >>"$pkg/product.env"; }
@@ -1476,7 +1498,7 @@ expect "SIGN_IDENTITY: --nest-settings exits 0 with the stand-in codesign" test 
 expect "SIGN_IDENTITY: the settings program, then the app, both with SIGN_IDENTITY ($(signed_as "$scratch/sign.log" "$st/nsi" | /usr/bin/tr '\n' ';'))" test "$(signed_as "$scratch/sign.log" "$st/nsi")" = "$fake_identity $name.app/$settings_rel
 $fake_identity $name.app"
 expect "SIGN_IDENTITY: the name of the identity is not printed" test -z "$(/usr/bin/grep -F "$fake_identity" "$st/nsi.txt")"
-make_mutant build_app.sh build_app.adhocnested.sh -e 's#^        codesign --force --sign "\$identity" --identifier "\$SETTINGS_ID" "\$nested"$#        codesign --force --sign - --identifier "$SETTINGS_ID" "$nested"#'
+make_mutant build_app.sh build_app.adhocnested.sh -e 's#^        zy_sign "\$identity" "\$SETTINGS_ID" "\$nested"$#        zy_sign - "$SETTINGS_ID" "$nested"#'
 /bin/rm -f "$scratch/sign.log"
 nest build_app.adhocnested.sh "$st/nsim" PATH="$fake_bin:$PATH" SIGN_IDENTITY="$fake_identity" ZHIYI_CHECK_CODESIGN_LOG="$scratch/sign.log"
 expect "mutant (the settings program signed ad-hoc whatever SIGN_IDENTITY says): it exits 0 and the log shows '-', so the check above can fail" test "$nest_status" -eq 0 -a "$(signed_as "$scratch/sign.log" "$st/nsim" | /usr/bin/head -n 1)" = "- $name.app/$settings_rel"
@@ -1704,13 +1726,13 @@ expect "mutant (/Users/ not looked for): that program passes, so the refusal abo
 # out (the second sed argument), so that the checks of this file are shown to catch them on their own.
 noverify=(-e 's/^\( *\)verify_settings_app$/\1:/')
 make_mutant build_app.sh build_app.outer-first.sh \
-    -e 's#^        codesign --force --sign "\$identity" --identifier "\$SETTINGS_ID" "\$nested"$#        :#' \
-    -e 's#^    codesign --force --sign "\$identity" --identifier "\$BUNDLE_ID" "\$app"$#    codesign --force --sign "$identity" --identifier "$BUNDLE_ID" "$app"; codesign --force --sign "$identity" --identifier "$SETTINGS_ID" "$nested"#'
+    -e 's#^        zy_sign "\$identity" "\$SETTINGS_ID" "\$nested"$#        :#' \
+    -e 's#^    zy_sign "\$identity" "\$BUNDLE_ID" "\$app" "\$app" app$#    zy_sign "$identity" "$BUNDLE_ID" "$app" "$app" app; zy_sign "$identity" "$SETTINGS_ID" "$nested"#'
 nest build_app.outer-first.sh "$st/nm1"
 expect "mutant (outer app signed before the settings program): the script fails" test "$nest_status" -ne 0
 make_mutant build_app.sh build_app.outer-first-nv.sh "${noverify[@]}" \
-    -e 's#^        codesign --force --sign "\$identity" --identifier "\$SETTINGS_ID" "\$nested"$#        :#' \
-    -e 's#^    codesign --force --sign "\$identity" --identifier "\$BUNDLE_ID" "\$app"$#    codesign --force --sign "$identity" --identifier "$BUNDLE_ID" "$app"; codesign --force --sign "$identity" --identifier "$SETTINGS_ID" "$nested"#'
+    -e 's#^        zy_sign "\$identity" "\$SETTINGS_ID" "\$nested"$#        :#' \
+    -e 's#^    zy_sign "\$identity" "\$BUNDLE_ID" "\$app" "\$app" app$#    zy_sign "$identity" "$BUNDLE_ID" "$app" "$app" app; zy_sign "$identity" "$SETTINGS_ID" "$nested"#'
 nest build_app.outer-first-nv.sh "$st/nm1v"
 expect "mutant (signed outside in, own verification off): it exits 0, so only the check below can catch it" test "$nest_status" -eq 0
 expect "mutant (signed outside in): the deep strict verification of the app fails, so the check above can fail" bash -c '! /usr/bin/codesign --verify --deep --strict "$1" 2>/dev/null' _ "$nest_app"
@@ -2007,15 +2029,15 @@ embed build_app.enableon.sh "$st/lm3" exe-plain
 expect "mutant (laya.enable always true): without a model the script's own verification refuses it" test "$la_status" -ne 0
 embed build_app.enableon-nv.sh "$st/lm3v" exe-plain
 expect "mutant (laya.enable always true, own verification off): the no-model check above fails" test "$la_status" -eq 0 -a "$(laya_json "$la_app" | /usr/bin/cut -d' ' -f1)" = True
-ortlast=(-e 's#^        codesign --force --sign "\$identity" --identifier "\$ORT_ID" "\$contents/Frameworks/\$ORT_NAME"$#        :#'
-         -e 's#^    codesign --force --sign "\$identity" --identifier "\$BUNDLE_ID" "\$app"$#    codesign --force --sign "$identity" --identifier "$BUNDLE_ID" "$app"; [ ! -e "$contents/Frameworks/$ORT_NAME" ] || codesign --force --sign "$identity" --identifier "$ORT_ID" "$contents/Frameworks/$ORT_NAME"#')
+ortlast=(-e 's#^        zy_sign "\$identity" "\$ORT_ID" "\$contents/Frameworks/\$ORT_NAME"$#        :#'
+         -e 's#^    zy_sign "\$identity" "\$BUNDLE_ID" "\$app" "\$app" app$#    zy_sign "$identity" "$BUNDLE_ID" "$app" "$app" app; [ ! -e "$contents/Frameworks/$ORT_NAME" ] || zy_sign "$identity" "$ORT_ID" "$contents/Frameworks/$ORT_NAME"#')
 make_mutant build_app.sh build_app.ortlast.sh "${ortlast[@]}"
 embed build_app.ortlast.sh "$st/lm4" exe-laya "${with_model[@]}"
 expect "mutant (the dylib signed after the app): the script fails (its deep verification)" test "$la_status" -ne 0
 make_mutant build_app.sh build_app.ortlast-nv.sh "${nolaya[@]}" "${nodeep[@]}" "${ortlast[@]}"
 embed build_app.ortlast-nv.sh "$st/lm4v" exe-laya "${with_model[@]}"
 expect "mutant (dylib signed after the app, own verifications off): it exits 0 and the app's deep strict verification fails, so the check above can fail" test "$la_status" -eq 0 -a -n "$(/usr/bin/codesign --verify --deep --strict "$la_app" 2>&1)"
-laya_mutant ortid -e 's#--identifier "\$ORT_ID" ##'
+laya_mutant ortid -e 's#zy_sign "\$identity" "\$ORT_ID" #zy_sign "$identity" "" #'
 embed build_app.ortid.sh "$st/lm5" exe-laya "${with_model[@]}"
 expect "mutant (the dylib signed without its identifier): the script's own verification refuses it" test "$la_status" -ne 0
 embed build_app.ortid-nv.sh "$st/lm5v" exe-laya "${with_model[@]}"
@@ -2060,7 +2082,7 @@ embed build_app.nolicence.sh "$st/lm13" exe-laya "${with_model[@]}"
 expect "mutant (ONNX Runtime's licences not copied): the script's own verification refuses it" test "$la_status" -ne 0
 embed build_app.nolicence-nv.sh "$st/lm13v" exe-laya "${with_model[@]}"
 expect "mutant (licences not copied, own verification off): the same-bytes check above fails" test "$la_status" -eq 0 -a ! -e "$la_app/Contents/Resources/licenses/onnxruntime-LICENSE.txt"
-make_mutant build_app.sh build_app.adhocort.sh -e 's#^        codesign --force --sign "\$identity" --identifier "\$ORT_ID" "\$contents/Frameworks/\$ORT_NAME"$#        codesign --force --sign - --identifier "$ORT_ID" "$contents/Frameworks/$ORT_NAME"#'
+make_mutant build_app.sh build_app.adhocort.sh -e 's#^        zy_sign "\$identity" "\$ORT_ID" "\$contents/Frameworks/\$ORT_NAME"$#        zy_sign - "$ORT_ID" "$contents/Frameworks/$ORT_NAME"#'
 /bin/rm -f "$scratch/sign.log"
 embed build_app.adhocort.sh "$st/lm14" exe-laya "${with_model[@]}" PATH="$fake_bin:$PATH" SIGN_IDENTITY="$fake_identity" ZHIYI_CHECK_CODESIGN_LOG="$scratch/sign.log"
 expect "mutant (the dylib signed ad-hoc whatever SIGN_IDENTITY says): the log shows '-', so the SIGN_IDENTITY check above can fail" test "$la_status" -eq 0 -a "$(signed_as "$scratch/sign.log" "$st/lm14" | /usr/bin/head -n 1)" = "- $name.app/Contents/Frameworks/libonnxruntime.dylib"
@@ -2398,8 +2420,8 @@ $fake_identity $name.app"
 add_server_from() {
     /bin/mkdir -p "$1/Contents/Helpers"
     /bin/cp "$2" "$1/$server_rel"; /bin/chmod 755 "$1/$server_rel"
-    /usr/bin/codesign --force --sign - --identifier zy.check.other "$1/$server_rel" >/dev/null 2>&1
-    /usr/bin/codesign --force --sign - --identifier "$bundle" "$1" >/dev/null 2>&1
+    sign_as zy.check.other "$1/$server_rel"
+    seal "$1"
 }
 add_good_server() { add_server_from "$1" "$tf/server"; }
 add_stock_server() { add_server_from "$1" "$tf/stock"; }
@@ -2446,8 +2468,8 @@ pkgd_ok() { # the app in the package: server mode 755, its identifier, signature
 }
 # trk: tr1 with its server signed under another identifier, the app sealed again.
 /usr/bin/ditto "$st/tr1" "$st/trk"
-/usr/bin/codesign --force --sign - --identifier zy.check.other "$st/trk/$name.app/$server_rel" >/dev/null 2>&1
-/usr/bin/codesign --force --sign - --identifier "$bundle" "$st/trk/$name.app" >/dev/null 2>&1
+sign_as zy.check.other "$st/trk/$name.app/$server_rel"
+seal "$st/trk/$name.app"
 expect "control: that server has another identifier and the app verifies" test "$(sig_id "$st/trk/$name.app/$server_rel")" = zy.check.other -a -z "$(/usr/bin/codesign --verify --deep --strict "$st/trk/$name.app" 2>&1)"
 tr_pkg make_pkg.sh "$st/tr1" "$scratch/trpk1"
 expect "make_pkg.sh packages the app with the translator: server 755 and $server_id, packs, signatures" test "$pkg_status" -eq 0 -a "$(pkgd_ok >/dev/null 2>&1 && echo ok)" = ok
@@ -2472,7 +2494,7 @@ expect "mutant (the mode not checked): a package is built, so the refusal above 
 spoiled() { # app folder, new folder, licence file: a line added to it, the app sealed again
     /bin/rm -rf "$2"; /usr/bin/ditto "$1" "$2"
     printf 'changed\n' >>"$2/$name.app/Contents/Resources/licenses/$3"
-    /usr/bin/codesign --force --sign - --identifier "$bundle" "$2/$name.app" >/dev/null 2>&1
+    seal "$2/$name.app"
 }
 lic_pkg() { # script, app folder, [VAR=value...]: sets pkg_status; the output is in $scratch/licp.txt
     local script=$1 folder=$2
@@ -2511,13 +2533,13 @@ done
 # as well (-nv), so that the checks above are shown to catch them on their own.
 notrv=(-e 's/^\( *\)verify_translation$/\1:/')
 tr_mutant() { local m=$1; shift; make_mutant build_app.sh "build_app.$m.sh" "$@"; make_mutant build_app.sh "build_app.$m-nv.sh" "${notrv[@]}" "$@"; }
-tr_mutant srvid -e 's#--identifier "\$SERVER_ID" ##'
+tr_mutant srvid -e 's#zy_sign "\$identity" "\$SERVER_ID" #zy_sign "$identity" "" #'
 translate "$pkg/build_app.srvid.sh" "$st/tm1" exe-tr "${good_tr[@]}"
 expect "mutant (llama-server signed without its identifier): the script's own verification refuses it" test "$tr_status" -ne 0
 translate "$pkg/build_app.srvid-nv.sh" "$st/tm1v" exe-tr "${good_tr[@]}"
 expect "mutant (no server identifier, own verification off): the identifier check above fails ($(sig_id "$tr_the_app/$server_rel"))" test "$tr_status" -eq 0 -a "$(sig_id "$tr_the_app/$server_rel")" != "$server_id"
-srvlast=(-e 's#^        codesign --force --sign "\$identity" --identifier "\$SERVER_ID" "\$app/\$SERVER_REL"$#        :#'
-         -e 's#^    codesign --force --sign "\$identity" --identifier "\$BUNDLE_ID" "\$app"$#    codesign --force --sign "$identity" --identifier "$BUNDLE_ID" "$app"; [ ! -e "$app/$SERVER_REL" ] || codesign --force --sign "$identity" --identifier "$SERVER_ID" "$app/$SERVER_REL"#')
+srvlast=(-e 's#^        zy_sign "\$identity" "\$SERVER_ID" "\$app/\$SERVER_REL"$#        :#'
+         -e 's#^    zy_sign "\$identity" "\$BUNDLE_ID" "\$app" "\$app" app$#    zy_sign "$identity" "$BUNDLE_ID" "$app" "$app" app; [ ! -e "$app/$SERVER_REL" ] || zy_sign "$identity" "$SERVER_ID" "$app/$SERVER_REL"#')
 make_mutant build_app.sh build_app.srvlast.sh "${srvlast[@]}"
 translate "$pkg/build_app.srvlast.sh" "$st/tm2" exe-tr "${good_tr[@]}"
 expect "mutant (llama-server signed after the app): the script fails (its deep verification)" test "$tr_status" -ne 0
@@ -2544,15 +2566,11 @@ expect "mutant (another program embedded): the script's own verification refuses
 translate "$pkg/build_app.otherserver-nv.sh" "$st/tm5v" exe-tr "${good_tr[@]}"
 expect "mutant (another program, own verification off): the same-program check above fails" test "$tr_status" -eq 0 -a "$(same_program "$tf/server" "$tr_the_app/$server_rel" && echo same)" != same
 # A certificate's signature is pages larger than an ad-hoc one. A stand-in codesign makes every
-# signature asked for with an identity that large (ad-hoc, with a long entitlement; no keychain is
-# used): the comparison with ZHIYI_LLAMA_SERVER must still know the program, and still tell another.
+# signature asked for with an identity that large (ad-hoc, with room reserved for it:
+# --signature-size; no keychain is used): the comparison with ZHIYI_LLAMA_SERVER must still know the
+# program, and still tell another.
 big_bin="$scratch/fakebin-big"
 /bin/mkdir -p "$big_bin"
-{
-    printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>zy.check.padding</key><string>'
-    /usr/bin/head -c 40000 /dev/zero | /usr/bin/tr '\0' x
-    printf '</string></dict></plist>\n'
-} >"$big_bin/padding.plist"
 cat >"$big_bin/codesign" <<'FAKE'
 #!/bin/bash
 # check_scripts.sh: a signing call with an identity signs ad-hoc, with a very large signature.
@@ -2561,7 +2579,7 @@ while [ $# -gt 0 ]; do
     case $1 in --sign|-s) [ "$2" = - ] || pad=1; args+=(--sign -); shift 2; continue ;; esac
     args+=("$1"); shift
 done
-[ -z "$pad" ] || exec /usr/bin/codesign --entitlements "$(dirname "$0")/padding.plist" "${args[@]}"
+[ -z "$pad" ] || exec /usr/bin/codesign --signature-size 40000 "${args[@]}"
 exec /usr/bin/codesign "${args[@]}"
 FAKE
 /bin/chmod +x "$big_bin/codesign"
@@ -2588,7 +2606,7 @@ expect "mutant (an old translator not removed): the script's own verification re
 had_translation "$st/tm7v"
 env "${no_tr_env[@]}" "$pkg/build_app.keepold-nv.sh" --embed-translation "$tr_the_app" >"$st/tm7v.txt" 2>&1
 expect "mutant (old files kept, own verification off): it exits 0 with the server and packs there, so the no-files check above can fail" test $? -eq 0 -a -e "$tr_the_app/$server_rel" -a -e "$tr_the_app/$gloss_rel/zh-en.gloss"
-make_mutant build_app.sh build_app.adhocsrv.sh -e 's#^        codesign --force --sign "\$identity" --identifier "\$SERVER_ID" "\$app/\$SERVER_REL"$#        codesign --force --sign - --identifier "$SERVER_ID" "$app/$SERVER_REL"#'
+make_mutant build_app.sh build_app.adhocsrv.sh -e 's#^        zy_sign "\$identity" "\$SERVER_ID" "\$app/\$SERVER_REL"$#        zy_sign - "$SERVER_ID" "$app/$SERVER_REL"#'
 /bin/rm -f "${scratch:?}/sign.log"
 translate "$pkg/build_app.adhocsrv.sh" "$st/tm8" exe-tr "${good_tr[@]}" PATH="$fake_bin:$PATH" SIGN_IDENTITY="$fake_identity" ZHIYI_CHECK_CODESIGN_LOG="$scratch/sign.log"
 expect "mutant (llama-server signed ad-hoc whatever SIGN_IDENTITY says): the log shows '-', so the SIGN_IDENTITY check above can fail" test "$tr_status" -eq 0 -a "$(signed_as "$scratch/sign.log" "$st/tm8" | /usr/bin/head -n 1)" = "- $name.app/$server_rel"
@@ -2719,9 +2737,9 @@ voice_app() {
     /bin/cp "$lf/ort/ThirdPartyNotices.txt" "$res/licenses/onnxruntime-ThirdPartyNotices.txt"
     /bin/cp "$pkg/voice/voice-models-NOTICE.txt" "$res/licenses/"
     if [ -n "${va_spoil:-}" ]; then $va_spoil "$va_app"; fi
-    /usr/bin/codesign --force --sign - --identifier "$bundle.onnxruntime" "$va_app/$ort_in_app" >/dev/null 2>&1
-    [ ! -f "$va_app/$worker_rel" ] || /usr/bin/codesign --force --sign - --identifier "$worker_id" "$va_app/$worker_rel" >/dev/null 2>&1
-    /usr/bin/codesign --force --sign - --identifier "$bundle" "$va_app" >/dev/null 2>&1
+    sign_as "$bundle.onnxruntime" "$va_app/$ort_in_app"
+    [ ! -f "$va_app/$worker_rel" ] || sign_as "$worker_id" "$va_app/$worker_rel" "$va_app" worker
+    seal "$va_app"
 }
 no_laya_env=(env -u LAYA_ORT_DIR -u ZHIYI_LAYA_MODEL_DIR -u ZHIYI_NGRAM_PATH -u ZHIYI_VOICE)
 # vembed SCRIPT FOLDER [env...]: build_app.sh --embed-laya on a fresh fake voice app; sets va_status.
@@ -2851,9 +2869,9 @@ vpk make_pkg.sh "$st/vp1" "$scratch/vpk1"
 expect "make_pkg.sh packages a voice app: the worker (755, $worker_id), the runtime, the texts, signatures" test "$pkg_status" -eq 0 -a "$(pkgd_voice >/dev/null 2>&1 && echo ok)" = ok
 # vpk-other: the worker and the runtime signed under other identifiers, the app sealed again.
 voice_app "$st/vpo"
-/usr/bin/codesign --force --sign - --identifier zy.check.other "$va_app/$worker_rel" >/dev/null 2>&1
-/usr/bin/codesign --force --sign - --identifier zy.check.other "$va_app/$ort_in_app" >/dev/null 2>&1
-/usr/bin/codesign --force --sign - --identifier "$bundle" "$va_app" >/dev/null 2>&1
+sign_as zy.check.other "$va_app/$ort_in_app"
+sign_as zy.check.other "$va_app/$worker_rel" "$va_app" worker
+seal "$va_app"
 expect "control: that app verifies with both under another identifier" test "$(sig_id "$va_app/$worker_rel")" = zy.check.other -a "$(sig_id "$va_app/$ort_in_app")" = zy.check.other -a -z "$(/usr/bin/codesign --verify --deep --strict "$va_app" 2>&1)"
 vpk make_pkg.sh "$st/vpo" "$scratch/vpk2" --resign
 expect "make_pkg.sh --resign signs the worker as $worker_id and the runtime as $bundle.onnxruntime" test "$pkg_status" -eq 0 -a "$(pkgd_voice >/dev/null 2>&1 && echo ok)" = ok
@@ -2927,7 +2945,7 @@ expect "mutant (only the English text asked for): the app without the Chinese on
 audio_app() { # new folder: an app whose executable links an audio framework and has no voice parts
     /bin/rm -rf "$1"; make_app "$1" "$bundle" "$name" 0.1.0
     /bin/cp "$vf/exe-audio" "$1/$name.app/Contents/MacOS/$name"
-    /usr/bin/codesign --force --sign - --identifier "$bundle" "$1/$name.app" >/dev/null 2>&1
+    seal "$1/$name.app"
 }
 audio_app "$st/va1"
 vpk make_pkg.sh "$st/va1" "$scratch/va1" --resign
@@ -2970,14 +2988,14 @@ vmutant() { make_mutant build_app.sh "build_app.$1.sh" "${@:2}"; }
 vmutant nokeep -e 's#^    if \[ "\$voice" = 1 \] \&\& \[ "\$ort_embed" = 0 \]; then keep_ort=1; fi$#    :#'
 vembed build_app.nokeep.sh "$st/vm1"
 expect "mutant (--embed-laya does not keep the runtime of a voice app): it is gone and the script fails, so the check above can fail" test "$va_status" -ne 0 -a ! -e "$va_app/$ort_in_app"
-vmutant workerid -e 's#--identifier "\$WORKER_ID" ##'
+vmutant workerid -e 's#zy_sign "\$identity" "\$WORKER_ID" #zy_sign "$identity" "" #'
 vembed build_app.workerid.sh "$st/vm2"
 expect "mutant (the worker signed without its identifier): the script's own verification refuses it" test "$va_status" -ne 0 -a -n "$(/usr/bin/grep -F 'is not signed with the identifier' "$st/vm2.txt")"
-vmutant workerid-nv -e 's#--identifier "\$WORKER_ID" ##' -e 's/^\( *\)verify_voice$/\1:/'
+vmutant workerid-nv -e 's#zy_sign "\$identity" "\$WORKER_ID" #zy_sign "$identity" "" #' -e 's/^\( *\)verify_voice$/\1:/'
 vembed build_app.workerid-nv.sh "$st/vm2v"
 expect "mutant (no worker identifier, verify_voice off): the identifier check above fails ($(sig_id "$va_app/$worker_rel"))" test "$va_status" -eq 0 -a "$(sig_id "$va_app/$worker_rel")" != "$worker_id"
-vmutant workerlast -e 's#^        codesign --force --sign "\$identity" --identifier "\$WORKER_ID" "\$app/\$WORKER_REL"$#        :#' \
-    -e 's#^    codesign --force --sign "\$identity" --identifier "\$BUNDLE_ID" "\$app"$#    codesign --force --sign "$identity" --identifier "$BUNDLE_ID" "$app"; [ ! -e "$app/$WORKER_REL" ] || codesign --force --sign "$identity" --identifier "$WORKER_ID" "$app/$WORKER_REL"#'
+vmutant workerlast -e 's#^        zy_sign "\$identity" "\$WORKER_ID" "\$app/\$WORKER_REL" "\$app" worker$#        :#' \
+    -e 's#^    zy_sign "\$identity" "\$BUNDLE_ID" "\$app" "\$app" app$#    zy_sign "$identity" "$BUNDLE_ID" "$app" "$app" app; [ ! -e "$app/$WORKER_REL" ] || zy_sign "$identity" "$WORKER_ID" "$app/$WORKER_REL" "$app" worker#'
 /bin/rm -f "$scratch/sign.log"
 vembed build_app.workerlast.sh "$st/vm3" PATH="$fake_bin:$PATH" SIGN_IDENTITY="$fake_identity" ZHIYI_CHECK_CODESIGN_LOG="$scratch/sign.log"
 expect "mutant (the worker signed after the app): the log shows that order, so the order check above can fail" test "$(signed_as "$scratch/sign.log" "$st/vm3" | /usr/bin/tail -n 1)" = "$fake_identity $name.app/$worker_rel"
@@ -2996,6 +3014,82 @@ expect "mutant (voice code not looked for): such an app passes, so the refusal a
 vmutant nodetect -e 's#^        voice=1$#        voice=0#'
 vembed build_app.nodetect.sh "$st/vm6"
 expect "mutant (voice input not read off the app): --embed-laya fails on a voice app, so the first check above can fail" test "$va_status" -ne 0
+/bin/rm -f "${pkg:?}"/build_app.*.sh "${pkg:?}"/make_pkg.*.sh
+
+# ---------------------------------------------------------------------------------------------
+# 8d. The hardened runtime, the entitlements (signing.sh) and the guard of the model plugins, on
+# fake apps: stand-in programs, one of which names the guard as an executable with the plugin host
+# does.
+# ---------------------------------------------------------------------------------------------
+echo "== the hardened runtime and the plugin guard"
+pg="$scratch/pg"
+/bin/mkdir -p "$pg"
+guard_rel=Contents/Helpers/zhiyi-plugin-guard
+guard_id="$bundle.plugin-guard"
+printf '#include <stdio.h>\nint main(int c, char **v) { (void)v; if (c > 5) puts("../Helpers/zhiyi-plugin-guard"); return 0; }\n' >"$pg/host.c"
+printf 'int main(void) { return 0; }\n' >"$pg/guard.c"
+for program in host guard; do
+    /usr/bin/cc -arch arm64 -mmacosx-version-min="$(get MIN_MACOS)" "$pg/$program.c" -o "$pg/$program" 2>>"$pg/cc.txt"
+done
+expect "control: the stand-ins are built" test -x "$pg/host" -a -x "$pg/guard"
+hardened() { bash -c '. "$1"; zy_is_hardened "$2"' _ "$pkg/signing.sh" "$1"; }
+entitled() { bash -c '. "$1"; zy_entitlements_of "$2"' _ "$pkg/signing.sh" "$1" | /usr/bin/tr '\n' ' '; }
+mic_ent=com.apple.security.device.audio-input
+lib_ent=com.apple.security.cs.disable-library-validation
+host_only() { /bin/cp "$pg/host" "$1/Contents/MacOS/$name"; seal "$1"; }
+host_and_guard() {
+    /bin/mkdir -p "$1/Contents/Helpers"
+    /bin/cp "$pg/guard" "$1/$guard_rel"; /bin/chmod 755 "$1/$guard_rel"
+    host_only "$1"
+}
+nest_prep=host_only nest build_app.sh "$st/pg1"
+expect "an app whose executable runs plugins, without the guard: refused" test "$nest_status" -ne 0 -a -n "$(/usr/bin/grep -F "the app has no $guard_rel" "$st/pg1.txt")"
+nest_prep=host_and_guard nest build_app.sh "$st/pg2"
+expect "with the guard: exits 0, the guard has its identifier ($guard_id)" test "$nest_status" -eq 0 -a "$(sig_id "$nest_app/$guard_rel")" = "$guard_id"
+for part in "$nest_app" "$nest_app/Contents/MacOS/$name" "$nest_app/$guard_rel" "$nest_nested"; do
+    expect "... hardened runtime, no entitlements: ${part#"$st/pg2/"}" test "$(hardened "$part" && echo yes)" = yes -a -z "$(entitled "$part")"
+done
+make_mutant build_app.sh build_app.noguardsign.sh -e 's#^        zy_sign "\$identity" "\$GUARD_ID" "\$app/\$GUARD_REL"$#        :#'
+nest_prep=host_and_guard nest build_app.noguardsign.sh "$st/pg3"
+expect "mutant (the guard not signed): refused" test "$nest_status" -ne 0
+make_mutant build_app.sh build_app.softsettings.sh -e 's#^        zy_sign "\$identity" "\$SETTINGS_ID" "\$nested"$#        codesign --force --sign "$identity" --identifier "$SETTINGS_ID" "$nested"#'
+nest_prep=host_and_guard nest build_app.softsettings.sh "$st/pg4"
+expect "mutant (the settings program signed without the hardened runtime): the build fails" test "$nest_status" -ne 0 -a -n "$(/usr/bin/grep -F 'no hardened runtime: Contents/Helpers/ZhiyiSettings.app' "$st/pg4.txt")"
+nest_prep=
+tr_pkg make_pkg.sh "$st/pg2" "$scratch/pgpk1"
+expect "make_pkg.sh packages it: the guard in the package is $guard_id, mode 755, hardened" test "$pkg_status" -eq 0 -a "$(sig_id "$pkgd_app/$guard_rel")" = "$guard_id" -a "$(/usr/bin/stat -f %Lp "$pkgd_app/$guard_rel")" = 755 -a "$(hardened "$pkgd_app/$guard_rel" && echo yes)" = yes
+# soft: pg2 with everything signed without the hardened runtime.
+/usr/bin/ditto "$st/pg2" "$st/pgsoft"
+soft_app="$st/pgsoft/$name.app"
+/usr/bin/codesign --force --sign - --identifier "$guard_id" "$soft_app/$guard_rel" >/dev/null 2>&1
+/usr/bin/codesign --force --sign - "$soft_app/$settings_rel" >/dev/null 2>&1
+/usr/bin/codesign --force --sign - --identifier "$bundle" "$soft_app" >/dev/null 2>&1
+expect "control: that app verifies and has no hardened runtime" test -z "$(/usr/bin/codesign --verify --deep --strict "$soft_app" 2>&1)" -a "$(hardened "$soft_app" || echo no)" = no
+tr_pkg make_pkg.sh "$st/pgsoft" "$scratch/pgpk2"
+expect "make_pkg.sh without --resign refuses code without the hardened runtime, no package" test "$pkg_status" -ne 0 -a -n "$(/usr/bin/grep -F 'no hardened runtime' "$scratch/pgpk2.txt")" -a ! -e "$scratch/pgpk2/$name-v3.0.0.pkg"
+tr_pkg make_pkg.sh "$st/pgsoft" "$scratch/pgpk3" --resign
+expect "make_pkg.sh --resign gives all of it the hardened runtime" test "$pkg_status" -eq 0 -a "$(hardened "$pkgd_app" && hardened "$pkgd_app/$guard_rel" && hardened "$pkgd_app/$settings_rel" && echo yes)" = yes -a "$(sig_id "$pkgd_app/$guard_rel")" = "$guard_id"
+make_mutant make_pkg.sh make_pkg.nosigncheck.sh -e 's#^said=\$(zy_check_signing "\$APP_COPY") || die .*$#:#'
+tr_pkg make_pkg.nosigncheck.sh "$st/pgsoft" "$scratch/pgpk4"
+expect "mutant (the signatures not checked): such an app is packaged, so the refusal above can fail" test "$pkg_status" -eq 0
+/usr/bin/ditto "$st/pg2" "$st/pgno"
+/bin/rm -f "$st/pgno/$name.app/$guard_rel"
+seal "$st/pgno/$name.app"
+tr_pkg make_pkg.sh "$st/pgno" "$scratch/pgpk5"
+expect "make_pkg.sh refuses an app that runs plugins and lacks the guard, no package" test "$pkg_status" -ne 0 -a -n "$(/usr/bin/grep -F "the app has no $guard_rel" "$scratch/pgpk5.txt")" -a ! -e "$scratch/pgpk5/$name-v3.0.0.pkg"
+make_mutant make_pkg.sh make_pkg.noguard.sh -e 's#^        die "the app has no Contents/Helpers/zhiyi-plugin-guard.*$#        true#'
+tr_pkg make_pkg.noguard.sh "$st/pgno" "$scratch/pgpk6"
+expect "mutant (the guard not asked for): it is packaged, so the refusal above can fail" test "$pkg_status" -eq 0
+# The entitlements of a voice app: the microphone and ONNX Runtime for the input method, ONNX
+# Runtime for the worker, none for the rest.
+vembed build_app.sh "$st/pgv"
+expect "a voice app signed ad-hoc: the input method has audio-input and library validation off" test "$va_status" -eq 0 -a "$(entitled "$va_app")" = "$lib_ent $mic_ent "
+expect "... the worker has library validation off and not the microphone" test "$(entitled "$va_app/$worker_rel")" = "$lib_ent "
+expect "... the runtime has no entitlements" test -z "$(entitled "$va_app/$ort_in_app")"
+voice_app "$st/pgm"
+/usr/bin/codesign --force --sign - --options runtime --identifier "$bundle" "$va_app" >/dev/null 2>&1
+tr_pkg make_pkg.sh "$st/pgm" "$scratch/pgpk7"
+expect "make_pkg.sh refuses a voice app whose input method lacks its entitlements" test "$pkg_status" -ne 0 -a -n "$(/usr/bin/grep -F 'entitlements of ' "$scratch/pgpk7.txt")" -a ! -e "$scratch/pgpk7/$name-v3.0.0.pkg"
 /bin/rm -f "${pkg:?}"/build_app.*.sh "${pkg:?}"/make_pkg.*.sh
 
 # 9. Every process of the installed app is ended before or after that app is replaced or removed

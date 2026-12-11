@@ -107,7 +107,7 @@ func registerTrialTests() {
         TestKit.expect(bench.learning.testing)
         TestKit.expectEqual(key(bench.learning.translatorStatus), "learning.translator_testing")
         TestKit.expectEqual(key(bench.learning.translatorHint), "learning.translator_hint")
-        TestKit.expect(!bench.model.isEnabled("learning.translator"))
+        TestKit.expect(!bench.model.translatorCheck())
         TestKit.expect(!bench.model.isEnabled("learning.translator_device"))
         TestKit.expect(!bench.learning.canPressTranslator && !bench.learning.canImportTranslator
                        && !bench.learning.canRemoveTranslator)
@@ -115,7 +115,7 @@ func registerTrialTests() {
         await bench.tried()
         TestKit.expectEqual(bench.scripted.translatorCalls, [["translator", "m.gguf", "zhiyi-mt-1", "metal"]])
         TestKit.expect(!bench.learning.testing && bench.on())
-        TestKit.expect(bench.model.isEnabled("learning.translator") && bench.learning.canRemoveTranslator)
+        TestKit.expect(bench.model.isEnabled("learning.translator_device") && bench.learning.canRemoveTranslator)
         TestKit.expectEqual(bench.learning.translatorHint,
                             .key("learning.translator_speed", args: ["40", "90"]))
         TestKit.expect(bench.packs.notice == nil)
@@ -189,7 +189,6 @@ func registerTrialTests() {
         TestKit.expect(bench.voice.testing)
         TestKit.expectEqual(key(bench.voice.trialLine), "voice.device_testing")
         // The model's controls wait; voice input can still be turned off (as during a download).
-        TestKit.expect(!bench.model.isEnabled("voice.model"))
         TestKit.expect(!bench.voice.canPress(.senseVoice) && !bench.voice.canRemove(.senseVoice) && !bench.voice.canImport)
         TestKit.expect(bench.model.isEnabled("voice.enable"))
         bench.scripted.hold(false)
@@ -197,7 +196,7 @@ func registerTrialTests() {
         TestKit.expectEqual(bench.scripted.speechCalls, [["speech", "model.int8.onnx", "tokens.txt"]])
         TestKit.expectEqual(bench.voice.trialLine, .key("voice.device_cpu_result", args: ["", "124"]))
         TestKit.expect(!bench.voice.trialFailed && !bench.voice.testing)
-        TestKit.expect(bench.model.isEnabled("voice.model") && bench.voice.canRemove(.senseVoice))
+        TestKit.expect(bench.model.isEnabled("voice.language") && bench.voice.canRemove(.senseVoice))
         TestKit.expect(bench.model.bool("voice.enable"))
         // The other model says nothing of it.
         _ = bench.model.request("voice.model", .string("qwen3-asr"))

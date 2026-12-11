@@ -67,7 +67,7 @@ struct ImeStatus: Equatable, Sendable {
     var englishWords = true
     var inputMode = InputMode.pinyin
     var pinyinStyle = PinyinStyle.full
-    /// 0 Microsoft, 1 Xiaohe, 2 Ziranma, 3 Sogou, 4 Smart ABC.
+    /// 0 Microsoft, 1 Xiaohe, 2 Ziranma, 3 Sogou, 4 Smart ABC, 7 an imported scheme.
     var shuangpinScheme = 1
     var revision: UInt64 = 0
 
@@ -85,16 +85,19 @@ struct PreeditUnits: Equatable, Sendable {
     /// The segment the candidates are for.
     var focusedStart = 0
     var focusedEnd = 0
+    /// Aux codes: units at the end of `text` that are the lead key and letters.
+    var auxSuffix = 0
 
     init() {}
 
     init(text: String, cursor: Int, convertedPrefix: Int = 0, focusedStart: Int = 0,
-         focusedEnd: Int = 0) {
+         focusedEnd: Int = 0, auxSuffix: Int = 0) {
         self.text = text
         self.cursor = cursor
         self.convertedPrefix = convertedPrefix
         self.focusedStart = focusedStart
         self.focusedEnd = focusedEnd
+        self.auxSuffix = auxSuffix
     }
 }
 
@@ -161,6 +164,8 @@ struct KeyOutput: Equatable, Sendable {
     /// the composition.
     var logicalPreedit = PreeditUnits()
     var hasSyllableBoundaries = false
+    /// The aux codes match no candidate: nothing is highlighted, Enter commits the typed text.
+    var auxError = false
     var page = CandidatePage()
     /// To send back with a click on a candidate of this page.
     var candidateRevision: UInt64 = 0
@@ -271,9 +276,14 @@ protocol BridgeSession: AnyObject {
     func setContext(_ textBeforeCaret: String, textRead: Bool, newInputBox: Bool) -> Bool
     @discardableResult
     func setInputTarget(app: String, windowTitle: String) -> Bool
-    /// Not supported by the engine yet: always false (see mac/ime/README.md, "Secure input").
+    /// True: the input box is private (a password field); false: another box that is not private
+    /// (mac/ime/README.md, "Secure input").
     @discardableResult
     func setPrivateInput(_ isPrivate: Bool) -> Bool
+    /// Whether a model plugin may be given anything of the session; false until told, and false
+    /// for a terminal. Told before the first context report.
+    @discardableResult
+    func setPluginsAllowed(_ allowed: Bool) -> Bool
 
     /// Voice input (docs/voice-input.md). Where the session's recording is, and when done its
     /// text, once.

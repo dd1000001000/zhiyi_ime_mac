@@ -108,9 +108,10 @@ enum SnapshotRenderer {
     /// view that many more times into the same layer: what the window does when a part is drawn again.
     static func render(layout: CandidateWindowLayout, theme: Theme, style: CandidateStyle,
                        scale: Int = 2, view: CandidatePanelView = CandidatePanelView(frame: .zero),
-                       backdrop: SceneBackdrop? = nil, redraws: Int = 0) -> SnapshotImage {
+                       backdrop: SceneBackdrop? = nil, redraws: Int = 0,
+                       skin: SkinLook? = nil, pictures: SkinPictures? = nil) -> SnapshotImage {
         view.surface = backdrop == nil ? .opaque : .glass
-        view.apply(layout: layout, theme: theme, style: style)
+        view.apply(layout: layout, theme: theme, style: style, skin: skin, pictures: pictures)
         let width = Int(layout.size.width.rounded(.up)) + margin * 2
         let height = Int(layout.size.height.rounded(.up)) + margin * 2
         let context = makeContext(width: width, height: height, scale: scale)
@@ -125,7 +126,8 @@ enum SnapshotRenderer {
         NSGraphicsContext.restoreGraphicsState()
 
         if let backdrop {
-            let radius = PanelGlass.windowRadius(.glass, configured: layout.config.roundCornerEx)
+            let radius = theme.skinned ? layout.config.roundCornerEx
+                : PanelGlass.windowRadius(.glass, configured: layout.config.roundCornerEx)
             let material = makeContext(width: width, height: height, scale: scale)
             material.translateBy(x: CGFloat(margin), y: CGFloat(margin))
             material.addPath(CGPath(roundedRect: CGRect(origin: .zero, size: layout.size), cornerWidth: radius,

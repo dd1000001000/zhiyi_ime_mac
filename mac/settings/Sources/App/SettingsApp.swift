@@ -126,7 +126,11 @@ final class AppContext: ObservableObject {
                           hasRecognizer: VoiceController.hasRecognizer(host: host, application: application),
                           openPane: { NSWorkspace.shared.open($0) },
                           updates: updates, guide: guide, diagnostics: diagnostics,
-                          trials: ModelTrials.programs(of: application))
+                          trials: ModelTrials.programs(of: application),
+                          // The skins are the input method's own tool's work; none with the fake
+                          // backend, whose window reads and writes nothing of the user's.
+                          skinTool: fake != nil ? FakeSkinTool() : host.flatMap { ProcessHelperTool.skin(inputMethod: $0.url) },
+                          schemeTool: fake != nil ? FakeSchemeTool() : host.flatMap { ProcessHelperTool.scheme(inputMethod: $0.url) })
         // No check of the language packs or of the application's version in the window the installer
         // opens (--guide).
         files.packs.opened(arguments: arguments)

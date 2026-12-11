@@ -50,6 +50,25 @@ enum JSONValue {
         }
     }
 
+    /// A number as a Double; nil for anything that is not one.
+    var doubleValue: Double? {
+        switch self {
+        case .int(let value): return Double(value)
+        case .double(let value): return value.isFinite ? value : nil
+        default: return nil
+        }
+    }
+
+    var boolValue: Bool? {
+        if case .bool(let value) = self { return value }
+        return nil
+    }
+
+    var items: [JSONValue]? {
+        if case .array(let items) = self { return items }
+        return nil
+    }
+
     /// What nlohmann's `get<int>()` gives for a number: integers wrap to 32 bits, floating point
     /// values are truncated toward zero. Nil for anything that is not a number.
     var int32Value: Int32? {

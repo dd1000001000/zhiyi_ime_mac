@@ -55,6 +55,8 @@ struct PreeditText {
     std::size_t converted_prefix = 0;
     std::size_t focused_start = 0;
     std::size_t focused_end = 0;
+    // Aux codes (docs/aux-code.md): units at the end of `text` that are the lead key and letters.
+    std::size_t aux_suffix = 0;
 };
 
 // The composition and candidates of one answer, decoded as engine_response.cpp does.
@@ -70,6 +72,9 @@ struct DecodedPresentation {
     std::size_t display_focused_end_bytes = 0;
     bool has_syllable_boundaries = false;
     bool letter_labels = false;  // V mode: candidates labelled a, b, c ...
+    // The aux codes (PreeditText::aux_suffix) match no candidate: nothing is highlighted and
+    // Enter commits the typed text.
+    bool aux_error = false;
     // The page as the Windows candidate window gets it (items, offset, extent, highlighted);
     // page_size is the number of items shown, 9 when there are none.
     cxxime::CandidatePresentationPage candidates;
@@ -122,7 +127,9 @@ struct KeyDispatchOutput {
 // the text service's decode_engine_presentation turn it into what is shown. Checks what they
 // check: the text is valid UTF-8 without NUL, the offsets are on character boundaries, the
 // converted prefix is not after the cursor, the focused range is inside the preedit and not
-// before the converted prefix, no unknown presentation flag. When one of these fails the status
+// before the converted prefix, no unknown presentation flag, an aux-code suffix whose flag and
+// length agree (the error flag only with it) and that starts on a character after the converted
+// prefix. When one of these fails the status
 // is ERR_ENGINE_PROCESS_FAILED, the commit text or the presentation is left out and `composing`
 // stays as it was, exactly as the Windows server answers. The same goes for a commit text, a
 // preedit or a candidate of 256 bytes or more: the Windows answer has no room for it (the engine
@@ -214,8 +221,8 @@ struct SessionStart {
     uint64_t candidate_revision = 0;
 };
 // The capabilities the macOS shell asks for: SegmentedSelection | SegmentedPreeditPresentation |
-// CandidateRefresh | NextWords (the last two need a RefreshNotifier), and VoiceInput and VoiceKey
-// with voice input.
+// CandidateRefresh | NextWords (the last two need a RefreshNotifier) | AuxCode | LongContext, and
+// VoiceInput and VoiceKey with voice input.
 SessionStart start_session(SessionManager& sessions, uint64_t client_capabilities);
 void end_session(SessionManager& sessions, uint32_t session_id, VoiceHooks* voice = nullptr);
 
@@ -258,7 +265,8 @@ StatusOutput dispatch_sync_caps_lock(SessionManager& sessions, uint32_t session_
 cxxime::IPCStatus dispatch_set_input_target(SessionManager& sessions, uint32_t session_id,
                                             const std::string& app,
                                             const std::string& window_title);
-// The text before the caret; flags: cxxime::kContextTextRead | cxxime::kContextNewInputBox.
+// The text before the caret; flags: cxxime::kContextTextRead | cxxime::kContextNewInputBox |
+// cxxime::kContextPrivate (a password field: kept until a box that is not is reported).
 cxxime::IPCStatus dispatch_set_context(SessionManager& sessions, uint32_t session_id,
                                        const std::string& text, uint32_t flags);
 

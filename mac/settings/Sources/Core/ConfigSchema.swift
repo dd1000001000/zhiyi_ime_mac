@@ -30,6 +30,11 @@ enum ValueKind: Sendable, Equatable {
     case choiceList([String])
     /// A language code or "auto" (the list of languages comes from the files that exist).
     case languageCode
+    /// An input scheme: one of these built-in ids, or an imported one, "custom:<id>" (which ones
+    /// there are comes from the data folder: SchemeChoices.swift).
+    case scheme([String])
+    /// A model plugin's id, "" for none (ModelRules.isPluginID).
+    case pluginID
 }
 
 /// Where the default of a key is written, in the order the app resolves them.
@@ -67,6 +72,12 @@ struct ConfigKeySpec: Sendable {
         case let .choice(options):
             guard let text = value.stringValue else { return false }
             return options.contains(text)
+        case let .scheme(builtIn):
+            guard let text = value.stringValue else { return false }
+            return builtIn.contains(text) || SchemeID.custom(text) != nil
+        case .pluginID:
+            guard let text = value.stringValue else { return false }
+            return text.isEmpty || ModelRules.isPluginID(text)
         case let .choiceList(options):
             guard let items = value.arrayValue else { return false }
             var seen = Set<String>()
@@ -84,8 +95,8 @@ struct ConfigKeySpec: Sendable {
 }
 
 enum ConfigSchema {
-    static let specs: [ConfigKeySpec] = generalSpecs + fuzzySpecs + keysSpecs + dictionarySpecs
-        + phrasesSpecs + advancedSpecs + privacySpecs + learningSpecs + voiceSpecs + updateSpecs
+    static let specs: [ConfigKeySpec] = generalSpecs + skinSpecs + fuzzySpecs + keysSpecs + dictionarySpecs
+        + phrasesSpecs + advancedSpecs + privacySpecs + learningSpecs + modelsSpecs + updateSpecs
 
     private static let byKey: [ConfigKey: ConfigKeySpec] = Dictionary(uniqueKeysWithValues: specs.map { ($0.key, $0) })
 

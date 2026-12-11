@@ -22,9 +22,11 @@ struct KeysPage: View {
                 Picker(text.tr("keys.page_up"), selection: model.choiceBinding("shortcuts.page_up")) {
                     ForEach(ConfigSchema.pageUpKeys, id: \.self) { Text(text.tr(PageKeyChoice.titleKey(for: $0))).tag($0) }
                 }
+                .searchAnchor("page-up")
                 Picker(text.tr("keys.page_down"), selection: model.choiceBinding("shortcuts.page_down")) {
                     ForEach(ConfigSchema.pageDownKeys, id: \.self) { Text(text.tr(PageKeyChoice.titleKey(for: $0))).tag($0) }
                 }
+                .searchAnchor("page-down")
                 HintText(text.tr("keys.page_hint"))
             }
         }

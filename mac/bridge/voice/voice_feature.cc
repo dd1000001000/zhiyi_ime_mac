@@ -41,10 +41,11 @@ public:
         : source_(std::move(source)), hooks_(std::move(environment)) {}
     ~Feature() override { stop(); }
 
-    void start(SessionManager& sessions,
-               const std::shared_ptr<const cxxime::Config>& config) override {
+    void start(SessionManager& sessions, const std::shared_ptr<const cxxime::Config>& config,
+               cxxime::plugin::Host* plugins) override {
         cxxime::voice::set_audio_source_factory(source_);
         started_ = true;
+        hooks_.set_plugin_host(plugins);
         // false: no voice bar could be made; voice input works without it.
         hooks_.start(zhiyi::mac::voice_sessions(sessions),
                      zhiyi::mac::VoiceKeyReader::service_config(config));

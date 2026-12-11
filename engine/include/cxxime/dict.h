@@ -95,8 +95,11 @@ public:
     // Budget-aware versions (hot path — with deadline and scan limits)
     std::vector<Candidate> lookup(const std::string& code_prefix, int limit, const QueryBudget& budget, QueryTrace* trace = nullptr);
     std::vector<Candidate> lookup_by_syllables(const std::vector<std::string>& syllables, int limit, const QueryBudget& budget, QueryTrace* trace = nullptr);
+    // `exact_only`: the words of exactly these syllables, no longer ones (no prefix entry read; for
+    // the initials mode's aux calls, where no longer word can spell the input).
     std::vector<Candidate> lookup_by_ids(const std::vector<uint32_t>& ids, int limit = 10,
-                                         QueryTrace* trace = nullptr, const QueryBudget* budget = nullptr);
+                                         QueryTrace* trace = nullptr, const QueryBudget* budget = nullptr,
+                                         bool exact_only = false);
     bool lookup_exact_span(const std::vector<uint32_t>& ids,
                            size_t start,
                            size_t end,
@@ -137,6 +140,9 @@ public:
     bool load_user_dict(const std::string& path);
     bool save_user_dict();
     bool load_candidate_preferences(const std::string& path);
+    // For a dictionary that is to replace `from` (a reload), before anything else uses it: the two share one
+    // store of learned preferences (and `from`'s file), so that what is learned through either is in both.
+    void share_candidate_preferences(const Dict& from) { candidate_preference_ = from.candidate_preference_; }
     bool save_candidate_preferences();
     bool merge_candidate_preference_contents(const std::string& imported,
                                              UserDataMergeResult* result);
@@ -283,7 +289,7 @@ private:
     std::vector<std::vector<uint32_t>> runtime_ids_;  // backing for build_id_index
 
     std::unique_ptr<UserLexicon> user_lexicon_;
-    std::unique_ptr<CandidatePreference> candidate_preference_;
+    std::shared_ptr<CandidatePreference> candidate_preference_;  // shared across a reload (above)
     std::unique_ptr<ManualCandidateOrder> manual_candidate_order_;
     std::unique_ptr<DisabledSystemLexicon> disabled_system_lexicon_;
 

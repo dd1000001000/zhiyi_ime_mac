@@ -648,6 +648,17 @@ int accept_client(int listen_fd, const ControlSocketOptions& options) {
         errno = rc == EACCES ? EACCES : ECONNABORTED;
         return -1;
     }
+    if (options.refuse_peer) {
+        pid_t peer = 0;
+        socklen_t size = sizeof(peer);
+        // Gone already: nobody to ask about, and nobody to serve.
+        const bool known = getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &peer, &size) == 0;
+        if (!known || options.refuse_peer(peer)) {
+            close(fd);
+            errno = known ? EACCES : ECONNABORTED;
+            return -1;
+        }
+    }
     return fd;
 }
 

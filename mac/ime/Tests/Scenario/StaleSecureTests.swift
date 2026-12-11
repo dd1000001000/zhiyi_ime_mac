@@ -416,7 +416,8 @@ func registerSecureInputTests() {
         for code in [KC.a, KC.n, KC.space, KC.returnKey, KC.digit1] {
             T.expect(!rig.key(code), "key code \(code)")
         }
-        T.expectEqual(rig.trace.calls(since: mark), [], "no engine call at all")
+        T.expectEqual(rig.trace.calls(since: mark), [.setPrivate(true)],
+                      "only the report that the box is private, once")
         T.expect(!rig.window.isVisible)
     }
 
@@ -441,7 +442,7 @@ func registerSecureInputTests() {
         rig.client.secure = true
         let mark = rig.trace.count
         T.expect(!rig.modifier(KC.leftShift, FL.leftShiftDown))
-        T.expectEqual(rig.trace.calls(since: mark), [])
+        T.expectEqual(rig.trace.calls(since: mark), [.setPrivate(true)])
         rig.client.secure = false
         let mark2 = rig.trace.count
         T.expect(!rig.modifier(KC.leftShift, []))
@@ -465,6 +466,6 @@ func registerSecureInputTests() {
         rig.client.secure = true
         let mark = rig.trace.count
         T.expect(!rig.key(KC.c, FL.leftCommandDown))
-        T.expectEqual(rig.trace.calls(since: mark), [])
+        T.expectEqual(rig.trace.calls(since: mark), [.setPrivate(true)])
     }
 }

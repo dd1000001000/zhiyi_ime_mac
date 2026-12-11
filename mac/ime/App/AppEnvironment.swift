@@ -51,8 +51,9 @@ final class AppEnvironment {
     }
 
     func applyRuntimeConfig(_ json: String) {
-        settings = AppSettings(runtimeJSON: json, uiLanguageIsChinese: host.uiLanguageIsChinese)
-        window.configure(style: settings.style, catalog: themes)
+        settings = host.appSettings(runtimeJSON: json)
+        window.configure(style: settings.style, catalog: themes.overlaid(with: settings.colorSchemes))
+        for entry in adapters { entry.adapter?.settingsDidChange() }
         // The input style, the shuangpin scheme and the language of the button's words.
         menuBar?.stateMayHaveChanged()
     }

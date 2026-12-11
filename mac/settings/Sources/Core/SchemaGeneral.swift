@@ -6,11 +6,15 @@
 import Foundation
 
 extension ConfigSchema {
-    /// Scheme ids of data/schemas/pinyin.*-shuangpin.schema.json (the file names are not the ids).
+    /// The built-in shuangpin scheme ids: the folder names under data/schemes/shuangpin/.
     static let shuangpinSchemes = ["microsoft_shuangpin", "xiaohe_shuangpin", "ziranma_shuangpin",
                                    "sogou_shuangpin", "abc_shuangpin"]
+    /// The built-in aux-code schemes (engine/src/aux_code.cc), the last one the user's own table.
+    static let auxSchemes = ["components", "wubi", "strokes", "user"]
     static let inputStyles = ["full", "initials", "wubi", "shuangpin"]
     static let themes = ["moon_light", "moon_dark"]
+    /// The window's own light or dark look; "" is a file that never said (it follows the system).
+    static let settingsThemes = ["", "system", "light", "dark"]
     static let layouts = ["vertical", "horizontal"]
     /// What the font size choice writes: small, medium, large (settings/editor_general_panel.cc).
     static let fontPoints = [12, 14, 17]
@@ -19,15 +23,16 @@ extension ConfigSchema {
 
     static let generalSpecs: [ConfigKeySpec] = [
         .init("engine.input_style", .choice(inputStyles), default: .string("full"), from: .defaultsFile),
-        .init("engine.shuangpin_scheme", .choice(shuangpinSchemes), default: .string("xiaohe_shuangpin"),
+        .init("engine.shuangpin_scheme", .scheme(shuangpinSchemes), default: .string("xiaohe_shuangpin"),
               from: .engineCode(structName: nil, member: "shuangpin_scheme")),
-        .init("theme", .choice(themes), default: .string("moon_light"), from: .defaultsFile),
-        .init("style.font_point", .int(8...72), default: .int(14), from: .defaultsFile),
-        .init("style.layout", .choice(layouts), default: .string("vertical"), from: .defaultsFile),
-        .init("engine.page_size", .int(pageSizes), default: .int(7), from: .defaultsFile),
+        .init("advanced.aux_code", .bool, default: .bool(false), from: .defaultsFile),
+        .init("advanced.aux_code_scheme", .scheme(auxSchemes), default: .string("components"), from: .defaultsFile),
         .init("ui.language", .languageCode, default: .string("auto"), from: .defaultsFile),
+        .init("ui.settings_theme", .choice(settingsThemes), default: .string(""), from: .defaultsFile),
         .init("english.word_mode", .bool, default: .bool(true), from: .engineCode(structName: "EnglishConfig", member: "word_mode")),
         .init("english.correction", .bool, default: .bool(true), from: .engineCode(structName: "EnglishConfig", member: "correction")),
+        .init("english.mixed_in_sentence", .bool, default: .bool(false),
+              from: .engineCode(structName: "EnglishConfig", member: "mixed_in_sentence")),
         .init("engine.auto_space", .bool, default: .bool(true), from: .defaultsFile),
         .init("engine.emoji_candidates", .bool, default: .bool(true), from: .defaultsFile),
         // The context recommendation. A build with the model has laya.enable true in its own
@@ -82,4 +87,35 @@ enum ShuangpinChoice {
         default: return "general.shuangpin_xiaohe"
         }
     }
+}
+
+/// The colors of the candidate box while no skin is chosen (the Skins page's "style.theme"):
+/// two keys, `theme` and `theme_follow_system`, shown as one choice.
+enum BoxLook: String, CaseIterable, Sendable {
+    case system, light, dark
+
+    var titleKey: String {
+        switch self {
+        case .system: return "general.follow_system"
+        case .light: return "general.light"
+        case .dark: return "general.dark"
+        }
+    }
+}
+
+/// The settings window's own look (ui.settings_theme).
+enum SettingsTheme: String, CaseIterable, Sendable {
+    case system, light, dark
+
+    var titleKey: String {
+        switch self {
+        case .system: return "general.follow_system"
+        case .light: return "general.light"
+        case .dark: return "general.dark"
+        }
+    }
+
+    /// What the file holds: one of the three; nothing or anything else follows the system
+    /// (settings/settings_theme.h stored_settings_theme).
+    static func stored(_ value: String) -> SettingsTheme { SettingsTheme(rawValue: value) ?? .system }
 }

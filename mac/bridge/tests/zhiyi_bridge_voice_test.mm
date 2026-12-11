@@ -225,7 +225,7 @@ void test_without_devices() {
     g_exit_steps.clear();
     [service stop];
     CHECK(joined_exit_steps().find("voice") == std::string::npos);
-    CHECK(joined_exit_steps().rfind("control translator ", 0) == 0);
+    CHECK(joined_exit_steps().rfind("control plugins translator ", 0) == 0);
 }
 
 void test_voice() {
@@ -354,11 +354,11 @@ void test_voice() {
         ZYBVoiceStatus* paused = box.finished();
         CHECK(paused.state == ZYBVoiceStateDoneCommit && paused.text.length > 0);
 
-        // Stop while recording: "voice" is the step after the control server.
+        // Stop while recording: "voice" comes after the control server and the plugins.
         CHECK(box.listen());
         g_exit_steps.clear();
         [service stop];
-        CHECK(joined_exit_steps().rfind("control voice translator ", 0) == 0);
+        CHECK(joined_exit_steps().rfind("control plugins voice translator ", 0) == 0);
         CHECK(!g_mic.is_open());
         CHECK(fake::overlay().stopped == 1 && fake::overlay().dead_calls == 0);
         CHECK([box.session takeVoiceStatus].state == ZYBVoiceStateIdle);

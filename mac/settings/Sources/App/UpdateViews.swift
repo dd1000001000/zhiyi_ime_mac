@@ -12,6 +12,7 @@ struct UpdateCheckRows: View {
 
     var body: some View {
         Text(text.format("update.current", [updates.currentVersion]))
+            .searchAnchor("update-check")
         if updates.isAvailable {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 Button(text.tr("update.check")) { updates.check() }

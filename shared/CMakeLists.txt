@@ -14,8 +14,11 @@ add_library(cxxime-shared STATIC
     src/ordinary_candidate.cc
     src/problem_log.cc
     src/query_trace_log.cc
+    src/skin_image_check.cc
+    src/skin_package.cc
     src/user_backup.cc
     src/user_dict_validation.cc
+    src/utf8_path.cc
 )
 
 target_include_directories(cxxime-shared PUBLIC

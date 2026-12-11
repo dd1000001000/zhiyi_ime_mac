@@ -20,6 +20,10 @@ extension ConfigSchema {
         .init("learning.english_target", .choice(englishTargets), default: .string(""), from: .defaultsFile),
         .init("learning.digits_type_translation", .bool, default: .bool(false),
               from: .engineCode(structName: nil, member: "digits_type_translation")),
+    ]
+
+    /// The offline translator's keys: the Models page.
+    static let translatorSpecs: [ConfigKeySpec] = [
         .init("learning.translator", .bool, default: .bool(false), from: .engineCode(structName: nil, member: "mt_enable")),
         .init("learning.translator_device", .choice([""] + translatorDevices), default: .string(""),
               from: .engineCode(structName: nil, member: "mt_device")),

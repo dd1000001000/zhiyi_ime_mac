@@ -23,8 +23,13 @@ bool LayaRerank::promote_model_sentence(const Config&, const std::string&, Trans
     return false;
 }
 
-std::unique_ptr<SpanScorer> LayaRerank::span_scorer(const Config&, const std::string&) {
+std::unique_ptr<SpanScorer> LayaRerank::span_scorer(const Config&, const std::string&, char) {
     return nullptr;
+}
+
+bool LayaRerank::prepare_sentences(const Config&, const std::string&, const std::string&, const TranslationResult&,
+                                   SpanScorer&) {
+    return false;
 }
 
 bool LayaRerank::apply_english(const Config&, const std::string&, const std::string&,
@@ -33,6 +38,8 @@ bool LayaRerank::apply_english(const Config&, const std::string&, const std::str
 }
 
 void LayaRerank::preload(const Config&) {}
+
+void LayaRerank::configure(const Config&) {}
 
 LayaRerankStats LayaRerank::stats() const {
     return {};
@@ -46,7 +53,7 @@ std::shared_ptr<const ContinuationWork> LayaRerank::take_continuation_work(SpanS
     return nullptr;
 }
 
-bool LayaRerank::compute_continuation(const Config&, const ContinuationWork&) {
+bool LayaRerank::compute_continuation(const Config&, const ContinuationWork&, const std::function<bool()>&) {
     return false;
 }
 

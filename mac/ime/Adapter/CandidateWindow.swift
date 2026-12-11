@@ -19,14 +19,17 @@ struct CandidateWindowContent: Equatable {
     /// none. Shown when the engine has no candidates, or in the popup preedit modes.
     var preedit: PreeditInput?
     var letterLabels = false
+    /// The aux code typed matches nothing: the candidates are greyed and none is highlighted.
+    var auxError = false
 
     init(page: CandidatePageInput, pageCurrent: Int = 1, pageTotal: Int = 1,
-         preedit: PreeditInput? = nil, letterLabels: Bool = false) {
+         preedit: PreeditInput? = nil, letterLabels: Bool = false, auxError: Bool = false) {
         self.page = page
         self.pageCurrent = pageCurrent
         self.pageTotal = pageTotal
         self.preedit = preedit
         self.letterLabels = letterLabels
+        self.auxError = auxError
     }
 }
 

@@ -73,7 +73,11 @@ private final class VoicePageBench {
 
     var on: Bool { model.bool("voice.enable") }
     var chosen: String { model.string("voice.model") }
-    func canTurnOn() -> Bool { model.isEnabled("voice.enable") }
+    /// Whether the model takes voice input as it is wanted: "on" needs the chosen model and the
+    /// program (there is no switch of its own any more, the Models page's voice row writes it).
+    func canTurnOn() -> Bool {
+        !VoiceRules.refuses(settingKey: VoiceKeys.enable, to: .bool(true), in: model.document, gate: model.voiceGate)
+    }
     func choose(_ kind: VoiceModelKind) { model.set("voice.model", .string(kind.rawValue)) }
 
     /// What the switch does while something is being done with a model, saved at once.
@@ -106,10 +110,10 @@ func registerVoiceTests() {
             return allMatches(#""([^"]*)""#, in: body).map { $0[1] }
         }
         TestKit.expectEqual(ConfigSchema.voiceLanguages, list("kLanguages"))
-        let page = readText(sources() + "App/VoicePage.swift")
+        // The models are the voice row's entries (ModelsTests); the languages are the page's menu.
+        let page = readText(sources() + "App/ModelsPage.swift")
         let entries = allMatches(#"Text\(text\.tr\("([a-z_.]+)"\)\)\.tag\("([^"]+)"\)"#, in: page).map { [$0[1], $0[2]] }
-        TestKit.expectEqual(entries, [["voice.model_sensevoice", "sensevoice"], ["voice.model_qwen", "qwen3-asr"]]
-            + zip(list("kLanguageLabels"), list("kLanguages")).map { [$0, $1] })
+        TestKit.expectEqual(entries, zip(list("kLanguageLabels"), list("kLanguages")).map { [$0, $1] })
         TestKit.expectEqual(ConfigSchema.voiceModels, ["sensevoice", "qwen3-asr"])
         let keys = readText(sources() + "App/KeysPage.swift")
         TestKit.expectEqual(allMatches(#"Text\(text\.tr\("keys\.voice_(\w+)"\)\)\.tag\("(\w+)"\)"#, in: keys).map { [$0[1], $0[2]] },
@@ -356,7 +360,9 @@ func registerVoiceTests() {
     TestKit.test("voice: where nothing can recognize the controls are greyed, and what is there can be removed") {
         let bench = await VoicePageBench.make(installed: [.senseVoice], available: false)
         TestKit.expectEqual(noteKeys(bench.voice.notes), ["mac.voice.no_recognizer"])
-        for key in ["voice.enable", "voice.model", "voice.language", "voice.itn"] {
+        // The switch and the model are the Models page's voice row, which offers no built-in model
+        // then (ModelsTests); the two settings under it are greyed.
+        for key in ["voice.language", "voice.itn"] {
             TestKit.expect(!bench.model.isEnabled(key), key)
         }
         TestKit.expect(bench.model.isEnabled("voice.key_mode"), "the Keys page keeps what is set")
@@ -373,7 +379,7 @@ func registerVoiceTests() {
         TestKit.expect(stored.model.isEnabled("voice.enable"))
         TestKit.expect(stored.model.set("voice.enable", .bool(false)))
         let usable = await VoicePageBench.make(installed: [.senseVoice])
-        for key in ["voice.enable", "voice.model", "voice.language", "voice.itn"] {
+        for key in ["voice.language", "voice.itn"] {
             TestKit.expect(usable.model.isEnabled(key), key)
         }
         TestKit.expect(usable.voice.canImport && usable.voice.canPress(.senseVoice))
@@ -381,7 +387,7 @@ func registerVoiceTests() {
 
     TestKit.test("voice: where nothing can recognize, a model that is not the chosen one can be removed too") {
         let bench = await VoicePageBench.make(installed: [.senseVoice, .qwen], available: false)
-        TestKit.expect(!bench.model.isEnabled("voice.model"), "it cannot be chosen")
+        TestKit.expect(!bench.model.isEnabled("voice.language"), "its settings wait")
         TestKit.expectEqual(bench.voice.shownModels, [.senseVoice, .qwen])
         TestKit.expectEqual(bench.voice.rowName(.senseVoice), .key("voice.model_sensevoice"))
         TestKit.expectEqual(bench.voice.rowName(.qwen), .key("voice.model_qwen"))
@@ -440,17 +446,18 @@ func registerVoiceTests() {
         bench.publish(.qwen, version: 3)
         bench.choose(.qwen)
         let task = bench.packs.press(.voice(.qwen))
-        TestKit.expect(!bench.model.isEnabled("voice.model"), "busy")
+        // The row stays usable while a model is fetched, as the Windows page's.
+        TestKit.expect(bench.model.isEnabled("plugins.voice"))
         TestKit.expect(!bench.canTurnOn() && !bench.voice.canImport)
         TestKit.expect(bench.voice.canPress(.qwen), "Cancel")
         // The choice changed elsewhere (another window, a restored backup): both rows.
         await bench.fixture.settle()
         bench.model.receive(external: bench.model.document.setting(["voice", "model"], to: .string("sensevoice")))
         TestKit.expectEqual(bench.voice.shownModels, [.senseVoice, .qwen])
-        TestKit.expect(!bench.canTurnOn(), "off, and something is being done with a model")
+        TestKit.expect(!bench.on, "a change of the model elsewhere turns nothing on")
         await task?.value
         TestKit.expectEqual(bench.voice.shownModels, [.senseVoice])
-        TestKit.expect(bench.model.isEnabled("voice.model") && bench.canTurnOn())
+        TestKit.expect(bench.canTurnOn())
         TestKit.expect(!bench.on, "the model that came is not the chosen one")
     }
 
@@ -515,9 +522,9 @@ func registerVoiceTests() {
         files.packs.events?(.voicePackageChosen(.qwen))
         TestKit.expectEqual(fixture.model.string("voice.model"), "qwen3-asr", "the voice page's")
         TestKit.expect(!files.voice.available)
-        TestKit.expect(!fixture.model.isEnabled("voice.model"), "the model's controls ask the voice page's rules")
+        TestKit.expect(!fixture.model.isEnabled("voice.language"), "the voice settings ask the voice page's rules")
         let root = readText(sources() + "App/RootView.swift")
-        for object in [".environmentObject(files.voice)", ".environmentObject(router)", "case .voice: VoicePage()"] {
+        for object in [".environmentObject(files.voice)", ".environmentObject(router)", "case .models: ModelsPage()"] {
             TestKit.expect(root.contains(object), object)
         }
     }
@@ -530,9 +537,12 @@ func registerVoiceTests() {
                      "chooseOfflinePackage(.voice,", "router.select(.keys)", "ForEach(voice.shownModels", "voice.rowName(kind)"] {
             TestKit.expectEqual(views.components(separatedBy: rule).count, 2, rule)
         }
-        let page = readText(sources() + "App/VoicePage.swift")
+        // "Recognized on this computer" is not said while a plugin recognizes.
+        TestKit.expect(views.contains("if voice.plugin == nil { HintText(text.tr(voice.hintKey)) }"))
+        TestKit.expectEqual(views.components(separatedBy: "voice.hintKey").count, 2)
+        let page = readText(sources() + "App/ModelsPage.swift")
         for part in ["VoiceNotes()", "VoiceKeyLine()", "VoiceModelRows()", "MicrophoneSection()",
-                     ".modifier(LearningAlerts())", ".task { await packs.load() }"] {
+                     ".modifier(LearningAlerts())", "await packs.load()"] {
             TestKit.expect(page.contains(part), part)
         }
     }

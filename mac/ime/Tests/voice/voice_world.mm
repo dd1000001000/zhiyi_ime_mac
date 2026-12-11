@@ -108,11 +108,16 @@ bool wait_open() {
     static NSString* const kBars[] = {@"hidden", @"listening", @"recognizing", @"message"};
     static NSString* const kMessages[] = {
         @"no_speech", @"no_text",     @"no_microphone",   @"microphone_denied", @"microphone_failed",
-        @"no_model",  @"disabled",    @"restart_program", @"failed",            @"microphone_ask",
-        @"secure_input"};
+        @"no_model",  @"disabled",    @"restart_program", @"failed",
+        // A voice plugin's, then the two of macOS.
+        @"plugin_not_ready",  @"plugin_loading", @"plugin_failed",    @"plugin_timeout",
+        @"plugin_private",    @"plugin_settings_changed",             @"plugin_language",
+        @"microphone_ask",    @"secure_input"};
+    static_assert(sizeof(kMessages) / sizeof(kMessages[0]) == ZY_VOICE_MESSAGE_SECURE_INPUT + 1,
+                  "a name for every ZY_VOICE_MESSAGE_*");
     NSMutableArray<NSString*>* messages = [NSMutableArray array];
     for (int message : overlay.messages) {
-        [messages addObject:message >= 0 && message <= 10 ? kMessages[message] : @"?"];
+        [messages addObject:message >= 0 && message <= ZY_VOICE_MESSAGE_SECURE_INPUT ? kMessages[message] : @"?"];
     }
     return @{
         @"recordings" : @(g_mic.opened.load()),

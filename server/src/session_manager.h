@@ -26,6 +26,7 @@
 #include <cxxime/config.h>
 #include <cxxime/engine.h>
 #include <cxxime/ipc_protocol.h>
+#include <cxxime/model_provider.h>
 #include <cxxime/output_composer.h>
 #include <cxxime/punct_types.h>
 #include <cxxime/symbol_table.h>
@@ -144,6 +145,20 @@ struct SessionEntry {
     std::vector<std::string> next_words;
     std::string next_lang;
     uint64_t next_generation = 0;
+    // Model plugins (docs/model-plugins.md): the client has reported its input box (SET_CONTEXT)
+    // and it is not a private one; a new session gets nothing before that.
+    bool context_reported = false;
+    bool private_input = false;  // kContextPrivate: kept until the next box that is not
+#ifndef _WIN32
+    // macOS: the shell said this client is not a terminal (set_plugins_allowed). Until then no
+    // plugin gets anything of the session.
+    bool plugins_allowed = false;
+#endif
+    int plugin_refreshes = 0;    // plugin questions asked again after a refresh, since the key
+    // F8 §4.4: a scheme that failed to load is named once in the candidate window: the failure
+    // shown in the current composition, and the one whose composition has ended (not again).
+    mutable std::string scheme_notice_shown;
+    mutable std::string scheme_notice_done;
 };
 
 void apply_resource_snapshot(SessionEntry& entry, const SharedResourceSnapshot& resources);
@@ -159,6 +174,9 @@ struct ProcessKeyResult {
     size_t focused_preedit_start_bytes = 0;
     size_t focused_preedit_end_bytes = 0;
     uint32_t preedit_presentation_flags = 0;
+    // Aux codes: the lead key and letters at the end of `preedit` (PreeditPresentationFlag::
+    // AuxSuffix), only for a client with kClientCapabilityAuxCode; 0 otherwise.
+    size_t aux_suffix_bytes = 0;
     cxxime::CandidatePresentationPage presentation;
     uint64_t candidate_revision = 0;
     cxxime::ImeStatus ime_status;
@@ -173,6 +191,15 @@ struct ProcessKeyResult {
 
 class ContinuationWorker;
 class NextWordsWorker;
+namespace cxxime {
+class BuiltinNextWords;
+class PluginNextWords;
+}  // namespace cxxime
+namespace cxxime::plugin {
+class Host;
+class Ranking;
+class RankWorker;
+}  // namespace cxxime::plugin
 
 // The sessions of the input method, the dictionaries and settings they share, and the work that
 // goes with them.
@@ -185,7 +212,7 @@ class NextWordsWorker;
 //    destroy_session, process_key, select_candidate, commit_composition, clear_composition,
 //    focus_in, focus_out, refresh_candidates, set_chinese_mode, toggle_*, switch_input_mode,
 //    set_input_style, set_pinyin_style, sync_ascii_mode, sync_caps_lock, set_input_target,
-//    set_context, set_voice_capture, get_ime_status, client_capabilities, punctuation_table,
+//    set_context, set_plugins_allowed, set_voice_capture, get_ime_status, client_capabilities, punctuation_table,
 //    set_config_patch_handler, start_ and stop_background_continuation, drop_legacy_initial_state,
 //    and at exit freeze_and_save_candidate_preferences, close_english_learning, save_input_state.
 //    They take mutex_ (the session map) and the session's own mutex, each for the length of the
@@ -262,6 +289,16 @@ public:
     bool reload_punctuation(const std::string& path);
 
     std::pair<cxxime::IPCStatus, cxxime::ImeStatus> get_ime_status(uint32_t id);
+    // F8 GET_SCHEME_NAME: the session's status and the short names (Chinese, English) of the
+    // shuangpin scheme loaded (an imported one's own names; empty for none loaded).
+    struct SchemeNames {
+        cxxime::IPCStatus status = cxxime::IPCStatus::OK;
+        cxxime::ImeStatus ime_status;
+        std::string chinese, english;
+    };
+    SchemeNames get_scheme_names(uint32_t id);
+    // The names alone, without a session (macOS: the menu is built from a status snapshot).
+    SchemeNames loaded_scheme_names() const;
     std::pair<cxxime::IPCStatus, cxxime::ImeStatus> toggle_chinese(uint32_t id);
     ProcessKeyResult set_chinese_mode(uint32_t id, bool chinese_mode);
     std::pair<cxxime::IPCStatus, cxxime::ImeStatus> toggle_shape(uint32_t id);
@@ -289,7 +326,8 @@ public:
     ProcessKeyResult focus_in(uint32_t id);
     // The program and window title the client's input goes to (input collection only).
     bool set_input_target(uint32_t id, const std::string& app, const std::string& window_title);
-    // SET_CONTEXT: the text before the caret (flags: cxxime::kContextTextRead / kContextNewInputBox).
+    // SET_CONTEXT: the text before the caret (flags: cxxime::kContextTextRead / kContextNewInputBox /
+    // kContextPrivate).
     bool set_context(uint32_t id, const std::string& text, uint32_t flags);
     ProcessKeyResult focus_out(uint32_t id);
     // Voice input: while capturing, the session's keys do not reach the input box
@@ -297,6 +335,14 @@ public:
     bool set_voice_capture(uint32_t id, bool capturing);
     // What the session's client can do (kClientCapability*); 0 when there is no such session.
     uint64_t client_capabilities(uint32_t id);
+    // F3 (10.2 rule 5): a voice plugin may hear session `id`: its box was reported and is not private.
+    bool voice_plugin_allowed(uint32_t id);
+#ifndef _WIN32
+    // macOS: whether a plugin may be given anything of session `id` (word choice, composition, next
+    // words, translation, voice). False until the shell says so; it says no for terminals. False when
+    // there is no such session. Main thread.
+    bool set_plugins_allowed(uint32_t id, bool allowed);
+#endif
     // The punctuation table sessions use (Settings' custom punctuation applied); none without
     // data/punctuation.json.
     std::shared_ptr<const cxxime::PunctMapping> punctuation_table() const;
@@ -323,6 +369,27 @@ public:
     using NextWordsSource = std::function<std::vector<std::string>(const std::string& context,
                                                                    const std::string& lang, size_t count)>;
     void set_next_words_source(NextWordsSource source);
+    // The user's model plugins (plugin_host.h); none by default. A rank (word choice) or compose
+    // (sentence composition) plugin's answer arrives like the continuation model's sentences
+    // (start_background_continuation); a next-words plugin takes the place of the source above
+    // when the settings choose one (it replaces the built-in model for that scenario: nothing falls
+    // back to it). None gets anything from a private input box. Set before create_session and start_background_continuation; `host`
+    // must outlive this object and be stopped before stop_background_continuation.
+    void set_plugin_host(cxxime::plugin::Host* host);
+    // Who serves a scenario under the current settings (model_provider.h): the plugin chosen in
+    // plugins.rank / compose / next, or the built-in model for an empty id. What a session's engine
+    // really uses at a moment also depends on the host's state and the privacy rule
+    // (Engine::serving_provider for rank and compose). apply_config also tells the built-in model what
+    // it is needed for (LayaRerank::configure): unloaded when every scenario is served by a plugin.
+    cxxime::ModelProviderInfo provider_info(cxxime::ModelScenario scenario) const;
+    // After the host was configured with new settings (Host::configure, which apply_config does not do):
+    // a session whose composition was kept across the change (apply_config) was composed while the newly
+    // chosen plugin could not be asked yet. Each such session whose client can fetch a page without a key
+    // and may give a plugin its box (not a private one) is told, like a continuation that came in
+    // (continuation_done); its REFRESH_CANDIDATES composes the first page again and asks the plugin, whose
+    // answer then arrives as usual. No page changes here; nobody is told while no rank or compose plugin is
+    // chosen and configured (the built-in model's pages stay as they are).
+    void plugins_reconfigured();
     // REFRESH_CANDIDATES: the session's composition and candidates, no key; the first page
     // composed again with the model's sentence first when its scores are in for this very
     // composition. Only here does the page change: a key the client sent before (a space for
@@ -476,14 +543,34 @@ private:
     // After a key or a pick: the composition's continuation work to the worker, if any.
     void schedule_continuation(uint32_t id, SessionEntry& entry);
     void continuation_done(uint32_t id, const std::string& key);
+    // After a translation: the rank plugin's and the compose plugin's questions, each to its own
+    // worker, if any (true when either was submitted); one waiting for an earlier composition is
+    // dropped.
+    bool schedule_plugin_rank(uint32_t id, SessionEntry& entry);
+    // The session's engine gets the rank and compose plugins only when they may be given what is
+    // typed.
+    void update_plugin_access(SessionEntry& entry);
+    // The one rule for anything that sends the text of the user's box out of the process (a plugin of
+    // any scenario): only a client that can fetch a page without a key (else it would show one thing
+    // and commit another), once it has said its input box is not private. The built-in model never
+    // asks this: it runs in process, and a private box just gives it no context. A scenario a plugin
+    // serves gets nothing in a private box (no built-in model takes its place).
+    static bool external_provider_allowed(const SessionEntry& entry);
     // Next words: after a word was committed in `lang`, asks for the words that may follow
     // (clients with kClientCapabilityNextWords, a model with the decoder, laya.next_words on).
-    void schedule_next_words(uint32_t id, SessionEntry& entry, const std::string& lang);
+    // In a private box only `committed`, the word just committed, is the context: nothing of
+    // the box is kept, and no plugin is asked.
+    void schedule_next_words(uint32_t id, SessionEntry& entry, const std::string& lang,
+                             const std::string& committed);
     void next_words_done(uint32_t id, uint64_t generation, std::vector<std::string> words);
     // Types next word `index` (or its translation) from the page shown; the next page follows.
     ProcessKeyResult commit_next_word(uint32_t id, SessionEntry& entry, size_t index, bool translation,
                                       const cxxime::OutputOptions& opts);
 
+    cxxime::plugin::Host* plugin_host_ = nullptr;
+    // Before sessions_: engines use them.
+    std::unique_ptr<cxxime::plugin::Ranking> plugin_ranking_;
+    std::unique_ptr<cxxime::plugin::Ranking> plugin_composing_;
     SharedResources shared_;
     std::unordered_map<uint32_t, std::shared_ptr<SessionEntry>> sessions_;
     GlobalVisibleState global_state_;
@@ -496,8 +583,13 @@ private:
     std::mutex continuation_mutex_;
     std::unique_ptr<ContinuationWorker> continuation_worker_;
     std::unique_ptr<NextWordsWorker> next_words_worker_;  // under continuation_mutex_
+    std::unique_ptr<cxxime::plugin::RankWorker> plugin_worker_;  // under continuation_mutex_
+    std::unique_ptr<cxxime::plugin::RankWorker> plugin_compose_worker_;  // under continuation_mutex_
     RefreshNotifier refresh_notifier_;
-    NextWordsSource next_words_source_;  // under continuation_mutex_
+    // Next words (联想): the two providers of model_providers.h. The built-in one holds the test
+    // source; the worker takes copies of both when it starts.
+    std::unique_ptr<cxxime::BuiltinNextWords> next_words_builtin_;  // under continuation_mutex_
+    std::unique_ptr<cxxime::PluginNextWords> next_words_plugin_;
 #ifndef _WIN32
     std::atomic<std::int64_t> query_deadline_ms_{-1};  // set_query_deadline_ms; -1: not set
 #endif

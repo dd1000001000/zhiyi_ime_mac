@@ -2,9 +2,10 @@
 //
 // What the Learning page does besides the downloads (PackLogic.swift) and the configuration rules
 // (SchemaLearning.swift): the entries of its menus, the preview, what a downloaded or removed pack
-// or model changes in the configuration, and the offline translator's controls
-// (settings/editor_learning_panel.cc, editor_translator.cc). The views are App/LearningPage.swift
-// and App/LearningViews.swift.
+// changes in the configuration; and the offline translator's part of the Models page: what a
+// downloaded or removed model changes and what its controls may do (settings/editor_translator.cc,
+// web_api_models.cc). The views are App/LearningPage.swift, App/LearningViews.swift and
+// App/ModelsViews.swift.
 //
 // As Windows does (editor_translator.cc), the model is tried after the user turned it on or chose
 // another device, and after it was downloaded or imported: a model that does not translate is turned
@@ -22,7 +23,8 @@ import Foundation
 struct LanguageChoice: Equatable, Sendable {
     var code: String  // "": Off
     var title: LocalText
-    /// A language without an installed pack is shown but cannot be chosen.
+    /// A language without an installed pack is shown but cannot be chosen, unless the chosen
+    /// translation plugin translates into it.
     var enabled: Bool
 }
 
@@ -51,13 +53,19 @@ enum LearningMenus {
     /// the packs are read (`ready`) nothing says which are there. `selected` stays in the menu
     /// whatever it is: Windows shows Off for a language without its pack and saves that; here the
     /// setting is only changed by a choice, so the menu shows what is set.
-    static func languages(source: String, selected: String, installed: [String], ready: Bool) -> [LanguageChoice] {
+    /// `byPlugin`: the languages the chosen translation plugin's manifest lists for `source`
+    /// (models::target_offered).
+    static func languages(source: String, selected: String, installed: [String], ready: Bool,
+                          byPlugin: [String] = []) -> [LanguageChoice] {
         var out = [LanguageChoice(code: "", title: .key("learning.off"), enabled: true)]
         for target in GlossaryCatalog.targets(of: source) {
             let here = ready && installed.contains(target)
+            let plugin = byPlugin.contains(target)
             var title = LocalText.key("lang." + target)
-            if ready && !here { title = .joined([title, .key("learning.not_downloaded")], separator: "") }
-            out.append(LanguageChoice(code: target, title: title, enabled: here))
+            if ready && !here {
+                title = .joined([title, .key(plugin ? "learning.by_plugin" : "learning.not_downloaded")], separator: "")
+            }
+            out.append(LanguageChoice(code: target, title: title, enabled: here || plugin))
         }
         if !out.contains(where: { $0.code == selected }) {
             out.append(LanguageChoice(code: selected, title: .literal(selected), enabled: false))
@@ -119,6 +127,8 @@ final class LearningController: ObservableObject {
     @Published private(set) var testing = false
     /// The speeds the last trial measured; nil: the card says what it usually says.
     @Published private(set) var speed: LocalText?
+    /// The installed plugins, as the Models page's controller last read them (`follow`).
+    @Published private(set) var plugins: [PluginRow] = []
     /// The trial in progress (the tests wait for it).
     private(set) var trial: Task<Void, Never>?
 
@@ -154,13 +164,35 @@ final class LearningController: ObservableObject {
         }
     }
 
+    // MARK: The translation plugin's languages
+
+    /// Keeps `plugins` as `rows` says.
+    func follow<P: Publisher>(_ rows: P) where P.Output == [PluginRow], P.Failure == Never {
+        rows.assign(to: &$plugins)
+    }
+
+    /// The languages the chosen translation plugin's manifest lists for the candidates of `source`;
+    /// none without such a plugin (models_translate_targets of editor_models_panel.cc).
+    func pluginTargets(of source: String) -> [String] {
+        guard let id = translationPlugin,
+              let row = plugins.first(where: { $0.id == id && $0.valid && $0.declares.contains("translate") }),
+              row.translateSources.contains(source) else { return [] }
+        return row.translateTargets
+    }
+
+    /// Candidates of `source` can be shown in `target`: its pack is installed, or the plugin has it.
+    private func offered(_ source: String, _ target: String) -> Bool {
+        packs.installedTargets(of: source).contains(target) || pluginTargets(of: source).contains(target)
+    }
+
     // MARK: What the downloads change
 
     func handle(_ event: PackEvent) {
         switch event {
         case .installed(.translator):
-            // Downloaded to be used: on, and on a device this Mac knows (kMtInstalledMessage).
-            guard hasTranslator else { return }
+            // Downloaded to be used: on, and on a device this Mac knows (kMtInstalledMessage). Not
+            // while a plugin translates (web_api_models.cc: the row keeps its plugin).
+            guard hasTranslator, translationPlugin == nil else { return }
             // Switched off while the model was on its way: it stays off.
             if let atStart = switchOffsAtStart, atStart != model.translatorSwitchOffs { return }
             model.set(LearningKeys.translator, .bool(true))
@@ -171,11 +203,14 @@ final class LearningController: ObservableObject {
         case .removed(.translator):
             if model.bool("learning.translator") { model.set(LearningKeys.translator, .bool(false)) }
         case let .removed(.glossary(id)):
-            // A removed language falls back to Off.
+            // A removed language falls back to Off, unless the translation plugin still has it.
             for source in GlossaryCatalog.sources {
                 let key = LearningKeys.target(of: source)
                 let target = model.value(key).stringValue ?? ""
-                if !target.isEmpty && GlossaryCatalog.id(source, target) == id { model.set(key, .string("")) }
+                if !target.isEmpty && GlossaryCatalog.id(source, target) == id
+                    && !pluginTargets(of: source).contains(target) {
+                    model.set(key, .string(""))
+                }
             }
         case .installed, .removed, .voicePackageChosen:
             break  // a new language changes no setting; the voice models are VoiceController's
@@ -215,6 +250,9 @@ final class LearningController: ObservableObject {
 
     // MARK: What the page says
 
+    /// The plugin that translates instead of the built-in model; the model's controls wait then.
+    var translationPlugin: String? { ModelRules.plugin(.translate, in: model.document) }
+
     /// The card's line: while the model is tried it says only that.
     var translatorStatus: LocalText { testing ? .key("learning.translator_testing") : packs.translator.status }
 
@@ -222,10 +260,10 @@ final class LearningController: ObservableObject {
 
     private func chosen(_ source: String) -> String { model.value(LearningKeys.target(of: source)).stringValue ?? "" }
 
-    /// The language translations are really shown in: set, and its pack installed.
+    /// The language translations are really shown in: set, and offered (learning::shown_target).
     private func shownTarget(_ source: String) -> String {
         let target = chosen(source)
-        return packs.installedTargets(of: source).contains(target) ? target : ""
+        return offered(source, target) ? target : ""
     }
 
     /// Chinese candidates when they are translated, else English ones when those are.
@@ -251,13 +289,14 @@ final class LearningController: ObservableObject {
         return read
     }
 
-    /// Chosen languages whose pack is not here: nothing is translated into them.
+    /// Chosen languages whose pack is not here and that no plugin translates into: nothing is
+    /// translated into them.
     var missingPacks: [String] {
         guard packs.ready else { return [] }
         var out: [String] = []
         for source in GlossaryCatalog.sources {
             let target = chosen(source)
-            if !target.isEmpty && !packs.installedTargets(of: source).contains(target) && !out.contains(target) {
+            if !target.isEmpty && !offered(source, target) && !out.contains(target) {
                 out.append(target)
             }
         }
@@ -289,15 +328,16 @@ final class LearningController: ObservableObject {
         switch packs.translator.button {
         case .cancel: return true
         case .checking: return false
-        case .download, .check, .update: return hasTranslator && !packs.importing.contains(.translator)
+        case .download, .check, .update:
+            return hasTranslator && translationPlugin == nil && !packs.importing.contains(.translator)
         }
     }
 
-    var canImportTranslator: Bool { hasTranslator && !testing && packs.canImport(.translator) }
+    var canImportTranslator: Bool { hasTranslator && translationPlugin == nil && !testing && packs.canImport(.translator) }
 
     /// Also without the program (what was downloaded can be deleted), but not while a package of
     /// this model is being opened: its question would replace this one.
     var canRemoveTranslator: Bool {
-        packs.translator.canRemove && !testing && !packs.importing.contains(.translator)
+        packs.translator.canRemove && translationPlugin == nil && !testing && !packs.importing.contains(.translator)
     }
 }

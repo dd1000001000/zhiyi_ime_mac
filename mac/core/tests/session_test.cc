@@ -31,12 +31,15 @@
 
 #include <zhiyi/vk_codes.h>
 
+#include <cxxime/aux_code.h>
 #include <cxxime/config.h>
+#include <cxxime/context_budget.h>
 #include <cxxime/data_path.h>
 #include <cxxime/dict.h>
 #include <cxxime/engine.h>
 #include <cxxime/engine_runtime.h>
 #include <cxxime/key_event.h>
+#include <cxxime/model_provider.h>
 #include <cxxime/pinyin_resource.h>
 #include <cxxime/pinyin_scheme.h>
 
@@ -1275,7 +1278,6 @@ struct PageDownProbe {
     std::vector<std::string> after;
     std::uint32_t page_after = 0;
     bool advanced() const { return page_after == 2; }
-    bool reset() const { return page_after == 1 && after != first; }
     bool at_end() const { return page_after == 1 && after == first; }
 };
 
@@ -1358,31 +1360,30 @@ void test_reload_stops_on_the_last_page_that_exists() {
     end_session(mgr, t.id());
 }
 
-// The candidates of the new runtime are not the old ones in the same order, and the walk to the
-// page the user was on finds that out: where the candidate the next page follows (the last of the
-// page before) is not in the new list although the list is complete, the old sequence is gone and
-// the composition starts again at the first page of the new one (Engine::turn_to_next_page, as the
-// Page Down key does in that case: the page does not move and shows the new first page).
-void test_reload_sequence_invalidated_starts_at_the_first_page() {
+// Inputs whose second page used to be asked of a list that did not agree with the first page's
+// (before 1.8.0 the sequence was then invalid and the composition went back to its first page).
+// The later pages are now built from the first page (Engine::translate_later_page): Page Down
+// moves on, and the walk after a reload reaches the page the user was on, with nothing of the
+// first page shown again.
+void test_reload_walks_to_a_later_page_built_from_the_first() {
     World world;
     SessionManager& mgr = world.mgr();
-    // An input whose first page of 9 and what Page Down asks for next do not agree (the
-    // candidates after the first page's are asked for with more room, and the list differs), but
-    // with 5 a page the Page Down key moves on.
     std::string letters;
     PageDownProbe at_nine;
     for (const char* candidate : {"youxiangde", "haorenke", "youxiangguo", "haorensi", "youxiangke"}) {
         const PageDownProbe big = probe_page_down(world, candidate, 9);
         const PageDownProbe small = probe_page_down(world, candidate, 5);
-        if (big.reset() && small.advanced()) {
+        if (big.advanced() && small.advanced() && big.after.size() >= 2) {
             letters = candidate;
             at_nine = big;
             break;
         }
     }
-    CHECK(!letters.empty());   // no input does that any more: look for another
+    CHECK(!letters.empty());   // none of them has a second page any more: the dictionaries changed
     if (letters.empty()) return;
-    CHECK(at_nine.after != at_nine.first);
+    for (const std::string& text : at_nine.after) {
+        CHECK(std::find(at_nine.first.begin(), at_nine.first.end(), text) == at_nine.first.end());
+    }
 
     set_page_size(world, 5);
     Typist t(mgr);
@@ -1394,15 +1395,13 @@ void test_reload_sequence_invalidated_starts_at_the_first_page() {
     const KeyDispatchOutput out = t.key(VK_END);
     CHECK(out.status == cxxime::IPCStatus::OK && out.composing);
     CHECK(letters_of(out.preedit) == letters);
-    CHECK(out.presentation.page_current == 1);
-    CHECK(out.presentation.candidates.highlighted == 0);
-    // The page shown is the new sequence's first page (what Page Down showed in a session that
-    // had never been anywhere else), not the old first page the walk started from.
+    CHECK(out.presentation.page_current == 2);
+    CHECK(out.presentation.candidates.highlighted == 1);
+    // The second page of the new page size, as a session that had never had another shows it.
     CHECK(item_texts(out) == at_nine.after);
-    CHECK(item_texts(out) != at_nine.first);
     // And the composition goes on from there.
-    t.key(VK_NEXT);
-    CHECK(t.last().composing && letters_of(t.last().preedit) == letters);
+    t.key(VK_PRIOR);
+    CHECK(item_texts(t.last()) == at_nine.first);
     t.key('A');
     CHECK(letters_of(t.last().preedit) == letters + "a");
     end_session(mgr, t.id());
@@ -1443,9 +1442,10 @@ void test_reload_with_other_dictionaries() {
     end_session(mgr, t.id());
 }
 
-// An English word being typed (English mode with word completion) is not the letters of a code:
-// the swap drops it and the next letter starts a new word.
-void test_reload_drops_an_english_word() {
+// An English word being typed (English mode with word completion) stays across a reload, as in
+// 1.8.0: the letters and the cursor, the words listed again, the page and highlight kept. A settings change
+// that switches word completion off drops it.
+void test_reload_keeps_an_english_word() {
     World world;
     SessionManager& mgr = world.mgr();
     Typist t(mgr);
@@ -1456,16 +1456,154 @@ void test_reload_drops_an_english_word() {
     CHECK(dispatch_get_status(mgr, t.id()).ime_status.english_words());
     t.text("hel");
     CHECK(t.last().composing && letters_of(t.last().preedit) == "hel");
-    CHECK(!t.last().presentation.candidates.items.empty());   // words that complete it
+    CHECK(t.last().presentation.candidates.items.size() > 1);   // words that complete it
+    t.key(VK_NEXT);   // the second page of the words
+    CHECK(t.last().presentation.page_current == 2);
+    t.key(VK_DOWN);
+    CHECK(t.last().presentation.candidates.highlighted == 1);
+    const KeyDispatchOutput shown = t.last();
     CHECK(mgr.reload_dictionaries() == cxxime::IPCStatus::OK);
-    CHECK(dispatch_refresh_candidates(mgr, t.id()).status ==
-          cxxime::IPCStatus::ERR_ENGINE_PROCESS_FAILED);   // the engine holds no composition
+    const KeyDispatchOutput kept = dispatch_refresh_candidates(mgr, t.id());
+    CHECK(kept.status == cxxime::IPCStatus::OK && kept.composing);
+    CHECK(kept.preedit == shown.preedit);
+    CHECK(item_texts(kept) == item_texts(shown));
+    CHECK(kept.presentation.page_current == 2);
+    CHECK(kept.presentation.candidates.highlighted == 1);
     t.clear_committed();
-    t.key('A');
-    CHECK(t.last().composing && letters_of(t.last().preedit) == "a");
+    t.key('A');   // the word goes on
+    CHECK(t.last().composing && letters_of(t.last().preedit) == "hela");
     CHECK(t.committed().empty());
-    t.key(VK_ESCAPE);
+    {   // Word completion in English mode switched off: the word is dropped.
+        auto next = std::make_shared<cxxime::Config>(*world.config());
+        next->english.completion_in_ascii = false;
+        CHECK(mgr.apply_config(next));
+        CHECK(dispatch_refresh_candidates(mgr, t.id()).status ==
+              cxxime::IPCStatus::ERR_ENGINE_PROCESS_FAILED);
+        CHECK(t.committed().empty());
+    }
     end_session(mgr, t.id());
+}
+
+// The aux code of a kept composition goes when the aux settings no longer mean what they meant
+// (apply_runtime_state, as the Windows server's); the pinyin stays and takes the next letters.
+void test_config_change_drops_the_aux_code() {
+    cxxime::AuxCodeFiles files;
+    files.data = "\xe4\xbd\xa0\tre\twqiy\tpsps\n";   // U+4F60 of "ni"
+    files.data_version = 1;
+    files.data_present = true;
+    cxxime::AuxCodeTable::set_shared(cxxime::AuxCodeTable::parse(files));
+    const std::vector<std::pair<const char*, std::function<void(cxxime::Config&)>>> changes = {
+        {"switched off", [](cxxime::Config& c) { c.advanced.aux_code = false; }},
+        {"switched off, hints on",
+         [](cxxime::Config& c) { c.advanced.aux_code = false; c.advanced.aux_code_show = true; }},
+        {"another scheme", [](cxxime::Config& c) { c.advanced.aux_code_scheme = "wubi"; }},
+        {"another lead key", [](cxxime::Config& c) { c.advanced.aux_code_key = "/"; }},
+        {"another match mode", [](cxxime::Config& c) { c.advanced.aux_code_match = "any"; }},
+    };
+    for (const auto& change : changes) {
+        World world;
+        SessionManager& mgr = world.mgr();
+        auto current = std::make_shared<cxxime::Config>(*world.config());
+        auto changed = [&](const std::function<void(cxxime::Config&)>& edit) {
+            current = std::make_shared<cxxime::Config>(*current);
+            edit(*current);
+            CHECK(mgr.apply_config(current));
+        };
+        changed([](cxxime::Config& c) { c.advanced.aux_code = true; });
+        Typist t(mgr);
+        t.text("ni");
+        t.key(VK_OEM_3);   // the lead key `
+        t.key('R');
+        CHECK(t.last().composing && t.last().preedit.find("`r") != std::string::npos);
+        // A change that is none of the aux code's keeps it.
+        changed([](cxxime::Config& c) { c.page_size = 5; });
+        CHECK(dispatch_refresh_candidates(mgr, t.id()).preedit == t.last().preedit);
+        changed(change.second);
+        const KeyDispatchOutput out = dispatch_refresh_candidates(mgr, t.id());
+        const bool dropped = out.status == cxxime::IPCStatus::OK && out.composing &&
+                             letters_of(out.preedit) == "ni" &&
+                             out.preedit.find('`') == std::string::npos;
+        if (!dropped) std::printf("  aux %s: preedit %s\n", change.first, out.preedit.c_str());
+        CHECK(dropped);
+        t.key('A');
+        CHECK(t.last().composing && letters_of(t.last().preedit) == "nia");
+        t.key(VK_ESCAPE);
+        end_session(mgr, t.id());
+    }
+    cxxime::AuxCodeTable::set_shared(nullptr);
+}
+
+// Aux codes typed as uppercase letters right after the code ("niR") show as the lead key's do: the
+// aux suffix of the preedit, no syllable boundary before it; matching nothing, the error state with
+// nothing highlighted, which the later pages keep (Windows 1.8.0, public cb0f21b).
+void test_uppercase_aux_letters_in_the_preedit() {
+    cxxime::AuxCodeFiles files;
+    files.data = "\xe4\xbd\xa0\tre\twqiy\tpsps\n";   // U+4F60 of "ni"
+    files.data_version = 1;
+    files.data_present = true;
+    cxxime::AuxCodeTable::set_shared(cxxime::AuxCodeTable::parse(files));
+    {
+        World world;
+        SessionManager& mgr = world.mgr();
+        auto current = std::make_shared<cxxime::Config>(*world.config());
+        current->advanced.aux_code = true;
+        CHECK(mgr.apply_config(current));
+        Typist t(mgr, kMacCapabilities | cxxime::kClientCapabilityAuxCode);
+        const auto& shown = t.last();
+
+        t.text("nihao");
+        t.key('R', cxxime::kKeyModifierShift);
+        CHECK(shown.composing && shown.preedit == "ni'haoR");
+        CHECK(shown.presentation.display_preedit.aux_suffix == 1);
+        CHECK(shown.presentation.logical_preedit.text == u"nihaoR");
+        CHECK(shown.presentation.logical_preedit.aux_suffix == 1);
+        CHECK(shown.presentation.display_preedit.focused_end <=
+              shown.presentation.display_preedit.text.size() - 1);
+        t.key(VK_ESCAPE);
+
+        t.text("ni");
+        t.key('R', cxxime::kKeyModifierShift);
+        CHECK(shown.composing && !shown.presentation.aux_error);
+        CHECK(shown.presentation.display_preedit.aux_suffix == 1);
+        CHECK(shown.presentation.candidates.highlighted == 0);
+        t.key(VK_ESCAPE);
+
+        t.text("ni");
+        t.key('Q', cxxime::kKeyModifierShift);   // no candidate has this code
+        CHECK(shown.composing && shown.presentation.aux_error);
+        CHECK(shown.presentation.display_preedit.aux_suffix == 1);
+        CHECK(shown.presentation.candidates.highlighted == -1);
+        t.key(VK_NEXT);
+        CHECK(shown.presentation.page_current == 2);
+        CHECK(shown.presentation.aux_error);
+        CHECK(shown.presentation.display_preedit.aux_suffix == 1);
+        CHECK(shown.presentation.candidates.highlighted == -1);
+        t.key(VK_ESCAPE);
+        end_session(mgr, t.id());
+    }
+    cxxime::AuxCodeTable::set_shared(nullptr);
+}
+
+// A translate or voice plugin alone, the built-in model off, makes the shell tell the engine about
+// the input box (context_budget.h), where this build can run plugins at all (kPluginHostAvailable).
+void test_context_wanted_for_translate_and_voice_plugins() {
+    cxxime::Config config;
+    config.laya.enable = false;
+    config.mt_enable = false;
+    CHECK(!cxxime::context_wanted(config));
+    config.plugins.enable = true;
+    config.plugins.voice = "my.voice";
+    CHECK(cxxime::external_plugin_chosen(config) == cxxime::kPluginHostAvailable);
+    CHECK(cxxime::context_wanted(config) == cxxime::kPluginHostAvailable);
+    config.plugins.voice.clear();
+    config.plugins.translate = "my.translate";
+    CHECK(cxxime::context_wanted(config) == cxxime::kPluginHostAvailable);
+    // The translate plugin gets exactly context.translate, while learning mode shows translations.
+    config.chinese_gloss_target = "en";
+    config.layout = "vertical";
+    const int chars = cxxime::role_chars(config, cxxime::ContextRole::kTranslate);
+    CHECK(cxxime::role_read_units(config, cxxime::ContextRole::kTranslate) ==
+          (cxxime::kPluginHostAvailable ? chars : 0));
 }
 
 // The pinyin style the user chose with the style key is the session's, and the settings may not
@@ -1687,9 +1825,8 @@ void test_next_words_through_the_notifier() {
 
 // ---------------------------------------------------------------------------------------------
 
-// What keys learn while the dictionaries are reloaded is in the new dictionaries afterwards (the
-// reload reads the preferences again just before the swap). A pick at the very instant of the swap
-// can still be lost, so one is allowed; before the carry-over all of them were lost.
+// What keys learn while the dictionaries are reloaded is in the new dictionaries afterwards, every
+// pick of it: the old and the new dictionary share one store of preferences.
 void test_reload_keeps_learning() {
     World world;
     SessionManager& mgr = world.mgr();
@@ -1715,6 +1852,7 @@ void test_reload_keeps_learning() {
     for (int i = 0; i < 4; ++i) CHECK(pick());
     const std::size_t before = preferences();
     CHECK(before >= 3);
+    const auto retired = mgr.dictionary(cxxime::UserDictKind::PINYIN);
 
     std::atomic<bool> reloading{true};
     std::atomic<bool> reload_ok{false};
@@ -1723,9 +1861,11 @@ void test_reload_keeps_learning() {
         reloading = false;
     });
     int made = 0;
+    std::size_t learned = 0;  // every pick of the loop, also one that ended after the reload
     while (reloading.load() && next < 30) {
         const bool before_pick = reloading.load();
         const bool picked = pick();
+        if (picked) ++learned;
         if (picked && before_pick && reloading.load()) ++made;
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
@@ -1735,7 +1875,18 @@ void test_reload_keeps_learning() {
     const std::size_t after = preferences();
     std::printf("reload keeps learning: %d picks during the reload, %zu preferences before, %zu after\n",
                 made, before, after);
-    CHECK(after + 1 >= before + static_cast<std::size_t>(made));
+    CHECK(after == before + learned);
+    // A key of a session that had not yet taken the new dictionaries learns through the old one:
+    // the same, without the timing.
+    CHECK(mgr.dictionary(cxxime::UserDictKind::PINYIN) != retired);
+    cxxime::Candidate late;
+    late.text = "\xE6\x99\x9A\xE5\x88\xB0";
+    late.code = "wandao";
+    late.syllables = "wan:dao";
+    late.source = cxxime::CandidateSource::kPinyin;
+    CHECK(retired && retired->record_candidate_preference(late, "wandao"));
+    CHECK(preferences() == after + 1);
+    CHECK(mgr.dictionary(cxxime::UserDictKind::PINYIN)->has_candidate_preference(late.text, "wandao"));
     // And on disk, for the next start.
     CHECK(mgr.save_candidate_preferences(true));
     end_session(mgr, t.id());
@@ -1743,7 +1894,7 @@ void test_reload_keeps_learning() {
     SessionManager& again = world.mgr();
     const auto restored = again.query_lexicon_entries(cxxime::LexiconResource::kCandidatePreference, "",
                                                       cxxime::UserDictKind::PINYIN, 0, 1, false);
-    CHECK(restored.resource_total == after);
+    CHECK(restored.resource_total == after + 1);
 }
 
 // A word list import resolves the list for a long time with the store unlocked. A reload that
@@ -2411,9 +2562,12 @@ int main() {
         {"reload keeps highlight, page, picks", test_reload_keeps_highlight_page_and_picks},
         {"reload clamps the highlight", test_reload_clamps_highlight},
         {"reload stops on the last page", test_reload_stops_on_the_last_page_that_exists},
-        {"reload: sequence invalidated", test_reload_sequence_invalidated_starts_at_the_first_page},
+        {"reload: later page rebuilt", test_reload_walks_to_a_later_page_built_from_the_first},
         {"reload with other dictionaries", test_reload_with_other_dictionaries},
-        {"reload drops an English word", test_reload_drops_an_english_word},
+        {"reload keeps an English word", test_reload_keeps_an_english_word},
+        {"config change drops the aux code", test_config_change_drops_the_aux_code},
+        {"uppercase aux letters", test_uppercase_aux_letters_in_the_preedit},
+        {"context for translate, voice plugins", test_context_wanted_for_translate_and_voice_plugins},
         {"style ahead of the settings", test_style_ahead_of_settings},
         {"reload without the Wubi dictionary", test_reload_without_the_wubi_dictionary},
         {"reload: deadline cuts the page", test_reload_deadline_cuts_the_first_page},

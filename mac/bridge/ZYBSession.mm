@@ -10,6 +10,7 @@
 #include <functional>
 #include <string>
 
+#include <cxxime/context_budget.h>
 #include <zhiyi/vk_codes.h>
 
 namespace {
@@ -27,8 +28,8 @@ struct CallScope {
 using KeyCall = std::function<zhiyi::mac::KeyDispatchOutput(SessionManager&)>;
 using StatusCall = std::function<zhiyi::mac::StatusOutput(SessionManager&)>;
 
-// The text before the caret that the engine uses: at most 256 UTF-16 units (ZhiyiBridge.h).
-constexpr NSUInteger kMaxContextUnits = 256;
+// The text before the caret that the engine uses: at most 1024 UTF-16 units (ZhiyiBridge.h).
+constexpr NSUInteger kMaxContextUnits = cxxime::kMaxContextChars;
 
 NSString* context_tail(NSString* text) {
     if (text.length <= kMaxContextUnits) return text;
@@ -299,9 +300,28 @@ NSString* context_tail(NSString* text) {
 }
 
 - (BOOL)setPrivateInput:(BOOL)isPrivate {
-    // The engine has no per-session switch that stops learning and logging; the shell keeps the
-    // keys of a secure input field away from it instead (ZhiyiBridge.h).
-    (void)isPrivate;
+    if ([self isEnded]) return NO;
+    CallScope scope(&_callDepth);
+    try {
+        // As the Windows text service reports a password box: read, empty, private.
+        const uint32_t flags = isPrivate ? cxxime::kContextTextRead | cxxime::kContextPrivate
+                                         : cxxime::kContextNewInputBox;
+        return zhiyi::mac::dispatch_set_context(_core->sessions(), _sessionID, std::string(), flags) ==
+               cxxime::IPCStatus::OK;
+    } catch (...) {
+        zyb::log_error("setPrivateInput failed: exception");
+    }
+    return NO;
+}
+
+- (BOOL)setPluginsAllowed:(BOOL)allowed {
+    if ([self isEnded]) return NO;
+    CallScope scope(&_callDepth);
+    try {
+        return _core->sessions().set_plugins_allowed(_sessionID, allowed);
+    } catch (...) {
+        zyb::log_error("setPluginsAllowed failed: exception");
+    }
     return NO;
 }
 

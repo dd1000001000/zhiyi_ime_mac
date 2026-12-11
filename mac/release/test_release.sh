@@ -7,9 +7,11 @@
 # stand-ins for every tool that builds, leaves the files it says, builds the channel it is asked for
 # and refuses an app that is not signed with the certificate it was told; ci_keychain.sh, with a
 # stand-in for `security`, imports, cleans up and fails as it says; the helpers of the person who
-# releases make certificates and keys with openssl under a made-up folder; the macOS workflows name
-# every action by a full commit id, grant no write at the top and read secrets only in the one step
-# that signs a release.
+# releases make certificates and keys with openssl under a made-up folder; ci_sign_manifest.sh signs
+# the update manifest of a made-up package with such a key and hands nothing on when anything does
+# not match; the macOS workflows name every action by a full commit id, grant no write at the top and
+# read secrets only in the one step that signs a release and the one that signs the update manifest,
+# whose later steps run here with a function in place of gh.
 #
 # No keychain is read or changed: `security` is never run, and the certificates and keys made here are
 # thrown away with the scratch folder (their passwords are made up for the run).
@@ -320,7 +322,7 @@ env >"$ZHIYI_APP_DIR.env"
 name=$("$(dirname "$0")/product_env.sh" get PRODUCT_NAME)
 app="$ZHIYI_APP_DIR/$name.app/Contents"
 mkdir -p "$app/Resources/laya" "$app/Resources/ngram" "$app/Frameworks" "$app/Helpers/ZhiyiSettings.app"
-for file in Resources/laya/laya.feather.onnx Resources/ngram/zh.ngram Frameworks/libonnxruntime.dylib Helpers/zhiyi-asr-worker; do
+for file in Resources/laya/laya.feather.onnx Resources/ngram/zh.ngram Frameworks/libonnxruntime.dylib Helpers/zhiyi-asr-worker Helpers/zhiyi-plugin-guard Helpers/zhiyi-skin Helpers/zhiyi-scheme; do
     echo made >"$app/$file"
 done
 cp "$ZHIYI_LLAMA_SERVER" "$app/Helpers/llama-server"
@@ -553,6 +555,88 @@ for r in numbers:
         assert m.raw_signature(m.der_signature(r + s)) == r + s
 ' "$here/make_update_manifest.py"
 
+# ---- ci_sign_manifest.sh -------------------------------------------------------------------------
+# make_update_manifest.py --verify, and the signing script of the release workflow, run in a made-up
+# tree with the keys made above, on a package that holds nothing but the Info.plist it looks at.
+sign="$scratch/sign"
+mkdir -p "$sign/mac/release" "$sign/mac/package" "$sign/docs/release-notes" "$sign/runner"
+cp "$here/ci_sign_manifest.sh" "$here/make_update_manifest.py" "$sign/mac/release/"
+cp "$root/mac/package/product_env.sh" "$sign/mac/package/"
+made_address=https://example.invalid/releases/download/
+printf 'CHANNEL=dev\nrelease.PRODUCT_NAME=Made\nrelease.UPDATE_BASE_URL=%s\nrelease.UPDATE_PUBLIC_KEY=%s\n' \
+    "$made_address" "$update_public" >"$sign/mac/package/product.env"
+echo '- made-up notes' >"$sign/docs/release-notes/1.2.3.zh-CN.md"
+made_package() { # folder, the app's public key, the app's address
+    local contents="$1/payload/Made.app/Contents/Helpers/ZhiyiSettings.app/Contents"
+    mkdir -p "$contents" "$1/dist"
+    printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict><key>ZhiyiUpdatePublicKey</key><string>%s</string><key>ZhiyiUpdateBaseURL</key><string>%s</string></dict></plist>\n' \
+        "$2" "$3" >"$contents/Info.plist"
+    pkgbuild --root "$1/payload" --identifier invalid.example.made --version 1.2.3 \
+        --install-location /private/var/empty "$1/component.pkg" >/dev/null &&
+        productbuild --package "$1/component.pkg" "$1/dist/Made-v1.2.3.pkg" >/dev/null &&
+        echo made >"$1/dist/build-info.txt" &&
+        (cd "$1/dist" && shasum -a 256 Made-v1.2.3.pkg build-info.txt >SHA256SUMS)
+}
+other_public=$(/usr/bin/openssl ec -in "$scratch/other-key.pem" -pubout -outform DER 2>/dev/null | tail -c 64 | /usr/bin/base64)
+expect "a made-up package with the app's key" made_package "$sign/good" "$update_public" "$made_address"
+expect "... one whose app has another key" made_package "$sign/app-key" "$other_public" "$made_address"
+expect "... one whose app asks elsewhere" made_package "$sign/app-url" "$update_public" https://example.invalid/elsewhere/
+mkdir -p "$sign/changed" && cp -R "$sign/good/dist" "$sign/changed/dist" && printf x >>"$sign/changed/dist/Made-v1.2.3.pkg"
+key_text=$(cat "$keys/zhiyi-mac-update.key.pem")
+other_key_text=$(printf '%s\n' "$password" | /usr/bin/openssl pkcs8 -topk8 -v2 aes-256-cbc -in "$scratch/other-key.pem" -passout stdin 2>/dev/null)
+ci_sign() { # folder of the package, further variables or the script
+    local dist="$sign/$1/dist" script="$sign/mac/release/ci_sign_manifest.sh"
+    shift
+    case ${1:-} in *.sh) script=$1; shift ;; esac
+    rm -rf -- "${sign:?}/out"
+    env -u ZHIYI_PRODUCT_ENV -u ZHIYI_CHANNEL HOME="$scratch" GITHUB_ACTIONS=true GITHUB_EVENT_NAME=push \
+        GITHUB_REF=refs/tags/mac-v1.2.3 RUNNER_TEMP="$sign/runner" MACOS_UPDATE_KEY_PEM="$key_text" \
+        MACOS_UPDATE_KEY_PASSPHRASE="$password" ${1+"$@"} "$script" "$dist" "$sign/out" >"$sign/said" 2>&1
+}
+ci_refused() { # message, arguments of ci_sign: refused for that reason, nothing handed on or left
+    local message=$1
+    shift
+    ! ci_sign "$@" && grep -q -F -- "$message" "$sign/said" && [ ! -e "$sign/out" ] && [ -z "$(ls -A "$sign/runner")" ]
+}
+expect "ci_sign_manifest.sh signs the package of a tag" ci_sign good
+expect "... two files" listed "$sign/out" "latest-mac.json latest-mac.json.sig "
+expect "... with the address of the tag" grep -q -F "\"url\": \"${made_address}mac-v1.2.3/Made-v1.2.3.pkg\"" "$sign/out/latest-mac.json"
+expect "... and the release notes of the version" grep -q -F '"zh-CN": "- made-up notes"' "$sign/out/latest-mac.json"
+expect "... leaves no key behind" nothing_under "$sign/runner"
+secret_unsaid() { not_in "$password" "$sign/said" && not_in "$(sed -n 2p "$keys/zhiyi-mac-update.key.pem")" "$sign/said" && not_in "PRIVATE KEY" "$sign/said"; }
+expect "... and prints neither the key nor its password" secret_unsaid
+cp -R "$sign/out" "$sign/signed"
+check_signed() { # folder, public key
+    /usr/bin/python3 -I -B "$here/make_update_manifest.py" --verify "$1" --public-key "$2"
+}
+expect "--verify accepts it with the app's key" check_signed "$sign/signed" "$update_public"
+another_key_refused() { ! check_signed "$sign/signed" "$other_public"; }
+expect "... not with another key" another_key_refused
+printf ' ' >>"$sign/signed/latest-mac.json"
+changed_manifest_refused() { ! check_signed "$sign/signed" "$update_public"; }
+expect "... and not a manifest changed by one byte" changed_manifest_refused
+expect "without the key nothing is signed" ci_refused "are not both set" good MACOS_UPDATE_KEY_PEM=
+expect "... nor without the password" ci_refused "are not both set" good MACOS_UPDATE_KEY_PASSPHRASE=
+expect "a wrong password signs nothing" ci_refused "latest-mac.json was not signed" good MACOS_UPDATE_KEY_PASSPHRASE="not-$password"
+expect "another key pair than product.env's signs nothing" ci_refused "not the key of release.UPDATE_PUBLIC_KEY" good MACOS_UPDATE_KEY_PEM="$other_key_text"
+expect "an app built with another key gets no manifest" ci_refused "another ZhiyiUpdatePublicKey" app-key
+expect "... nor one that asks another address" ci_refused "another ZhiyiUpdateBaseURL" app-url
+expect "a package that is not the one of SHA256SUMS is refused" ci_refused "not those of SHA256SUMS" changed
+expect "a pre-release tag gets no manifest" ci_refused "only a tag mac-v" good GITHUB_REF=refs/tags/mac-v1.2.3-beta.1
+expect "... nor a branch" ci_refused "only a tag mac-v" good GITHUB_REF=refs/heads/main
+expect "... nor a run by hand" ci_refused "only a pushed tag" good GITHUB_EVENT_NAME=workflow_dispatch
+expect "... nor a pull request" ci_refused "only a pushed tag" good GITHUB_EVENT_NAME=pull_request
+expect "outside a GitHub Actions job it signs nothing" ci_refused "GitHub Actions job only" good GITHUB_ACTIONS=
+# A signature that does not verify: a copy that changes the manifest between signing and checking.
+awk '{ print } /^rm -f -- "\$\{work:\?\}\/key\.pem"$/ { print "printf x >>\"$work/signed/latest-mac.json\"" }' \
+    "$here/ci_sign_manifest.sh" >"$sign/mac/release/changed_after_signing.sh"
+chmod 755 "$sign/mac/release/changed_after_signing.sh"
+unverified_not_handed_on() {
+    ! cmp -s "$here/ci_sign_manifest.sh" "$sign/mac/release/changed_after_signing.sh" &&
+        ci_refused "does not verify with the public key built into the app" good "$sign/mac/release/changed_after_signing.sh"
+}
+expect "a signature that does not verify is not handed on" unverified_not_handed_on
+
 # ---- ci_keychain.sh ------------------------------------------------------------------------------
 # A copy whose `security` is a stand-in. It is only run when no line of it names the real one.
 kc="$scratch/keychain"
@@ -695,10 +779,12 @@ for workflow in "$root"/.github/workflows/macos-*.yml; do
 done
 
 release_yml="$root/.github/workflows/macos-release.yml"
-# The secrets: the two of the signing certificate, each given once, to the one step that imports it, in
-# the job that is behind the environment "release" and runs only for a macOS tag or by hand on the
-# default branch; nothing starts the workflow for a pull request; the keychain is removed also when
-# the build failed, before anything is uploaded.
+# The secrets, each given once. The two of the signing certificate: to the one step that imports it,
+# in the job that is behind the environment "release" and runs only for a macOS tag or by hand on the
+# default branch. The two of the update key: to the one step that signs the manifest, in the job that
+# is behind the environment "update-signing", runs only for a pushed tag of this repository that is
+# not a pre-release, after the draft, and may write nothing. Nothing starts the workflow for a pull
+# request; the keychain is removed also when the build failed, before anything is uploaded.
 cat >"$scratch/signing-rules.py" <<'PY'
 import re
 import sys
@@ -721,7 +807,8 @@ def block(start, indent):
 assert block("on:", 0) == ["  push:", "    tags:", '      - "mac-v*"', "  workflow_dispatch:"], "triggers"
 build = block("  build:", 2)
 assert build.count("    environment: release") == 1, "the environment of the signing job"
-assert [l for l in lines if re.match(r"\s*environment:", l)] == ["    environment: release"], "one environment"
+assert [l for l in lines if re.match(r"\s*environment:", l)] == [
+    "    environment: release", "    environment: update-signing"], "the two environments"
 at = build.index("    if: >-")
 assert build[at + 1:at + 3] == [
     "      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/mac-v')) ||",
@@ -729,21 +816,28 @@ assert build[at + 1:at + 3] == [
 ], "when the signing job runs"
 assert not build[at + 3].startswith("      "), "more in the condition"
 
-steps, name = {}, None
-for line in build[build.index("    steps:") + 1:]:
-    if line.startswith("      - "):
-        name = line[len("      - "):]
-        steps[name] = [line]
-    else:
-        steps[name].append(line)
+def steps_of(job):
+    steps, name = {}, None
+    for line in job[job.index("    steps:") + 1:]:
+        if line.startswith("      - "):
+            name = line[len("      - "):]
+            steps[name] = [line]
+        else:
+            steps[name].append(line)
+    return steps
+
+
+steps = steps_of(build)
 names = list(steps)
 signing = steps["name: Prepare the signing certificate"]
 secret_lines = [line for line in lines if re.search(r"\bsecrets\s*[.\[:)]|\(\s*secrets\s*\)", line)]
 assert secret_lines == [
     "          MACOS_SIGNING_P12_BASE64: ${{ secrets.MACOS_SIGNING_P12_BASE64 }}",
     "          MACOS_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}",
+    "          MACOS_UPDATE_KEY_PEM: ${{ secrets.MACOS_UPDATE_KEY_PEM }}",
+    "          MACOS_UPDATE_KEY_PASSPHRASE: ${{ secrets.MACOS_UPDATE_KEY_PASSPHRASE }}",
 ], "the secrets that are read"
-assert all(line in signing for line in secret_lines), "the step that gets the secrets"
+assert all(line in signing for line in secret_lines[:2]), "the step that gets the secrets"
 assert signing[-1] == "        run: mac/release/ci_keychain.sh create", "what the step with the secrets runs"
 assert not any("uses:" in line for line in signing), "an action gets the secrets"
 remove = steps["name: Remove the signing keychain"]
@@ -753,9 +847,33 @@ uploads = [i for i, n in enumerate(names) if any("actions/upload-artifact@" in l
 assert uploads and min(uploads) > names.index("name: Remove the signing keychain"), "removed before the uploads"
 assert not any("zhiyi-signing" in line or "RUNNER_TEMP" in line or "runner.temp" in line for line in lines), "the keychain's folder"
 assert "        run: mac/release/build_release.sh --channel release" in steps["name: Build the release"], "the release identity"
+# The job that signs the update manifest, and the one that uploads it.
+sign = block("  sign-manifest:", 2)
+assert "    environment: update-signing" in sign, "the environment of the update key"
+at = sign.index("    needs:")
+assert sign[at + 1:at + 3] == ["      - build", "      - draft-release"], "signed after the draft"
+at = sign.index("    if: >-")
+assert sign[at + 1:at + 3] == [
+    "      github.event_name == 'push' && startsWith(github.ref, 'refs/tags/mac-v') &&",
+    "      github.repository == 'dd1000001000/zhiyi_ime_mac' && needs.build.outputs.stable == 'true'",
+], "when the manifest is signed"
+assert not sign[at + 3].startswith("      "), "more in the condition"
+at = sign.index("    permissions:")
+assert sign[at + 1] == "      contents: read" and not sign[at + 2].startswith("      "), "the signing job writes nothing"
+sign_steps = steps_of(sign)
+key_step = sign_steps["name: Sign latest-mac.json and check it with the app's public key"]
+assert all(line in key_step for line in secret_lines[2:]), "the step that gets the update key"
+assert key_step[-1] == "        run: mac/release/ci_sign_manifest.sh dist manifest", "what the step with the key runs"
+assert not any("uses:" in line for line in key_step), "an action gets the update key"
+publish = block("  publish-manifest:", 2)
+assert "    needs: sign-manifest" in publish, "only what was signed is uploaded"
+assert not any("upload-artifact@" in line for line in sign + publish), "the manifest as an artifact"
+at = publish.index("    concurrency:")
+assert publish[at + 1:at + 3] == [
+    "      group: macos-update-manifest", "      cancel-in-progress: false"], "one upload at a time, of any tag"
 PY
 signing_rules() { /usr/bin/python3 -I "$scratch/signing-rules.py" "$1"; }
-expect "macos-release.yml: secrets only in the signing step of the protected job" signing_rules "$release_yml"
+expect "macos-release.yml: secrets only in the signing steps of the two protected jobs" signing_rules "$release_yml"
 rules_catch() { # sed expression: the changed copy is refused
     sed "$1" "$release_yml" >"$scratch/signing.yml"
     ! cmp -s "$release_yml" "$scratch/signing.yml" && ! signing_rules "$scratch/signing.yml"
@@ -768,6 +886,16 @@ expect "... one that gives the build a secret" rules_catch 's/^\( *\)SIGN_IDENTI
 \1P: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}/'
 expect "... one that keeps the keychain after a failure" rules_catch '/^        if: always()$/d'
 expect "... one that builds the developer identity" rules_catch 's/ --channel release$//'
+expect "... one that signs the manifest without its environment" rules_catch '/^    environment: update-signing$/d'
+expect "... one that signs it in the build's environment" rules_catch 's/^    environment: update-signing$/    environment: release/'
+expect "... one that gives the build the update key" rules_catch 's/^\( *\)SIGN_IDENTITY: .*$/&\
+\1K: ${{ secrets.MACOS_UPDATE_KEY_PEM }}/'
+expect "... one that signs in a fork" rules_catch "s/github\.repository == 'dd1000001000\/zhiyi_ime_mac' && //"
+expect "... one that signs for a pre-release" rules_catch "s/ && needs\.build\.outputs\.stable == 'true'//"
+expect "... one that signs before the draft" rules_catch '/^      - draft-release$/d'
+expect "... one that lets two tags upload at once" rules_catch '/^      group: macos-update-manifest$/d'
+expect "the repository that may sign is the one the application asks" test \
+    "$(ZHIYI_CHANNEL=release "$root/mac/package/product_env.sh" get UPDATE_BASE_URL)" = https://github.com/dd1000001000/zhiyi_ime_mac/releases/download/
 # The step that refuses to release an app that is not signed with the certificate.
 step_script() { # step name
     awk -v want="      - name: $1" '
@@ -776,6 +904,15 @@ step_script() { # step name
         inside && NF && !/^          / { exit }
         inside { print substr($0, 11) }' "$release_yml"
 }
+stable_tag() { # tag: what the build job's tag step says for it, VERSION being 1.2.3
+    rm -rf -- "${scratch:?}/tag" && mkdir -p "$scratch/tag" && echo 1.2.3 >"$scratch/tag/VERSION" && : >"$scratch/tag/output" &&
+        (cd "$scratch/tag" && TAG="$1" GITHUB_OUTPUT="$scratch/tag/output" bash -e "$scratch/tag.sh")
+}
+step_script "Check the tag against VERSION" >"$scratch/tag.sh"
+said_stable() { stable_tag mac-v1.2.3 && grep -q -x 'stable=true' "$scratch/tag/output"; }
+expect "a release tag is marked for a manifest" said_stable
+said_prerelease() { stable_tag mac-v1.2.3-beta.1 && [ ! -s "$scratch/tag/output" ]; }
+expect "... a pre-release tag is not" said_prerelease
 step_script "Refuse a package that is not signed with the certificate" >"$scratch/refuse.sh"
 mkdir -p "$scratch/refuse/dist"
 release_step() { # signing line of build-info.txt
@@ -790,7 +927,7 @@ expect "the debug symbols are an artifact of their own" bash -c '
 expect "... which no other job downloads" awk '
     /uses: actions\/download-artifact@/ { download = 1; n++; next }
     download && /^ +name:/ { if ($2 != "zhiyi-macos-release") bad = 1; download = 0 }
-    END { exit bad || download || n != 2 }' "$release_yml"
+    END { exit bad || download || n != 3 }' "$release_yml"
 # The step that makes the draft release, run here with a function in place of gh.
 awk '
     /- name: Create the draft release/ { found = 1 }
@@ -808,6 +945,100 @@ expect "the step that makes the draft release runs" draft
 expect "... as a draft, with the files of dist" grep -q -x -- '--draft' "$scratch/draft/gh.args"
 expect "the notes' verification names the workflow that must have signed" grep -q -F -- 'gh attestation verify <file> --repo made/up --signer-workflow made/up/.github/workflows/macos-release.yml ' "$scratch/draft/notes.md"
 expect "... and the tag it must have been built from" grep -q -F -- ' --source-ref refs/tags/mac-v1.2.3`' "$scratch/draft/notes.md"
+
+# The steps after the signing, run here with a function in place of gh and files in place of releases.
+step_script "Hand it on only for the published release" >"$scratch/hand.sh"
+mkdir -p "$scratch/hand/dist" "$scratch/hand/manifest"
+echo 'a made-up package' >"$scratch/hand/dist/Made-v1.2.3.pkg"
+cp "$sign/good/dist/build-info.txt" "$scratch/hand/dist/"
+made_digest="sha256:$(shasum -a 256 "$scratch/hand/dist/Made-v1.2.3.pkg" | cut -d' ' -f1)"
+printf '{"version": "1.2.3", "file": "Made-v1.2.3.pkg", "sha256": "%s"}\n' "${made_digest#sha256:}" >"$scratch/hand/manifest/latest-mac.json"
+echo made-signature >"$scratch/hand/manifest/latest-mac.json.sig"
+release_json() { # isDraft, isPrerelease, digest
+    printf '{"isDraft": %s, "isPrerelease": %s, "assets": [{"name": "Made-v1.2.3.pkg", "digest": "%s"}]}\n' "$@" >"$scratch/hand/release.json"
+}
+hand() {
+    : >"$scratch/hand/output"
+    (cd "$scratch/hand" && env -u GH_TOKEN TAG=mac-v1.2.3 GITHUB_REPOSITORY=made/up GITHUB_OUTPUT="$scratch/hand/output" \
+        bash -c 'set -e; gh() { while [ "$1" != --jq ]; do shift; done; /usr/bin/jq -r "$2" release.json; }; . "$1"' _ "$scratch/hand.sh") >"$scratch/hand.log" 2>&1
+}
+held_back() { ! hand && grep -q -F 'nothing is uploaded' "$scratch/hand.log" && [ ! -s "$scratch/hand/output" ]; }
+release_json true false "$made_digest"
+expect "a draft release gets no manifest" held_back
+release_json false true "$made_digest"
+expect "... nor a pre-release" held_back
+release_json false false sha256:0000
+expect "... nor a release with another package" held_back
+rm "$scratch/hand/release.json"
+expect "... nor one that cannot be read" held_back
+release_json false false "$made_digest"
+expect "the published release with this package gets it" hand
+expect "... as four outputs" test "$(cut -d= -f1 <"$scratch/hand/output" | tr '\n' ' ')" = "manifest signature manifest_sha256 signature_sha256 "
+step_script "The signed manifest" >"$scratch/decode.sh"
+said_output() { sed -n "s/^$1=//p" "$scratch/hand/output"; }
+decode() { # work folder, the manifest's SHA-256
+    rm -rf -- "${scratch:?}/$1" && mkdir -p "$scratch/$1" &&
+        (cd "$scratch/$1" && MANIFEST="$(said_output manifest)" SIGNATURE="$(said_output signature)" MANIFEST_SHA256="$2" \
+            SIGNATURE_SHA256="$(said_output signature_sha256)" bash -e "$scratch/decode.sh")
+}
+expect "the uploading job gets the same bytes" decode publish "$(said_output manifest_sha256)"
+expect "... both files" bash -c 'cmp "$1/hand/manifest/latest-mac.json" "$1/publish/manifest/latest-mac.json" && cmp "$1/hand/manifest/latest-mac.json.sig" "$1/publish/manifest/latest-mac.json.sig"' _ "$scratch"
+other_bytes_refused() { ! decode publish-other 0000000000000000000000000000000000000000000000000000000000000000; }
+expect "... and refuses others" other_bytes_refused
+step_script "Upload it to the release mac" >"$scratch/upload.sh"
+upload() { # the version the release mac announces ("" for no release, "none" for no manifest), "draft" when it is one
+    rm -rf -- "${scratch:?}/up" && mkdir -p "$scratch/up/manifest" && cp "$scratch/hand/manifest/"* "$scratch/up/manifest/" || return 1
+    case $1 in
+        "") ;;
+        none) mkdir "$scratch/up/mac" ;;
+        *) mkdir "$scratch/up/mac" && printf '{"version": "%s"}\n' "$1" >"$scratch/up/mac/latest-mac.json" ;;
+    esac
+    cp "$scratch/hand/release.json" "$scratch/up/" && : >"$scratch/up/gh.log" || return 1
+    [ "${2:-}" != draft ] || : >"$scratch/up/mac-draft"
+    (cd "$scratch/up" && env -u GH_TOKEN TAG=mac-v1.2.3 GITHUB_REPOSITORY=made/up bash -c '
+        set -e
+        gh() {
+            echo "$*" >>gh.log
+            case $2 in
+                view)
+                    case "$3 $*" in
+                        "mac "*isDraft*) if [ -e mac-draft ]; then echo true; else echo false; fi ;;
+                        "mac "*) [ -d mac ] && ls mac ;;
+                        *)
+                            while [ "$1" != --jq ]; do shift; done
+                            /usr/bin/jq -r "$2" release.json ;;
+                    esac ;;
+                download)
+                    while [ "$1" != --pattern ]; do shift; done
+                    mkdir -p "$4" && cp mac/$2 "$4/" ;;
+                upload) cp manifest/latest-mac.json manifest/latest-mac.json.sig mac/ ;;
+                create) mkdir mac && cp manifest/latest-mac.json manifest/latest-mac.json.sig mac/ ;;
+            esac
+        }
+        . "$1"' _ "$scratch/upload.sh") >"$scratch/upload.log" 2>&1
+}
+uploaded() { cmp "$scratch/up/manifest/latest-mac.json" "$scratch/up/mac/latest-mac.json" && cmp "$scratch/up/manifest/latest-mac.json.sig" "$scratch/up/mac/latest-mac.json.sig"; }
+first_upload() { upload "" && uploaded && grep -q '^release create mac .*--latest=false' "$scratch/up/gh.log"; }
+expect "the first manifest makes the release mac, not marked latest" first_upload
+replaces() { upload "$1" && uploaded && grep -q '^release upload mac .*--clobber' "$scratch/up/gh.log"; }
+expect "an older manifest is replaced" replaces 1.2.2
+expect "... one of the same version too" replaces 1.2.3
+expect "... and an empty release mac is filled" replaces none
+newer_stays() {
+    ! upload 1.10.0 && grep -q -F 'it is not replaced' "$scratch/upload.log" &&
+        grep -q -F 1.10.0 "$scratch/up/mac/latest-mac.json" && ! grep -q -E '^release (upload|create)' "$scratch/up/gh.log"
+}
+expect "a newer version's manifest stays" newer_stays
+draft_mac_reported() { ! upload 1.2.2 draft && grep -q -F 'the release mac is a draft' "$scratch/upload.log"; }
+expect "a release mac the app cannot read is not called done" draft_mac_reported
+withdrawn() { ! upload 1.2.2 && grep -q -F 'nothing is uploaded' "$scratch/upload.log" && ! grep -q -E '^release (upload|create)' "$scratch/up/gh.log"; }
+release_json true false "$made_digest"
+expect "a release made a draft again after the signing gets no manifest" withdrawn
+release_json false false sha256:0000
+expect "... nor one whose package was changed" withdrawn
+echo '{"isDraft": false, "isPrerelease": false, "assets": []}' >"$scratch/hand/release.json"
+expect "... nor one whose package was removed" withdrawn
+release_json false false "$made_digest"
 
 echo
 if [ "$failures" -eq 0 ]; then

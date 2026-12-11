@@ -18,12 +18,15 @@
 #                     which is git-ignored)
 #   --resign          sign the copy that goes into the package again, inside-out, with
 #                     $SIGN_IDENTITY (default: ad-hoc "-") and the bundle identifier as the code
-#                     identifier. The nested code first, with the identifiers build_app.sh gives it:
+#                     identifier, with the hardened runtime and the entitlements of signing.sh.
+#                     The nested code first, with the identifiers build_app.sh gives it:
 #                     llama-server as <bundle id>.llama-server, zhiyi-asr-worker as
-#                     <bundle id>.asr-worker, ONNX Runtime as <bundle id>.onnxruntime (with or
-#                     without --resign each must carry its identifier). build_app.sh already did
-#                     that; this is for packaging an app with another identity. Without it the app is
-#                     packaged as it is.
+#                     <bundle id>.asr-worker, zhiyi-plugin-guard as <bundle id>.plugin-guard,
+#                     zhiyi-skin as <bundle id>.skin-tool, zhiyi-scheme as
+#                     <bundle id>.scheme-tool, ONNX
+#                     Runtime as <bundle id>.onnxruntime (with or without --resign each must carry
+#                     its identifier). build_app.sh already did that; this is for packaging an app
+#                     with another identity. Without it the app is packaged as it is.
 #   --installer-identity NAME
 #                     sign the .pkg itself with this "Developer ID Installer"-style identity
 #                     (productbuild --sign). Not needed for the unsigned, user-installed
@@ -39,7 +42,8 @@
 # BundleOverwriteAction upgrade (replace, whatever the version); scripts = preinstall (sets the old
 # app's files aside, so that running processes keep them while the new ones are written) and
 # postinstall (ends the old processes once the new files are in place, registers, opens the setup
-# guide after a first installation); the GPL as the licence page; a conclusion page with the "add it
+# guide after a first installation); a page before the licence with the privacy notes and what model
+# plugins receive; the GPL as the licence page; a conclusion page with the "add it
 # under +" instructions and, when product.env has SOURCE_URL, where the matching source is.
 #
 # Refused: a settings program whose ZhiyiUpdateBaseURL or ZhiyiUpdatePublicKey is not UPDATE_BASE_URL
@@ -49,8 +53,9 @@
 # translator and of the voice models always; ONNX Runtime's and llama.cpp's when LAYA_ORT_DIR and
 # ZHIYI_LLAMA_DIR say where theirs are, otherwise they are only required not to be empty),
 # a voice app that lacks a part of voice input, an executable that links an audio framework without
-# them, debug symbols that are not those of the binaries, and in the release channel no SOURCE_URL
-# or no debug symbols.
+# them, an executable that runs model plugins without Contents/Helpers/zhiyi-plugin-guard, code
+# without the hardened runtime or with other entitlements than signing.sh gives it, debug symbols
+# that are not those of the binaries, and in the release channel no SOURCE_URL or no debug symbols.
 #
 # Debug symbols: when <folder of the app>/dSYMs is there (build_app.sh makes it), every native
 # binary of the app must have its dSYM in it; they are copied to
@@ -64,6 +69,9 @@ set -euo pipefail
 . "$PKG_DIR/license_files.sh"
 # shellcheck source=dsyms.sh
 . "$PKG_DIR/dsyms.sh"
+# shellcheck source=signing.sh
+. "$PKG_DIR/signing.sh"
+zy_codesign=/usr/bin/codesign
 
 APP=
 VERSION=
@@ -171,11 +179,16 @@ echo "  to     $INSTALL_DIR (on the target machine)"
 /usr/bin/ditto "$APP" "$PAYLOAD/$APP_NAME"
 /usr/bin/xattr -cr "$PAYLOAD/$APP_NAME"
 # Nested code that the search for bundles and dylibs below does not find, or would sign without its
-# identifier: the programs in Contents/Helpers (the offline translator's llama-server, voice input's
-# zhiyi-asr-worker: plain executables) and ONNX Runtime. "<path>:<identifier>:<mode>".
+# identifier: the programs in Contents/Helpers (the offline translator's llama-server, the model
+# plugins' zhiyi-plugin-guard, voice input's zhiyi-asr-worker, user skins' zhiyi-skin and
+# input schemes' zhiyi-scheme: plain executables) and ONNX Runtime.
+# "<path>:<identifier>:<mode>".
 APP_COPY="$PAYLOAD/$APP_NAME"
 named_code=("Contents/Frameworks/libonnxruntime.dylib:$BUNDLE_ID.onnxruntime:644"
     "Contents/Helpers/llama-server:$BUNDLE_ID.llama-server:755"
+    "Contents/Helpers/zhiyi-plugin-guard:$BUNDLE_ID.plugin-guard:755"
+    "Contents/Helpers/zhiyi-skin:$BUNDLE_ID.skin-tool:755"
+    "Contents/Helpers/zhiyi-scheme:$BUNDLE_ID.scheme-tool:755"
     "Contents/Helpers/zhiyi-asr-worker:$BUNDLE_ID.asr-worker:755")
 if [ "$RESIGN" = 1 ]; then
     identity=${SIGN_IDENTITY:--}
@@ -184,17 +197,19 @@ if [ "$RESIGN" = 1 ]; then
     # Inside out: every nested code (dylibs, frameworks, helpers) first, the app last.
     for entry in "${named_code[@]}"; do
         rest=${entry#*:}
+        part=other
+        [ "${entry%%:*}" != Contents/Helpers/zhiyi-asr-worker ] || part=worker
         if [ -e "$APP_COPY/${entry%%:*}" ]; then
-            /usr/bin/codesign --force --sign "$identity" --identifier "${rest%:*}" "$APP_COPY/${entry%%:*}"
+            zy_sign "$identity" "${rest%:*}" "$APP_COPY/${entry%%:*}" "$APP_COPY" "$part"
         fi
     done
     nested=$(/usr/bin/find "$APP_COPY/Contents" \( -name '*.dylib' -o -name '*.framework' -o -name '*.app' -o -name '*.xpc' \) -print | /usr/bin/awk '{ print length($0), $0 }' | /usr/bin/sort -rn | /usr/bin/cut -d' ' -f2-)
     while IFS= read -r item; do
         [ -n "$item" ] || continue
         [ "$item" = "$APP_COPY/Contents/Frameworks/libonnxruntime.dylib" ] && continue # signed above
-        /usr/bin/codesign --force --sign "$identity" "$item"
+        zy_sign "$identity" "" "$item"
     done <<<"$nested"
-    /usr/bin/codesign --force --sign "$identity" --identifier "$BUNDLE_ID" "$APP_COPY"
+    zy_sign "$identity" "$BUNDLE_ID" "$APP_COPY" "$APP_COPY" app
 fi
 /usr/bin/codesign --verify --deep --strict "$APP_COPY" || die "the app to package does not verify"
 for entry in "${named_code[@]}"; do
@@ -211,6 +226,15 @@ for entry in "${named_code[@]}"; do
         echo "  ${rel##*/}: signed as $id"
     fi
 done
+# Model plugins run behind the guard: an executable that looks for it (build_app.sh GUARD_MARKER)
+# is not shipped without it. (no grep -q: it would end the pipe early)
+if /usr/bin/strings -a "$APP_COPY/Contents/MacOS/$PRODUCT_NAME" 2>/dev/null |
+    /usr/bin/grep -F -- "../Helpers/zhiyi-plugin-guard" >/dev/null; then
+    [ -e "$APP_COPY/Contents/Helpers/zhiyi-plugin-guard" ] ||
+        die "the app has no Contents/Helpers/zhiyi-plugin-guard: model plugins could not run"
+fi
+said=$(zy_check_signing "$APP_COPY") || die "signature: $said (build_app.sh signs it, --resign too)"
+echo "  hardened runtime: the app and every program in it"
 # A voice input app without its worker could ask for the microphone and then not work, and the other
 # way round; without ONNX Runtime the worker cannot run, and without the text in a language macOS has
 # nothing to show when it asks.
@@ -350,6 +374,12 @@ if [ -n "$SOURCE_URL" ]; then
     source_zh="<p>本软件按 GNU GPL 第 3 版发布。这个版本对应的源代码发布在：<a href=\"$SOURCE_URL\">$SOURCE_URL</a></p>"
     source_en="<p>This software is released under the GNU GPL version 3. The source code that matches this version is published at <a href=\"$SOURCE_URL\">$SOURCE_URL</a>.</p>"
 fi
+# The page before the licence: privacy and model plugins; its link is to this repository's notes.
+privacy_url=https://github.com/dd1000001000/zhiyi_ime_mac/blob/main/docs/privacy
+render_template "$PKG_DIR/pkg/resources/readme.zh-Hans.html.in" "$RESOURCES/zh-Hans.lproj/readme.html" \
+    "DISPLAY_NAME=$(xml_escape "$DISPLAY_NAME_ZH")" "PRIVACY_URL=$privacy_url.md"
+render_template "$PKG_DIR/pkg/resources/readme.en.html.in" "$RESOURCES/en.lproj/readme.html" \
+    "DISPLAY_NAME=$(xml_escape "$DISPLAY_NAME_EN")" "PRIVACY_URL=$privacy_url.en.md"
 render_template "$PKG_DIR/pkg/resources/conclusion.zh-Hans.html.in" "$RESOURCES/zh-Hans.lproj/conclusion.html" \
     "DISPLAY_NAME=$(xml_escape "$DISPLAY_NAME_ZH")" "APP_SUPPORT_DIR=$APP_SUPPORT_DIR" "SOURCE=$source_zh"
 render_template "$PKG_DIR/pkg/resources/conclusion.en.html.in" "$RESOURCES/en.lproj/conclusion.html" \

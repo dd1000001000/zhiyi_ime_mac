@@ -6,7 +6,8 @@
 //
 // The window is a material (NSGlassEffectView from macOS 26, NSVisualEffectView before) with the
 // theme's background colour over it as a translucent scrim, so that the text keeps the contrast the
-// theme was made for. The selection is a soft translucent row instead of the solid pill. "Reduce
+// theme was made for. The built-in look keeps its solid accent selection; another scheme's selection
+// is a soft translucent row. "Reduce
 // transparency" and "Increase contrast" take all of it away: the drawing is then exactly the opaque
 // one of the Windows build (`PanelSurface.opaque`).
 
@@ -60,9 +61,15 @@ enum PanelGlass {
     /// configuration (4).
     static let cornerRadius: CGFloat = 12
 
+    /// An opaque background of a skin that asks for the material, as its tint (candidate_glass.cc).
+    static let lightSkinTintAlpha = 0.70
+    static let darkSkinTintAlpha = 0.75
+
     /// The selected row: a soft veil in the colour that is the opposite of the ground.
     static let lightSelectionAlpha = 0.10
-    static let darkSelectionAlpha = 0.20
+    /// 0.19, not more: at 0.20 the text of the built-in dark theme (1.8.0 colours) on the selected
+    /// row over a white window is 4.44:1, below the 4.5:1 the glass snapshot test asks for.
+    static let darkSelectionAlpha = 0.19
     /// The row under the pointer: half of the selection.
     static let lightHoverAlpha = 0.05
     static let darkHoverAlpha = 0.10
@@ -135,19 +142,31 @@ extension Theme {
     var appearance: PanelAppearance { PanelAppearance(background: background) }
 
     /// The theme drawn over a material: the background becomes the scrim (the same colour, partly
-    /// transparent), the selection a soft veil that keeps the text colour, the border a hairline, the
-    /// divider and the active part of the preedit translucent. Text colours stay those of the theme.
+    /// transparent), the border a hairline, the divider and the active part of the preedit
+    /// translucent. Text colours stay those of the theme. The selection of the built-in look stays
+    /// its solid accent; that of another scheme becomes a soft veil that keeps the text colour.
+    /// A skin that asks for the material keeps all its colours; its background is the tint.
     func forGlass() -> Theme {
         guard !glass else { return self }
         let look = appearance
         var result = self
         result.glass = true
+        if skinned {
+            // A background with its own alpha is the tint as the skin wrote it.
+            if background.alpha == 255 {
+                result.background = background.withAlpha(PanelGlass.byte(
+                    dark ? PanelGlass.darkSkinTintAlpha : PanelGlass.lightSkinTintAlpha))
+            }
+            return result
+        }
         result.background = background.withAlpha(PanelGlass.byte(PanelGlass.scrimAlpha(look)))
         result.border = PanelGlass.veil(look, alpha: PanelGlass.hairlineAlpha(look))
-        result.hilitedBack = PanelGlass.veil(look, alpha: PanelGlass.selectionAlpha(look))
-        // The text of the selected row keeps the colours of the rows around it.
-        result.hilitedText = text
-        result.selectedCommentText = commentText.mixed(with: text, targetPercent: PanelGlass.selectedCommentMixPercent)
+        if !builtIn {
+            result.hilitedBack = PanelGlass.veil(look, alpha: PanelGlass.selectionAlpha(look))
+            // The text of the selected row keeps the colours of the rows around it.
+            result.hilitedText = text
+            result.selectedCommentText = commentText.mixed(with: text, targetPercent: PanelGlass.selectedCommentMixPercent)
+        }
         result.preeditActiveBack = preeditActiveBack.withAlpha(PanelGlass.byte(PanelGlass.preeditActiveAlpha))
         return result
     }

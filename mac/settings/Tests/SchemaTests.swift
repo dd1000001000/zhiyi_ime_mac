@@ -144,11 +144,14 @@ func registerSchemaTests() {
         TestKit.expect(ConfigSchema.layouts.contains("vertical") && ConfigSchema.layouts.contains("horizontal"))
     }
 
-    TestKit.test("schema: shuangpin schemes are the ids of data/schemas, themes those of themes.json") {
+    TestKit.test("schema: shuangpin schemes are the packs of data/schemes, themes those of themes.json") {
         var ids: [String] = []
-        let directory = repoPath("data/schemas")
-        for file in (try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? [] where file.hasSuffix("-shuangpin.schema.json") {
-            if let json = readJSON("data/schemas/" + file), let id = json.value(at: ["scheme_id"])?.stringValue { ids.append(id) }
+        let directory = repoPath("data/schemes/shuangpin")
+        for folder in (try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? [] {
+            if let json = readJSON("data/schemes/shuangpin/" + folder + "/scheme.json"), let id = json.value(at: ["id"])?.stringValue {
+                TestKit.expectEqual(id, folder, "the id of a built-in scheme is its folder")
+                ids.append(id)
+            }
         }
         TestKit.expectEqual(Set(ids), Set(ConfigSchema.shuangpinSchemes))
         TestKit.expectEqual(ids.count, ConfigSchema.shuangpinSchemes.count)

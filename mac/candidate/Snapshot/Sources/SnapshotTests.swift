@@ -30,7 +30,7 @@ enum SceneCache {
     /// Scenes the golden file may hold: the matrix and the special ones, not the ones that depend on
     /// the system colours.
     static func goldenScenes() -> [SnapshotScene] {
-        SceneFactory.matrix() + SceneFactory.specialScenes() + SceneFactory.glassScenes()
+        SceneFactory.matrix() + SceneFactory.specialScenes() + SceneFactory.glassScenes() + SceneFactory.auxScenes()
     }
 }
 
@@ -117,6 +117,34 @@ func registerSnapshotTests() {
             report(scene, SceneChecks.rowProblems(r))
             report(scene, SceneChecks.freeZoneProblems(r))
             report(scene, SceneChecks.windowProblems(r))
+        }
+    }
+
+    T.test("snapshot: an aux code is coloured; one that matches nothing greys the list and takes the highlight") {
+        for scene in SceneFactory.auxScenes() {
+            let r = SceneCache.scene(scene)
+            report(scene, SceneChecks.windowProblems(r))
+            report(scene, SceneChecks.rowProblems(r))
+            report(scene, SceneChecks.freeZoneProblems(r))
+            report(scene, SceneChecks.referenceInkProblems(r.built))
+            report(scene, SceneChecks.clipProblems(r))
+            T.expectEqual(r.layout.highlighted == -1, scene.auxError, scene.name)
+            T.expectEqual(r.layout.candidatesGreyed, scene.auxError, scene.name)
+            if scene.content != .preedit { continue }
+            guard let runs = r.layout.preedit?.runs else {
+                T.expect(false, "\(scene.name): no preedit")
+                continue
+            }
+            let suffix = runs.filter { $0.kind == (scene.auxError ? .auxError : .auxSuffix) }
+            T.expect(!suffix.isEmpty, "\(scene.name): no aux run")
+            // The mark of "Increase contrast", where colour may not tell.
+            T.expectEqual(runs.contains { $0.text == "\u{00D7}" },
+                          scene.auxError && scene.theme == .highContrast, scene.name)
+            // The colour of the code is that of the theme: some pixel of its run has it.
+            guard let run = suffix.first, scene.theme != .highContrast, scene.backdrop == nil else { continue }
+            let color = scene.auxError ? r.theme.auxErrorText : r.theme.preeditCursor
+            T.expect(r.pixels.count(in: run.rect, near: color, tolerance: 40) > 4,
+                     "\(scene.name): the aux code is not drawn in \(color)")
         }
     }
 

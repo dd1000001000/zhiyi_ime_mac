@@ -23,6 +23,7 @@
 #include <sys/mount.h>
 #include <sys/param.h>
 #include <sys/stat.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 
 #include <cerrno>
@@ -187,6 +188,13 @@ bool copy_file(const std::string& from, const std::string& to, mode_t mode, std:
         }
         if (!ok) break;
         written += static_cast<std::uint64_t>(got);
+    }
+    // The mark of a download stays with its file: without it a plugin program that macOS would
+    // check before running would pass for one made here (server/src/plugin_program_mac.cc).
+    char quarantine[4096];
+    const ssize_t marked = ok ? fgetxattr(in, "com.apple.quarantine", quarantine, sizeof(quarantine), 0, 0) : 0;
+    if (marked > 0 && fsetxattr(out, "com.apple.quarantine", quarantine, static_cast<size_t>(marked), 0, 0) != 0) {
+        ok = false;
     }
     struct stat copied;
     ok = ok && fsync(out) == 0 && fstat(out, &copied) == 0 &&

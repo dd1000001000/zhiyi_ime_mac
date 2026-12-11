@@ -91,10 +91,14 @@ struct SnapshotScene {
     var backdrop: SceneBackdrop?
     /// The highlighted row; nil: the second one (or the only one).
     var highlighted: Int?
+    /// For `.preedit`: the typed text ends in an aux code, which matches nothing with `auxError`.
+    var auxSuffix = false
+    var auxError = false
 
     var name: String {
         var text = "\(orientation == .vertical ? "vertical" : "horizontal")-\(theme.rawValue)-\(content.rawValue)"
         if !variant.isEmpty { text += "-" + variant }
+        if auxSuffix { text += auxError ? "-auxerror" : "-aux" }
         if let backdrop { text += "-glass-" + backdrop.rawValue }
         if content == .pages && pageCurrent != 1 { text += "-page\(pageCurrent)" }
         if scale != 2 { text += "-\(scale)x" }
@@ -174,6 +178,11 @@ enum SceneFactory {
             input.preedit = PreeditInput(text: "nihao", cursor: 2, convertedPrefix: 0, focusedStart: 0,
                                          focusedEnd: 5)
         }
+        if scene.auxSuffix {
+            input.preedit = PreeditInput(text: "nihao;ab", cursor: 8, focusedStart: 0, focusedEnd: 5,
+                                         auxSuffixBytes: 3)
+            input.auxError = scene.auxError
+        }
         if scene.content == .pages {
             input.pageCurrent = scene.pageCurrent
             input.pageTotal = scene.pageCurrent
@@ -181,6 +190,31 @@ enum SceneFactory {
         let layout = calculateCandidateWindowLayout(input, style: style, theme: theme,
                                                     measurer: AppKitTextMeasurer())
         return BuiltScene(scene: scene, layout: layout, theme: theme, style: style, items: list)
+    }
+
+    /// The typed text with an aux code, matching and not, and page 2 of a greyed list.
+    static func auxScenes() -> [SnapshotScene] {
+        var scenes: [SnapshotScene] = []
+        for orientation in [CandidateOrientation.vertical, .horizontal] {
+            for theme in SceneTheme.allCases {
+                for error in [false, true] {
+                    var scene = SnapshotScene(orientation: orientation, theme: theme, content: .preedit)
+                    scene.auxSuffix = true
+                    scene.auxError = error
+                    scenes.append(scene)
+                }
+            }
+        }
+        var page = SnapshotScene(orientation: .horizontal, theme: .moonLight, content: .pages)
+        page.pageCurrent = 2
+        page.auxSuffix = true
+        page.auxError = true
+        scenes.append(page)
+        var glass = SnapshotScene(orientation: .vertical, theme: .moonDark, content: .preedit, backdrop: .blue)
+        glass.auxSuffix = true
+        glass.auxError = true
+        scenes.append(glass)
+        return scenes
     }
 
     /// Every orientation x theme x content.

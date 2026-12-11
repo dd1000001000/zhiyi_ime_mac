@@ -37,6 +37,7 @@ final class ServiceHost {
     /// The two voice bits are added with voice devices (`capabilities`).
     static let clientCapabilities: ZYBClientCapabilities = [
         .segmentedSelection, .segmentedPreeditPresentation, .candidateRefresh, .nextWords,
+        .auxCode, .longContext,
     ]
 
     let identity: ProductIdentity
@@ -67,6 +68,9 @@ final class ServiceHost {
     /// sets the system's (main.swift through LaunchOptions): the self-tests and headless runs
     /// must never reach a microphone or show the voice bar.
     var voiceDevices: ZYBVoiceDevices?
+
+    /// The window in which a model plugin is allowed to run; the engine asks through the bridge.
+    let pluginConfirmation = PluginConfirmation()
 
     /// What this host's sessions are created with.
     var capabilities: ZYBClientCapabilities {
@@ -140,6 +144,15 @@ final class ServiceHost {
         service.configDidChange = { [weak self] json in
             MainActor.assumeIsolated { self?.onSettingsChange?(json) }
         }
+        service.pluginQuestionHandler = { [weak self] question, answer in
+            MainActor.assumeIsolated {
+                guard let self else { return answer(false) }
+                self.pluginConfirmation.ask(ServiceHost.text(of: question)) { answer($0) }
+            }
+        }
+        service.pluginQuestionWithdrawn = { [weak self] in
+            MainActor.assumeIsolated { self?.pluginConfirmation.withdraw() }
+        }
         state = .running
         startFailure = nil
         failureNoticePending = false
@@ -156,6 +169,9 @@ final class ServiceHost {
             return
         }
         service.configDidChange = nil
+        service.pluginQuestionHandler = nil
+        service.pluginQuestionWithdrawn = nil
+        pluginConfirmation.withdraw()
         service.stop()
         state = .stopped
         Log.info("the engine stopped")
@@ -187,6 +203,15 @@ final class ServiceHost {
         return BridgeBackedSession(raw)
     }
 
+    private static func text(of question: ZYBPluginQuestion) -> PluginQuestionText {
+        PluginQuestionText(
+            title: question.title, message: question.message,
+            signature: PluginQuestionText.signatureLine(
+                state: question.signatureState, signer: question.signer, team: question.team,
+                quarantined: question.quarantined, chinese: question.chinese),
+            allow: question.chinese ? "允许" : "Allow", refuse: question.chinese ? "不允许" : "Don't Allow")
+    }
+
     /// The bridge has no engine although this says running (a data folder move that failed twice):
     /// a failed start, to be tried again by the caller at once.
     private func noticeLostEngine() {
@@ -213,6 +238,19 @@ final class ServiceHost {
 
     var uiLanguageIsChinese: Bool {
         isRunning ? service.uiLanguageIsChinese : systemPrefersChinese()
+    }
+
+    /// The settings the shell works with: the runtime JSON, and what the engine says it wants of
+    /// the text before the caret (context_budget.h: more than the JSON's model switch says).
+    func appSettings(runtimeJSON: String) -> AppSettings {
+        var settings = AppSettings(runtimeJSON: runtimeJSON, uiLanguageIsChinese: uiLanguageIsChinese)
+        if isRunning {
+            settings.adapter.readsContext = service.contextWanted
+            settings.adapter.contextReadUnits = service.contextReadUnits
+            settings.adapter.voicePluginChosen = service.voicePluginChosen
+            settings.adapter.showsNextWords = service.nextWordsWanted
+        }
+        return settings
     }
 
     func menuItems(for status: ZYBImeStatus, includeSettings: Bool = false) -> [ZYBMenuItem] {

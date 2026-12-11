@@ -22,9 +22,16 @@ struct AdapterSettings: Equatable, Sendable {
     /// `inline_preedit`, which is always true and not a setting.
     var preeditType = "composition"
     /// Read the text before the caret and send it to the engine before a key that may start text
-    /// input (laya.enable, as the Windows text service: tsf/src/text_service_key.cpp).
+    /// input (the engine wants it for the model or the offline translator, as the Windows text
+    /// service decides: context_budget.h; `ZYBService.contextWanted`).
     var readsContext = false
-    /// The engine may answer a commit with a page of next words (laya.enable and laya.next_words):
+    /// How many UTF-16 units to read then (`ZYBService.contextReadUnits`).
+    var contextReadUnits = ContextReader.maximumUnits
+    /// A voice plugin is chosen (`ZYBService.voicePluginChosen`): a voice key press that may start
+    /// a recording reads the text before the caret for it.
+    var voicePluginChosen = false
+    /// The engine may answer a commit with a page of next words (laya.next_words with laya.enable or a
+    /// next-words plugin; `ZYBService.nextWordsWanted`):
     /// after a commit that leaves no composition the adapter waits for the engine's
     /// `candidatesDidChange` and shows the page then (README "Composition model" 9).
     var showsNextWords = false
@@ -133,6 +140,8 @@ final class InputAdapter {
         lastCaretRect = nil
         window.resetPlacement()
         if let session = ensureSession(client: client) {
+            session.setPluginsAllowed(Self.allowsPlugins(client))  // a session kept from before too
+            if client.isSecureInputActive { reportPrivateBox() } else { leavePrivateBox() }
             let answer = session.focusIn()
             if answer.status == .ok { lastImeStatus = answer.imeStatus }
             if settings().reportsInputTarget, let app = client.bundleIdentifier {
@@ -185,8 +194,10 @@ final class InputAdapter {
             closeNextWords(hideWindow: true)
             abandonComposition(client: client, hideWindow: true)
             cancelPendingTap(settledTo: key.flags)
+            reportPrivateBox()
             return false
         }
+        leavePrivateBox()
         // 3. The application moved or dropped the composition. Next words close when the
         // selection moved since they were shown (the key is then handled as usual).
         if endIfStale(client: client, hideWindow: true) { cancelPendingTap(settledTo: key.flags) }
@@ -319,6 +330,7 @@ final class InputAdapter {
         defer { restoreWindow(client: client) }  // does nothing for a release while held back
         if client.isSecureInputActive {
             dropVoice(client: client)
+            reportPrivateBox()
             return false
         }
 
@@ -474,6 +486,21 @@ final class InputAdapter {
         apply(answer, client: client, lenient: false)
     }
 
+    /// New settings are in force. The engine drops next words without a notification when the
+    /// settings they come from change: shown ones are asked for again, and closed when they are
+    /// gone.
+    func settingsDidChange() {
+        guard registry.active === self, isPredicting, !isComposing, let client,
+              !client.isSecureInputActive, let session = currentSession else { return }
+        if closeNextWordsIfSelectionMoved(client: client) { return }
+        let answer = session.refreshCandidates()
+        if answer.status == .ok, answer.predicting, settings().showsNextWords {
+            apply(answer, client: client, lenient: false)
+        } else {
+            closeNextWords(hideWindow: true)
+        }
+    }
+
     /// A command of the input method's menu that changes the engine state (not Settings, About,
     /// Exit): the logic of the Windows TextService::_handle_ime_menu_command. The answer's commit
     /// (switching to English while composing) is applied to the client.
@@ -566,14 +593,16 @@ final class InputAdapter {
 
     /// A left click of the menu bar button: what the Windows language bar button does (the toggle
     /// callback of tsf/src/text_service.cpp, the server's toggle_chinese). Only the mode changes:
-    /// what is typed stays open as it is, marked text and candidates, and so do next words. Nothing
-    /// is committed (the menu's 中文 / 英文 commit, like a switch key).
+    /// what is typed stays open as it is, marked text and candidates. Nothing is committed (the
+    /// menu's 中文 / 英文 commit, like a switch key). Next words are closed, as at every switch of
+    /// the mode (the Windows button leaves them, and a later digit picks one: fixed here).
     func toggleChineseFromMenuBar() {
         isWindowHeldBack = false
         defer { if let client { restoreWindow(client: client) } }
         leaveForSecureInput()
         if let client { endIfStale(client: client, hideWindow: true) }
         guard let session = ensureSession(client: client) else { return }
+        closeNextWords(hideWindow: true)
         var answer = session.toggleChinese()
         if answer.status == .invalidSession, let client,
            let fresh = renewSession(client: client) {
@@ -600,6 +629,23 @@ final class InputAdapter {
         dropVoice(client: client)
         closeNextWords(hideWindow: true)
         abandonComposition(client: client, hideWindow: true)
+        reportPrivateBox()
+    }
+
+    /// The input box is private (secure input): said once to the session, if there is one, so
+    /// that the engine drops the context it holds and collects none (kContextPrivate). The next
+    /// box that is read says it is new, whatever it is.
+    private func reportPrivateBox() {
+        guard !reportedPrivateBox, let session = currentSession else { return }
+        reportedPrivateBox = session.setPrivateInput(true)
+        contextClientIdentifier = nil
+    }
+
+    /// The first key or activation outside secure input after a private box, also where no context
+    /// is read (a terminal, nothing that wants it).
+    private func leavePrivateBox() {
+        guard reportedPrivateBox, let session = currentSession else { return }
+        if session.setPrivateInput(false) { reportedPrivateBox = false }
     }
 
     /// The controller goes away (inputControllerWillClose, deinit): ends the composition if it
@@ -615,6 +661,7 @@ final class InputAdapter {
             session.end()
             currentSession = nil
         }
+        reportedPrivateBox = false
         indicator.hide()
         if ownsWindow { hideWindow() }
         stopWatch()
@@ -724,6 +771,8 @@ final class InputAdapter {
     private var lastCaretRect: CGRect?
     /// The client the context was last read for (to tell a new input box).
     private var contextClientIdentifier: String?
+    /// The session has been told that the input box is private (`reportPrivateBox`).
+    private var reportedPrivateBox = false
     /// The selection when the next words were shown: a selection that differs at the next key, a
     /// click or a refresh (the user clicked or moved the caret) closes them. macOS has no edit
     /// sink to say so as it happens (Windows: text_service_edit.cpp OnEndEdit).
@@ -883,6 +932,7 @@ final class InputAdapter {
             case .caretLeft:
                 if !isDown { return holdWindowBackWatching(finding) }
             case .clientSilent, .secureInput:
+                if finding == .secureInput { reportPrivateBox() }
                 if !isDown {
                     closeNextWords(hideWindow: true)
                     return holdWindowBackWatching(finding)
@@ -956,6 +1006,11 @@ final class InputAdapter {
         guard let client, !client.isSecureInputActive, registry.active === self,
               let session = ensureSession(client: client) else { return .idle }
         if code == VoiceKeyCode.press {
+            // A press that may start a recording: the engine goes by the box it was last told of,
+            // and the voice key types nothing, so it hears of this one now (a click from a
+            // password field into this one told it nothing). Not while recording
+            // (the press stops it) or composing (the composition's first key told it).
+            if !isComposing, !isVoiceActive { reportBoxForVoice(client) }
             session.setVoiceAnchor(voiceAnchor(client: client),
                                    clientWindowLevel: client.windowLevel)
         }
@@ -1014,6 +1069,7 @@ final class InputAdapter {
         }
         if client.isSecureInputActive {
             dropVoice(client: client)
+            reportPrivateBox()
             return
         }
         let flags = modifierState?() ?? tracker.flags
@@ -1049,6 +1105,7 @@ final class InputAdapter {
             // The voice service sees it too, drops the recording and says why.
             _ = session.takeVoiceStatus()
             stopVoicePoll(cancel: true)
+            reportPrivateBox()
             return
         }
         let status = session.takeVoiceStatus()
@@ -1231,8 +1288,17 @@ final class InputAdapter {
             return nil
         }
         fresh.candidatesDidChange = { [weak self] in self?.candidatesDidChange() }
+        // Without a client the session stays as it starts: no plugin.
+        if let asking = client ?? self.client { fresh.setPluginsAllowed(Self.allowsPlugins(asking)) }
         currentSession = fresh
         return fresh
+    }
+
+    /// No model plugin gets anything from a terminal, nor from a client that cannot be told
+    /// apart from one (no bundle identifier).
+    private static func allowsPlugins(_ client: TextClient) -> Bool {
+        guard let bundle = client.bundleIdentifier else { return false }
+        return !ContextReader.terminalBundleIdentifiers.contains(bundle)
     }
 
     /// The engine does not run: said once, by the caret.
@@ -1259,6 +1325,8 @@ final class InputAdapter {
             old.end()
             currentSession = nil
         }
+        reportedPrivateBox = false  // a new session has been told nothing
+        contextClientIdentifier = nil
         return ensureSession(client: client)
     }
 
@@ -1546,9 +1614,9 @@ final class InputAdapter {
                 isAwaitingNextWords = true
             }
         }
-        // A switch between Chinese and English closes the next words (docs/next-words.md). Shown
-        // ones the engine drops itself (the answer has no page, so the window goes below); the
-        // close is for those still being computed, which it does not drop. Not for a switch that
+        // A switch between Chinese and English closes the next words (docs/next-words.md). The
+        // engine drops them itself, those still being computed too (the answer has no page, so
+        // the window goes below); the close ends this adapter's wait for them. Not for a switch that
         // commits: the words it may bring are that commit's own (the Windows text service shows
         // them). No other `clearComposition` at a switch: in the middle of a held switch shortcut
         // it would make the engine forget that the key is down (Engine::clear_composition), and
@@ -1679,9 +1747,15 @@ final class InputAdapter {
         let status = lastImeStatus ?? ImeStatus()
         guard status.chineseMode || status.englishWords,
               let session = ensureSession(client: client) else { return }
+        sendContext(of: client, to: session)
+    }
+
+    /// The text before the caret to the engine, or that this is another input box whose text is
+    /// unknown. Nothing in secure input or a terminal (`ContextReader`).
+    private func sendContext(of client: TextClient, to session: BridgeSession) {
         let identifier = client.clientIdentifier ?? client.bundleIdentifier
         let newInputBox = identifier != contextClientIdentifier
-        switch ContextReader.read(from: client) {
+        switch ContextReader.read(from: client, maximum: settings().contextReadUnits) {
         case .skipped:
             return
         case .text(let text):
@@ -1690,6 +1764,17 @@ final class InputAdapter {
             session.setContext("", textRead: false, newInputBox: newInputBox)
         }
         contextClientIdentifier = identifier
+    }
+
+    /// The box a recording would be for, before the voice key press goes to the engine (Windows
+    /// `_report_box_for_voice`). A private state left from a password field is lifted; the text is
+    /// read only for a voice plugin, as Windows does (the built-in recognizer takes none). Secure
+    /// input is always known on macOS, so there is no box that cannot be asked.
+    private func reportBoxForVoice(_ client: TextClient) {
+        leavePrivateBox()
+        let current = settings()
+        guard current.voicePluginChosen, current.readsContext, let session = currentSession else { return }
+        sendContext(of: client, to: session)
     }
 
     /// The keys that may start text input (Windows `can_start_text_input`): no Control or Option,

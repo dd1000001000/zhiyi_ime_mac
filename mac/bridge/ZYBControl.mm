@@ -11,7 +11,7 @@
 //  * kLexiconRequest goes to handle_lexicon_control_request, kUserBackupRequest to
 //    UserBackupService and kWordListRequest to WordListService, over this core's SessionManager
 //    and settings writer; kDataFolderRequest (macOS only) to handle_data_folder_request
-//    (ZYBDataMove.mm);
+//    (ZYBDataMove.mm); kPluginRequest (macOS only) to the plugin admin (ZYBPlugins.mm);
 //  * every configuration the writer applied is published to the subscribers (Core::start calls
 //    publish_control_snapshot from the writer's apply handler with to_runtime_json()).
 //
@@ -31,6 +31,7 @@
 #include <utility>
 
 #include <cxxime/control_server.h>
+#include <zhiyi/plugin.h>
 
 #include "control_socket_posix.h"  // cxxime::control_socket_path
 #include "lexicon_control_handler.h"
@@ -72,6 +73,9 @@ void Core::start_control_server(const StartParams& params) {
         std::lock_guard<std::mutex> lock(mutex_);
         initial_json = runtime_json_;
     }
+    // A model plugin has no business on this channel (it carries the settings and the consent
+    // questions); the processes below the plugin guard are turned away.
+    control_options_.refuse_peer = &zhiyi::platform::is_plugin_process;
     bool started = false;
     int error = 0;
     try {
@@ -87,7 +91,7 @@ void Core::start_control_server(const StartParams& params) {
                 return handle_control_request(request_type, payload, response_type,
                                               response_payload);
             },
-            path);
+            path, &control_options_);
         error = started ? 0 : errno;
     } catch (...) {
         started = false;
@@ -157,6 +161,13 @@ bool Core::handle_control_request(cxxime::ControlMessageType request_type, const
         // answer is sent before the stop can begin (stop waits for this handler and its write).
         *response_type = cxxime::ControlMessageType::kDataFolderResult;
         return handle_data_folder_request(payload, response_payload);
+    }
+    if (request_type == cxxime::ControlMessageType::kPluginRequest) {
+        // The model plugins (ZYBPlugins.mm): quick answers here, long work on the admin's thread.
+        *response_type = cxxime::ControlMessageType::kPluginResult;
+        if (!admin_ || !response_payload) return false;
+        *response_payload = admin_->handle(payload);
+        return true;
     }
     return false;
 }

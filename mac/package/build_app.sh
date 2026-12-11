@@ -45,6 +45,14 @@
 #    InfoPlist.strings, and the notice about the downloaded models (voice/) to the licences. No model
 #    is in the app: the settings program downloads them. Without ZHIYI_VOICE=1: none of it, and no
 #    microphone text. Checked both ways (verify_voice).
+# 3e. zhiyi-plugin-guard (mac/plugin_guard), the process between the input method and a model plugin,
+#    goes to Contents/Helpers/zhiyi-plugin-guard (mode 755; the input method starts it from there).
+# 3f. zhiyi-skin (tools/zhiyi_skin), user skins from the command line and for the settings program,
+#    goes to Contents/Helpers/zhiyi-skin (mode 755); the skin format and the templates (data/skins)
+#    are in the data folder.
+# 3g. zhiyi-scheme (tools/zhiyi_scheme), which also compiles the dictionaries' shuangpin tables
+#    while the data is prepared, goes to Contents/Helpers/zhiyi-scheme (mode 755): the settings
+#    program imports, checks, exports and removes input-scheme packs through it.
 # 4. The settings program (mac/settings) is built by mac/settings/build_settings.sh --build-only
 #    and placed inside the bundle as
 #    Contents/Helpers/ZhiyiSettings.app, with its own bundle identifier (<BUNDLE_ID>.settings) and
@@ -59,14 +67,20 @@
 # binary's UUID. llama-server and ONNX Runtime come built: their dSYMs have the symbol table only.
 # --nest-settings and the --embed modes keep that folder up to date when it exists.
 # 5. Extended attributes are cleared (xattr -cr: codesign refuses Finder information), then all
-#    is signed inside out: ONNX Runtime's dylib, llama-server (identifier <BUNDLE_ID>.llama-server)
-#    and zhiyi-asr-worker (<BUNDLE_ID>.asr-worker) when there, the nested app, then the app (ad-hoc unless SIGN_IDENTITY
-#    names a certificate; every signature in the app is made with it), verified (codesign
+#    is signed inside out: ONNX Runtime's dylib, llama-server (identifier <BUNDLE_ID>.llama-server),
+#    zhiyi-asr-worker (<BUNDLE_ID>.asr-worker), zhiyi-plugin-guard (<BUNDLE_ID>.plugin-guard) and
+#    zhiyi-skin (<BUNDLE_ID>.skin-tool) and zhiyi-scheme (<BUNDLE_ID>.scheme-tool) when there, the
+#    nested app, then the app (ad-hoc unless SIGN_IDENTITY
+#    names a certificate; every signature in the app is made with it), all of them with the
+#    hardened runtime and each with only the entitlements it needs (signing.sh), verified (codesign
 #    --verify --deep --strict on the outer app), the tests of the Settings menu item
 #    (tests/settings_menu/run.sh) run against the built bundle, and the app's --selftest is run in
 #    a temporary folder.
 #
-# Every mode that signs (the three below too) signs an embedded llama-server again and checks it
+# Every mode that signs (the three below too) checks the hardened runtime and the entitlements of
+# all of them (verify_signing) and, in an app that can run plugins, the guard (verify_plugin_guard;
+# the full build always).
+# Every such mode also signs an embedded llama-server again and checks it
 # (verify_llama_server: mode, signature, identifier, architecture, libraries, the patch), and the
 # same for voice input (verify_voice: the worker's mode, signature, identifier, rpath and --selftest,
 # the runtime, the microphone text). Whether an existing app has voice input is read from the app
@@ -152,6 +166,10 @@ step() { echo; echo "== $*"; }
 . "$here/license_files.sh"
 # shellcheck source=dsyms.sh
 . "$here/dsyms.sh"
+# The hardened runtime and the entitlements of every signature.
+# shellcheck source=signing.sh
+. "$here/signing.sh"
+zy_codesign=codesign
 
 # mode: full, nest (--nest-settings), laya (--embed-laya) or translation (--embed-translation)
 mode=full
@@ -326,6 +344,18 @@ voice=${ZHIYI_VOICE:-0}
 case $voice in 0 | 1) ;; *) die "ZHIYI_VOICE is 0 or 1, not '$voice'" ;; esac
 WORKER_REL=Contents/Helpers/zhiyi-asr-worker
 WORKER_ID="$BUNDLE_ID.asr-worker"
+# Model plugins. The input method looks for the guard next to its own folder
+# (platform/macos/plugin.cc plugin_guard_path); the string is in an executable built with the
+# plugin host.
+GUARD_REL=Contents/Helpers/zhiyi-plugin-guard
+GUARD_ID="$BUNDLE_ID.plugin-guard"
+GUARD_MARKER="../Helpers/zhiyi-plugin-guard"
+# User skins: the tool the settings program runs (it reads the Info.plist of the app around it).
+SKIN_REL=Contents/Helpers/zhiyi-skin
+SKIN_ID="$BUNDLE_ID.skin-tool"
+# Input-scheme packs: the same, for them.
+SCHEME_REL=Contents/Helpers/zhiyi-scheme
+SCHEME_ID="$BUNDLE_ID.scheme-tool"
 VOICE_NOTICES="voice-models-NOTICE.txt"  # from mac/package/voice/
 # The text macOS shows when the input method asks for the microphone.
 MIC_EN="$DISPLAY_NAME_EN uses the microphone for voice input. Speech is recognized on this Mac; recordings are not saved or uploaded."
@@ -871,22 +901,84 @@ build_settings_app() {
 
 # ---- sign (step 5): inside out, the nested app first ------------------------------------------
 # The identifiers are the bundle identifiers, so that a signature does not carry the name of the
-# build folder.
+# build folder. Every one has the hardened runtime and its own entitlements (signing.sh).
 sign_app() {
     xattr -cr "$app"
     if [ -e "$contents/Frameworks/$ORT_NAME" ]; then
-        codesign --force --sign "$identity" --identifier "$ORT_ID" "$contents/Frameworks/$ORT_NAME"
+        zy_sign "$identity" "$ORT_ID" "$contents/Frameworks/$ORT_NAME"
     fi
     if [ -e "$app/$SERVER_REL" ]; then
-        codesign --force --sign "$identity" --identifier "$SERVER_ID" "$app/$SERVER_REL"
+        zy_sign "$identity" "$SERVER_ID" "$app/$SERVER_REL"
     fi
     if [ -e "$app/$WORKER_REL" ]; then
-        codesign --force --sign "$identity" --identifier "$WORKER_ID" "$app/$WORKER_REL"
+        zy_sign "$identity" "$WORKER_ID" "$app/$WORKER_REL" "$app" worker
+    fi
+    if [ -e "$app/$GUARD_REL" ]; then
+        zy_sign "$identity" "$GUARD_ID" "$app/$GUARD_REL"
+    fi
+    if [ -e "$app/$SKIN_REL" ]; then
+        zy_sign "$identity" "$SKIN_ID" "$app/$SKIN_REL"
+    fi
+    if [ -e "$app/$SCHEME_REL" ]; then
+        zy_sign "$identity" "$SCHEME_ID" "$app/$SCHEME_REL"
     fi
     if [ -e "$nested" ]; then
-        codesign --force --sign "$identity" --identifier "$SETTINGS_ID" "$nested"
+        zy_sign "$identity" "$SETTINGS_ID" "$nested"
     fi
-    codesign --force --sign "$identity" --identifier "$BUNDLE_ID" "$app"
+    zy_sign "$identity" "$BUNDLE_ID" "$app" "$app" app
+}
+
+# The hardened runtime and the entitlements of everything that was signed.
+verify_signing() {
+    local said
+    said=$(zy_check_signing "$app") || die "signature: $said"
+    echo "hardened runtime: the app and every program in it; entitlements of the input method: $(zy_entitlements_of "$app" | sed 's/^com\.apple\.security\.//' | tr '\n' ' ')"
+}
+
+# The guard of the model plugins: there, and as the input method starts it, in an app whose
+# executable looks for it.
+verify_plugin_guard() {
+    local exe="$contents/MacOS/$PRODUCT_NAME" guard="$app/$GUARD_REL"
+    if [ ! -e "$guard" ] && [ ! -L "$guard" ]; then
+        # (no grep -q after strings: it would end the pipe early)
+        if [ -f "$exe" ] && /usr/bin/strings -a "$exe" | grep -F -- "$GUARD_MARKER" >/dev/null; then
+            die "the app has no $GUARD_REL: model plugins could not run"
+        fi
+        return 0
+    fi
+    [ -f "$guard" ] && [ ! -L "$guard" ] || die "$GUARD_REL is not a plain file"
+    [ "$(stat -f %Lp "$guard")" = 755 ] || die "$GUARD_REL is not mode 755"
+    codesign --verify --strict "$guard" || die "the signature of $GUARD_REL does not verify"
+    [ "$(codesign -dv "$guard" 2>&1 | sed -n 's/^Identifier=//p')" = "$GUARD_ID" ] ||
+        die "$GUARD_REL is not signed with the identifier $GUARD_ID"
+    check_binary "$guard"
+    echo "plugins: $GUARD_REL, $GUARD_ID, signed"
+}
+
+# The skin tool, in an app that has one (the full build requires it).
+verify_skin_tool() {
+    local tool="$app/$SKIN_REL"
+    if [ ! -e "$tool" ] && [ ! -L "$tool" ]; then return 0; fi
+    [ -f "$tool" ] && [ ! -L "$tool" ] || die "$SKIN_REL is not a plain file"
+    [ "$(stat -f %Lp "$tool")" = 755 ] || die "$SKIN_REL is not mode 755"
+    codesign --verify --strict "$tool" || die "the signature of $SKIN_REL does not verify"
+    [ "$(codesign -dv "$tool" 2>&1 | sed -n 's/^Identifier=//p')" = "$SKIN_ID" ] ||
+        die "$SKIN_REL is not signed with the identifier $SKIN_ID"
+    check_binary "$tool"
+    echo "skins: $SKIN_REL, $SKIN_ID, signed"
+}
+
+# The scheme tool, in an app that has one (the full build requires it).
+verify_scheme_tool() {
+    local tool="$app/$SCHEME_REL"
+    if [ ! -e "$tool" ] && [ ! -L "$tool" ]; then return 0; fi
+    [ -f "$tool" ] && [ ! -L "$tool" ] || die "$SCHEME_REL is not a plain file"
+    [ "$(stat -f %Lp "$tool")" = 755 ] || die "$SCHEME_REL is not mode 755"
+    codesign --verify --strict "$tool" || die "the signature of $SCHEME_REL does not verify"
+    [ "$(codesign -dv "$tool" 2>&1 | sed -n 's/^Identifier=//p')" = "$SCHEME_ID" ] ||
+        die "$SCHEME_REL is not signed with the identifier $SCHEME_ID"
+    check_binary "$tool"
+    echo "schemes: $SCHEME_REL, $SCHEME_ID, signed"
 }
 
 # ---- verify an executable: arm64, MIN_MACOS, system libraries only, no path of this machine --------
@@ -1016,7 +1108,7 @@ verify_settings_app() {
 # A dSYM with the same UUID for every native binary of the app, and line information in those of the
 # programs compiled here (the debug flags reached the compilers).
 verify_dsyms() {
-    local said pair names="$PRODUCT_NAME:.swift $PRODUCT_NAME:.cc $SETTINGS_NAME:.swift"
+    local said pair names="$PRODUCT_NAME:.swift $PRODUCT_NAME:.cc $SETTINGS_NAME:.swift $(basename "$GUARD_REL"):.c $(basename "$SKIN_REL"):.cc $(basename "$SCHEME_REL"):.cc"
     said=$(zy_check_dsyms "$app" "$dsym_dir") || die "debug symbols: $said"
     if [ "$voice" = 1 ]; then names="$names $(basename "$WORKER_REL"):.cc"; fi
     for pair in $names; do
@@ -1037,6 +1129,10 @@ if [ "$mode" = nest ]; then
     verify_settings_app
     verify_llama_server
     verify_voice
+    verify_plugin_guard
+    verify_skin_tool
+    verify_scheme_tool
+    verify_signing
     echo
     echo "nested the settings program into $app"
     exit 0
@@ -1052,6 +1148,10 @@ if [ "$mode" = laya ]; then
     verify_laya
     verify_llama_server
     verify_voice
+    verify_plugin_guard
+    verify_skin_tool
+    verify_scheme_tool
+    verify_signing
     echo
     echo "$([ "$laya_embed" = 1 ] && echo "embedded the Laya model into" || echo "no Laya model in") $app"
     exit 0
@@ -1066,6 +1166,10 @@ if [ "$mode" = translation ]; then
     codesign --verify --deep --strict "$app" || die "the app's signature does not verify (deep, strict)"
     verify_translation
     verify_voice
+    verify_plugin_guard
+    verify_skin_tool
+    verify_scheme_tool
+    verify_signing
     echo
     echo "$([ "$translation_embed" = 1 ] && echo "embedded offline translation into" || echo "no offline translation in") $app"
     exit 0
@@ -1088,7 +1192,7 @@ else
     laya_link=()
 fi
 if [ "$translation_embed" = 1 ]; then translation_cmake=-DZHIYI_TRANSLATION=ON; else translation_cmake=-DZHIYI_TRANSLATION=OFF; fi
-cmake_targets=(zhiyi-bridge-bundle topn_builder)
+cmake_targets=(zhiyi-bridge-bundle topn_builder cxxime-scheme-tool aux-code-data zhiyi-plugin-guard zhiyi-skin)
 if [ "$voice" = 1 ]; then
     voice_cmake=-DZHIYI_VOICE=ON
     cmake_targets+=(zhiyi-asr-worker)
@@ -1107,6 +1211,8 @@ bundle_lib="$build/libzhiyi-bridge-bundle.a"
 topn_builder="$build/tools/topn_index/topn_builder"
 [ -f "$bundle_lib" ] || die "the bridge archive was not built: $bundle_lib"
 [ -x "$topn_builder" ] || die "topn_builder was not built: $topn_builder"
+scheme_tool="$build/tools/zhiyi_scheme/zhiyi-scheme"
+[ -x "$scheme_tool" ] || die "zhiyi-scheme was not built: $scheme_tool"
 
 # ---- 2. the Swift app ---------------------------------------------------------------------
 step "Swift app (swiftc)"
@@ -1130,7 +1236,7 @@ fi
 TMPDIR="$swift_tmp" xcrun --sdk macosx swiftc -swift-version 6 -O -gline-tables-only $werror -target "$target" -sdk "$sdk" \
     -module-cache-path "$module_cache" -module-name ZhiyiIME -I "$root/mac/bridge" "${sources[@]}" \
     "$bundle_lib" -Xlinker -lc++ ${laya_link[@]+"${laya_link[@]}"} ${voice_flags[@]+"${voice_flags[@]}"} \
-    -framework Cocoa -framework InputMethodKit -framework Carbon -framework Foundation \
+    -framework Cocoa -framework InputMethodKit -framework Carbon -framework Foundation -framework Security \
     -o "$link_dir/$PRODUCT_NAME"
 cp "$link_dir/$PRODUCT_NAME" "$contents/MacOS/$PRODUCT_NAME"
 strip_debug_map "$contents/MacOS/$PRODUCT_NAME"
@@ -1183,19 +1289,27 @@ data_out="$contents/Resources/$DATA_SUBDIR"
 data_cache="$build.data"
 stamp=$(
     {
-        for file in "$root"/data/*.dict.db.zip "$root/scripts/prepare_dictionary_bundle.py" \
-                    "$root/scripts/dictionary_bundle_layout.py"; do
+        # Everything the preparation reads: its scripts, the data files and folders it names, and
+        # the two programs it runs (zhiyi-scheme compiles the shuangpin tables from the packs).
+        for file in "$root"/data/*.dict.db.zip "$root/data/pinyin_additions.tsv" \
+                    "$root/data/symbol_catalog.json" "$root/data/symbols.json" \
+                    "$root/data/wubi_ranking_overrides.json" "$root/scripts/prepare_dictionary_bundle.py" \
+                    "$root/scripts/dictionary_bundle_layout.py" "$root/scripts/source_date.py" \
+                    "$root/engine/src/shuangpin_compiler.cc" "$root/engine/src/scheme_package.cc"; do
             [ -f "$file" ] && stat -f '%N %z %m' "$file"
         done
-        find "$root/data/tools" "$root/data/schemas" -type f -exec stat -f '%N %z %m' {} + 2>/dev/null | sort
+        find "$root/data/tools" "$root/data/schemas" "$root/data/schemes" -type f -not -path '*/__pycache__/*' \
+            -exec stat -f '%N %z %m' {} + 2>/dev/null | sort
         [ -f "$topn_builder" ] && stat -f '%z' "$topn_builder"
+        [ -f "$scheme_tool" ] && stat -f '%z' "$scheme_tool"
     } | shasum -a 256 | cut -d' ' -f1)
 if [ "${REBUILD_DATA:-0}" = 1 ] || [ "$(cat "$data_cache/.complete" 2>/dev/null || true)" != "$stamp" ]; then
     echo "generating the dictionaries (about a minute)"
     rm -rf "$data_cache"
     mkdir -p "$data_cache"
     (cd "$root" && PYTHONDONTWRITEBYTECODE=1 "$python" scripts/prepare_dictionary_bundle.py \
-        --data-dir data --output-dir "$data_cache" --topn-builder "$topn_builder") >"$build.data.log" 2>&1 ||
+        --data-dir data --output-dir "$data_cache" --topn-builder "$topn_builder" \
+        --scheme-tool "$scheme_tool") >"$build.data.log" 2>&1 ||
         { tail -n 30 "$build.data.log" >&2; die "the dictionary preparation failed (log: $build.data.log)"; }
     printf '%s\n' "$stamp" >"$data_cache/.complete"
 else
@@ -1207,6 +1321,26 @@ for name in punctuation.json english.words.tsv uv_chars.tsv themes.json; do
     cp "$root/data/$name" "$data_out/$name"
 done
 for file in "$root"/data/ui.*.json; do cp "$file" "$data_out/"; done
+# The skin format and the templates zhiyi-skin new copies (data/skins). The notes for agents in the
+# templates are those for macOS (mac/package/skins): the shared ones are written around Windows.
+(cd "$root/data" && tar -cf - --exclude .DS_Store skins) | (cd "$data_out" && tar -xf -)
+for template in basic figure; do
+    cp "$here/skins/templates/$template/AGENTS.md" "$data_out/skins/templates/$template/AGENTS.md"
+done
+# The input-scheme packs the engine finds by path (as copy_schemes and copy_aux_code_data of
+# scripts/package.py): the shuangpin ones a folder each, the built aux-code ones flat.
+for pack in "$root"/data/schemes/shuangpin/*/; do
+    scheme_out="$data_out/schemes/shuangpin/$(basename "$pack")"
+    mkdir -p "$scheme_out"
+    cp "$pack/scheme.json" "$scheme_out/"
+    [ ! -f "$pack/LICENSE.txt" ] || cp "$pack/LICENSE.txt" "$scheme_out/"
+done
+mkdir -p "$data_out/auxcode"
+for id in components wubi strokes; do
+    for suffix in scheme.json chars.tsv LICENSE.txt; do
+        cp "$build/auxcode/$id.$suffix" "$data_out/auxcode/"
+    done
+done
 zy_write_licenses "$root" "$contents/Resources/licenses"
 
 # default.json with the macOS overlay applied (a JSON merge patch: objects merge, other values
@@ -1254,6 +1388,31 @@ if [ "$voice" = 1 ]; then
     echo "embedded   $WORKER_REL  $(stat -f %z "$app/$WORKER_REL") bytes (before signing)"
 fi
 
+# ---- 3e. the guard of the model plugins -------------------------------------------------------------
+step "model plugins"
+mkdir -p "$contents/Helpers"
+cp "$build/plugin_guard/Helpers/zhiyi-plugin-guard" "$app/$GUARD_REL"
+chmod 755 "$app/$GUARD_REL"
+dsym_from "$build/plugin_guard/Helpers/zhiyi-plugin-guard" "$(basename "$GUARD_REL")"
+strip_debug_map "$app/$GUARD_REL"
+echo "embedded   $GUARD_REL  $(stat -f %z "$app/$GUARD_REL") bytes (before signing)"
+
+# ---- 3f. the skin tool ------------------------------------------------------------------------------
+step "user skins"
+cp "$build/tools/zhiyi_skin/zhiyi-skin" "$app/$SKIN_REL"
+chmod 755 "$app/$SKIN_REL"
+dsym_from "$build/tools/zhiyi_skin/zhiyi-skin" "$(basename "$SKIN_REL")"
+strip_debug_map "$app/$SKIN_REL"
+echo "embedded   $SKIN_REL  $(stat -f %z "$app/$SKIN_REL") bytes (before signing)"
+
+# ---- 3g. the scheme tool ----------------------------------------------------------------------------
+step "input schemes"
+cp "$scheme_tool" "$app/$SCHEME_REL"
+chmod 755 "$app/$SCHEME_REL"
+dsym_from "$scheme_tool" "$(basename "$SCHEME_REL")"
+strip_debug_map "$app/$SCHEME_REL"
+echo "embedded   $SCHEME_REL  $(stat -f %z "$app/$SCHEME_REL") bytes (before signing)"
+
 # ---- 4. the settings program ------------------------------------------------------------------
 step "settings program (build_settings.sh --build-only)"
 build_settings_app
@@ -1261,7 +1420,8 @@ build_settings_app
 # ---- 5. sign ------------------------------------------------------------------------------
 step "sign"
 # The nested code: ONNX Runtime's dylib (with the model or voice input), llama-server (with
-# translation), zhiyi-asr-worker (with voice input) and the settings program; then the app.
+# translation), zhiyi-asr-worker (with voice input), zhiyi-plugin-guard, zhiyi-skin, zhiyi-scheme
+# and the settings program; then the app.
 sign_app
 prebuilt_dsyms
 
@@ -1275,6 +1435,15 @@ verify_settings_app
 verify_laya
 verify_translation
 verify_voice
+# This build has the plugin host: the other signing modes and make_pkg.sh know it by this string.
+/usr/bin/strings -a "$exe" | grep -F -- "$GUARD_MARKER" >/dev/null ||
+    die "the executable does not name $GUARD_MARKER: the checks of the plugin guard would not apply"
+verify_plugin_guard
+[ -f "$app/$SKIN_REL" ] || die "the app has no $SKIN_REL"
+verify_skin_tool
+[ -f "$app/$SCHEME_REL" ] || die "the app has no $SCHEME_REL"
+verify_scheme_tool
+verify_signing
 said=$(zy_check_licenses "$root" "$contents/Resources/licenses") || die "licences: $said"
 echo "licences: LICENSE, NOTICE, THIRD_PARTY_NOTICES.txt, data/licenses and those of third_party are in Resources/licenses"
 verify_dsyms
@@ -1314,8 +1483,16 @@ done
 [ "$leaks" = 0 ] || die "paths of this machine are in the bundle"
 echo "no stray absolute paths"
 
-for name in default.json themes.json punctuation.json pinyin.dict.bin wubi86.dict.bin ui.zh-CN.json; do
+for name in default.json themes.json punctuation.json pinyin.dict.bin pinyin.spellings.bin wubi86.dict.bin \
+    uv_chars.tsv ui.zh-CN.json \
+    schemes/shuangpin/xiaohe_shuangpin/scheme.json auxcode/components.scheme.json auxcode/components.chars.tsv \
+    skins/spec/skin.v1.json-schema.json skins/templates/basic/skin.json skins/templates/figure/skin.json \
+    skins/templates/basic/AGENTS.md skins/templates/figure/AGENTS.md skins/templates/figure/assets/figure.png; do
     [ -s "$data_out/$name" ] || die "the data folder lacks $name"
+done
+for template in basic figure; do
+    cmp -s "$here/skins/templates/$template/AGENTS.md" "$data_out/skins/templates/$template/AGENTS.md" ||
+        die "skins/templates/$template/AGENTS.md is not the macOS one"
 done
 # laya.enable is checked by verify_laya above: true exactly when the model is embedded.
 echo "data folder complete"
@@ -1335,6 +1512,17 @@ if [ "${SKIP_SELFTEST:-0}" != 1 ]; then
     step "selftest"
     env -i PATH=/usr/bin:/bin HOME="$scratch" TMPDIR="$scratch" ZHIYI_HOME="$scratch" \
         "$exe" --selftest
+    # The skin tool finds the app's data and settings from where it is.
+    said=$(env -i PATH=/usr/bin:/bin HOME="$scratch" TMPDIR="$scratch" ZHIYI_HOME="$scratch" \
+        "$app/$SKIN_REL" list --json) || die "$SKIN_REL list failed"
+    case $said in *'"@dark"'*) ;; *) die "$SKIN_REL list names no built-in look: $said" ;; esac
+    echo "$SKIN_REL: list"
+    # The scheme tool finds them from where it is too: the built-in schemes and the aux-code data.
+    said=$(env -i PATH=/usr/bin:/bin HOME="$scratch" TMPDIR="$scratch" ZHIYI_HOME="$scratch" \
+        "$app/$SCHEME_REL" list) || die "$SCHEME_REL list failed"
+    case $said in *'"xiaohe_shuangpin"'*) ;; *) die "$SCHEME_REL list names no built-in scheme: $said" ;; esac
+    case $said in *'"no_data"'*'"no_data"'*) die "$SCHEME_REL list finds no data of the built-in schemes: $said" ;; esac
+    echo "$SCHEME_REL: list"
 fi
 
 echo

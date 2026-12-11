@@ -1,10 +1,10 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
-// What the Voice input page does besides the downloads (PackLogic.swift) and the configuration rules
-// (SchemaVoice.swift): which model's card it shows, what its buttons may do, what a downloaded,
-// removed or imported model changes in the configuration, and the way to the microphone's pane of
-// System Settings (settings/editor_voice_panel.cc). The views are App/VoicePage.swift and
-// App/VoiceViews.swift.
+// What the voice input part of the Models page does besides the downloads (PackLogic.swift) and
+// the configuration rules (SchemaVoice.swift): which model's card it shows, what its buttons may
+// do, what a downloaded, removed or imported model changes in the configuration, and the way to the
+// microphone's pane of System Settings (settings/editor_voice_panel.cc, web_api_models.cc). The
+// views are App/ModelsPage.swift and App/VoiceViews.swift.
 //
 // The input method records, so the microphone permission is its own: this program never asks for it
 // and never looks it up.
@@ -32,6 +32,9 @@ final class VoiceController: ObservableObject {
     let available: Bool
     /// System Settings did not take the pane's address.
     @Published private(set) var paneFailed = false
+    /// The model the voice row shows while it is downloaded (ModelsController): voice.model stays
+    /// until it is here.
+    @Published var pending: VoiceModelKind?
     /// Opens a pane of System Settings; false when the system did not. The window gives NSWorkspace
     /// (SettingsApp.swift); without that nothing is opened.
     private let openPane: @MainActor (URL) -> Bool
@@ -61,8 +64,8 @@ final class VoiceController: ObservableObject {
         self.available = available
         self.openPane = openPane
         self.trials = trials
-        model.voiceGate = { [weak self, weak packs] in
-            VoiceGate(available: available, busy: self?.testing == true || (packs.map(Self.isBusy) ?? true),
+        model.voiceGate = { [weak packs] in
+            VoiceGate(available: available,
                       installed: { kind in
                           guard let packs, packs.ready else { return nil }
                           return packs.voices[kind]?.installed != nil
@@ -85,11 +88,6 @@ final class VoiceController: ObservableObject {
         }
     }
 
-    /// Something is being done with a voice model (the Windows page's voice_busy_).
-    private static func isBusy(_ packs: PackController) -> Bool {
-        packs.importing.contains(.voice) || VoiceModelKind.allCases.contains { packs.voices[$0]?.activity != .idle }
-    }
-
     // MARK: What the downloads change
 
     func handle(_ event: PackEvent) {
@@ -105,8 +103,8 @@ final class VoiceController: ObservableObject {
                 trySpeech()
             }
             // Downloaded to be used: on; removed: off. Only for the chosen model. The model refuses
-            // to turn it on where nothing can recognize.
-            guard let on = event.voiceEnable(selected: selected), model.value(VoiceKeys.enable) != .bool(on) else { return }
+            // to turn it on where nothing can recognize. A voice plugin keeps voice input as it is.
+            guard plugin == nil, let on = event.voiceEnable(selected: selected), model.value(VoiceKeys.enable) != .bool(on) else { return }
             // Switched off while this model was on its way: it stays off.
             if on, let atStart = switchOffsAtStart[selected], atStart != model.voiceSwitchOffs { return }
             model.set(VoiceKeys.enable, .bool(on))
@@ -114,6 +112,13 @@ final class VoiceController: ObservableObject {
     }
 
     // MARK: The trial run
+
+    /// The model the voice row waited for is here and chosen now (ModelsController): tried, as one
+    /// that arrives while it is the chosen one.
+    func modelArrived() {
+        trialMilliseconds = nil
+        trySpeech()
+    }
 
     /// start_voice_test: SenseVoice only (Qwen3-ASR is not timed), when it is the chosen model, it
     /// is installed and the input method has the program.
@@ -145,26 +150,44 @@ final class VoiceController: ObservableObject {
 
     var selected: VoiceModelKind { .named(model.value(VoiceKeys.model).stringValue) }
 
+    /// The plugin that recognizes instead of a built-in model; the models' controls wait then.
+    var plugin: String? { ModelRules.plugin(.voice, in: model.document) }
+
+    /// A voice plugin records through the speech detector, which comes with a built-in model (the
+    /// application ships none): with no model installed one has to be brought here all the same.
+    var needsDetector: Bool {
+        plugin != nil && packs.ready && VoiceModelKind.allCases.allSatisfy { packs.voices[$0]?.installed == nil }
+    }
+
+    private var modelsWait: Bool { plugin != nil && !needsDetector }
+
+    /// The model whose card is shown first: the one being downloaded for the row, else the chosen.
+    var carded: VoiceModelKind { pending ?? selected }
+
     /// The models with a row: the chosen one, and another while something is done with it (it was
     /// chosen when that started; its Cancel must stay). Where nothing can recognize the model cannot
     /// be chosen, so another that has files here has a row too: they can be removed.
     var shownModels: [VoiceModelKind] {
-        [selected] + VoiceModelKind.allCases.filter { kind in
-            guard kind != selected, let card = packs.voices[kind] else { return false }
+        [carded] + VoiceModelKind.allCases.filter { kind in
+            guard kind != carded, let card = packs.voices[kind] else { return false }
             return card.activity != .idle || (!available && (card.installed != nil || card.hasLeftovers))
         }
     }
 
     /// The name above a row, when the rows are not just the chosen model's.
     func rowName(_ kind: VoiceModelKind) -> LocalText? {
-        shownModels == [selected] ? nil : .key(kind == .qwen ? "voice.model_qwen" : "voice.model_sensevoice")
+        shownModels == [carded] ? nil : .key(kind == .qwen ? "voice.model_qwen" : "voice.model_sensevoice")
     }
 
-    var hintKey: String { selected == .qwen ? "voice.model_hint_qwen" : "voice.model_hint" }
+    var hintKey: String { carded == .qwen ? "voice.model_hint_qwen" : "voice.model_hint" }
 
     /// Why voice input cannot work as set, when the page can say.
     var notes: [LocalText] {
         var out: [LocalText] = []
+        if plugin != nil {
+            if available && needsDetector { out.append(.key("mac.voice.plugin_no_detector")) }
+            return out
+        }
         if !available { out.append(.key("mac.voice.no_recognizer")) }
         if available && model.value(VoiceKeys.enable) == .bool(true) && packs.ready && packs.voices[selected]?.installed == nil {
             out.append(.key("mac.voice.on_without_model"))
@@ -187,16 +210,16 @@ final class VoiceController: ObservableObject {
         switch packs.voices[kind]?.button {
         case .cancel: return true
         case .checking, nil: return false
-        case .download, .check, .update: return available && !packs.importing.contains(.voice)
+        case .download, .check, .update: return available && !modelsWait && !packs.importing.contains(.voice)
         }
     }
 
-    var canImport: Bool { available && !testing && packs.canImport(.voice) }
+    var canImport: Bool { available && !modelsWait && !testing && packs.canImport(.voice) }
 
     /// Also where nothing can recognize (what was downloaded can be deleted), but not while a voice
     /// package is being opened: its question would replace this one.
     func canRemove(_ kind: VoiceModelKind) -> Bool {
-        packs.voices[kind]?.canRemove == true && !testing && !packs.importing.contains(.voice)
+        packs.voices[kind]?.canRemove == true && plugin == nil && !testing && !packs.importing.contains(.voice)
     }
 
     // MARK: The microphone

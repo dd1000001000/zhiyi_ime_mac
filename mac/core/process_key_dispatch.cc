@@ -72,12 +72,28 @@ bool decode_presentation(const ProcessKeyResult& result, DecodedPresentation* ou
         cxxime::PreeditPresentationFlag::SyllableBoundaries);
     constexpr std::uint32_t kLetterLabelsFlag =
         cxxime::preedit_presentation_flag(cxxime::PreeditPresentationFlag::LetterLabels);
+    constexpr std::uint32_t kAuxSuffixFlag =
+        cxxime::preedit_presentation_flag(cxxime::PreeditPresentationFlag::AuxSuffix);
+    constexpr std::uint32_t kAuxErrorFlag =
+        cxxime::preedit_presentation_flag(cxxime::PreeditPresentationFlag::AuxError);
     if (result.converted_prefix_bytes > result.preedit_cursor || focused_start > focused_end ||
         focused_start < result.converted_prefix_bytes || focused_end > preedit.size() ||
         !valid_text(preedit) || preedit.size() >= kPreeditFieldSize ||
-        (result.preedit_presentation_flags & ~(kSyllableBoundaryFlag | kLetterLabelsFlag)) != 0) {
+        (result.preedit_presentation_flags &
+         ~(kSyllableBoundaryFlag | kLetterLabelsFlag | kAuxSuffixFlag | kAuxErrorFlag)) != 0) {
         return false;
     }
+    // The aux suffix, as engine_response.cpp checks it: flag and length together (AuxError only
+    // with them), after the converted prefix, starting at a character.
+    const bool has_aux_suffix = (result.preedit_presentation_flags & kAuxSuffixFlag) != 0;
+    const std::size_t aux_suffix_bytes = result.aux_suffix_bytes;
+    if (has_aux_suffix != (aux_suffix_bytes != 0) ||
+        ((result.preedit_presentation_flags & kAuxErrorFlag) != 0 && !has_aux_suffix) ||
+        aux_suffix_bytes > preedit.size() - result.converted_prefix_bytes ||
+        !is_offset(preedit, preedit.size() - aux_suffix_bytes)) {
+        return false;
+    }
+    out->aux_error = (result.preedit_presentation_flags & kAuxErrorFlag) != 0;
     out->has_syllable_boundaries =
         (result.preedit_presentation_flags & kSyllableBoundaryFlag) != 0;
     out->letter_labels = (result.preedit_presentation_flags & kLetterLabelsFlag) != 0;
@@ -91,7 +107,7 @@ bool decode_presentation(const ProcessKeyResult& result, DecodedPresentation* ou
     for (std::size_t index = 0; index < preedit.size(); ++index) {
         logical_offsets[index] = logical.size();
         if (!out->has_syllable_boundaries || index < result.converted_prefix_bytes ||
-            preedit[index] != '\'') {
+            index >= preedit.size() - aux_suffix_bytes || preedit[index] != '\'') {
             logical.push_back(preedit[index]);
         }
     }
@@ -118,6 +134,12 @@ bool decode_presentation(const ProcessKeyResult& result, DecodedPresentation* ou
         !prefix_units(preedit, focused_end, &out->display_preedit.focused_end)) {
         return false;
     }
+    std::size_t aux_suffix_start = 0;
+    if (!prefix_units(preedit, preedit.size() - aux_suffix_bytes, &aux_suffix_start)) {
+        return false;
+    }
+    out->display_preedit.aux_suffix = out->display_preedit.text.size() - aux_suffix_start;
+    out->logical_preedit.aux_suffix = out->display_preedit.aux_suffix;
     out->display_focused_start_bytes = focused_start;
     out->display_focused_end_bytes = focused_end;
 
@@ -147,7 +169,8 @@ bool decode_presentation(const ProcessKeyResult& result, DecodedPresentation* ou
     page.extent.state = source.extent.state;
     page.extent.complete = source.extent.complete;
     const int highlighted = source.highlighted >= 0 ? source.highlighted : 0;
-    page.highlighted = count > 0 ? highlighted : -1;
+    // Aux codes matching nothing: no candidate is chosen (Space and the digits do nothing).
+    page.highlighted = count > 0 && !out->aux_error ? highlighted : -1;
     page.items.reserve(count);
     for (std::size_t index = 0; index < count; ++index) {
         cxxime::CandidatePresentationItem item = source.items[index];

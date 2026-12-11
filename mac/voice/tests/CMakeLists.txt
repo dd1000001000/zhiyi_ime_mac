@@ -80,6 +80,7 @@ set_tests_properties(mac_voice_recorder_test PROPERTIES TIMEOUT 90)
 # overlay: each test adds its recognizers (made-up ones, or the real proxy).
 add_library(mac_voice_service_under_test STATIC
     ${CMAKE_SOURCE_DIR}/server/src/voice_service.cc
+    ${CMAKE_SOURCE_DIR}/server/src/voice_plugin_backend.cc ../voice_builtin_mac.cc
     ../voice_recorder_mac.cc ../voice_overlay_mac.cc ../voice_hooks_mac.cc
     ${CMAKE_SOURCE_DIR}/engine/src/voice_files.cc
     fake_detector.cc fake_overlay.cc)
@@ -99,6 +100,7 @@ set_tests_properties(mac_voice_service_test PROPERTIES TIMEOUT 200)
 # of the library above without the overlay's two.
 add_library(mac_voice_service_without_bar STATIC
     ${CMAKE_SOURCE_DIR}/server/src/voice_service.cc
+    ${CMAKE_SOURCE_DIR}/server/src/voice_plugin_backend.cc ../voice_builtin_mac.cc
     ../voice_recorder_mac.cc ../voice_hooks_mac.cc
     ${CMAKE_SOURCE_DIR}/engine/src/voice_files.cc
     fake_detector.cc fake_recognizers.cc)

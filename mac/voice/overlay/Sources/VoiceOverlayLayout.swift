@@ -20,7 +20,10 @@ enum VoiceOverlayMetrics {
     static let partialWaveBars = 8
     static let textSize: CGFloat = 13
     static let messageMinWidth: CGFloat = 200
-    static let messageMaxWidth: CGFloat = 560
+    // Wider than Windows's 560: the longest plugin message of the system font would be cut there.
+    static let messageMaxWidth: CGFloat = 700
+    /// The widest "Recognizing ..." of a plugin: a bar of partialBarWidth less what is around it.
+    static var recognizingLabelRoom: CGFloat { partialBarWidth - (sideGap + button + 14 + 50) }
     static let frameInterval: TimeInterval = 0.033
     static let messageDuration: TimeInterval = 2.2
 
@@ -35,13 +38,25 @@ enum VoiceOverlayMetrics {
         return dx * dx + dy * dy <= radius * radius
     }
 
-    /// The width of the bar. `messageTextWidth` is read for a message only.
-    static func width(mode: VoiceOverlayMode, hasPartial: Bool, messageTextWidth: CGFloat) -> CGFloat {
+    /// The width of the bar. `textWidth`: that of a message, or of the label of a plugin that
+    /// recognizes (0 without one). `hasPartial`: there is text while speaking, or it is kept.
+    static func width(mode: VoiceOverlayMode, hasPartial: Bool, textWidth: CGFloat) -> CGFloat {
         if mode == .message {
-            let wanted = sideGap + button + 12 + messageTextWidth + 22
+            let wanted = sideGap + button + 12 + textWidth + 22
             return ceil(min(messageMaxWidth, max(messageMinWidth, wanted)))
         }
+        if mode == .recognizing {
+            if hasPartial { return partialBarWidth }
+            if textWidth > 0 {
+                return ceil(min(partialBarWidth, max(barWidth, sideGap + button + 14 + textWidth + 50)))
+            }
+        }
         return mode == .listening && hasPartial ? partialBarWidth : barWidth
+    }
+
+    /// Where the kept text starts and ends while recognizing: after the label and its three dots.
+    static func keptText(width: CGFloat, labelWidth: CGFloat) -> (from: CGFloat, to: CGFloat) {
+        (microphoneCenter.x + button / 2 + 14 + labelWidth + 9 + 3 * 8 + 8, width - sideGap)
     }
 
     /// Where a message's text starts and ends.

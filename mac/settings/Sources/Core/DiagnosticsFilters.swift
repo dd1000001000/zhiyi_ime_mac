@@ -44,6 +44,7 @@ enum DiagnosticsFilters {
         "The themes file (themes.json) cannot be read or is not valid.",
         "The package settings (default.json) cannot be read or are not valid.",
         "A dictionary does not load.",
+        "cannot write skin_status.json",
     ]
 
     /// A system's error text ("Permission denied (13)").
@@ -69,6 +70,12 @@ enum DiagnosticsFilters {
             return start + lastName(String(message.dropFirst(start.count)))
         }
         if fullMatch("cannot load the spellings of " + schemeName, message) != nil { return message }
+        // The reason can name a folder or quote the user's scheme pack or skin: only its code stays.
+        if let parts = fullMatch(#"shuangpin scheme (.*?) cannot be loaded \((scheme\.err_[a-z_]+).*\); using ("# + schemeName + ")", message) {
+            let name = fullMatch("(?:custom:)?" + schemeName, parts[1]) != nil ? parts[1] : "<scheme>"
+            return "shuangpin scheme \(name) cannot be loaded (\(parts[2]), details left out); using \(parts[3])"
+        }
+        if message.hasPrefix("cannot load the skin: ") { return "cannot load the skin: (details left out)" }
         // The reason is about the package's own dictionary files (shared/src/dictionary_manifest.cc).
         if let parts = fullMatch("(dictionary files for " + schemeName + " are missing or damaged: )(.{0,400})", message) {
             return parts[1] + redactor.redact(parts[2])

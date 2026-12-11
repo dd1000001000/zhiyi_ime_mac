@@ -342,8 +342,10 @@ void test_wire() {
     CHECK(no_children());
 }
 
-// The prompts are made of lines: each run of line breaks ('\r', '\n', U+2028, U+2029) in the text
-// before the caret goes into them as one space, and nothing else of it changes.
+// The prompts are made of lines: the text before the caret goes into them on one line
+// (cxxime::mt::normalize_translation_context, 1.8.0). Each run of line breaks ('\r', '\n', VT, FF,
+// U+0085, U+2028, U+2029), with the spaces and tabs next to it, is one space; such a run at either
+// end goes; nothing else changes.
 void test_prompt_context_lines() {
     const struct {
         const char* context;
@@ -354,19 +356,21 @@ void test_prompt_context_lines() {
         {"上一行\xE2\x80\xA8我吃", "上一行 我吃"},  // U+2028
         {"上一行\xE2\x80\xA9我吃", "上一行 我吃"},  // U+2029
         {"一\r\n二\r\n\n\r\xE2\x80\xA8\xE2\x80\xA9三", "一 二 三"},  // a run is one space
-        {"\n我吃", " 我吃"},
-        {"我吃\r\n", "我吃 "},
-        {"\n我吃\n", " 我吃 "},
-        {"我 \n 吃", "我   吃"},  // the spaces around a break stay
-        {"\r\n\n", " "},          // nothing but breaks: still a Context line
-        // One line already: as it is, also U+0085, and U+2027 and U+202A beside the separators.
-        {"  我\t吃  \\n \xC2\x85\xE2\x80\xA7\xE2\x80\xAA ", "  我\t吃  \\n \xC2\x85\xE2\x80\xA7\xE2\x80\xAA "},
+        {"\n我吃", "我吃"},
+        {"我吃\r\n", "我吃"},
+        {"\n我吃\n", "我吃"},
+        {"我 \n 吃", "我 吃"},       // the spaces around a break go with it
+        {"\r\n\n", ""},             // nothing but breaks: no context
+        {"我\v\f\xC2\x85吃", "我 吃"},  // VT, FF, U+0085
+        // One line already: as it is, also U+2027 and U+202A beside the separators.
+        {"  我\t吃  \\n \xE2\x80\xA7\xE2\x80\xAA ", "  我\t吃  \\n \xE2\x80\xA7\xE2\x80\xAA "},
     };
     const std::string head =
         "<|im_start|>system\nTranslate the input method candidate into English. Use the context only to "
         "pick the meaning. Output only the translation.<|im_end|>\n<|im_start|>user\nContext: ";
     const std::string tail = "<|im_end|>\n<|im_start|>assistant\n";
     const auto expected = [&](const char* sent, const std::string& word) {
+        if (!*sent) return head.substr(0, head.size() - std::strlen("Context: ")) + "Chinese: " + word + tail;
         return head + sent + "\nChinese: " + word + tail;
     };
 
@@ -401,9 +405,10 @@ void test_prompt_context_lines() {
         CHECK(requests.size() == 1);
         if (requests.size() != 1) continue;
         CHECK(requests[0]["messages"][0]["content"] ==
-              std::string("【背景信息】\n") + c.sent +
-                  "\n\n请结合背景信息将以下文本翻译为英语，注意只需要输出翻译后的结果，不要额外解释。"
-                  "\n\n【待翻译文本】\n苹果");
+              (*c.sent ? std::string("【背景信息】\n") + c.sent +
+                             "\n\n请结合背景信息将以下文本翻译为英语，注意只需要输出翻译后的结果，不要额外解释。"
+                             "\n\n【待翻译文本】\n苹果"
+                       : std::string("将以下文本翻译为英语，注意只需要输出翻译后的结果，不要额外解释：\n\n苹果")));
     }
     chat.stop();
     CHECK(no_children());
@@ -641,15 +646,23 @@ struct Pages {
     }
 };
 
+// The downloaded model on `device` (no translate plugin).
+MachineTranslator::Provider offline_model(const std::string& device, int idle_seconds = 60) {
+    MachineTranslator::Provider provider;
+    provider.device = device;
+    provider.idle_seconds = idle_seconds;
+    return provider;
+}
+
 void ask(MachineTranslator& translator, const std::string& word, int idle_seconds = 60,
          const std::string& device = mt::kMetalDevice, const std::string& context = "") {
-    translator.request({{"en", word}}, context, device, idle_seconds, {});
+    translator.request({{"en", word}}, context, offline_model(device, idle_seconds), {});
 }
 
 bool cached(MachineTranslator& translator, const std::string& word, std::string* out = nullptr,
             const std::string& context = "") {
     std::string translation;
-    const bool found = translator.cached("en", context, word, {}, &translation);
+    const bool found = translator.cached("en", context, word, {}, {}, &translation);
     if (out) *out = translation;
     return found;
 }
@@ -659,8 +672,8 @@ void test_translator_pages_and_idle() {
     Pages pages;
     MachineTranslator translator(runtime_for(installation));
     translator.set_callback(pages.callback());
-    translator.request({}, "", mt::kMetalDevice, 1, {});     // nothing to translate
-    translator.request({{"en", "苹果"}}, "", "", 1, {});      // no device
+    translator.request({}, "", offline_model(mt::kMetalDevice, 1), {});     // nothing to translate
+    translator.request({{"en", "苹果"}}, "", offline_model("", 1), {});      // no device
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     CHECK(installation.starts() == 0);
 
@@ -757,7 +770,7 @@ void test_translator_partial_page() {
         Pages pages;
         MachineTranslator translator(runtime);
         translator.set_callback(pages.callback());
-        translator.request({{"en", "苹果"}, {"en", "榴莲"}}, "", mt::kMetalDevice, 60, {});
+        translator.request({{"en", "苹果"}, {"en", "榴莲"}}, "", offline_model(mt::kMetalDevice), {});
         CHECK(wait_until([&] { return pages.calls == 1; }, 5000));
         CHECK(cached(translator, "苹果"));
         CHECK(!cached(translator, "榴莲"));
@@ -809,7 +822,7 @@ void test_translator_slow_candidate() {
                 return count;
             };
             if (with_others) {
-                translator.request({{"en", "苹果"}, {"en", "榴莲"}}, "", mt::kMetalDevice, 60, {});
+                translator.request({{"en", "苹果"}, {"en", "榴莲"}}, "", offline_model(mt::kMetalDevice), {});
                 CHECK(wait_until([&] { return pages.calls == 1; }, 5000));
             }
             const int before = with_others ? 1 : 0;
@@ -847,7 +860,7 @@ void test_translator_slow_candidate() {
     runtime.page_timeout_ms = 300;
     MachineTranslator translator(runtime);
     const std::vector<mt::Item> page = {{"en", "苹果"}, {"en", "榴莲"}};
-    translator.request(page, "", mt::kCpuDevice, 60, {});
+    translator.request(page, "", offline_model(mt::kCpuDevice), {});
     CHECK(wait_until([&] {
         for (const json& request : installation.requests()) {
             if (request.contains("shared_prefix") && request.dump().find("榴莲") != std::string::npos) return true;
@@ -855,7 +868,7 @@ void test_translator_slow_candidate() {
         return false;
     }, 5000));
     std::this_thread::sleep_for(std::chrono::milliseconds(1000));
-    translator.request(page, "", mt::kCpuDevice, 60, {});
+    translator.request(page, "", offline_model(mt::kCpuDevice), {});
     CHECK(wait_until([&] { return cached(translator, "苹果"); }, 5000));
     CHECK(installation.starts() == 1);
     translator.stop();
@@ -1127,9 +1140,9 @@ void test_translator_threads() {
             for (int i = 0; !done; ++i) {
                 const std::string word = (i % 3 == 0 ? "慢" : "快") + std::to_string(t * 100000 + i);
                 translator.request({{"en", word}, {"en", word + "们"}}, "上文",
-                                   i % 50 < 25 ? mt::kMetalDevice : mt::kCpuDevice, 1, {});
+                                   offline_model(i % 50 < 25 ? mt::kMetalDevice : mt::kCpuDevice, 1), {});
                 std::string out;
-                translator.cached("en", "上文", word, {}, &out);
+                translator.cached("en", "上文", word, {}, {}, &out);
                 if (i % 40 == 0) translator.set_callback(pages.callback());
                 std::this_thread::sleep_for(std::chrono::milliseconds(3));
             }
@@ -1181,7 +1194,7 @@ int helper(const std::string& mode, const std::string& program, const std::strin
         // The process returns from main()/exit() while the model loads, with no stop(): the
         // destructor of a translator with static storage (as instance()) ends the server.
         static MachineTranslator translator(runtime);
-        translator.request({{"en", "苹果"}}, "", mt::kMetalDevice, 60, {});
+        translator.request({{"en", "苹果"}}, "", offline_model(mt::kMetalDevice), {});
         std::this_thread::sleep_for(std::chrono::milliseconds(600));
         std::exit(0);
     }

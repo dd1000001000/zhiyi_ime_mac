@@ -20,6 +20,7 @@ struct UpdatePage: View {
                 if model.loadState == .ready {
                     HintedToggle(title: text.tr("update.notify"), hint: updates.notifyHint.resolve(text.strings),
                                  isOn: model.boolBinding("update.notify"))
+                        .searchAnchor("update-notify")
                 }
                 UpdateCheckRows()
             }

@@ -108,9 +108,13 @@
 #                        phrases (rq, sj, xq) are the same on every day. Done by a small dynamic
 #                        library (fixtures/fake_clock.c, compiled into the temporary folder with
 #                        /usr/bin/cc) loaded with DYLD_INSERT_LIBRARIES into the app of this case
-#                        only. "@clock" alone returns to the real clock. A directive line is not a
-#                        case and is not counted; the expected file records what each case ran with
-#                        (config, files, clock).
+#                        only. macOS ignores that variable for a program with the hardened runtime,
+#                        which build_app.sh signs the app with: these cases then run a copy of the
+#                        app made in the temporary folder and signed again ad-hoc without it (the
+#                        same code and data; the app given is only read). Every other case runs the
+#                        app given. "@clock" alone returns to the real clock. A directive line is
+#                        not a case and is not counted; the expected file records what each case ran
+#                        with (config, files, clock).
 set -eu
 app=${1:?usage: check.sh APP.app [--update] [--set base|m3|m6|laya|voice|translator|all] [--match REGEX]}
 shift
@@ -145,6 +149,29 @@ scratch=$(/usr/bin/mktemp -d "${TMPDIR:-/private/tmp}/zhiyi-keycheck.XXXXXX")
 trap '/bin/rm -rf "$scratch"' EXIT
 fixtures=$here/fixtures
 clock_lib=
+clock_exe=
+
+hardened() { # file: whether it is signed with the hardened runtime
+    /usr/bin/codesign -dv "$1" 2>&1 |
+        /usr/bin/grep -E '^CodeDirectory .* flags=0x[0-9a-f]+\(([^)]*,)?runtime(,[^)]*)?\)' >/dev/null
+}
+
+# Sets clock_exe, the program the @clock cases run (see @clock at the top).
+prepare_clock_exe() {
+    clock_exe=$exe
+    hardened "$exe" || return 0
+    # The folder itself, not a link to it: what is signed below must be the copy.
+    real_app=$(cd "$app" && pwd -P)
+    copy=$scratch/clock-app/${real_app##*/}
+    /bin/mkdir -p "$scratch/clock-app"
+    /bin/cp -Rc "$real_app" "$copy" 2>/dev/null || { /bin/rm -rf "$copy"; /usr/bin/ditto "$real_app" "$copy"; }
+    clock_exe=$copy/Contents/MacOS/${exe##*/}
+    [ ! -L "$copy" ] && [ -f "$clock_exe" ] && [ ! -L "$clock_exe" ] ||
+        { echo "check.sh: cannot copy the app for the @clock cases" >&2; exit 1; }
+    /usr/bin/codesign --force --sign - "$copy" >/dev/null 2>&1 && ! hardened "$clock_exe" ||
+        { echo "check.sh: cannot sign the copy of the app for the @clock cases" >&2; exit 1; }
+    echo "check.sh: the app has the hardened runtime: the @clock cases run a copy of it signed without"
+}
 
 # Writes the compared fields of a case (stdin: the app's output, argv 1: the field list, the
 # environment: CONFIG, FILES, CLOCK) as sorted JSON.
@@ -215,6 +242,7 @@ for line in open(sys.argv[1], encoding="utf-8"):
                     clock_lib=$scratch/fake_clock.dylib
                     /usr/bin/cc -dynamiclib -o "$clock_lib" "$fixtures/fake_clock.c" ||
                         { echo "check.sh: cannot build fixtures/fake_clock.c" >&2; exit 1; }
+                    prepare_clock_exe
                 fi
                 continue ;;
             '@file') files=; continue ;;
@@ -269,7 +297,7 @@ sys.stdout.write(json.dumps(config, ensure_ascii=False))
         if [ -n "$clock" ]; then
             if ! /usr/bin/env -i PATH=/usr/bin:/bin HOME="$d" TMPDIR="$d" ZHIYI_HOME="$d" TZ=UTC \
                     DYLD_INSERT_LIBRARIES="$clock_lib" ZHIYI_FAKE_TIME="$clock" \
-                    "$exe" --headless-typing --cases "$d/case.txt" >"$d/out.jsonl" 2>"$d/err"; then
+                    "$clock_exe" --headless-typing --cases "$d/case.txt" >"$d/out.jsonl" 2>"$d/err"; then
                 echo "check.sh: case failed: $line" >&2
                 /bin/cat "$d/err" >&2
                 exit 1

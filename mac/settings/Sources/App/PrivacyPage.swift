@@ -17,10 +17,12 @@ struct PrivacyPage: View {
             Section(text.tr("privacy.card_program")) {
                 HintedToggle(title: text.tr("privacy.experience"), hint: text.tr("privacy.what"),
                              isOn: model.boolBinding("privacy.experience_program"))
+                    .searchAnchor("experience")
                 // Turning the input log on asks first (ControlRules.needsConfirmation); agreeing
                 // also joins the program (ConfigRules).
                 HintedToggle(title: text.tr("privacy.collect_input"), hint: text.tr("privacy.input_what"),
                              isOn: model.boolBinding("privacy.collect_input", confirm: { confirmCollect = true }))
+                    .searchAnchor("collect-input")
                 HintText(text.tr("privacy.local"))
                 if let url = URL(string: text.tr("privacy.doc_url")) {
                     WebLink(text.tr("privacy.doc_link"), destination: url)
@@ -36,6 +38,7 @@ struct PrivacyPage: View {
                         confirmDelete = true
                     }
                 }
+                .searchAnchor("records")
                 if deletedNotice { HintText(text.tr("privacy.deleted")) }
                 HintText(text.tr("mac.diag.privacy_note"))
             }

@@ -30,17 +30,24 @@ struct CandidateWindowInput {
     var preedit: PreeditInput?
     /// V mode: the labels are letters.
     var letterLabels = false
+    /// The aux code typed matches nothing: the candidates are greyed and none is highlighted.
+    var auxError = false
+    /// A skin's picture at the left of the preedit line.
+    var preeditIcon: PreeditIconMetrics?
     /// The width of the screen the window is on, for the width limit; <= 0 when unknown.
     var screenWidth: CGFloat = 0
 
     init(page: CandidatePageInput, pageCurrent: Int = 1, pageTotal: Int = 1,
-         preedit: PreeditInput? = nil, letterLabels: Bool = false, screenWidth: CGFloat = 0) {
+         preedit: PreeditInput? = nil, letterLabels: Bool = false, screenWidth: CGFloat = 0,
+         auxError: Bool = false, preeditIcon: PreeditIconMetrics? = nil) {
         self.page = page
         self.pageCurrent = pageCurrent
         self.pageTotal = pageTotal
         self.preedit = preedit
         self.letterLabels = letterLabels
         self.screenWidth = screenWidth
+        self.auxError = auxError
+        self.preeditIcon = preeditIcon
     }
 }
 
@@ -58,6 +65,8 @@ struct CandidateWindowLayout: Equatable {
     var preeditCursor = 0
 
     var highlighted = -1
+    /// The aux code matches nothing: the candidates are drawn greyed.
+    var candidatesGreyed = false
     var pageCurrent = 1
     /// The page count after the engine's extent was taken into account (a page of unknown end
     /// counts one more).
@@ -113,11 +122,12 @@ func calculateCandidateWindowLayout(_ input: CandidateWindowInput, style: Candid
             return calculateHorizontalLayout(items: items, fontName: style.fontName,
                                              fontSize: style.fontSize, config: cfg,
                                              pageTotal: pageTotal, letterLabels: input.letterLabels,
-                                             measurer: base)
+                                             typeScale: theme.typeScale, measurer: base)
         case .vertical:
             return calculateVerticalLayout(items: items, fontName: style.fontName,
                                            fontSize: style.fontSize, config: cfg,
-                                           letterLabels: input.letterLabels, measurer: base)
+                                           letterLabels: input.letterLabels,
+                                           typeScale: theme.typeScale, measurer: base)
         }
     }
     var lr = rowsLayout(pageTotal: pageTotal)
@@ -139,7 +149,8 @@ func calculateCandidateWindowLayout(_ input: CandidateWindowInput, style: Candid
     layout.orientation = style.orientation
     layout.pageCurrent = input.pageCurrent
     layout.pageTotal = pageTotal
-    layout.highlighted = lr.rows.isEmpty ? -1 : input.page.highlighted
+    layout.highlighted = lr.rows.isEmpty || input.auxError ? -1 : input.page.highlighted
+    layout.candidatesGreyed = input.auxError && !lr.rows.isEmpty
 
     // The preedit line goes above the candidates.
     if let preedit = input.preedit, !preedit.text.isEmpty {
@@ -147,7 +158,8 @@ func calculateCandidateWindowLayout(_ input: CandidateWindowInput, style: Candid
         let textHeight = m.lineHeight(font)
         let geometry = calculatePreeditGeometry(
             preedit, config: cfg, rowHeight: lr.rowHeight, textHeight: textHeight,
-            currentWidth: lr.width, measure: { m.width($0, font) })
+            currentWidth: lr.width, auxError: input.auxError, markAuxError: theme.highContrast,
+            icon: input.preeditIcon, measure: { m.width($0, font) })
         let shift = geometry.contentHeight + cfg.spacing
         lr.rows = lr.rows.map { row in
             var moved = row
@@ -195,7 +207,9 @@ func calculateCandidateWindowLayout(_ input: CandidateWindowInput, style: Candid
         lr.width = layout.nextButtonRect.right + cfg.marginX
     }
     if style.orientation == .vertical && layout.pageTotal > 1 && !lr.rows.isEmpty {
-        let navBottom = layout.nextButtonRect.bottom + cfg.hilitePaddingY
+        // With a skin the row of the buttons keeps the full vertical margin under it.
+        let navBottom = layout.nextButtonRect.bottom
+            + (style.skinApplied ? cfg.marginY : cfg.hilitePaddingY)
         if navBottom > lr.height { lr.height = navBottom }
     }
 

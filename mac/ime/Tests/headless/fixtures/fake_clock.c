@@ -9,8 +9,8 @@
 //
 //   cc -dynamiclib -o fake_clock.dylib fake_clock.c
 //
-// It works on an app that is signed ad hoc without the hardened runtime (build_app.sh), which is
-// the only kind this repository builds; macOS refuses DYLD_INSERT_LIBRARIES for a hardened one.
+// macOS refuses DYLD_INSERT_LIBRARIES for a program with the hardened runtime, which build_app.sh
+// signs the app with: check.sh loads it into a copy of the app signed ad hoc without it.
 #include <stdlib.h>
 #include <time.h>
 

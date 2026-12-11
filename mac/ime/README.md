@@ -59,7 +59,7 @@ registers the input method.
       mac/ime/Adapter/*.swift mac/ime/App/*.swift \
       mac/candidate/Sources/Layout/*.swift mac/candidate/Sources/AppKit/*.swift \
       <build>/libzhiyi-bridge-bundle.a -Xlinker -lc++ \
-      -framework Cocoa -framework InputMethodKit -framework Carbon -framework Foundation \
+      -framework Cocoa -framework InputMethodKit -framework Carbon -framework Foundation -framework Security \
       -o <app>/Contents/MacOS/<PRODUCT_NAME>
   ```
   `-I mac/bridge` is how `import ZhiyiBridge` is found (the module map). The `App/` main file is
@@ -397,7 +397,8 @@ instead of looking green; `check_selftest.sh` proves that, the other exit status
 in the user data folder of each case (used for `phrases/phrases.ini`); `@clock EPOCH` makes the
 app's `time()` answer EPOCH, with UTC as the zone (a small dynamic library,
 `fixtures/fake_clock.c`, compiled by `check.sh` and loaded with `DYLD_INSERT_LIBRARIES` into the
-app of that case only; the app is signed ad hoc without the hardened runtime, which allows it), so
+app of that case only; the app has the hardened runtime, which ignores that variable, so these
+cases run a copy of it in the temporary folder, signed again ad hoc without it), so
 that the built-in date, time and weekday phrases are the same on every day. The phrases files in
 `fixtures/` are byte-exact (`fixtures/.gitattributes` keeps git from changing their line ends):
 `key_checklist_m3.phrases.ini` is UTF-8 with LF, `phrases_windows_crlf.ini` is what the Windows
@@ -416,7 +417,7 @@ written `{shift+2}` and `{shift+3}`.
 | 4 | Tab / Shift+Tab move the highlight (wrapping); Ctrl+Tab and Alt+Tab are eaten while composing | works | Idle Tab passes |
 | 5 | Up / Down move the highlight and flip the page at its edge; Left / Right move the cursor in the preedit | works | |
 | 6 | Home / End / Delete edit the preedit, in pinyin and in inline ASCII | works | Idle ones pass |
-| 7 | PageUp / PageDown page; `- =` and `, .` page only when `shortcuts.page_up` / `page_down` are set; `[ ]` never | works | Without them `- = , . [ ]` commit the highlight and type; idle the configured keys type or pass |
+| 7 | PageUp / PageDown page; `- =` page by default, `, .` (or nothing) when `shortcuts.page_up` / `page_down` say so; `[ ]` never | works | A key that is no page key commits the highlight and types; idle the page keys type or pass |
 | 8 | Number select 1-9; 0 only with ten candidates; a digit past the page commits and types it; keypad digits stay literal | works | Shift+1 commits and types ！ |
 | 9 | Enter commits the raw preedit (keypad Enter, Shift+Enter too); idle it passes | works | |
 | 10 | Esc cancels the composition; idle it passes | works | |
@@ -427,15 +428,15 @@ written `{shift+2}` and `{shift+3}`.
 | 15 | Full / half width (Shift+Space) and Chinese / English punctuation (Ctrl+.): both toggle and are eaten, even idle | works | Ctrl+. in English mode also returns to Chinese (`session_manager.cc`), as on Windows |
 | 16 | Repeat keys: a repeat is a key down only; a held toggle fires once; after the composition ended the repeats of Space / Enter / Esc / Backspace pass | works | `{NAME*N}` in the headless syntax |
 | 17 | Command combinations, keys with no VK (Eisu, Kana, Fn, keypad =), F keys, secure input | works | Key model, steps 3-4 |
-| 18 | `Tests/headless/key_checklist_m3.txt` (783 cases, own expected file): every punctuation key that groups 1-17 do not type (`! : $ ^ ~ ` [ ] _ \ @ # % & * + { } \| - =`) idle, after letters, after a commit, in English punctuation, in full width and as Shift combinations; emoji words and the emoji switch; English word completions; the built-in date, time and weekday (`rq sj xq`, at fixed clocks, every day of the week once, the four `phrases` switches); a phrases file, also as Windows writes it and as UTF-8 with BOM, UTF-16LE and GBK, all with CRLF; the preview preedit (also after a partly picked phrase, where the converted prefix is part of the marked text); the page size (3 to 20, 0, -3, a string); candidate labels (a, b, c in V mode) and page buttons; the apostrophe typed between syllables (`xi'an`: cursor, picking the first word, editing, preview preedit); what a commit taught when a Command shortcut comes between it and Backspace | works | See below |
+| 18 | `Tests/headless/key_checklist_m3.txt` (787 cases, own expected file): every punctuation key that groups 1-17 do not type (`! : $ ^ ~ ` [ ] _ \ @ # % & * + { } \| - =`) idle, after letters, after a commit, in English punctuation, in full width and as Shift combinations; emoji words and the emoji switch; English word completions; the built-in date, time and weekday (`rq sj xq`, at fixed clocks, every day of the week once, the four `phrases` switches); a phrases file, also as Windows writes it and as UTF-8 with BOM, UTF-16LE and GBK, all with CRLF; the preview preedit (also after a partly picked phrase, where the converted prefix is part of the marked text); the page size (3 to 20, 0, -3, a string); candidate labels (a, b, c in V mode) and page buttons; the apostrophe typed between syllables (`xi'an`: cursor, picking the first word, editing, preview preedit); what a commit taught when a Command shortcut comes between it and Backspace | works | See below |
 
 **What group 18 records.** The rows of `key_checklist_m3.expected.txt` follow
 `data/punctuation.json`, `docs/punctuation.md`, `docs/custom-phrases.md` and the code. A key with a
 Chinese value commits the highlighted candidate and types the value (`ni!` gives 你！, `$` gives ￥,
 `^` ……, `_` ——, `[` 【, `` ` `` ·); a key with an English value (`@ # % & * + { } | - =`) passes when
 idle, joins the letters when typed after them (`ni@` stays `ni@`, Space or Enter commit the letters;
-Space adds the auto space of `engine.auto_space`, `c++{enter}` does not) and, for `- =`, commits the
-highlight and types the key; in English punctuation every key is the key itself, but
+Space adds the auto space of `engine.auto_space`, `c++{enter}` does not) and, for `- =` when `shortcuts.page_up` / `page_down` are cleared, commits the
+highlight and types the key (by default they page); in English punctuation every key is the key itself, but
 `$ ^ ~ _ @ # % & * + { } |` still join the letters (they are in `join_code`); full width gives the
 full width forms (`＄ ＾ ｛`); a digit before a punctuation key stays in the application (`1!` is the
 field's `！` and the key `1` passed); the date, time and weekday follow the clock with the half-day
@@ -560,7 +561,10 @@ Rules, and the exact client calls:
 3. Marked text of the `composition` preedit type (`style.preedit_type`, default): `displayPreedit.text`
    with three style runs covering it: `[0, convertedPrefix)` `.converted`, `[focusedStart,
    focusedEnd)` `.focused` (the thick underline: Chromium keeps only thickness and colour), the rest
-   `.plain`; ranges are clamped and made contiguous. `cursor = displayPreedit.cursor`. The `preview`
+   `.plain`; ranges are clamped and made contiguous. When the aux codes typed match nothing
+   (`auxError`), the `auxSuffix` units at the end are a run of their own, `.error` (a dotted red
+   underline, where the application draws it), and the other runs end before it; the same in the
+   `preview` type, which then shows the typed text. `cursor = displayPreedit.cursor`. The `preview`
    type: the converted prefix followed by the highlighted candidate's text, all `.focused`, and the
    window shows the preedit line (`CandidateWindowContent.preedit`). The window also shows the preedit
    line when the engine has no candidates.
@@ -638,7 +642,8 @@ Rules, and the exact client calls:
    `insertText`.
 6. Focus: `activate(client:)` claims the registry, makes the session if needed (capabilities
    `ZYBClientCapabilitySegmentedSelection | ZYBClientCapabilitySegmentedPreeditPresentation |
-   ZYBClientCapabilityCandidateRefresh | ZYBClientCapabilityNextWords`, with voice input also its
+   ZYBClientCapabilityCandidateRefresh | ZYBClientCapabilityNextWords | ZYBClientCapabilityAuxCode |
+   ZYBClientCapabilityLongContext`, with voice input also its
    two bits: `ServiceHost.clientCapabilities`), `session.focusIn()`, resets window placement
    (`window.resetPlacement()`), registers the window handlers (`setHandlers(owner: self ...)`),
    cancels a tap. Applications that never call `activateServer` work because every key rebinds.
@@ -646,8 +651,10 @@ Rules, and the exact client calls:
    revision:)` with the revision of the page shown (`KeyOutput.candidateRevision`); `staleCandidate`
    applies the answer's page and picks nothing. `pageRequested(direction)` sends VK_PRIOR / VK_NEXT
    to the engine with the window visible, as a key (there is no separate page call).
-8. Context (`AdapterSettings.readsContext` = `laya.enable` of the runtime settings; the package
-   overlay turns laya off, and a build that includes the model turns it on). As the Windows text service
+8. Context (`AdapterSettings.readsContext` and `contextReadUnits` = the bridge's `contextWanted`
+   and `contextReadUnits`, the shared `cxxime::context_wanted` / `context_read_units` of the running
+   settings; without a running engine, `laya.enable`. The package overlay turns laya off, and a build
+   that includes the model turns it on). As the Windows text service
    (`tsf/src/text_service_key.cpp` `_ProcessKeyEvent`, `text_service_activation.cpp`
    `_send_text_before_caret`): before a key down that may start text input
    (`InputAdapter.startsTextInput`, Windows `can_start_text_input`: no Control or Option, and a
@@ -655,14 +662,18 @@ Rules, and the exact client calls:
    arrows, Esc, Backspace, the F keys), with no composition open, and only where the model
    recommends: Chinese mode, or English with word completion (`ImeStatus.chineseMode ||
    englishWords` of the engine's last answer; before any answer the engine's default, Chinese).
-   Not in secure input. Read at most 256 UTF-16 units before the caret (`selectedRange` +
+   Not in secure input. Read at most `contextReadUnits` UTF-16 units before the caret (256 with the
+   default settings, never more than 1024; 0: nothing is read and an empty text is sent;
+   `selectedRange` +
    `text(in:)`, cut on a character boundary) and call `session.setContext` before the key reaches
    the engine; `textRead` false with `newInputBox` true when the client changed and the text could
    not be read (the same client again sends both false, which the bridge does not pass on, as
    Windows sends nothing then). Never in a terminal (a bundle identifier list in the adapter).
    Differs from Windows: the input box is told apart by `clientIdentifier` (else the bundle
-   identifier), Windows uses the TSF context and the focused window; a "private" read (Windows
-   sends an empty text as read for a password) does not exist, secure input sends nothing.
+   identifier), Windows uses the TSF context and the focused window. A private box (secure input) is
+   reported once with `setPrivateInput(true)` (an empty text flagged read and private, as the Windows
+   text service reports a password field), and `setPrivateInput(false)` follows when another box is
+   reached; no other call reaches the engine from it.
 9. Next words (`AdapterSettings.showsNextWords` = `laya.enable && laya.next_words`;
    `KeyOutput.predicting`; docs/next-words.md). The engine never answers a commit with the page:
    `SessionManager::schedule_next_words` empties it and asks a worker, `next_words_done` keeps the
@@ -717,9 +728,9 @@ Rules, and the exact client calls:
      and hides the window; Windows `_close_next_words`, `text_service_edit.cpp`): a Command key, a
      key with no engine code, a key in secure input, `commitComposition:`, `cancelComposition`,
      `deactivate`, `yieldFocus`, `close`, `activate`, another client bound, every engine menu
-     command, an answer that switches between Chinese and English and commits nothing while words
-     are awaited (the engine drops shown words at the switch itself, and the window goes with the
-     answer, but it does not drop a request on its worker), and a selection that differs (location or
+     command, a left click of the menu bar button, an answer that switches between Chinese and English and commits nothing while words
+     are awaited (the engine drops the words at the switch itself, shown or still being computed,
+     and the window goes with the answer; the close ends the adapter's wait), and a selection that differs (location or
      length) at the next key, a modifier change (whose answer would show the page again at the new
      caret), a click or a refresh from the one recorded when the page was shown (macOS has no edit sink;
      Windows closes in `OnEndEdit` when the host moves the selection; an application that does not
@@ -813,11 +824,12 @@ while the button is hidden). Only `main.swift` gives the app these system parts
 | A choice | What the same choice does in the input method menu (Composition model 11); Settings, About, Exit by the App |
 | No engine (failed start, lost engine) | "知", the tooltip says that the engine is not running, the menu holds Settings…, About, Exit. Not on Windows, where the server is another process |
 
-**The left click** leaves an unfinished composition as it is: nothing is committed, the marked text,
-the candidates and next words stay, as the toggle callback of `tsf/src/text_service.cpp` does. The
-menu's 中文 / 英文 commit what is typed, like a switch key. (`docs/next-words.md` says that switching
-Chinese / English closes next words; the code of the Windows button does not, and it is the code that
-is followed.) Over a password field a composition is dropped first, for a click and for a choice.
+**The left click** leaves an unfinished composition as it is: nothing is committed, the marked text
+and the candidates stay, as the toggle callback of `tsf/src/text_service.cpp` does. The menu's 中文 /
+英文 commit what is typed, like a switch key. Next words close, as at every switch of the input mode
+or scheme (the Windows button leaves them and a later digit types one: a Windows defect fixed here;
+the engine drops them too, `SessionManager::align_session_to_global`). Over a password field a
+composition is dropped first, for a click and for a choice.
 With an input box that has the focus the click goes through its adapter; with none, through an
 adapter made for that one action.
 
@@ -926,10 +938,9 @@ between its steps never change a field's text), `--selftest-window` (the notices
 ## Secure input
 
 `IsSecureEventInputEnabled()` (`TextClient.isSecureInputActive`): no context read, no key to the
-engine, no learning and no logging of what was typed, because nothing reaches the engine. The engine
-has no per-session private switch (`BridgeSession.setPrivateInput` always answers false: the
-Windows server does not have the call either), so nothing typed in a secure field is learned or
-logged only because the shell never sends it to the engine. Usually the system switches to an ASCII
+engine, no learning and no logging of what was typed, because nothing typed reaches the engine. The
+one thing it is told is that the box is private (`BridgeSession.setPrivateInput(true)`, once per box;
+Composition model 8), as the Windows text service tells the server. Usually the system switches to an ASCII
 source in password fields anyway (not checked for every application). A composition that is open when
 secure input comes on is dropped (not committed): the focus may have moved into a password field of
 the same client, where a commit would insert the text.
@@ -953,6 +964,13 @@ key), `mac/bridge/voice/` over `mac/voice` (the service).
 **The voice key.** `shortcuts.voice_input`, and any Shift / Control / Option that
 `ascii_composer.switch_key` binds to `toggle_voice`. The shell reads it itself (capability
 `VoiceKey`) and sends the press / release / cancel codes.
+
+Before a press that may start a recording (nothing recording, nothing composing) the adapter lifts
+a private state left from a password field. With a voice plugin chosen (`voicePluginChosen`; this
+build runs none) it also sends the text before the caret, where the context is read
+(`readsContext`), as the Windows text service does (`_report_box_for_voice`); without one the press
+reads no text. Secure input is always known on macOS, so there is no box that cannot be asked; in a
+password field the press does not reach the engine.
 
 | | `voice.key_mode` "tap" | "hold" |
 |---|---|---|
@@ -1030,7 +1048,13 @@ true)`, macOS only; the Windows server drops it):
   the settings until its patch lands, and the swap must not take it back. `Engine::apply_runtime_state`
   reads the style from the new settings only when they differ from the old settings' (`style ahead of
   the settings`);
-* dropped: English word mode, an inline English run, and a composition whose letters would mean
+* an English word being typed stays while word completion still applies (as 1.8.0 does on Windows),
+  its candidates listed again; unlike Windows, the page and the highlight stay too. The session's
+  word mode (Ctrl+;) stays unless the settings themselves changed it (`reload keeps an English
+  word`);
+* the aux code of a pinyin composition goes when aux codes are switched off or the scheme, the lead
+  key or the match mode changes; the pinyin stays (`config change drops the aux code`);
+* dropped: an inline English run, and a composition whose letters would mean
   something else now (another pinyin scheme, another shuangpin scheme while shuangpin is in use, full
   pinyin read as initials or the other way round, another input mode, the Wubi dictionary gone:
   `Engine::composition_reading`, which holds the mode, the spelling table's scheme and kind and the style
@@ -1050,8 +1074,9 @@ click on the old page is refused (`staleCandidate`) and the new page is shown. T
 that installed `candidatesDidChange` afterwards, the adapter asks `refreshCandidates()` and applies what the
 engine holds: the same composition with the new page (the marked text is not set again when it is the same),
 or, for an answer that fails (a composition that was dropped), it removes the marked text; a key in the gap
-before the notice starts a new composition in that case. What a key learns in the last microseconds before
-its session switches is lost (documented in `reload_dictionaries`). The user data folder is made again by the
+before the notice starts a new composition in that case. What keys learn during a reload is not lost: the old
+and the new dictionaries share one store of learned preferences (`reload_dictionaries`; `reload keeps
+learning`). The user data folder is made again by the
 bridge when it was removed while the service runs (the one-second save, the exit sequence and `saveTick` check it).
 
 **Mapped files: write a new file, rename it, never rewrite in place.** The engine maps every
@@ -1189,7 +1214,7 @@ End to end over the real bridge is `--selftest` and `Tests/headless/`, not these
   (only with the model), a missing or non-boolean value is off.
 * `--selftest` (run by `mac/package/build_app.sh`): the context and next words follow the bundled
   settings (laya off), the parse of made-up settings, and that `ServiceHost.clientCapabilities`
-  has the refresh and next-words bits; also that the configuration `ServiceHost.start` passes to the bridge has
+  has the refresh, next-words, aux-code and long-context bits; also that the configuration `ServiceHost.start` passes to the bridge has
   `backgroundRefresh` and `runsBackgroundWorkers` (`ServiceHost.lastConfiguration`), for the first
   start and for a retry after a failed start. The bridge has no accessor for a session's usable
   capabilities, so that the bridge honours the flag is tested in `mac/bridge/tests`, not here.

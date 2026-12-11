@@ -133,7 +133,7 @@ func registerFakeTests() {
         T.expect(session.togglePunctuation().imeStatus.chinesePunct == false)
         T.expectEqual(session.switchInputMode(.wubi).imeStatus.inputMode, .wubi)
         T.expectEqual(session.setPinyinStyle(.shuangpin).imeStatus.pinyinStyle, .shuangpin)
-        T.expect(!session.setPrivateInput(true))
+        T.expect(session.setPrivateInput(true))
     }
 
     T.test("fake session: a stale click answers staleCandidate") {

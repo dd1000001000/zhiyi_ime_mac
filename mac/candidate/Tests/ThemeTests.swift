@@ -136,15 +136,15 @@ func registerThemeTests() {
         T.expect(catalog.order.contains("moon_dark"))
         var style = CandidateStyle()
         let light = Theme(style: style, catalog: catalog)
-        T.expectEqual(light.background.bgr, 16777215)
-        T.expectEqual(light.hilitedBack.bgr, 2562065)
-        T.expectEqual(light.text.bgr, 2562065)
+        T.expectEqual(light.background.bgr, 16447735)
+        T.expectEqual(light.hilitedBack.bgr, 14181139)
+        T.expectEqual(light.text.bgr, 2234645)
         style.themeName = "moon_dark"
         let dark = Theme(style: style, catalog: catalog)
-        T.expectEqual(dark.background.bgr, 2038295)
-        T.expectEqual(dark.border.bgr, 6115398)
+        T.expectEqual(dark.background.bgr, 3090469)
+        T.expectEqual(dark.border.bgr, 1249295)
         T.expect(ColorMath.relativeLuminance(dark.background.bgr) < ColorMath.relativeLuminance(light.background.bgr))
-        // Neither scheme sets the cursor colour: the default one must read on its background.
+        // The cursor colour of each scheme must read on its background.
         for theme in [light, dark] {
             T.expect(ColorMath.contrastRatio(theme.preeditCursor.bgr, theme.background.bgr) >= 4.5)
         }
@@ -218,6 +218,56 @@ func registerThemeTests() {
         T.expectEqual(style.layout.marginX, 12)
         T.expectEqual(style.layout.candidateSpacing, 11)
         T.expectEqual(style.themeName, "moon_light")
+    }
+
+    T.test("follow system: the built-in look is moon_light or moon_dark by the appearance") {
+        let followed = CandidateStyle(config: JSONValue.parse(
+            #"{"theme": "mine", "theme_follow_system": true}"#)!)
+        T.expect(followed.followSystem && !followed.skinApplied && !followed.skinGlass)
+        T.expectEqual(followed.schemeName(systemIsDark: false), "moon_light")
+        T.expectEqual(followed.schemeName(systemIsDark: true), "moon_dark")
+        let fixed = CandidateStyle(config: JSONValue.parse(
+            #"{"theme": "mine", "theme_follow_system": false}"#)!)
+        T.expectEqual(fixed.schemeName(systemIsDark: true), "mine")
+        // A skin has one look: it never follows, whatever the setting says.
+        let skinned = CandidateStyle(config: JSONValue.parse(
+            #"{"theme": "moon_light", "theme_follow_system": true, "skin_applied": true, "skin_glass": true}"#)!)
+        T.expect(skinned.skinApplied && skinned.skinGlass)
+        T.expectEqual(skinned.schemeName(systemIsDark: true), "moon_light")
+        // Only booleans count.
+        let odd = CandidateStyle(config: JSONValue.parse(#"{"theme_follow_system": 1, "skin_applied": "yes"}"#)!)
+        T.expect(!odd.followSystem && !odd.skinApplied)
+
+        let catalog = ThemeCatalog(json: JSONValue.parse(
+            #"{"preset_color_schemes": {"moon_light": {"back_color": 255}, "moon_dark": {"back_color": 65280}}}"#)!)!
+        let light = Theme(style: followed, catalog: catalog, systemIsDark: false)
+        let dark = Theme(style: followed, catalog: catalog, systemIsDark: true)
+        T.expectEqual(light.background, RGBColor(red: 255, green: 0, blue: 0))
+        T.expectEqual(dark.background, RGBColor(red: 0, green: 255, blue: 0))
+    }
+
+    T.test("follow system: the shipped moon schemes are one light and one dark") {
+        let data = FileManager.default.contents(atPath: TestKit.repositoryRoot + "/data/themes.json")!
+        let catalog = ThemeCatalog(json: data)!
+        let style = CandidateStyle(config: JSONValue.parse(#"{"theme_follow_system": true}"#)!)
+        T.expect(PanelAppearance(background: Theme(style: style, catalog: catalog, systemIsDark: false).background) == .light)
+        T.expect(PanelAppearance(background: Theme(style: style, catalog: catalog, systemIsDark: true).background) == .dark)
+    }
+
+    T.test("scheme: the schemes of the runtime configuration take the place of the file's") {
+        let file = ThemeCatalog(json: JSONValue.parse(
+            #"{"preset_color_schemes": {"a": {"back_color": 255}, "b": {"back_color": 65280}}}"#)!)!
+        let runtime = ThemeCatalog(schemes: JSONValue.parse(
+            #"{"b": {"back_color": 16711680}, "c": {"back_color": 0}}"#)!)!
+        let both = file.overlaid(with: runtime)
+        T.expectEqual(both.order, ["a", "b", "c"])
+        T.expectEqual(both.schemes["a"]?.backColor, 255)
+        T.expectEqual(both.schemes["b"]?.backColor, 16711680)
+        T.expectEqual(both.schemes["c"]?.backColor, 0)
+        T.expectEqual(ThemeCatalog().overlaid(with: runtime).order, ["b", "c"])
+        T.expectEqual(file.overlaid(with: ThemeCatalog()), file)
+        T.expect(ThemeCatalog(schemes: JSONValue.parse("{}")!) == nil)
+        T.expect(ThemeCatalog(schemes: JSONValue.parse(#"{"a": 1}"#)!) == nil)
     }
 
     T.test("font: points are converted the way Windows does at 96 dpi") {

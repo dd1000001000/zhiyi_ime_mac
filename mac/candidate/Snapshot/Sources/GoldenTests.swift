@@ -36,6 +36,13 @@ func registerGoldenTests() {
                 try? r.image.pngData()?.write(to: URL(fileURLWithPath: dir).appendingPathComponent(scene.name + ".png"))
             }
         }
+        for scene in SkinScenes.all() {
+            let image = RenderedSkin(scene).canvas
+            current[scene.name] = image.sha256
+            if let dir = SnapshotRun.pngDirectory {
+                try? image.pngData()?.write(to: URL(fileURLWithPath: dir).appendingPathComponent(scene.name + ".png"))
+            }
+        }
         if SnapshotRun.updateGolden {
             file.set(platform: platform, hashes: current)
             try? file.serialized().write(to: url, atomically: true, encoding: .utf8)

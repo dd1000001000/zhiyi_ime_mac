@@ -41,6 +41,22 @@ struct CandidateLayoutResult: Equatable {
     var rowHeight: CGFloat = 0
 }
 
+/// The size of the labels and the comments relative to the candidate font.
+struct TypeScale: Equatable {
+    var label: Double = 1
+    var comment: Double = 1
+
+    /// The built-in 1.8.0 look (kGlassLabelScale, kGlassAnnotationScale).
+    static let builtIn = TypeScale(label: 0.80, comment: 0.74)
+
+    /// The font of the labels or the comments for a candidate font of `points` typographic points
+    /// (LayoutFont, ui/src/layout.cc: the scaled size in pixels, rounded).
+    static func font(name: String, points: Int, scale: Double) -> FontSpec {
+        if scale == 1 { return FontSpec(name: name, typographicPoints: points) }
+        return FontSpec(name: name, size: CGFloat((Double(points) * scale * 96 / 72 + 0.5).rounded(.down)))
+    }
+}
+
 /// The size of the previous / next page buttons.
 struct PageNavigationMetrics: Equatable {
     var buttonWidth: CGFloat = 16
@@ -130,10 +146,13 @@ func truncateMiddle(_ text: String, font: FontSpec, availableWidth: CGFloat,
 /// page buttons at the end of the row.
 func calculateHorizontalLayout(items: [CandidateItem], fontName: String, fontSize: Int,
                                config cfg: LayoutConfig, pageTotal: Int = 1,
-                               letterLabels: Bool = false,
+                               letterLabels: Bool = false, typeScale: TypeScale = TypeScale(),
                                measurer base: TextMeasuring) -> CandidateLayoutResult {
     let m = RoundedMeasurer(base: base)
     let font = FontSpec(name: fontName, typographicPoints: fontSize)
+    // The row height follows the candidate font: the smaller texts sit on its baseline.
+    let labelFont = TypeScale.font(name: fontName, points: fontSize, scale: typeScale.label)
+    let commentFont = TypeScale.font(name: fontName, points: fontSize, scale: typeScale.comment)
     var result = CandidateLayoutResult()
     let rh = items.isEmpty ? m.lineHeight(font)
         : rowHeight(m, font: font, texts: items.flatMap { [($0.text, font), (formatComment($0.comment), font)] })
@@ -162,10 +181,10 @@ func calculateHorizontalLayout(items: [CandidateItem], fontName: String, fontSiz
 
     for (i, item) in items.enumerated() {
         let label = candidateLabel(index: i, letters: letterLabels)
-        let labelWidth = m.width(label, font)
+        let labelWidth = m.width(label, labelFont)
         let comment = formatComment(item.comment)
         let textWidth = m.width(item.text, font)
-        let commentWidth = m.width(comment, font)
+        let commentWidth = m.width(comment, commentFont)
 
         let markWidth = item.recommended ? recommendationMarkWidth(rowHeight: rh) : 0
         let cellTextWidth = textWidth + commentWidth + slack + markWidth
@@ -198,7 +217,7 @@ func calculateHorizontalLayout(items: [CandidateItem], fontName: String, fontSiz
         var row = result.rows[0]
         let available = maxW - cfg.marginX * 2 - (row.textRect.left - row.labelRect.left)
             - cfg.candidateSpacing
-        let commentWidth = row.comment.isEmpty ? 0 : m.width(row.comment, font)
+        let commentWidth = row.comment.isEmpty ? 0 : m.width(row.comment, commentFont)
         let mainWidth = max(0, available - commentWidth - slack)
         let shortened = truncateMiddle(row.text, font: font, availableWidth: mainWidth, measurer: m)
         if shortened != row.text {
@@ -242,9 +261,12 @@ func calculateHorizontalLayout(items: [CandidateItem], fontName: String, fontSiz
 /// `config.maxHeight` are left out. The width follows the content, not `minWidth`.
 func calculateVerticalLayout(items: [CandidateItem], fontName: String, fontSize: Int,
                              config cfg: LayoutConfig, letterLabels: Bool = false,
+                             typeScale: TypeScale = TypeScale(),
                              measurer base: TextMeasuring) -> CandidateLayoutResult {
     let m = RoundedMeasurer(base: base)
     let font = FontSpec(name: fontName, typographicPoints: fontSize)
+    let labelFont = TypeScale.font(name: fontName, points: fontSize, scale: typeScale.label)
+    let commentFont = TypeScale.font(name: fontName, points: fontSize, scale: typeScale.comment)
     var result = CandidateLayoutResult()
     let glossFont = FontSpec(name: fontName, typographicPoints: glossFontPoint(fontSize: fontSize))
     let rh = items.isEmpty ? m.lineHeight(font) : rowHeight(m, font: font, texts: items.flatMap {
@@ -269,9 +291,9 @@ func calculateVerticalLayout(items: [CandidateItem], fontName: String, fontSize:
     // First pass: the widest label and text columns.
     var widestLabel: CGFloat = 0, widestText: CGFloat = 0
     for (i, item) in items.enumerated() {
-        let labelWidth = m.width(candidateLabel(index: i, letters: letterLabels), font)
+        let labelWidth = m.width(candidateLabel(index: i, letters: letterLabels), labelFont)
         let comment = formatComment(item.comment)
-        let textWidth = m.width(item.text, font) + m.width(comment, font) + slack
+        let textWidth = m.width(item.text, font) + m.width(comment, commentFont) + slack
             + (item.recommended ? recommendationMarkWidth(rowHeight: rh) : 0)
         widestLabel = max(widestLabel, labelWidth)
         widestText = max(widestText, textWidth)
@@ -314,7 +336,7 @@ func calculateVerticalLayout(items: [CandidateItem], fontName: String, fontSize:
             commentRect: .zero, highlightRect: .zero, recommended: item.recommended,
             markRect: .zero, gloss: "", glossRect: .zero)
         if !comment.isEmpty {
-            let commentWidth = m.width(comment, font)
+            let commentWidth = m.width(comment, commentFont)
             row.commentRect = CGRect(left: textX + textWidth, top: y,
                                      right: textX + textWidth + commentWidth + slack, bottom: y + rh)
         }
@@ -344,7 +366,7 @@ func calculateVerticalLayout(items: [CandidateItem], fontName: String, fontSize:
     // Only one row: shorten its text in the middle when it is wider than its column.
     if result.rows.count == 1 {
         var row = result.rows[0]
-        let commentWidth = row.comment.isEmpty ? 0 : m.width(row.comment, font)
+        let commentWidth = row.comment.isEmpty ? 0 : m.width(row.comment, commentFont)
         let mainWidth = max(0, widestText - commentWidth - slack)
         let shortened = truncateMiddle(row.text, font: font, availableWidth: mainWidth, measurer: m)
         if shortened != row.text {

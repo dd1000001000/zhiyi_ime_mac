@@ -228,7 +228,7 @@ bool LayaRerank::promote_model_sentence(const Config&, const std::string&, Trans
 }
 
 std::unique_ptr<SpanScorer> LayaRerank::span_scorer(const Config& config,
-                                                    const std::string& context) {
+                                                    const std::string& context, char) {
     if (!config.laya.enable || !config.laya.continuation) return nullptr;
     auto& s = fake_laya::state();
     bool background = false;
@@ -242,12 +242,19 @@ std::unique_ptr<SpanScorer> LayaRerank::span_scorer(const Config& config,
         static_cast<std::size_t>((std::max)(1, config.laya.continuation_min_syllables)));
 }
 
+bool LayaRerank::prepare_sentences(const Config&, const std::string&, const std::string&,
+                                   const TranslationResult&, SpanScorer&) {
+    return false;
+}
+
 bool LayaRerank::apply_english(const Config&, const std::string&, const std::string&,
                                std::vector<EnglishWord>&) {
     return false;
 }
 
 void LayaRerank::preload(const Config&) {}
+
+void LayaRerank::configure(const Config&) {}
 
 LayaRerankStats LayaRerank::stats() const {
     LayaRerankStats stats;
@@ -274,7 +281,8 @@ std::shared_ptr<const ContinuationWork> LayaRerank::take_continuation_work(SpanS
     return work;
 }
 
-bool LayaRerank::compute_continuation(const Config&, const ContinuationWork& work) {
+bool LayaRerank::compute_continuation(const Config&, const ContinuationWork& work,
+                                      const std::function<bool()>& stale) {
     auto& s = fake_laya::state();
     std::function<void(const ContinuationWork&)> hook;
     {
@@ -283,9 +291,10 @@ bool LayaRerank::compute_continuation(const Config&, const ContinuationWork& wor
         hook = s.compute_hook;
     }
     if (hook) hook(work);
+    const bool dropped = stale && stale();  // outside the mutex: it takes the worker's
     std::lock_guard<std::mutex> lock(s.mutex);
     ++s.counters.computes_finished;
-    if (!s.model_ready) return false;
+    if (!s.model_ready || dropped) return false;
     for (const std::string& key : work.keys) {
         s.cache.insert(key);
         s.computed.push_back(key);

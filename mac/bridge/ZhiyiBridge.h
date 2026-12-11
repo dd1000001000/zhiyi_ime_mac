@@ -105,6 +105,11 @@ typedef NS_OPTIONS(uint64_t, ZYBClientCapabilities) {
     ZYBClientCapabilityVoiceKey = 1ULL << 4,
     // After a commit the engine can answer with a page of next words (no composition).
     ZYBClientCapabilityNextWords = 1ULL << 5,
+    // Aux codes (docs/aux-code.md): the shell takes ZYBPreedit.auxSuffix and
+    // ZYBKeyResult.auxError. Without it the engine refuses a click while the codes match nothing.
+    ZYBClientCapabilityAuxCode = 1ULL << 6,
+    // Context longer than the pipe's 256 units (only recorded: in this process there is no pipe).
+    ZYBClientCapabilityLongContext = 1ULL << 7,
 };
 
 // The modifier bits of cxxime::KeyEvent::modifiers. There is no Command bit: the engine does not
@@ -222,7 +227,7 @@ NS_SWIFT_SENDABLE
 @property (nonatomic, readonly) BOOL englishWords;
 @property (nonatomic, readonly) ZYBInputMode inputMode;
 @property (nonatomic, readonly) ZYBPinyinStyle pinyinStyle;
-// 0 Microsoft, 1 Xiaohe, 2 Ziranma, 3 Sogou, 4 Smart ABC.
+// 0 Microsoft, 1 Xiaohe, 2 Ziranma, 3 Sogou, 4 Smart ABC, 7 an imported scheme.
 @property (nonatomic, readonly) NSUInteger shuangpinScheme;
 @property (nonatomic, readonly) uint64_t revision;
 @property (nonatomic, readonly) uint32_t rawFlags;  // cxxime::ImeStatus::flags, for logs only
@@ -277,6 +282,8 @@ NS_SWIFT_SENDABLE
 // The segment being worked on (the one the candidates are for).
 @property (nonatomic, readonly) NSUInteger focusedStart;
 @property (nonatomic, readonly) NSUInteger focusedEnd;
+// Aux codes: units at the end of `text` that are the lead key and letters; 0 when there are none.
+@property (nonatomic, readonly) NSUInteger auxSuffix;
 - (instancetype)init NS_UNAVAILABLE;
 @end
 
@@ -310,6 +317,8 @@ NS_SWIFT_SENDABLE
 // if the application ends the composition by itself.
 @property (nonatomic, readonly) ZYBPreedit *logicalPreedit;
 @property (nonatomic, readonly) BOOL hasSyllableBoundaries;
+// The aux codes match no candidate: nothing is highlighted and Enter commits the typed text.
+@property (nonatomic, readonly) BOOL auxError;
 // The page; empty items when neither composing nor predicting.
 @property (nonatomic, readonly) ZYBCandidatePage *page;
 // Send it back with a click on a candidate of this page (selectCandidateAtIndex:revision:).
@@ -446,8 +455,8 @@ NS_SWIFT_UI_ACTOR
 
 // ---- Context and privacy ----
 
-// The text before the caret (UTF-16 in, at most 256 units are used; the shell cuts on a
-// character boundary). `textRead`: the text was read and replaces the context; NO with
+// The text before the caret (UTF-16 in, at most 1024 units are used, cut on a character
+// boundary; the engine then trims for each of its uses). `textRead`: the text was read and replaces the context; NO with
 // `newInputBox` YES: another input box that could not be read (clears the context); both NO:
 // nothing is sent. The session keeps it (SessionManager::set_context) as the context of the
 // reranking model and the next words (联想): used by builds with the model (-DZHIYI_LAYA=ON),
@@ -462,12 +471,16 @@ NS_SWIFT_UI_ACTOR
 - (BOOL)setInputTargetApp:(NSString *)app
               windowTitle:(NSString *)windowTitle
     NS_SWIFT_NAME(setInputTarget(app:windowTitle:));
-// NOT SUPPORTED YET: the engine has no per-session switch that stops learning and logging
-// (SessionManager has no such call). Always returns NO and does
-// nothing. The shell keeps keys of a secure input field away from the engine instead
-// (mac/ime/README.md, "Secure input"). Reserved so that adding the engine switch later does not
-// change the contract: it will return YES when the switch exists.
+// YES: the input box is private (secure input). The engine forgets the context it holds, keeps
+// nothing committed in it as context and does not collect it, until a box that is not private is
+// reported. NO: another input box that is not private and cannot be read (setContext does that
+// too). The shell keeps the keys of a secure input field away from the engine as before
+// (mac/ime/README.md, "Secure input").
 - (BOOL)setPrivateInput:(BOOL)isPrivate NS_SWIFT_NAME(setPrivateInput(_:));
+// Whether a model plugin may be given anything of this session (word choice, composition, next
+// words, translation, voice). NO until the shell says YES; the shell says NO for a terminal. Say it
+// before the first context report.
+- (BOOL)setPluginsAllowed:(BOOL)allowed NS_SWIFT_NAME(setPluginsAllowed(_:));
 
 // ---- Voice input (docs/voice-input.md, mac/voice/README.md) ----
 // All three do nothing (and answer idle) without voice input, or after the session ended.
@@ -580,7 +593,7 @@ NS_SWIFT_UI_ACTOR
 // NextWords get `candidatesDidChange`.
 @property (nonatomic) BOOL backgroundRefresh;
 // The query deadline of the engines in milliseconds (0: none, for tests that must not depend on
-// the speed of the machine). Default: the engine's own (30 ms).
+// the speed of the machine). Default: the engine's own (500 ms).
 @property (nonatomic) NSInteger queryDeadlineMilliseconds;
 // The control channel the settings program talks to: "dev" or "release",
 // the CHANNEL of mac/package/product.env. With runsBackgroundWorkers the service then listens on
@@ -596,6 +609,32 @@ NS_SWIFT_UI_ACTOR
 
 // The one engine service of the process. All methods: main thread, except those marked.
 NS_SWIFT_UI_ACTOR
+/// What the person at this Mac is asked before a model plugin may run (and, for voice input, a
+/// second time). The settings program only asks the input method to confirm a plugin
+/// (kPluginRequest); the answer is given here, in a window of the input method's own. The texts a
+/// plugin wrote itself are each on one line and cannot turn the reading direction.
+@interface ZYBPluginQuestion : NSObject
+/// The second confirmation, for voice input.
+@property (nonatomic, readonly) BOOL voice;
+/// The interface language is Chinese.
+@property (nonatomic, readonly) BOOL chinese;
+@property (nonatomic, readonly, copy) NSString *pluginID;
+@property (nonatomic, readonly, copy) NSString *title;
+/// The whole question; it can be long, so it is shown where it can be scrolled.
+@property (nonatomic, readonly, copy) NSString *message;
+/// The program that will be started; @"" for the voice question.
+@property (nonatomic, readonly, copy) NSString *program;
+/// What the code signature of that program says, to be shown apart from `message`: "unsigned",
+/// "broken", "adhoc", "untrusted" (a certificate Apple did not issue: no name is given), "signed"
+/// (by `signer`, of `team`) or "apple".
+@property (nonatomic, readonly, copy) NSString *signatureState;
+@property (nonatomic, readonly, copy) NSString *signer;
+@property (nonatomic, readonly, copy) NSString *team;
+/// The program was downloaded (it carries the quarantine mark).
+@property (nonatomic, readonly) BOOL quarantined;
+- (instancetype)init NS_UNAVAILABLE;
+@end
+
 @interface ZYBService : NSObject
 
 - (instancetype)init;
@@ -633,7 +672,8 @@ NS_SWIFT_UI_ACTOR
 - (void)loseEngineForTesting;
 
 // Ends every session, then the exit sequence of ServerApp::finalize / prepare_user_data_shutdown,
-// in this order: stop the control server (it waits for a control request that runs), stop voice
+// in this order: stop the control server (it waits for a control request that runs), stop the
+// model plugins (their processes are ended; what waits for one is answered at once), stop voice
 // input when it was started (the microphone is closed and the recognizer process gone), end the
 // offline translator (its model server process is gone when this returns), stop the
 // continuation workers, the log maintenance, the dictionary monitor and
@@ -672,12 +712,34 @@ NS_SWIFT_UI_ACTOR
 // The effective settings as the runtime JSON (cxxime::Config::to_runtime_json: sections "style",
 // "layout", "engine", "ascii_composer", "theme", "learning", "ui" ...): what
 // CandidateStyle(config:) reads. A snapshot, any thread; empty before the service started.
+// While a user skin is applied ("skin_applied"), "resolved_color_schemes" holds its colours in the
+// scheme named by "theme", "layout" its geometry, "style" its font, and "skin_look" the rest
+// (pictures, shadow, the colours with their alpha: shared/include/cxxime/skin_look.h).
 @property (nonatomic, copy, readonly) NSString *runtimeConfigJSON NS_SWIFT_NONISOLATED;
+// What the settings in force ask of the shell about the text before the caret
+// (engine context_budget.h, as the Windows text service decides it). `contextWanted`: tell the
+// engine about the input box at the start of a composition (setContext), for the built-in model,
+// a plugin (word choice, composition, next words, translation or voice) or the offline translator.
+// `contextReadUnits`: how many UTF-16 units to read,
+// at most 1024; may be 0 while wanted. `voicePluginChosen`: the settings choose a voice plugin this
+// build can run (cxxime::voice_plugin_chosen): only then does a voice key press need the box.
+// `nextWordsWanted`: a commit may be answered with next words (laya.next_words, and the built-in
+// model is on or a plugin is chosen for them). NO and 0 when the service is not running. Any thread.
+@property (nonatomic, readonly) BOOL contextWanted NS_SWIFT_NONISOLATED;
+@property (nonatomic, readonly) NSInteger contextReadUnits NS_SWIFT_NONISOLATED;
+@property (nonatomic, readonly) BOOL voicePluginChosen NS_SWIFT_NONISOLATED;
+@property (nonatomic, readonly) BOOL nextWordsWanted NS_SWIFT_NONISOLATED;
 // Called on the main queue after new settings were applied (the settings writer applied a patch:
 // a style key, the menu, later the settings program), with the new runtime JSON; also after a data
 // folder move started the engine on another folder, with that folder's settings (they can differ:
 // "use the data there").
 @property (nonatomic, copy, nullable) void (^configDidChange)(NSString *runtimeConfigJSON);
+// Called on the main queue when a model plugin has to be confirmed: show the question and call
+// `answer` once with what the person chose (closing the window is NO). Nil: nothing can be
+// confirmed. A question left unanswered counts as NO after ten minutes. `pluginQuestionWithdrawn`
+// is called, on the main queue, when the question shown is not waiting any more: close it.
+@property (nonatomic, copy, nullable) void (^pluginQuestionHandler)(ZYBPluginQuestion *question, void (^answer)(BOOL yes));
+@property (nonatomic, copy, nullable) void (^pluginQuestionWithdrawn)(void);
 // Merges a JSON merge patch ("{\"style\":{\"font_point\":16}}") into the user's default.json: queues
 // it on the writer thread and returns at once (the settings are applied some milliseconds later,
 // then `configDidChange` fires). Any thread. NO when the service is not running or the text is
@@ -700,6 +762,17 @@ NS_SWIFT_UI_ACTOR
 // "中文 · 全拼 · 半角 · 中文标点" (ime_status_summary), for a tooltip or the About box.
 - (NSString *)summaryForStatus:(ZYBImeStatus *)status NS_SWIFT_NAME(summary(for:));
 
+@end
+
+// ---- User skins ----
+
+// The crash guard of a skin's pictures: the input method decodes them when the skin loads, and the
+// candidate window puts these two around its own first decoding and drawing of them (each begin
+// with its end, any thread). `imageSignature` is "image_signature" of "skin_look"; @"" does
+// nothing. A process that dies in between starts the next time with that skin's pictures off.
+@interface ZYBService (Skin)
++ (void)beginSkinImageUse:(NSString *)imageSignature NS_SWIFT_NAME(beginSkinImageUse(_:));
++ (void)endSkinImageUse:(NSString *)imageSignature NS_SWIFT_NAME(endSkinImageUse(_:));
 @end
 
 NS_ASSUME_NONNULL_END

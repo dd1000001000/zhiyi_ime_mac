@@ -5,8 +5,11 @@
 - [Building from source](build.md) (Chinese)
 - [Licence inventory](licenses.md) (Chinese)
 - [Privacy notes, macOS section](../privacy.en.md#macos)
+- [Release notes for 1.8.0](../release-notes/1.8.0.en-US.md)
+- Features: [Auxiliary codes](../aux-code.en.md), [Input scheme packs](../schemes.md) (Chinese), [Skins](../skins.en.md),
+  [Next words](../next-words.md) (Chinese), [Model plugins](../model-plugins.en.md)
 
-The macOS version is still in development. The public releases are called **Zhiyi** (知意 on a Chinese
+The public releases are called **Zhiyi** (知意 on a Chinese
 system); the application is `ZhiyiIME.app`, the data folder name is `ZhiyiIME` and the bundle ID is
 `io.github.dd1000001000.inputmethod.zhiyi`. These names are used below.
 
@@ -18,8 +21,9 @@ The following have been tried on a Mac with Apple silicon: the first installatio
 adding the input method without logging out, typing, next words, English word candidates, paging, the
 menu bar button, downloading the translation model and the SenseVoice model in Settings, translation of
 candidates and sentences, voice input with a real microphone, and typing in a browser, in Terminal, in
-WeChat and in a password field. **Upgrading, uninstalling and macOS 14 to 26 have not been tried.** The
-rest of this page was written from the sources and packaging scripts; what is marked "unverified" has
+WeChat and in a password field. **Uninstalling, upgrading from 1.7.4 beta and macOS 14 to 26 have not been
+tried.** The skins, auxiliary codes, imported schemes and model plugins new in 1.8.0 have automated tests but have
+not been tried one by one in an installed application. The rest of this page was written from the sources and packaging scripts; what is marked "unverified" has
 not been tried.
 
 ## Requirements
@@ -35,7 +39,7 @@ left out is greyed out or empty in Settings.
 
 | Part | What it adds |
 |---|---|
-| Base | Pinyin, Wubi, shuangpin and English input, the candidate window, the settings program |
+| Base | Pinyin, Wubi, shuangpin and English input, auxiliary codes (the data of the three built-in schemes), skins, the candidate window, the settings program, what runs model plugins, the command line tools `zhiyi-skin` and `zhiyi-scheme` |
 | Recommendation model and ONNX Runtime (word n-gram optional) | context-aware candidates, long-sentence composition, next words |
 | `llama-server` and the Chinese-English and English-Chinese language packs | the built-in packs of learning mode, offline translation (the model is downloaded separately) |
 | `zhiyi-asr-worker` and ONNX Runtime | voice input (the models are downloaded separately) |
@@ -92,9 +96,10 @@ guide" page: whether the input method is added and in use, and the two privacy c
 installation the installer script also tries to open that page itself; the window the
 installer opens checks neither for language pack updates nor for a new version of the application.
 
-**Upgrading** (not tried yet): run the new package; there is nothing to add again. A text field that had the focus
+**Upgrading** (from 1.7.4 beta not tried yet): run the new package; there is nothing to add again. A text field that had the focus
 before the upgrade may not reconnect: open a new window or reopen the program. Every release is signed
-with the same certificate, so the microphone permission **should survive** an upgrade. An ad hoc signed build of your own has a new identity every time, so the
+with the same certificate, so by design the microphone permission survives an upgrade, but macOS may still ask again after this
+update (see [Microphone permission](#microphone-permission)). An ad hoc signed build of your own has a new identity every time, so the
 permission is lost by an upgrade and has to be given again; so it is when you change between a release
 and a build of your own.
 
@@ -105,41 +110,45 @@ and offer to start it; "Setup guide", "Updates" and "About" still open.
 
 | Page | Contents |
 |---|---|
-| General | Chinese input style, shuangpin scheme, English word mode and spelling correction, auto space, emoji candidates; the three recommendation switches (greyed without the model); theme (light / dark), font size, horizontal / vertical, candidates per page, interface language; moving the data folder |
+| General | Chinese input style, shuangpin scheme, the aux code switch and shape code (both with "Import..." and "Manage…" for scheme packs), English word mode and spelling correction, auto space, English words inside pinyin sentences, emoji and symbol candidates; the three recommendation switches (greyed without the model and without a plugin that takes over); the theme of the settings window itself, interface language; moving the data folder |
+| Skins | the built-in light and dark looks and imported skins (use, import, rename, delete, refresh, open the skins folder); the candidate box's colour (light / dark / follow the system), font size, horizontal / vertical, candidates per page. See [Skins](../skins.en.md) |
 | Fuzzy pinyin | the switch and ten fuzzy pairs |
-| Keys | the switch keys for Chinese/English, input style, punctuation and width, the voice key (tap / hold), two paging keys |
-| Dictionary | self-learning, clearing learned data, exporting and importing a backup (`.zhiyi-backup`: settings, lexicon and learning records) |
+| Keys | the switch keys for Chinese/English, input style, punctuation and width, the voice key (tap / hold), two paging keys (`-` and `=` by default) |
+| Dictionary | self-learning, clearing learned data, exporting and importing a backup (`.zhiyi-backup`: settings, lexicon and learning records; not skins, input scheme packs, model plugins or auxiliary code tables of your own) |
 | Word lists | switching, removing and importing word lists (`.scel`, `.yaml`, `.yml`, `.txt`, `.csv`, `.tsv`), adding and editing your own words |
 | Phrases | custom phrases: on/off, add, edit, remove, position, import (Sogou phrases, Rime `custom_phrase.txt`), export, clear |
-| Voice input | on/off (off by default), model (SenseVoice or Qwen3-ASR), language, numbers and dates as digits (greyed for Qwen3-ASR), download / check / update / remove the model, import an offline package, a button to the system's microphone settings. Greyed without the recognizer |
-| Learning | the translation language of Chinese and of English candidates, downloading / checking / importing language packs, offline translation and its device (Metal or CPU), the translation model. Translations are shown in the vertical layout only |
-| Advanced | U and V modes, the custom punctuation table |
+| Learning | the translation language of Chinese and of English candidates, downloading / checking / importing language packs. Translations are shown in the vertical layout only |
+| Models | which model serves word choice, sentences, next words, translation and voice (Zhiyi built-in or a plugin), and for the first four how much "Context" each gets; downloading the offline translation model and its device (Metal or CPU); downloading the voice models, recognition language and numbers; the microphone permission; importing, deleting, reloading and inspecting plugins. See [Model plugins](../model-plugins.en.md) |
+| Advanced | U and V modes; the aux code lead key, which character, showing the code and "My code table" (see [Auxiliary codes](../aux-code.en.md)); the custom punctuation table |
 | Privacy | the two switches of the improvement program, deleting all records, opening the log folder; see the [privacy notes](../privacy.en.md#macos) |
 | Updates | the "Check for updates when Settings opens" switch, the current version, "Check now" and "Update now". In-app updates exist only in a build made with both an update address and the public key of the updates; otherwise (the developer build, and builds made before the key is in `product.env`) the page says "Updates are not available in this build.", no new version of the application is looked for and the switch is about the language packs only |
 | Setup guide | macOS only: the state of the input method and how to add it |
 | About | version, project links, "Export Diagnostics…" |
 
-**Text before the caret**: while context recommendation is on (the switch for recommending and composing
-by context on the "General" page, setting `laya.enable`), the input method reads the text before the
-caret when you start typing. Offline translation gives the last 32 characters of it, at most, to the
-translation model along with the words to translate; the length is the setting
-`learning.translator_context_chars` (default 32, at most 256, not in the Settings window). With context
-recommendation off the input box is not read, and the translator's context is the text committed with
-Zhiyi before. In the translation model's prompt each run of line breaks in that context becomes one
-space, so that the model does not translate a line of the context instead of the candidate.
-Nothing is read in terminal programs or in secure keyboard entry; see the
-[privacy notes](../privacy.en.md#macos).
+Changes apply at once; there are no "OK" or "Apply" buttons. Command + F searches the settings (by Chinese, English or pinyin
+initials).
+
+**Text before the caret**: the input method reads it when you start typing while context recommendation is on
+(the switch for recommending and composing by context on the "General" page, setting `laya.enable`), a model plugin
+is chosen, or learning mode uses the built-in translation model. How much each model gets is set by "Context" in the
+rows of the "Models" page (by default 128 for word choice, 128 for sentences, 256 for next words, 32 for translation).
+Nothing is read in terminal programs or in secure keyboard entry; see the [privacy notes](../privacy.en.md#macos).
 
 The built-in language packs are copied into the data folder when **the settings program has been
 opened once**; before that learning mode has no translations.
 
 **Network use when Settings opens**: "Check for updates when Settings opens" on the "Updates" page is
 on by default. With it on, each start of the settings program fetches the language pack list once from
-GitHub (`github.com` and the file servers it redirects to) when a language pack is installed; no pack
-is downloaded. A build with in-app updates also asks the project's GitHub releases for a new version of
-the application. The one start made by the installer asks for neither. With the switch off nothing is
+GitHub and its mirror on ModelScope when a language pack is installed; no pack is downloaded. A build
+with in-app updates also asks the project's GitHub releases for a new version of the application. The one start made by the installer asks for neither. With the switch off nothing is
 requested by itself; the download, update and check buttons still go online when you click them. What
 the requests carry is in the [privacy notes](../privacy.en.md#macos).
+
+**Where downloads come from**: language packs, the translation model and the voice models are on the GitHub
+releases and on a mirror on ModelScope. The list is asked from both at once and the files come from the side
+that answers first; a broken, missing or slow download moves to the other side. Whichever side a file comes
+from, it must match the size and SHA-256 in the same signed list. Updates of the application itself come
+from GitHub only.
 
 The data folder cannot be changed while a language pack or model is being downloaded, imported,
 copied or removed; a check for updates does not hold it up.
@@ -161,6 +170,8 @@ copied or removed; a check for updates does not hold it up.
   default. F12, Caps Lock and shortcuts the system takes for itself cannot be recorded.
 - A modifier held longer than 0.5 s, or with the selection moved meanwhile, does not count as a tap.
 - On a laptop keyboard Page Up / Page Down are fn + the arrow keys.
+- Candidates page with `-` and `=` by default ("Keys" page); if you saved "Not used" in 1.7.4 beta it stays so. In the English
+  word mode only Page Up / Page Down turn the page; the character page keys type as punctuation.
 - In learning mode Control + a digit types the translation; if Mission Control holds Control + digits,
   change that in System Settings first.
 - How Caps Lock, function keys and system shortcuts behave on a real system is **unverified**.
@@ -178,12 +189,16 @@ copied or removed; a check for updates does not hold it up.
   program holds it, Zhiyi does not work either.
 - Text before the caret is not read in terminal programs (Terminal, iTerm2, kitty, WezTerm, Alacritty,
   Ghostty, Warp, Hyper).
+- A browser's private window is not recognised: there, as in any other box, the text before the caret is
+  read, plugins are called, and input is recorded (tier 2) and learned. Only secure keyboard entry and
+  terminal programs are recognised.
 - The data folder can only move to an ordinary folder on the Mac's own disk: Desktop, Documents,
   Downloads, iCloud Drive, other applications' folders, removable and network disks and temporary
   folders are refused.
 - The candidate window and the 中 / 英 hint at the caret have a glass look: a translucent system material
-  under a veil of the theme's background colour, a soft translucent selection row and a larger window corner
-  radius. The light theme takes the light material and the dark theme the dark one, whatever the system
+  under a veil of the theme's background colour, and a larger window corner radius. The selected row is a
+  solid accent-coloured pill with the built-in light and dark themes, and a soft translucent bar with any
+  other colour scheme. The light theme takes the light material and the dark theme the dark one, whatever the system
   appearance is. Turning on "Reduce transparency" or "Increase contrast" in System Settings makes the window
   opaque again at once (the colours and corners of the Windows build), without a restart. **This look has
   only been seen on macOS 27. macOS 14, 15 and 26 use other system interfaces (an NSVisualEffectView
@@ -202,12 +217,14 @@ copied or removed; a check for updates does not hold it up.
   keyboard entry starts.
 - Voice input has been tried with a real microphone. The detection of a released held key and the voice
   bar over each kind of application are **not verified one by one**.
+- A voice plugin also needs one built-in voice model downloaded (either one): the speech detector (Silero VAD) it
+  uses comes with that download. With none, the voice card on the Models page says so and downloads one.
 
 ### Not available
 
-- Skins and plugins. The candidate window has the built-in light and dark colour schemes only.
 - Running the recommendation model or voice recognition on a graphics card (DirectML is a Windows
   component).
+- A skin preview in Settings (colour swatches only) and `zhiyi-skin preview`.
 - A "start at sign-in" switch.
 - Silent updates: an in-app update downloads the package and opens the system's Installer; you finish
   the installation (see "Updates" above).
@@ -219,13 +236,18 @@ Only voice input uses the microphone, and only the input method process does; th
 neither records nor asks for the permission. Only an application built with voice input declares that
 it uses the microphone.
 
-1. Turn voice input on and download a model on the "Voice input" page, and set a voice key on the
-   "Keys" page.
+1. In the "Voice" row of the "Models" page choose a voice model (you are asked to download it if it is not there),
+   and set a voice key on the "Keys" page.
 2. The first press of the voice key makes macOS ask. That press records nothing: allow it, then press
    again.
 3. If you refused, turn Zhiyi on in System Settings > Privacy & Security > Microphone.
 
-Turning it on again in the microphone list after refusing is **unverified**. How
+**Voice input does not work after an update**: macOS may ask for the microphone again; allow it as before. If it does not ask,
+and the list shows Zhiyi as on while it still has no access (the entry belongs to the old version), turn Zhiyi off and on again
+there; if that does not help, run `tccutil reset Microphone io.github.dd1000001000.inputmethod.zhiyi` in Terminal to clear the
+entry, then press the voice key and allow it.
+
+Turning it on again in the microphone list after refusing, and the two ways of clearing an old entry above, are **unverified**. How
 recordings are handled is in the [privacy notes](../privacy.en.md#macos).
 
 ## Uninstalling
@@ -274,6 +296,10 @@ The default data folder is `~/Library/Application Support/ZhiyiIME/`.
 | Language packs | `glossary/` |
 | Offline translation model | `translator/` |
 | Voice models | `local/voice/` (SenseVoice), `local/voice-qwen3-asr/` |
+| Skins | `skins/` |
+| Imported shuangpin and aux code schemes | `schemes/` |
+| My aux code tables | `auxcode/` |
+| Model plugins | `plugins/`; plugin data and the confirmations are in `local/` |
 | Logs and improvement program records | `logs/` |
 
 The folder can be moved on the "General" page; the data is then in `<chosen folder>/ZhiyiIME/`, and

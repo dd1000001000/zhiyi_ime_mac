@@ -9,6 +9,9 @@ import Foundation
 struct AppSettings: Equatable {
     var adapter = AdapterSettings()
     var style = CandidateStyle()
+    /// "resolved_color_schemes": the colour schemes as the engine has them (a skin's colours are in
+    /// the scheme named by the theme). Empty when the configuration has none.
+    var colorSchemes = ThemeCatalog()
 
     init() {}
 
@@ -18,6 +21,9 @@ struct AppSettings: Equatable {
         adapter.uiLanguageIsChinese = uiLanguageIsChinese
         guard let root = JSONValue.parse(runtimeJSON), root.entries != nil else { return }
         style = CandidateStyle(config: root)
+        if let section = root["resolved_color_schemes"], let schemes = ThemeCatalog(schemes: section) {
+            colorSchemes = schemes
+        }
 
         if let type = root["style"]?["preedit_type"]?.stringValue,
            type == "composition" || type == "preview" {
@@ -40,7 +46,8 @@ struct AppSettings: Equatable {
     }
 }
 
-/// data/themes.json from the bundled data folder, the colour schemes the candidate window uses.
+/// data/themes.json from the bundled data folder: what the colour schemes are before the engine's
+/// configuration is there, and under `AppSettings.colorSchemes` after it.
 /// The built-in fallback theme when the file is missing or invalid (as Config::load_themes).
 func loadThemeCatalog(dataDirectory: URL) -> ThemeCatalog {
     let url = dataDirectory.appendingPathComponent("themes.json")

@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
-// The parts of the Voice input page that are not one configuration value: what keeps voice input
+// The voice parts of the Models page that are not one configuration value: what keeps voice input
 // from working, the voice key (set on the Keys page), the chosen model's download, and where the
 // microphone is allowed. What they show and do is Core/PackLogic.swift and Core/VoiceLogic.swift.
 // Nothing here touches the microphone: it is the input method's.
@@ -61,7 +61,8 @@ struct VoiceModelRows: View {
             }
             .disabled(!packs.ready || !voice.canImport)
         }
-        HintText(text.tr(voice.hintKey))
+        // What the built-in model is and where it recognizes: not so while a plugin does.
+        if voice.plugin == nil { HintText(text.tr(voice.hintKey)) }
         if let line = voice.trialLine {
             if voice.trialFailed {
                 Text(line.resolve(text.strings))
@@ -114,6 +115,7 @@ struct MicrophoneSection: View {
     var body: some View {
         Section(text.tr("mac.voice.microphone")) {
             HintText(text.tr("mac.voice.microphone_hint"))
+                .searchAnchor("microphone")
             Button(text.tr("mac.voice.microphone_open")) { voice.openMicrophoneSettings() }
             if voice.paneFailed {
                 Text(text.tr("mac.voice.microphone_failed"))

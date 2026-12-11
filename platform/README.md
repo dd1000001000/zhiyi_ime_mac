@@ -32,7 +32,8 @@ the files it does not produce.
 OUT="$PWD/build-mac/data"
 PYTHONDONTWRITEBYTECODE=1 python3 scripts/prepare_dictionary_bundle.py \
   --data-dir data --output-dir "$OUT" \
-  --topn-builder build-mac/release/tools/topn_index/topn_builder
+  --topn-builder build-mac/release/tools/topn_index/topn_builder \
+  --scheme-tool build-mac/release/tools/zhiyi_scheme/zhiyi-scheme
 cp data/default.json data/punctuation.json data/english.words.tsv data/uv_chars.tsv "$OUT"
 ```
 

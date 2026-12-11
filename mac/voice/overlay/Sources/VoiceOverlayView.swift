@@ -13,8 +13,11 @@ struct VoiceOverlayContent: Equatable {
     var message = VoiceOverlayMessage.noSpeech
     /// The levels as shown (smoothed), newest last.
     var levels = [Float](repeating: 0, count: voiceOverlayLevelCount)
-    /// The whole text while speaking, as one line ("" none).
+    /// The whole text while speaking, as one line ("" none). While recognizing: the plugin's text
+    /// that is kept.
     var partial = ""
+    /// A plugin recognizing.
+    var wait: VoiceOverlayWait?
     /// The animation's time in seconds.
     var phase: Double = 0
     /// nil: light or dark by the view's appearance.
@@ -141,22 +144,37 @@ final class VoiceOverlayView: NSView {
 
     private var strings: VoiceOverlayStrings { content.english ? .english : .chinese }
 
+    /// "Recognizing", with a plugin also the seconds waited and its name.
+    var recognizingLabel: String {
+        guard let wait = content.wait else { return strings.recognizing }
+        let measure = type
+        return voiceOverlayRecognizingLabel(strings, seconds: wait.seconds, name: wait.name,
+                                            room: VoiceOverlayMetrics.recognizingLabelRoom) { measure.width($0) }
+    }
+
     var barWidth: CGFloat {
-        let textWidth = content.mode == .message ? type.width(strings.text(for: content.message)) : 0
+        let textWidth: CGFloat
+        switch content.mode {
+        case .message: textWidth = type.width(strings.text(for: content.message))
+        case .recognizing where content.wait != nil: textWidth = type.width(recognizingLabel)
+        default: textWidth = 0
+        }
         return VoiceOverlayMetrics.width(mode: content.mode, hasPartial: !content.partial.isEmpty,
-                                         messageTextWidth: textWidth)
+                                         textWidth: textWidth)
     }
 
     // Fitted once per text, font and room, not every frame.
     private func fitPartial(width: CGFloat) {
-        guard content.mode == .listening, !content.partial.isEmpty else {
+        guard content.mode == .listening || content.mode == .recognizing, !content.partial.isEmpty else {
             fittedFor = ""
             fittedPartial = ""
             fittedRoom = -1
             return
         }
-        let area = VoiceOverlayMetrics.partialText(width: width)
-        let room = area.to - area.from
+        let area = content.mode == .listening
+            ? VoiceOverlayMetrics.partialText(width: width)
+            : VoiceOverlayMetrics.keptText(width: width, labelWidth: type.width(recognizingLabel))
+        let room = max(area.to - area.from, 0)
         if room == fittedRoom && content.partial.utf8.elementsEqual(fittedFor.utf8) { return }
         fittedFor = content.partial
         fittedRoom = room
@@ -210,7 +228,7 @@ final class VoiceOverlayView: NSView {
             drawMicrophone(context, microphone, back: voiceOverlayColor(colors.accent, alpha: pulse),
                            fore: voiceOverlayColor(colors.accentText))
             let from = afterMicrophone + 14
-            let label = strings.recognizing
+            let label = recognizingLabel
             let labelWidth = type.width(label)
             drawText(context, label, from: from, to: from + labelWidth + 2, color: voiceOverlayColor(colors.text))
             context.setFillColor(voiceOverlayColor(colors.commentText))
@@ -218,6 +236,13 @@ final class VoiceOverlayView: NSView {
                 let lift = CGFloat(3 * sin(content.phase * 7 - Double(i) * 0.9))
                 let center = CGPoint(x: from + labelWidth + 9 + CGFloat(i) * 8, y: middle + 1 - max(0, lift))
                 context.fillEllipse(in: CGRect(x: center.x - 2.2, y: center.y - 2.2, width: 4.4, height: 4.4))
+            }
+            if !content.partial.isEmpty {
+                let area = VoiceOverlayMetrics.keptText(width: width, labelWidth: labelWidth)
+                if area.to > area.from {
+                    drawText(context, fittedPartial, from: area.from, to: area.to,
+                             color: voiceOverlayColor(colors.commentText))
+                }
             }
         case .message:
             drawMicrophone(context, microphone,

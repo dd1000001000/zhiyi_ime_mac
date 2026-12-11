@@ -44,6 +44,7 @@ struct DataFolderCard: View {
                     .lineLimit(2)
                     .truncationMode(.middle)
             }
+            .searchAnchor("data-location")
             HintText(hint)
             // Above the buttons: the card ends a page that scrolls, so a text added under them
             // would appear below what the window shows.

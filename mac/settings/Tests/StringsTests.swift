@@ -173,6 +173,39 @@ func registerStringsTests() {
         }
     }
 
+    TestKit.test("strings: the documents opened from the app are the Mac repository's") {
+        let directory = URL(fileURLWithPath: TestKit.stagedStringsDirectory)
+        let base = "https://github.com/dd1000001000/zhiyi_ime_mac/blob/main/"
+        for (language, suffix) in [("zh-CN", ".md"), ("en-US", ".en.md")] {
+            let strings = UIStrings.load(language: language, from: directory)
+            for (key, document) in [("privacy.doc_url", "docs/privacy"), ("plugins.doc_url", "docs/model-plugins")] {
+                TestKit.expectEqual(strings(key), base + document + suffix, "\(key) (\(language))")
+                TestKit.expect(FileManager.default.fileExists(atPath: TestKit.repositoryRoot + "/" + document + suffix),
+                               "\(document + suffix) is not in the repository")
+            }
+        }
+        // Any other *.doc_url key must be replaced the same way.
+        for key in realTable("ui.en-US.json").keys where key.hasSuffix(".doc_url") {
+            for overlay in ["ui.mac.zh-CN.json", "ui.mac.en-US.json"] {
+                TestKit.expect(realTable(overlay)[key]?.hasPrefix(base) == true, "\(key) in \(overlay)")
+            }
+        }
+    }
+
+    TestKit.test("strings: a package of the wrong kind sends people to pages this app has") {
+        let directory = URL(fileURLWithPath: TestKit.stagedStringsDirectory)
+        for language in ["zh-CN", "en-US"] {
+            let strings = UIStrings.load(language: language, from: directory)
+            // The translator and the voice models are on the Models page, in the named rows.
+            for (key, row) in [("offline.place_translator", "models.translate"), ("offline.place_voice", "models.voice")] {
+                TestKit.expect(strings(key).contains(strings("nav.models")), "\(language) \(key): \(strings(key))")
+                TestKit.expect(strings(key).contains(strings(row)), "\(language) \(key): \(strings(key))")
+                TestKit.expect(!strings(key).contains(strings("nav.voice")), "\(language) \(key): no such page here")
+            }
+            TestKit.expect(strings("scheme.err_is_offline_pack").contains(strings("nav.models")), "\(language): \(strings("scheme.err_is_offline_pack"))")
+        }
+    }
+
     /// The text of every string literal in the sources that is a key of the strings files.
     func keysUsedBySources() -> Set<String> {
         let configKeys = Set(ConfigSchema.specs.map { $0.key.description })
@@ -181,7 +214,7 @@ func registerStringsTests() {
             let directory = TestKit.repositoryRoot + "/mac/settings/Sources/" + folder
             for file in (try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? [] where file.hasSuffix(".swift") {
                 let source = readText(directory + "/" + file)
-                for match in regexMatches(#""((?:nav|general|fuzzy|keys|dictionary|backup|wordlists|words|phrases|advanced|privacy|about|punct|error|button|window|app|mac|learning|offline|lang|voice|update)\.[a-z0-9_.]+)""#, in: source) {
+                for match in regexMatches(#""((?:nav|general|fuzzy|keys|dictionary|backup|wordlists|words|phrases|advanced|privacy|about|punct|error|button|window|app|mac|learning|offline|lang|voice|update|skin|scheme|models|plugins|web)\.[a-z0-9_.]+)""#, in: source) {
                     // A literal that ends in "_" or "." is the first part of a key the code puts together,
                     // one that ends in ".json" is a file's name.
                     if !configKeys.contains(match[1]), !match[1].hasSuffix(".json"),
@@ -210,7 +243,7 @@ func registerStringsTests() {
     }
 
     // What only makes sense on Windows. Case-insensitive; `\\` is a path separator.
-    let windowsisms = #"Windows|\.exe\b|tray|托盘|taskbar|任务栏|Explorer|资源管理器|registry|注册表|\\|\bCtrl\b|\bAlt\b|开机|sign in|重启电脑|after a restart|Start menu|开始菜单|AppData|C:|\bWin\b|PageUp|PageDown|OK or Apply|not applied yet|未应用"#
+    let windowsisms = #"Windows|\.exe\b|tray|托盘|taskbar|任务栏|Explorer|资源管理器|registry|注册表|\\|\bCtrl\b|\bAlt\b|开机|sign in|重启电脑|after a restart|Start menu|开始菜单|AppData|C:|\bWin\b|PageUp|PageDown|OK or Apply|not applied yet|未应用|回收站|Recycle Bin"#
     /// Keys the pages never show on macOS and that still carry Windows wording. Each one is
     /// here with the reason; anything else with such wording must be replaced by the overlay.
     let notShownOnMac: [String: String] = [
@@ -221,7 +254,8 @@ func registerStringsTests() {
     TestKit.test("strings: no Windows wording is left on the pages' texts (after the overlay)") {
         let directory = URL(fileURLWithPath: TestKit.stagedStringsDirectory)
         let pages = Set(["general", "fuzzy", "keys", "dictionary", "backup", "wordlists", "words", "phrases", "advanced",
-                         "privacy", "about", "punct", "error", "nav", "button", "window", "app", "mac", "learning", "offline", "lang", "voice", "update"])
+                         "privacy", "about", "punct", "error", "nav", "button", "window", "app", "mac", "learning", "offline", "lang", "voice", "update",
+                         "skin", "scheme", "models", "plugins"])
         let regex = try! NSRegularExpression(pattern: windowsisms, options: [.caseInsensitive])
         var checked = 0
         for language in ["zh-CN", "en-US"] {

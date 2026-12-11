@@ -20,6 +20,9 @@ struct OverlayState {
     std::vector<int> messages;
     std::string partial;
     std::vector<std::string> partials;
+    std::string plugin;  // the last plugin shown recognizing, with its seconds and kept text
+    int seconds = -1;
+    bool kept = false;
     int levels = 0;
     int speaking_levels = 0;
     int started = 0;

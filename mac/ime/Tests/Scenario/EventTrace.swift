@@ -27,6 +27,7 @@ enum SessionCall: Equatable {
     case setContext(String, textRead: Bool, newInputBox: Bool)
     case setInputTarget(app: String, windowTitle: String)
     case setPrivate(Bool)
+    case setPluginsAllowed(Bool)
     case end
 }
 

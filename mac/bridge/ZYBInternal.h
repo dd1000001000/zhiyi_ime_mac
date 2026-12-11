@@ -29,13 +29,18 @@
 #include <cxxime/control_protocol.h>
 #include <cxxime/control_server.h>
 #include <cxxime/ipc_protocol.h>
+#include <cxxime/skin_package.h>
 
 #include "ZYBDataMove.h"
+#include "aux_code_service.h"
 #include "candidate_preference_save_worker.h"
 #include "config_store.h"
 #include "config_write_coordinator.h"
 #include "diagnostic_log_maintenance_worker.h"
 #include "phrase_service.h"
+#include "control_socket_posix.h"  // cxxime::ControlSocketOptions
+#include "plugin_admin.h"
+#include "plugin_host.h"
 #include "process_key_dispatch.h"
 #include "session_manager.h"
 #include "zyb_voice.h"
@@ -52,6 +57,14 @@ namespace zyb {
 void log_info(const char* message);
 void log_error(const char* message);
 void log_error_code(const char* message, long code);
+
+// ---- User skins (ZYBSkin.mm) ----
+
+// The skin loader's image check: every picture decoded, under the crash guard.
+bool check_skin_images(const cxxime::SkinPackage& package, std::string* failed);
+// What the shell and the control subscribers get: Config::to_runtime_json, with "skin_look"
+// (cxxime/skin_look.h) while a skin is applied.
+std::string runtime_json_of(const cxxime::Config& config);
 
 // ---- The service core ----
 
@@ -86,10 +99,12 @@ struct StartParams {
     // (nothing may be published then).
     std::function<bool()> fail_apply_for_testing;
     // Tests only: called on the main thread with the name of each step of the exit sequence as
-    // it begins ("control", "voice" (with voice input only), "translator", "continuation", "maintenance", "monitor", "phrases",
-    // "english_learning", "experience_log", "candidate_preferences", "saver", "input_state",
+    // it begins ("control", "plugins", "voice" (with voice input only), "translator", "continuation", "maintenance", "monitor", "phrases",
+    // "aux_codes", "english_learning", "experience_log", "candidate_preferences", "saver", "input_state",
     // "patch_handler", "writer").
     std::function<void(const char* step)> exit_step_hook;
+    // Tests only: where a deleted or replaced plugin goes instead of the user's Trash.
+    std::function<bool(const std::string& path)> trash_for_testing;
 };
 
 // Whether this build has the context model (-DZHIYI_LAYA=ON: the bridge is compiled with
@@ -134,6 +149,12 @@ public:
     // after the status became "scheduled"): the service must stop this core and run the move
     // (ZYBService.mm). It only queues to the main queue; the answer is sent after it returns.
     std::function<void(const datamove::Plan& plan)> on_data_move;
+    // The consent to a model plugin (kPluginRequest "confirm"): puts the question on screen and
+    // calls `answer` later, from any thread. On the admin's thread; only queues to the main queue.
+    // Not set: nobody is asked and nothing is confirmed.
+    std::function<bool(const cxxime::plugin::Question& question, std::function<void(bool)> answer)> on_plugin_question;
+    // The question asked last is not waiting any more.
+    std::function<void()> on_plugin_question_withdrawn;
 
     // The order of ServerApp::initialize. Main thread. false: *failure says why, nothing runs.
     bool start(const StartParams& params, StartFailure* failure);
@@ -195,8 +216,8 @@ private:
     // rebuilds the engine of each session and keeps a
     // composition that is open where it can be read again in the new dictionaries (letters,
     // cursor, picks, page, highlight: Engine::apply_runtime_state(.., true)); one that cannot be
-    // (English words, inline ASCII, letters that would mean something else) is dropped and the
-    // shell finds out by the answer (any thread).
+    // (inline ASCII, letters that would mean something else) is dropped and the shell finds out
+    // by the answer (any thread).
     void notify_sessions();
     // ZYBControl.mm. start_control_server never fails the start: a server that cannot start is
     // logged and the engine runs without it. stop_control_server waits for the handlers that run.
@@ -209,6 +230,8 @@ private:
     bool handle_control_request(cxxime::ControlMessageType request_type, const std::string& payload,
                                 cxxime::ControlMessageType* response_type,
                                 std::string* response_payload);
+    // ZYBPlugins.mm: what settings may ask about model plugins (server/src/plugin_admin.h).
+    void start_plugin_admin();
     // ZYBDataMove.mm: query, check and move of the user data folder.
     bool handle_data_folder_request(const std::string& payload, std::string* response_payload);
     void exit_step(const char* name, const std::function<void()>& step);
@@ -218,7 +241,11 @@ private:
     std::string bundle_dir_;
     std::function<bool()> fail_apply_;
     std::function<void(const char*)> exit_step_hook_;
+    std::function<bool(const std::string&)> trash_;
 
+    // User model plugins (server/src/plugin_host.h): nothing runs unless one is enabled and chosen.
+    // Before mgr_ and voice_, which use it: destroyed after them.
+    std::unique_ptr<cxxime::plugin::Host> plugins_;
     SessionManager mgr_;
     // Before writer_ as control_ below: the writer's thread gives it the new settings. After
     // mgr_: it uses the SessionManager until its stop().
@@ -230,9 +257,16 @@ private:
     // sequence stops it first, while both still run.
     cxxime::ControlServer control_;
     ConfigWriteCoordinator writer_;
+    // After writer_ and plugins_, which it uses; the control server's handlers use it, and the
+    // exit sequence stops that first. Made before the control server starts, stopped with the
+    // plugins.
+    std::unique_ptr<cxxime::plugin::Admin> admin_;
+    cxxime::ControlSocketOptions control_options_;
     CandidatePreferenceSaveWorker saver_;
     cxxime::DictionaryMonitor monitor_;
     PhraseService phrases_;
+    // The aux-code table (aux_code_service.h), read only while a setting uses it.
+    AuxCodeService aux_codes_;
     DiagnosticLogMaintenanceWorker maintenance_;
 
     std::atomic<bool> running_{false};
@@ -244,6 +278,7 @@ private:
     bool continuation_started_ = false;
     bool monitor_started_ = false;
     bool phrases_started_ = false;
+    bool aux_codes_started_ = false;
     bool maintenance_started_ = false;
     bool saver_started_ = false;
     bool exit_done_ = true;
@@ -311,11 +346,16 @@ cxxime::ImeStatus engine_status_from(ZYBImeStatus* status);
 // StartParams::fail_apply_for_testing and exit_step_hook.
 @property (nonatomic, copy, nullable) BOOL (^failApplyForTesting)(void);
 @property (nonatomic, copy, nullable) void (^exitStepHookForTesting)(const char* step);
+// StartParams::trash_for_testing.
+@property (nonatomic, copy, nullable) BOOL (^trashForTesting)(NSString* path);
 @end
 
 @interface ZYBVoiceDevices ()
 - (instancetype)initWithFactory:(zyb::VoiceFactory)factory;
 - (zyb::VoiceFactory)factory;
+@end
+@interface ZYBPluginQuestion ()
+- (instancetype)initWithQuestion:(const cxxime::plugin::Question&)question;
 @end
 @interface ZYBVoiceStatus ()
 - (instancetype)initWithState:(uint32_t)state text:(NSString*)text;

@@ -71,7 +71,7 @@ TMPDIR="$out/tmp" xcrun --sdk macosx swiftc -swift-version 6 -warnings-as-errors
     "$root"/mac/ime/Adapter/*.swift $sources "$here/main.swift" "$here/wiring.swift" \
     "$root"/mac/candidate/Sources/Layout/*.swift "$root"/mac/candidate/Sources/AppKit/*.swift \
     "$build/libzhiyi-voice-test-bundle.a" -lc++ \
-    -framework Cocoa -framework InputMethodKit -framework Carbon -framework Foundation \
+    -framework Cocoa -framework InputMethodKit -framework Carbon -framework Foundation -framework Security \
     -o "$app/MacOS/zhiyi-voice-typing"
 
 cmake -DNM=/usr/bin/nm -DPROGRAM="$app/MacOS/zhiyi-voice-typing" \

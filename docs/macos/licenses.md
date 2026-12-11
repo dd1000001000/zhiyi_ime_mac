@@ -59,6 +59,7 @@
 | U 模式笔画（rime-stroke） | LGPL-3.0 | 包内 `LGPL-3.0.txt` |
 | U 模式拆字（漢語拆字字典，開放詞典網） | CC BY 3.0 | 包内 `chaizi-CC-BY-3.0.txt` |
 | U 模式读音（pinyin-data） | MIT | 包内 `pinyin-data-MIT.txt` |
+| 辅助码方案包（部件、五笔、笔画的形码数据，构建时由上面的拆字、笔画、读音数据和 rime-wubi86-jidian、rime-ice 生成） | 整包 GPL-3.0-only；其中各部分许可不变 | `Contents/Resources/data/auxcode/` 里每个包旁的 `<包名>.LICENSE.txt` |
 | Unicode 17.0 数据和 CLDR 48 emoji 标注 | Unicode-3.0 | 包内 `THIRD_PARTY_NOTICES.txt` |
 
 macOS 版另外只使用系统自带的框架。设置程序不含第三方代码。
@@ -77,8 +78,9 @@ macOS 版另外只使用系统自带的框架。设置程序不含第三方代�
 | 语音识别程序 `zhiyi-asr-worker` | 知意代码，GPL-3.0-only | 同上“知意输入法的程序” |
 
 推荐模型的来历按 `THIRD_PARTY_NOTICES.txt`：这一系列模型登记的上游是 Laya（`convaiinnovations/laya`，Apache-2.0），
-早期版本由微调过的 Laya 检查点蒸馏而来；现在带的 zhen-feather-1127 记为知意自己的较小模型整体重训的版本，训练中
-用 Qwen 系列模型（Apache-2.0）打分和出词，不含它们的权重。
+早期版本由微调过的 Laya 检查点蒸馏而来；zhen-feather-1127 记为知意自己的较小模型整体重训的版本，训练中
+用 Qwen 系列模型（Apache-2.0）打分和出词，不含它们的权重。现在带的是 zhen-feather-1206（先预训练、再联合训练）；
+它的训练文本来源在本仓库的资料里没有另外写明。
 
 与它有关、使用者应当知道的两点：
 

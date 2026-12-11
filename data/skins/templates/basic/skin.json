@@ -1,0 +1,48 @@
+{
+  "$schema": "https://raw.githubusercontent.com/dd1000001000/zhiyi_ime/main/data/skins/spec/skin.v1.json-schema.json",
+  "schema_version": 1,
+  "name": "My skin",
+  "version": "1.0",
+  "author": "",
+  "description": "只改颜色和布局的起点 / a starting point with colors and geometry only",
+  "base": "moon_light",
+  "candidate": {
+    "colors": {
+      "background": "#FDF8EE",
+      "border": "#E2D3B5",
+      "text": "#3A3027",
+      "label": "#9A8362",
+      "comment": "#8E8170",
+      "preedit_text": "#6B4F2A",
+      "preedit_separator": "#BCA988",
+      "preedit_caret": "#B8651B",
+      "preedit_active_background": "#F3E7CF",
+      "preedit_active_border": "#D9C08F",
+      "highlight_background": "#B8651B",
+      "highlight_text": "#FFFFFF",
+      "highlight_label": "#FFE9CF",
+      "highlight_comment": "#FFE9CF",
+      "hover_background": "#F3E7CF",
+      "divider": "#EADFC8",
+      "page_arrow": "#9A8362",
+      "placeholder_text": "#B5A893",
+      "recommend_start": "#B8651B",
+      "recommend_end": "#A8402A"
+    },
+    "geometry": {
+      "corner_radius": 10,
+      "border_width": 1,
+      "padding": { "x": 12, "y": 10 },
+      "preedit_gap": 10,
+      "candidate_gap": 12,
+      "highlight_padding": { "x": 6, "y": 3 },
+      "highlight_corner_radius": 6
+    },
+    "shadow": { "color": "#00000030", "blur": 12, "offset": [0, 3] },
+    "layouts": {
+      "vertical": {
+        "geometry": { "row_gap": 6, "min_width": 200 }
+      }
+    }
+  }
+}

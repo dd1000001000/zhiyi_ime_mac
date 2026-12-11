@@ -30,27 +30,55 @@ enum ControlRules {
     /// The controls that do nothing in an app that has no context recommendation model.
     static func needsContextModel(_ key: ConfigKey) -> Bool { key.path.first == "laya" }
 
-    /// The controls of the offline translator, unusable without its program, its model, or while
-    /// the model is being fetched, checked or removed (editor_translator.cc).
-    static func needsTranslator(_ key: ConfigKey) -> Bool {
-        key == LearningKeys.translator || key == LearningKeys.device
+    /// A model plugin chosen for one of these scenarios does what the built-in model does for it,
+    /// so the switch counts without the model (settings_view_model.cc general::enabled,
+    /// models_util.h plugin_chosen_for).
+    static func servedByPlugin(_ key: ConfigKey, value: (ConfigKey) -> JSONValue) -> Bool {
+        let scenarios: [String]
+        switch key.description {
+        case "laya.exact_pinyin_first": scenarios = ["rank", "compose"]
+        case "laya.next_words": scenarios = ["next"]
+        // A voice plugin is given the language too, also where nothing built in can recognize.
+        case "voice.language": scenarios = ["voice"]
+        default: return false
+        }
+        guard value(ConfigKey("plugins.enable")) == .bool(true) else { return false }
+        return scenarios.contains { ModelRules.isPluginID(value(ConfigKey("plugins.\($0)")).stringValue ?? "") }
     }
 
-    /// The controls of the Voice input page (editor_voice_panel.cc show_voice_state).
-    static func isVoiceControl(_ key: ConfigKey) -> Bool {
-        [VoiceKeys.enable, VoiceKeys.model, VoiceKeys.language, VoiceKeys.itn].contains(key)
-    }
+    /// "Show code" does nothing while aux codes are off, and Windows greys it then
+    /// (basic_view_model.cc enabled). Their switch is on the General page, which the section says
+    /// above it, so this is no guardKey.
+    static func needsAuxCode(_ key: ConfigKey) -> Bool { key.description == "advanced.aux_code_show" }
+
+    /// The controls of the offline translator, unusable without its program, its model, or while
+    /// the model is being fetched, checked or removed (editor_translator.cc).
+    static func needsTranslator(_ key: ConfigKey) -> Bool { key == LearningKeys.device }
+
+    /// The voice settings of the Models page (editor_voice_panel.cc show_voice_state).
+    static func isVoiceControl(_ key: ConfigKey) -> Bool { [VoiceKeys.language, VoiceKeys.itn].contains(key) }
+
+    /// The rows of "Which model to use": they wait while a plugin is confirmed, imported or deleted.
+    static func isModelRow(_ key: ConfigKey) -> Bool { ModelRole(pluginKey: key) != nil }
+
+    /// The candidate box's colors: a skin brings its own (the Windows Skins page greys the choice).
+    static let boxColors = ConfigKey("theme")
 
     /// Whether the control of `key` is ever greyed out.
     static func canBeGreyed(_ key: ConfigKey) -> Bool {
         guardKey(of: key) != nil || needsContextModel(key) || needsTranslator(key) || key == LearningKeys.digits
-            || isVoiceControl(key)
+            || isVoiceControl(key) || key == boxColors || isModelRow(key) || needsAuxCode(key)
     }
 
     /// Whether the control of `key` is usable, `value` being what the window shows for a key.
     static func isEnabled(_ key: ConfigKey, hasContextModel: Bool = true, translatorReady: Bool = true,
-                          voice: () -> VoiceGate = { VoiceGate() }, value: (ConfigKey) -> JSONValue) -> Bool {
+                          voice: () -> VoiceGate = { VoiceGate() }, modelsBusy: () -> Bool = { false },
+                          value: (ConfigKey) -> JSONValue) -> Bool {
+        if isModelRow(key) { return !modelsBusy() }
+        if needsAuxCode(key) { return value(ConfigKey("advanced.aux_code")) == .bool(true) }
+        if servedByPlugin(key, value: value) { return true }
         if needsContextModel(key) && !hasContextModel { return false }
+        if key == boxColors { return (value(ConfigKey("skin")).stringValue ?? "").isEmpty }
         if needsTranslator(key) && !translatorReady { return false }
         if isVoiceControl(key) { return isVoiceEnabled(key, voice(), value: value) }
         // While no candidates are translated the number keys have nothing to type (Windows drops
@@ -68,16 +96,9 @@ enum ControlRules {
     }
 
     private static func isVoiceEnabled(_ key: ConfigKey, _ gate: VoiceGate, value: (ConfigKey) -> JSONValue) -> Bool {
-        let selected = VoiceModelKind.named(value(VoiceKeys.model).stringValue)
-        switch key {
-        case VoiceKeys.enable:
-            // Turning it off is always possible; on needs the model, and nothing being done with it.
-            return value(key) == .bool(true) || (gate.available && !gate.busy && gate.installed(selected) == true)
-        case VoiceKeys.model: return gate.available && !gate.busy
         // Qwen3-ASR writes numbers as it does.
-        case VoiceKeys.itn: return gate.available && selected != .qwen
-        default: return gate.available
-        }
+        if key == VoiceKeys.itn { return gate.available && VoiceModelKind.named(value(VoiceKeys.model).stringValue) != .qwen }
+        return gate.available
     }
 
     /// Edits the page asks about before making them: allowing the input log (privacy.input_confirm,
@@ -112,7 +133,7 @@ extension ConfigModel {
     /// Whether the control of `dotted` is usable now.
     func isEnabled(_ dotted: String) -> Bool {
         ControlRules.isEnabled(ConfigKey(dotted), hasContextModel: hasContextModel, translatorReady: translatorCheck(),
-                               voice: voiceGate) {
+                               voice: voiceGate, modelsBusy: modelsBusy) {
             self.value($0)
         }
     }
@@ -165,17 +186,41 @@ extension ConfigModel {
     }
 }
 
-/// Light or dark settings window, following General > Theme as the Windows program's does
-/// (settings/editor_theme.cc; apply_ui_theme of editor_general_panel.cc, also after a change made
-/// elsewhere): the dark theme makes it dark, any other light, whatever the system's appearance.
+extension ConfigModel {
+    /// What the candidate box's colors are set to (the skin, when one is chosen, decides instead).
+    var boxLook: BoxLook {
+        if bool("theme_follow_system") { return .system }
+        return string("theme") == "moon_dark" ? .dark : .light
+    }
+
+    /// Following the system keeps `theme` for when it is turned off; light and dark end it
+    /// (settings_view_model.cc skin_page::set). False when nothing is loaded.
+    @discardableResult
+    func setBoxLook(_ look: BoxLook) -> Bool {
+        switch look {
+        case .system: return setFollowSystem(true)
+        case .light, .dark:
+            // Both are in the next save.
+            return set("theme", .string(look == .dark ? "moon_dark" : "moon_light")) && setFollowSystem(false)
+        }
+    }
+
+    var settingsTheme: SettingsTheme { SettingsTheme.stored(string("ui.settings_theme")) }
+}
+
+/// Light or dark settings window, as General > Settings window theme says (ui.settings_theme,
+/// settings/settings_theme.h), whatever the candidate box looks like.
 enum WindowLook: Equatable, Sendable {
-    /// No configuration yet: as the system has it.
+    /// As the system has it.
     case system, light, dark
 }
 
 extension ConfigModel {
     var windowLook: WindowLook {
-        if loadState != .ready && document.objectValue?.isEmpty != false { return .system }
-        return string("theme") == "moon_dark" ? .dark : .light
+        switch settingsTheme {
+        case .system: return .system
+        case .light: return .light
+        case .dark: return .dark
+        }
     }
 }

@@ -35,6 +35,8 @@ actor FakeBackend: SettingsBackend {
     var myWordStore: [MyWord] = []
     private var guessedStore: [String: [(String, String)]] = [:]
     private var nextListNumber = 0
+    /// Model plugins (FakePlugins.swift).
+    var pluginStore = FakePluginStore()
 
     init(config: JSONValue = ConfigSchema.defaultDocument()) {
         self.config = config
@@ -150,6 +152,7 @@ extension FakeBackend: ControlRequester {
         case .userBackup: return backupAnswer(operation, path: path ?? "", components: value.value(at: ["components"])?.intValue ?? 0)
         case .wordList: return wordListAnswer(operation, request: value)
         case .lexicon: return .object(["operation": .string(operation), "succeeded": .bool(true), "error_code": .int(0)])
+        case .plugin: return pluginAnswer(value)
         }
     }
 

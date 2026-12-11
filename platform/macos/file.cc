@@ -167,11 +167,17 @@ bool read_file(const std::string& path, std::uint64_t max_size, std::string* con
 
 bool write_file_atomically(const std::string& path, std::string_view contents, int* error) {
     static std::atomic<std::uint32_t> sequence{0};
-    const std::string temporary =
-        path + ".tmp." + std::to_string(::getpid()) + "." + std::to_string(sequence.fetch_add(1));
     struct stat existing = {};
     const mode_t mode = ::stat(path.c_str(), &existing) == 0 ? existing.st_mode & 0777 : 0600;
-    const int descriptor = open_retry(temporary.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    // The temporary is made here and nowhere else: never written into a file or a link that is there
+    // already under that name (some folders are writable by other programs).
+    std::string temporary;
+    int descriptor = -1;
+    for (int attempt = 0; attempt < 100; ++attempt) {
+        temporary = path + ".tmp." + std::to_string(::getpid()) + "." + std::to_string(sequence.fetch_add(1));
+        descriptor = open_retry(temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+        if (descriptor >= 0 || errno != EEXIST) break;
+    }
     if (descriptor < 0) {
         set_error(error, errno);
         return false;

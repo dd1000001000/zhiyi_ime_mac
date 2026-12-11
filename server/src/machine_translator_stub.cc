@@ -27,13 +27,15 @@ MachineTranslator::~MachineTranslator() = default;
 
 void MachineTranslator::set_callback(Callback) {}
 
+// A translate plugin needs the plugin host, which only machine_translator.cc calls.
+void MachineTranslator::set_plugin_host(cxxime::plugin::Host*) {}
+
 bool MachineTranslator::cached(const std::string&, const std::string&, const std::string&,
-                               const cxxime::mt::PosLabels&, std::string*) {
+                               const cxxime::mt::PosLabels&, const std::string&, std::string*) {
     return false;
 }
 
-void MachineTranslator::request(std::vector<cxxime::mt::Item>, std::string, std::string, int,
-                                cxxime::mt::PosLabels) {}
+void MachineTranslator::request(std::vector<cxxime::mt::Item>, std::string, Provider, cxxime::mt::PosLabels) {}
 
 void MachineTranslator::stop() {}
 

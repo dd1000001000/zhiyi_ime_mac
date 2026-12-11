@@ -60,11 +60,14 @@ enum MarkedTextBuilder {
         end = max(start, Utf16Offsets.boundary(end, in: text))
         result.focusedStart = start
         result.focusedEnd = end
+        result.auxSuffix = max(0, min(preedit.auxSuffix, count - result.convertedPrefix))
         return result
     }
 
     /// `text` as one marked text; the placeholder when `text` is empty.
-    private static func marked(from preedit: PreeditUnits) -> MarkedText {
+    /// `auxError`: the aux suffix matches nothing, and is marked as the part in error (Windows
+    /// underlines it in the application the same way).
+    private static func marked(from preedit: PreeditUnits, auxError: Bool = false) -> MarkedText {
         let normal = normalized(preedit)
         let count = normal.text.utf16.count
         guard count > 0 else { return placeholder() }
@@ -75,10 +78,13 @@ enum MarkedTextBuilder {
                                                    style: style))
             }
         }
-        add(0, normal.convertedPrefix, .converted)
-        add(normal.convertedPrefix, normal.focusedStart, .plain)
-        add(normal.focusedStart, normal.focusedEnd, .focused)
-        add(normal.focusedEnd, count, .plain)
+        // The parts before the one in error end where it begins.
+        let end = auxError ? count - normal.auxSuffix : count
+        add(0, min(normal.convertedPrefix, end), .converted)
+        add(normal.convertedPrefix, min(normal.focusedStart, end), .plain)
+        add(normal.focusedStart, min(normal.focusedEnd, end), .focused)
+        add(normal.focusedEnd, end, .plain)
+        add(end, count, .error)
         return MarkedText(text: normal.text, segments: segments, cursor: normal.cursor)
     }
 
@@ -97,11 +103,15 @@ enum MarkedTextBuilder {
         guard !display.text.isEmpty else { return nil }
         let text = display.text
         func bytes(_ offset: Int) -> Int { Utf16Offsets.utf8Offset(ofUTF16: offset, in: text) }
+        // The aux suffix is a number of UTF-16 units at the end of the text.
+        let count = text.utf16.count
+        let suffix = max(0, min(display.auxSuffix, count))
         return PreeditInput(text: text, cursor: bytes(display.cursor),
                             convertedPrefix: bytes(display.convertedPrefix),
                             focusedStart: bytes(display.focusedStart),
                             focusedEnd: bytes(display.focusedEnd),
-                            hasSyllableBoundaries: hasSyllableBoundaries)
+                            hasSyllableBoundaries: hasSyllableBoundaries,
+                            auxSuffixBytes: suffix == 0 ? 0 : text.utf8.count - bytes(count - suffix))
     }
 
     /// The marked text and the window content of a composing answer. `preeditType` is
@@ -112,7 +122,10 @@ enum MarkedTextBuilder {
         let preview = preeditType == "preview"
 
         let markedText: MarkedText
-        if preview, !items.isEmpty {
+        if preview, output.auxError {
+            // No candidate is chosen: the typed text, which is what Enter commits.
+            markedText = marked(from: output.logicalPreedit, auxError: true)
+        } else if preview, !items.isEmpty {
             let highlighted = output.page.input.highlighted
             let candidate = items[highlighted >= 0 && highlighted < items.count ? highlighted : 0]
             let logical = normalized(output.logicalPreedit)
@@ -133,7 +146,7 @@ enum MarkedTextBuilder {
             markedText = normalized(logical).convertedPrefix > 0 ? marked(from: logical)
                                                                   : placeholder()
         } else {
-            markedText = marked(from: output.displayPreedit)
+            markedText = marked(from: output.displayPreedit, auxError: output.auxError)
         }
 
         // Without candidates the window still shows what is being typed (English typed inline,
@@ -147,7 +160,8 @@ enum MarkedTextBuilder {
                                             pageCurrent: output.page.pageCurrent,
                                             pageTotal: output.page.pageTotal,
                                             preedit: preedit,
-                                            letterLabels: output.page.letterLabels)
+                                            letterLabels: output.page.letterLabels,
+                                            auxError: output.auxError)
         } else {
             window = nil
         }

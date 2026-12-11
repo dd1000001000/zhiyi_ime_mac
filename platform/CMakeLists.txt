@@ -9,7 +9,7 @@ find_library(ZHIYI_COREFOUNDATION CoreFoundation REQUIRED)
 find_library(ZHIYI_FOUNDATION Foundation REQUIRED)
 
 # Objective-C++, compiled as one of the C++ sources so that it gets the same flags and compiler.
-set_source_files_properties(macos/calendar.mm PROPERTIES
+set_source_files_properties(macos/calendar.mm macos/trash.mm PROPERTIES
     LANGUAGE CXX
     COMPILE_OPTIONS "-xobjective-c++;-fobjc-arc")
 
@@ -18,8 +18,11 @@ add_library(zhiyi-platform STATIC
     macos/file.cc
     macos/log.cc
     macos/paths.cc
+    macos/plugin.cc
+    macos/safe_file.cc
     macos/sha256.cc
     macos/system.cc
+    macos/trash.mm
     macos/unicode.cc
 )
 target_include_directories(zhiyi-platform PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)

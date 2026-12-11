@@ -8,9 +8,9 @@ func registerPageTests() {
         UIStrings.load(language: language, from: URL(fileURLWithPath: TestKit.stagedStringsDirectory))
     }
 
-    TestKit.test("pages: the sidebar has the twelve pages in the order of the Windows window, and the setup guide before About") {
+    TestKit.test("pages: the sidebar has the thirteen pages in the order of the Windows window, and the setup guide before About") {
         TestKit.expectEqual(PageRegistry.sidebar.map(\.page),
-                            [.general, .fuzzy, .keys, .dictionary, .wordlists, .phrases, .voice, .learning, .advanced, .privacy,
+                            [.general, .skin, .fuzzy, .keys, .dictionary, .wordlists, .phrases, .learning, .models, .advanced, .privacy,
                              .update, .guide, .about])
         TestKit.expectEqual(PageRegistry.all.filter { !$0.isShown }.map(\.page), [])
         TestKit.expectEqual(PageRegistry.all.count, SettingsPage.allCases.count, "every page has an entry")
@@ -54,10 +54,11 @@ func registerPageTests() {
                                                .dictionary: "DictionaryPage", .wordlists: "WordListsPage",
                                                .phrases: "PhrasesPage", .advanced: "AdvancedPage",
                                                .privacy: "PrivacyPage", .about: "AboutPage", .learning: "LearningPage",
-                                               .voice: "VoicePage", .update: "UpdatePage", .guide: "GuidePage"]
+                                               .skin: "SkinPage", .models: "ModelsPage", .update: "UpdatePage",
+                                               .guide: "GuidePage"]
         let bodies = pageBodies()
         // A page writes a key through a binding or `model.set`; it may also read others to enable controls.
-        let writes = try! NSRegularExpression(pattern: #"(?:boolBinding|choiceBinding|intBinding|memberBinding|fontSizeBinding|model\.set)\("([A-Za-z_.]+)""#)
+        let writes = try! NSRegularExpression(pattern: #"(?:boolBinding|choiceBinding|intBinding|memberBinding|fontSizeBinding|boxLookBinding|settingsThemeBinding|roleBinding|model\.set)\("([A-Za-z_.]+)""#)
         let reads = try! NSRegularExpression(pattern: #"model\.(?:bool|string|int|stringList)\("([A-Za-z_.]+)""#)
         func keys(_ expression: NSRegularExpression, in body: String) -> Set<String> {
             Set(expression.matches(in: body, range: NSRange(body.startIndex..., in: body)).map {
@@ -70,7 +71,11 @@ func registerPageTests() {
                 continue
             }
             let owned = Set(PageRegistry.info(for: page).configKeys.map(\.description))
-            TestKit.expectEqual(keys(writes, in: body), owned, "configuration keys written by \(name)")
+            // A row of the Models page writes more than its menu's key (ModelRules.changes), and its
+            // number box is a view of its own.
+            let byRows = page != .models ? [] : Set(["plugins.enable", "learning.translator", "voice.enable", "voice.model"]
+                + ModelRole.allCases.compactMap { $0.contextKey?.description })
+            TestKit.expectEqual(keys(writes, in: body).union(byRows), owned, "configuration keys written by \(name)")
             TestKit.expect(keys(reads, in: body).isSubset(of: owned), "\(name) reads a key of another page: \(keys(reads, in: body).subtracting(owned))")
         }
         // The window shows every sidebar page.
@@ -136,7 +141,8 @@ func registerPageTests() {
         TestKit.expectEqual(Router.initialPage(arguments: ["app", "--page"]), .general)
         TestKit.expectEqual(Router.initialPage(arguments: ["app", "--page", "bogus"]), .general)
         TestKit.expectEqual(Router.initialPage(arguments: ["app", "--page", "update"]), .update)
-        TestKit.expectEqual(Router.initialPage(arguments: ["app", "--page", "voice"]), .voice)
+        TestKit.expectEqual(Router.initialPage(arguments: ["app", "--page", "models"]), .models)
+        TestKit.expectEqual(Router.initialPage(arguments: ["app", "--page", "skin"]), .skin)
         TestKit.expectEqual(Router.initialPage(arguments: ["--page", "about", "--page", "keys"]), .about, "the first one")
     }
 }

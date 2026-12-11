@@ -77,6 +77,23 @@ func registerPackDownloadTests() {
         TestKit.expect(!PackFiles.exists(destination))
     }
 
+    TestKit.test("packs download: a server that restarts and cuts at changing lengths is given up") {
+        let release = TestRelease()
+        defer { release.server.stop() }
+        release.server.put("m", ServedFile(body: body, ignoreRange: true, cuts: [1000, 10]))
+        let destination = makeTemporaryDirectory("dl").appendingPathComponent("model.bin")
+        let downloader = release.downloader()
+        let task = Task { await packError { try await downloader.download("m", file, to: destination) } }
+        let limit = Task {  // for ever, were every longer cut counted as progress
+            try? await Task.sleep(for: .seconds(10))
+            if !Task.isCancelled { task.cancel() }
+        }
+        TestKit.expectEqual(await task.value, .network)
+        limit.cancel()
+        TestKit.expectEqual(release.server.requests.count, 7)
+        TestKit.expect(!PackFiles.exists(destination))
+    }
+
     TestKit.test("packs download: a server never reached fails at once") {
         let release = TestRelease()
         defer { release.server.stop() }
@@ -115,13 +132,14 @@ func registerPackDownloadTests() {
         await run(part: body, ServedFile(body: body), ranges: [])  // complete already: only checked
 
         // 416: the server's file is shorter than the part. It starts again without a range, and
-        // what is there then is not the file of the manifest.
+        // what is there then is not the file of the manifest: another length than the signed one,
+        // refused at once as on Windows.
         release.server.put("m", body.prefix(100))
         release.server.forgetRequests()
         let destination = makeTemporaryDirectory("dl").appendingPathComponent("model.bin")
         writeData(body.prefix(5000), to: URL(fileURLWithPath: destination.path + ".part"))
-        TestKit.expectEqual(await packError { try await release.downloader().download("m", file, to: destination) }, .network)
-        TestKit.expectEqual(release.server.requests.prefix(2).map { $0.headers["range"] }, ["bytes=5000-", nil])
+        TestKit.expectEqual(await packError { try await release.downloader().download("m", file, to: destination) }, .invalid)
+        TestKit.expectEqual(release.server.requests.map { $0.headers["range"] }, ["bytes=5000-", nil])
     }
 
     TestKit.test("packs download: wrong bytes or too many are refused and thrown away") {

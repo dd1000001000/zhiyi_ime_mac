@@ -1,7 +1,8 @@
 # Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 #
 # Makes the dictionary bundle the session test reads, once (the first run takes about a minute):
-#   cmake -DSOURCE_DIR=... -DOUTPUT_DIR=... -DTOPN_BUILDER=... -DPYTHON=... -P prepare_test_data.cmake
+#   cmake -DSOURCE_DIR=... -DOUTPUT_DIR=... -DTOPN_BUILDER=... -DSCHEME_TOOL=... -DPYTHON=...
+#         -P prepare_test_data.cmake
 # The same steps as "Runtime data" in platform/README.md, and themes.json for ConfigStore. Delete
 # OUTPUT_DIR to make it again after the data changed (not while a test run uses it).
 
@@ -28,6 +29,7 @@ execute_process(
     COMMAND ${CMAKE_COMMAND} -E env PYTHONDONTWRITEBYTECODE=1
             "${PYTHON}" scripts/prepare_dictionary_bundle.py
             --data-dir data --output-dir "${STAGE_DIR}" --topn-builder "${TOPN_BUILDER}"
+            --scheme-tool "${SCHEME_TOOL}"
     WORKING_DIRECTORY "${SOURCE_DIR}"
     RESULT_VARIABLE result
     OUTPUT_VARIABLE output

@@ -37,6 +37,29 @@ extension ConfigModel {
                 set: { isOn in _ = MainActor.assumeIsolated { self.setMember(key, member, isOn: isOn) } })
     }
 
+    /// The candidate box's colors over `key` (theme) and theme_follow_system.
+    func boxLookBinding(_ key: String) -> Binding<BoxLook> {
+        Binding(get: { MainActor.assumeIsolated { self.boxLook } },
+                set: { look in _ = MainActor.assumeIsolated { self.isEnabled(key) && self.setBoxLook(look) } })
+    }
+
+    /// A row of the Models page, over its plugins.<role> key: what the row shows (a plugin, a
+    /// built-in model, "not used"), and what choosing in it does (ModelsController).
+    func roleBinding(_ key: String) -> Binding<String> {
+        Binding(get: { MainActor.assumeIsolated { ModelRole(pluginKey: ConfigKey(key)).flatMap { self.shownRole?($0) } ?? "" } },
+                set: { value in
+                    MainActor.assumeIsolated {
+                        if let role = ModelRole(pluginKey: ConfigKey(key)), self.isEnabled(key) { self.chooseRole?(role, value) }
+                    }
+                })
+    }
+
+    /// The window's own look: what is stored, or "follow the system" for nothing.
+    func settingsThemeBinding(_ key: String) -> Binding<SettingsTheme> {
+        Binding(get: { MainActor.assumeIsolated { SettingsTheme.stored(self.string(key)) } },
+                set: { theme in _ = MainActor.assumeIsolated { self.request(key, .string(theme.rawValue)) } })
+    }
+
     /// The three font sizes over a point size: a stored size lights the nearest choice, a choice
     /// writes its point size.
     func fontSizeBinding(_ key: String) -> Binding<FontSizeChoice> {

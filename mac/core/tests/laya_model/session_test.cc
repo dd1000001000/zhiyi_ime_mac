@@ -63,6 +63,14 @@ struct Notes {
         std::unique_lock<std::mutex> lock(mutex);
         return signal.wait_for(lock, std::chrono::milliseconds(milliseconds), [&] { return fired >= count; });
     }
+    // Waits until nothing has been told for `quiet_ms`.
+    void settle(int quiet_ms) {
+        std::unique_lock<std::mutex> lock(mutex);
+        for (;;) {
+            const size_t before = fired;
+            if (!signal.wait_for(lock, std::chrono::milliseconds(quiet_ms), [&] { return fired != before; })) return;
+        }
+    }
 };
 
 std::vector<std::string> texts(const KeyDispatchOutput& page) {
@@ -127,15 +135,30 @@ struct SentenceCase {
     const char* context;
     const char* keys;
     const char* model_first;  // the first candidate once the background model is in
+    bool recommended = true;  // kept cases: whether it is marked as the model's
 };
 
-// Long pinyin: after the pause, the composition with the model's continuation scores.
+// Long pinyin the dictionary alone gets wrong: after the pause, the sentence the model's decoder wrote
+// goes first (LayaRerank::promote_model_sentence).
 const std::vector<SentenceCase>& sentence_cases() {
+    static const std::vector<SentenceCase> list = {
+        {"", "zhegexiaohaizizhengzaixuehua", "这个小孩子正在学画"},                     // the dictionary: 雪花
+        {"", "qingbazhezhanghuaguazaiqiangshangguahua", "请把这张画挂在墙上挂画"},      // 这张话
+        {"", "chuntiandaolegongyuanlidehuadoukaihua", "春天到了公园里的花都开花"},      // 话都开花
+        {"", "laobanrangwojintianxiabanqianjiaobaogao", "老板让我今天下班前交报告"},    // 欠缴
+    };
+    return list;
+}
+
+// Long pinyin the dictionary already gets right: the model's passes leave that sentence first.
+const std::vector<SentenceCase>& kept_cases() {
     static const std::vector<SentenceCase> list = {
         {"我觉得", "jintiantianqihenhao", "今天天气很好"},
         {"下周一", "womenmingtianqubeijing", "我们明天去北京"},
         {"他说", "shijianjiushijinqian", "时间就是金钱"},
-        {"我们要", "baohuhuanjing", "保护环境"},
+        // 保护环境 is the one candidate that covers the whole input: nothing to choose between
+        // (laya.min_candidates, at least 2) and no other sentence to promote, so no mark.
+        {"我们要", "baohuhuanjing", "保护环境", false},
     };
     return list;
 }
@@ -169,6 +192,7 @@ std::vector<std::vector<std::string>> dictionary_pages() {
     std::vector<std::vector<std::string>> pages;
     for (const auto& c : word_cases()) pages.push_back(page_of(off.mgr(), c.context, c.keys));
     for (const auto& c : sentence_cases()) pages.push_back(page_of(off.mgr(), c.context, c.keys));
+    for (const auto& c : kept_cases()) pages.push_back(page_of(off.mgr(), c.context, c.keys));
     return pages;
 }
 
@@ -203,6 +227,7 @@ void check_without_model(const WorldOptions& options, const std::vector<std::vec
     };
     for (const auto& c : word_cases()) check_case(c.context, c.keys);
     for (const auto& c : sentence_cases()) check_case(c.context, c.keys);
+    for (const auto& c : kept_cases()) check_case(c.context, c.keys);
     const cxxime::LayaRerankStats stats = cxxime::LayaRerank::instance().stats();
     CHECK(!stats.model_ready);
     CHECK(stats.model_failed);
@@ -259,14 +284,35 @@ void test_with_model(const std::string& dir, const std::string& ngram,
         const size_t before = notes.count();
         t.text(c.keys);
         KeyDispatchOutput page;
-        CHECK(refresh_until(notes, before, t, page, [](const KeyDispatchOutput& p) { return first_recommended(p); }));
+        const std::string want = c.model_first;
+        CHECK(refresh_until(notes, before, t, page, [&want](const KeyDispatchOutput& p) {
+            return first_recommended(p) && p.presentation.candidates.items.front().text == want;
+        }));
         const std::vector<std::string> after = texts(page);
         std::printf("  pause %s|%s: %s (dictionary: %s)\n", c.context, c.keys, join(after).c_str(),
                     join(reference[word_cases().size() + i]).c_str());
         CHECK(!after.empty() && after.front() == c.model_first);
         CHECK(first_recommended(page));
-        // The page is the model's: not the dictionary's composer's page.
+        // The page is the model's: the dictionary's composer puts another sentence first.
         CHECK(after != reference[word_cases().size() + i]);
+        CHECK(!reference[word_cases().size() + i].empty() && reference[word_cases().size() + i].front() != c.model_first);
+        t.key(VK_SPACE);
+        CHECK(t.committed() == c.model_first);
+        t.end();
+    }
+
+    for (const SentenceCase& c : kept_cases()) {
+        Typist t(mgr, kRefreshCapabilities);
+        mgr.set_context(t.id(), c.context, cxxime::kContextTextRead);
+        const size_t before = notes.count();
+        t.text(c.keys);
+        CHECK(notes.wait(before + 1));  // a background pass ran
+        notes.settle(1500);             // and no further one is on its way
+        const KeyDispatchOutput page = t.refresh();
+        const std::vector<std::string> after = texts(page);
+        std::printf("  kept  %s|%s: %s\n", c.context, c.keys, join(after).c_str());
+        CHECK(!after.empty() && after.front() == c.model_first);
+        CHECK(first_recommended(page) == c.recommended);
         t.key(VK_SPACE);
         CHECK(t.committed() == c.model_first);
         t.end();
@@ -292,6 +338,37 @@ void test_with_model(const std::string& dir, const std::string& ngram,
     mgr.stop_background_continuation();
 }
 
+// Shuangpin (Xiaohe): two keys make a syllable, so the last one is not also read as the start of a longer one: the
+// decoder's sentence for "...jiao hua" must not end in 换 (huan, which is typed "hr").
+void test_shuangpin_ending(const std::string& dir, const std::string& ngram) {
+    World world(model_world(dir, ngram));
+    Notes notes;
+    world.mgr().start_background_continuation(notes.make());
+    const size_t mark = laya_model_test::LogWatch::instance().mark();
+    { Typist warm(world.mgr(), kRefreshCapabilities); }
+    const bool loaded = laya_model_test::wait_for_model([] { return cxxime::LayaRerank::instance().stats().model_ready; }, mark);
+    CHECK(loaded);
+    for (const char* keys : {"ndndvgzdyhtduhjnhx", "yeyevgzdyrzilijnhx"}) {
+        if (!loaded) break;
+        Typist t(world.mgr(), kRefreshCapabilities);
+        CHECK(dispatch_set_input_style(world.mgr(), t.id(), 4).status == cxxime::IPCStatus::OK);  // shuangpin
+        world.mgr().set_context(t.id(), "", cxxime::kContextTextRead);
+        const size_t before = notes.count();
+        t.text(keys);
+        CHECK(notes.wait(before + 1));  // a background pass ran
+        notes.settle(1500);             // and no further one is on its way
+        const std::vector<std::string> after = texts(t.refresh());
+        std::printf("  shuangpin %s: %s\n", keys, join(after).c_str());
+        CHECK(!after.empty());
+        const std::string wrong = "换";
+        CHECK(!after.empty() && (after.front().size() < wrong.size() ||
+                                 after.front().compare(after.front().size() - wrong.size(), wrong.size(), wrong) != 0));
+        t.key(VK_ESCAPE);
+        t.end();
+    }
+    world.mgr().stop_background_continuation();
+}
+
 }  // namespace
 
 int main() {
@@ -309,6 +386,7 @@ int main() {
             check_without_model(model_world(root() + "/no model here", ngram), reference);
         });
         laya_model_test::part("with the model", [&] { test_with_model(dir, ngram, reference); });
+        laya_model_test::part("shuangpin", [&] { test_shuangpin_ending(dir, ngram); });
     } else {
         laya_model_test::part("no runtime, the model folder there", [&] {
             check_without_model(model_world(dir, ngram), reference);

@@ -103,7 +103,20 @@ add_subdirectory(third_party/miniz)
 add_subdirectory(platform)
 add_subdirectory(shared)
 add_subdirectory(engine)
+# The reader of downloaded packages and the fingerprint the consent to run a model plugin covers;
+# managing the user's skins (zhiyi-skin) and decoding their pictures (the input method).
+target_sources(cxxime-shared PRIVATE
+    ${CMAKE_SOURCE_DIR}/shared/src/safe_zip.cc
+    ${CMAKE_SOURCE_DIR}/shared/src/plugin_package_digest.cc
+    ${CMAKE_SOURCE_DIR}/shared/src/skin_decode_mac.cc
+    ${CMAKE_SOURCE_DIR}/shared/src/skin_files_mac.cc
+    ${CMAKE_SOURCE_DIR}/shared/src/skin_look.cc
+    ${CMAKE_SOURCE_DIR}/shared/src/skin_manage.cc)
 add_subdirectory(tools/topn_index)
+# zhiyi-scheme: checks and compiles an input-scheme pack (the dictionary bundle needs it).
+add_subdirectory(tools/zhiyi_scheme)
+# The aux-code data and built-in aux-code scheme packs, built into <build>/auxcode/.
+add_subdirectory(data)
 
 # ---- The session code of the server, linked into the input method process ----
 #
@@ -114,7 +127,8 @@ add_subdirectory(tools/topn_index)
 #
 # cxxime-session: the session code of server/src (SessionManager and its worker threads,
 # config_store, config_write_coordinator, phrase_service, user_backup_service,
-# lexicon_control_handler, word_list_service, ipc_response_builder), without voice_*:
+# lexicon_control_handler, word_list_service, ipc_response_builder, skin_loader,
+# aux_code_service and the model plugin host), without voice_*:
 # voice_service.cc is built by mac/voice with ZHIYI_VOICE. The translation entry points
 # SessionManager calls are machine_translator.cc with ZHIYI_TRANSLATION, and the no-ops of
 # machine_translator_stub.cc without it.
@@ -123,6 +137,7 @@ add_subdirectory(tools/topn_index)
 # against the engine, shared and platform libraries with nothing unresolved (prove it with a
 # force-loaded link, see platform/README.md).
 add_library(cxxime-ipc-protocol STATIC
+    ipc/src/context_wire.cc
     ipc/src/control_protocol.cc
     ipc/src/lexicon_control.cc
     ipc/src/user_backup_control.cc
@@ -149,13 +164,33 @@ add_library(cxxime-session STATIC
     server/src/lexicon_control_handler.cc
     # the response structs of a request
     server/src/ipc_response_builder.cc
+    # user skins (parsed and checked, not drawn) and the aux-code table
+    server/src/skin_loader.cc
+    server/src/aux_code_service.cc
+    # model plugins: the host, one process per plugin behind zhiyi-plugin-guard (mac/plugin_guard)
+    server/src/plugin_host.cc
+    server/src/plugin_process_mac.cc
+    server/src/plugin_manifest.cc
+    server/src/plugin_program_mac.cc
+    server/src/plugin_ranking.cc
+    server/src/plugin_text.cc
+    # what the settings program asks about model plugins (the consent is asked for here)
+    server/src/plugin_admin.cc
 )
+# settings/models_util.h: the parts of the Windows models page that need no window.
+target_include_directories(cxxime-session PRIVATE ${CMAKE_SOURCE_DIR}/settings)
 # Sources are included as "session_manager.h".
 target_include_directories(cxxime-session PUBLIC ${CMAKE_SOURCE_DIR}/server/src)
+# cxxime/version.h: the version a model plugin is told.
+target_include_directories(cxxime-session PRIVATE ${CXXIME_GENERATED_INCLUDE_DIR})
 target_link_libraries(cxxime-session PUBLIC cxxime-engine cxxime-shared cxxime-ipc-protocol
                                             zhiyi-platform nlohmann_json)
+# The code signature of a program a plugin is started from (plugin_program_mac.cc).
+target_link_libraries(cxxime-session PUBLIC "-framework Security" "-framework CoreFoundation")
+# The process between the input method and a model plugin; packaged into Contents/Helpers.
+add_subdirectory(mac/plugin_guard)
 if(ZHIYI_TRANSLATION)
-    target_sources(cxxime-session PRIVATE server/src/machine_translator.cc)
+    target_sources(cxxime-session PRIVATE server/src/machine_translator.cc server/src/plugin_translation.cc)
 else()
     target_sources(cxxime-session PRIVATE server/src/machine_translator_stub.cc)
 endif()
@@ -175,6 +210,10 @@ endif()
 if(EXISTS "${CMAKE_SOURCE_DIR}/mac/control/CMakeLists.txt")
     add_subdirectory(mac/control)
 endif()
+
+# zhiyi-skin: user skins from the command line, shipped in the application's Contents/Helpers for
+# the settings program (mac/bridge/README.md, "User skins"). After mac/control.
+add_subdirectory(tools/zhiyi_skin)
 
 # The macOS side of the session code that is new files, not ports (mac/core: the PROCESS_KEY
 # dispatch and the engine response decoding the adapter calls), with its own CMakeLists.txt.

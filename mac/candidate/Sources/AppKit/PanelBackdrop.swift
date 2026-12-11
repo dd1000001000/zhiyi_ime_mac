@@ -32,6 +32,8 @@ final class PanelBackdrop: NSView {
     /// walk the macOS 14 / 15 path on a newer system.
     var hasLiquidGlass: () -> Bool = { PanelBackdrop.systemHasLiquidGlass }
 
+    /// The corner radius of the material.
+    private(set) var radius = PanelGlass.cornerRadius
     private var effectView: NSVisualEffectView?
     /// An `NSGlassEffectView`; held as `NSView` so that the property needs no availability.
     private var glassView: NSView?
@@ -54,8 +56,15 @@ final class PanelBackdrop: NSView {
     required init?(coder: NSCoder) { fatalError("not used") }
 
     /// Puts the material of `surface` behind the content: `.opaque` none, `.glass` the glass of this
-    /// system. Does nothing when it already is so.
-    func apply(surface: PanelSurface) {
+    /// system, with corners of `radius`. Does nothing when it already is so.
+    func apply(surface: PanelSurface, radius: CGFloat = PanelGlass.cornerRadius) {
+        if radius != self.radius {
+            self.radius = radius
+            effectView?.maskImage = Self.maskImage(radius: radius)
+            #if compiler(>=6.2)
+            if #available(macOS 26.0, *), let glass = glassView as? NSGlassEffectView { glass.cornerRadius = radius }
+            #endif
+        }
         let wanted: Material
         switch surface {
         case .opaque: wanted = .none
@@ -108,7 +117,7 @@ final class PanelBackdrop: NSView {
         view.material = .menu
         view.blendingMode = .behindWindow
         view.state = .active
-        view.maskImage = Self.maskImage(radius: PanelGlass.cornerRadius)
+        view.maskImage = Self.maskImage(radius: radius)
         view.autoresizesSubviews = false
         addSubview(view)
         effectView = view
@@ -124,7 +133,7 @@ final class PanelBackdrop: NSView {
             } else {
                 view = NSGlassEffectView(frame: bounds)
                 view.style = .regular
-                view.cornerRadius = PanelGlass.cornerRadius
+                view.cornerRadius = radius
                 addSubview(view)
                 glassView = view
             }

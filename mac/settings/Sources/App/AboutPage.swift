@@ -13,6 +13,7 @@ struct AboutPage: View {
         PageScaffold(title: text.tr("nav.about")) {
             Section {
                 Text(text.tr("app.name")).font(.title2.bold())
+                    .searchAnchor("about-version")
                 // The program's own version also while the input method has not answered.
                 Text(text.tr("about.version") + " " + (model.info.version.isEmpty ? updates.currentVersion : model.info.version)
                      + " · " + AboutLinks.licence)
@@ -20,6 +21,7 @@ struct AboutPage: View {
             }
             Section(text.tr("about.card_links")) {
                 linkRow(text.tr("about.project"), AboutLinks.project)
+                    .searchAnchor("about-links")
                 linkRow(text.tr("about.based_on"), AboutLinks.upstream)
                 linkRow(text.tr("about.glossary"), AboutLinks.glossary)
             }

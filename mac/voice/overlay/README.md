@@ -25,7 +25,8 @@ OVERLAY_SWIFT_FLAGS="-O -sanitize=thread" mac/voice/overlay/build_and_test.sh /s
 No window is ordered on the screen (the C interface is tested with a presenter that only records;
 the one real panel made by the tests is never presented) and no microphone is touched. A login
 session with a window server is expected; running without one was not tried. The tests read
-`server/src/voice_overlay.{h,cc}` (message order and strings) and `data/themes.json`.
+`server/src/voice_ui.h` (message order), `server/src/voice_bar_text.cc` with `data/ui.*.json`
+(strings) and `data/themes.json`.
 
 ## Using it
 
@@ -50,10 +51,12 @@ session with a window server is expected; running without one was not tried. The
 
 ## Differences from Windows
 
-* The strings are those of `voice_overlay.cc`, except "microphone access is off", which points to
-  System Settings, and the two new messages: the permission request and secure input
-  (`ZY_VOICE_MESSAGE_SECURE_INPUT`), which the voice hooks show when they refuse or drop a
+* The strings are the `voice.bar_*` ones of `data/ui.*.json`, except "microphone access is off",
+  which names the page of this system, and the two new messages: the permission request and secure
+  input (`ZY_VOICE_MESSAGE_SECURE_INPUT`), which the voice hooks show when they refuse or drop a
   recording.
+* A message's bar is up to 700 points wide (Windows: 560), so that the longest one is not cut.
+* A plugin's name in the label while it recognizes is shortened until the line fits the bar.
 * The text while speaking is cut between grapheme clusters, so emoji sequences, flags and
   combining marks stay whole (Windows keeps only surrogate pairs whole). Line breaks become spaces.
 * The window is exactly the bar and has the system's window shadow, not a drawn one.

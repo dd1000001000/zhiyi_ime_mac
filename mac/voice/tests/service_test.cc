@@ -121,6 +121,36 @@ struct Rig {
     }
 };
 
+// The bar's colours are those of the look under a skin; following the system it is given none, and
+// picks moon_light or moon_dark by the system's appearance itself.
+void the_bar_keeps_the_look_under_a_skin_and_follows_the_system() {
+    {
+        Rig rig([](cxxime::Config& config) {
+            cxxime::Config::SchemeColors skin;
+            skin.back_color = 0x999999;
+            config.preset_color_schemes["mine"] = skin;
+            config.theme = "mine";
+            config.font_name = "Skin Font";
+            cxxime::Config plain = config;
+            plain.preset_color_schemes["mine"].back_color = 0x010203;
+            plain.font_name = "Menlo";
+            config.unskinned_config = std::make_shared<const cxxime::Config>(plain);
+            config.skin_applied = true;
+        });
+        CHECK(fake::overlay().has_theme);
+        CHECK(fake::overlay().theme.background == 0x010203);
+        CHECK(fake::overlay().font == "Menlo");
+    }
+    {
+        Rig rig([](cxxime::Config& config) {
+            config.preset_color_schemes["mine"] = cxxime::Config::SchemeColors();
+            config.theme = "mine";
+            config.theme_follow_system = true;
+        });
+        CHECK(!fake::overlay().has_theme);
+    }
+}
+
 void a_recording_from_start_to_text() {
     Rig rig([](cxxime::Config& config) {
         config.font_name = "Menlo";
@@ -1108,6 +1138,7 @@ int main() {
     install_models(g_local_data);
 
     const std::pair<const char*, void (*)()> tests[] = {
+        {"the bar under a skin and following the system", the_bar_keeps_the_look_under_a_skin_and_follows_the_system},
         {"a recording from start to text", a_recording_from_start_to_text},
         {"refusals", refusals},
         {"endings without text", endings_without_text},

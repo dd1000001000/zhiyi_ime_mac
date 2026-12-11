@@ -2,6 +2,8 @@
 <!-- Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only. Filled in by make_pkg.sh. -->
 <installer-gui-script minSpecVersion="2">
     <title>@DISPLAY_NAME@ v@VERSION@</title>
+    <!-- Before the licence: the privacy notes and what model plugins do (the Windows installer's two pages). -->
+    <readme file="readme.html" mime-type="text/html"/>
     <!-- The GPL, the licence page of the installer (a copy of LICENSE of the repository root). -->
     <license file="LICENSE.txt" mime-type="text/plain"/>
     <conclusion file="conclusion.html" mime-type="text/html"/>

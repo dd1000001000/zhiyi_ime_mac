@@ -39,13 +39,25 @@ add_library(cxxime-engine STATIC
     src/wubi_processor.cc
     src/wubi_input_policy.cc
     src/config.cc
+    src/config_skin.cc
     src/glossary.cc
     src/candidate_placement.cc
     src/custom_phrases.cc
+    src/aux_code.cc
+    src/scheme_package.cc
+    src/scheme_chars.cc
+    src/shuangpin_compiler.cc
+    src/shuangpin_pack.cc
+    src/plugin_rank.cc
+    src/plugin_sentences.cc
+    src/model_provider.cc
+    src/context_budget.cc
     src/u_mode.cc
     src/uv_mode_processor.cc
     src/v_mode.cc
     src/engine.cc
+    src/candidate_tiers.cc
+    src/later_pages.cc
     src/engine_runtime.cc
     src/ascii_composer.cc
     src/short_code_cache.cc
@@ -69,6 +81,7 @@ target_link_libraries(cxxime-engine PUBLIC
 # engine but never load a model (tests, tools) start without it. LayaRerank only calls into ONNX
 # Runtime after checking that the model files exist and the library can be loaded.
 target_sources(cxxime-engine PRIVATE src/english_lexicon.cc src/english_candidates.cc src/english_learning.cc
+    src/english_sentence_lane.cc
     src/experience_log.cc)
 target_include_directories(cxxime-engine PRIVATE ${CXXIME_GENERATED_INCLUDE_DIR})
 # Voice input's sources (ZHIYI_VOICE) are built by mac/voice, twice: the proxy for the input
@@ -95,6 +108,8 @@ if(ZHIYI_LAYA)
         src/laya_rerank.cc
         src/laya/next_words.cpp
         src/laya/reranker.cpp
+        src/laya/reranker_compose.cpp
+        src/laya/decoder_composer.cpp
     )
     target_link_libraries(cxxime-engine PUBLIC zhiyi-laya-core)
     # The cycle puts both archives on the link line twice; Apple's linker searches archives

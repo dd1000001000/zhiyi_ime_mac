@@ -52,6 +52,10 @@ enum ControlMessageType: UInt16, Sendable, CaseIterable {
     /// (mac/bridge/ZYBDataMove.mm; the client is DataFolder.swift).
     case dataFolderRequest = 14
     case dataFolderResult = 15
+    /// Model plugins (macOS only): one JSON request per operation (mac/bridge/README.md "Model
+    /// plugins"; the client is PluginClient.swift).
+    case pluginRequest = 16
+    case pluginResult = 17
 }
 
 struct ControlGeneration: Equatable, Hashable, Sendable, CustomStringConvertible {

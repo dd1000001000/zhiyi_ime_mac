@@ -23,9 +23,12 @@ struct FuzzyPage: View {
         PageScaffold(title: text.tr("nav.fuzzy")) {
             Section {
                 Toggle(text.tr("fuzzy.enable"), isOn: model.boolBinding("engine.fuzzy_pinyin"))
+                    .searchAnchor("fuzzy-enable")
                 HStack(alignment: .top) {
                     column(text.tr("fuzzy.initials"), FuzzyLayout.initials)
+                        .searchAnchor("fuzzy-initials")
                     column(text.tr("fuzzy.finals"), FuzzyLayout.finals)
+                        .searchAnchor("fuzzy-finals")
                 }
                 HintText(text.tr("fuzzy.hint"))
             }

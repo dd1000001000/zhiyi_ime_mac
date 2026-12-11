@@ -120,6 +120,7 @@ bool Core::start(const StartParams& params, StartFailure* failure) {
     bundle_dir_ = params.bundle_dir;
     fail_apply_ = params.fail_apply_for_testing;
     exit_step_hook_ = params.exit_step_hook;
+    trash_ = params.trash_for_testing;
     // The engine keeps these process-wide (data_path.h): the dictionaries, the settings, the
     // caches (<user>/local/) and the logs (<user>/logs/) are all found through them.
     cxxime::set_data_dir(data_dir);
@@ -149,6 +150,8 @@ bool Core::start(const StartParams& params, StartFailure* failure) {
     std::shared_ptr<const cxxime::Config> initial_config;
     unsigned long config_error = 0;
     ConfigStoreFailure config_failure = ConfigStoreFailure::kNone;
+    // The parser reads only a skin's picture headers; here they are decoded (server_app.cc).
+    store_.set_skin_image_check(check_skin_images);
     if (!store_.initialize(cxxime::data_path("default.json"), cxxime::user_data_path("default.json"),
                            cxxime::data_path("themes.json"), &initial_config, &config_error,
                            &config_failure) ||
@@ -209,16 +212,23 @@ bool Core::start(const StartParams& params, StartFailure* failure) {
     }
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        runtime_json_ = initial_config->to_runtime_json();
+        runtime_json_ = runtime_json_of(*initial_config);
         ui_language_ = initial_config->ui_language;
         config_ = initial_config;
     }
+
+    // ServerApp: the model plugins. Before voice input, which asks the host for a voice plugin.
+    plugins_ = std::make_unique<cxxime::plugin::Host>(cxxime::plugin::HostOptions::for_user());
+    plugins_->set_context_caps(initial_config->context);  // before the settings, for the first request
+    plugins_->configure(initial_config->plugins);
+    mgr_.set_plugin_host(plugins_.get());
+    MachineTranslator::instance().set_plugin_host(plugins_.get());  // a translate plugin
 
     // ServerApp's voice_.start. Before the writer, whose thread gives it the new settings.
     if (params.voice) {
         voice_ = params.voice();
         if (voice_) {
-            voice_->start(mgr_, initial_config);
+            voice_->start(mgr_, initial_config, plugins_.get());
             voice_started_ = true;
         }
     }
@@ -234,10 +244,16 @@ bool Core::start(const StartParams& params, StartFailure* failure) {
                 log_error("prepared settings could not be applied");
                 return;
             }
-            std::string json = config->to_runtime_json();
+            std::string json = runtime_json_of(*config);
             // ServerApp: voice_.update_config. Before config() has them: a voice key read by the
             // new settings meets a service that has them too.
             if (voice_) voice_->update_config(config);
+            // New plugin settings: a composition kept across the change asks the newly chosen
+            // plugin now, not at the next key.
+            plugins_->set_context_caps(config->context);
+            if (plugins_->configure(config->plugins)) mgr_.plugins_reconfigured();
+            aux_codes_.update_config(config->advanced.aux_code, config->advanced.aux_code_show,
+                                     config->advanced.aux_code_scheme);
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 runtime_json_ = json;
@@ -246,6 +262,7 @@ bool Core::start(const StartParams& params, StartFailure* failure) {
             }
             if (on_config_changed) on_config_changed(json);
             // ServerApp: control_server_.publish_snapshot(config->to_runtime_json()).
+            // (here with the applied skin's look).
             publish_control_snapshot(json);
         },
         [this](const std::shared_ptr<const cxxime::Config>& config, unsigned long* error_code) {
@@ -259,6 +276,8 @@ bool Core::start(const StartParams& params, StartFailure* failure) {
         exit_sequence();
         return false;
     }
+
+    start_plugin_admin();
 
     // The control server (ServerApp starts it after the writer, before the patch handler). With
     // runs_background_workers and a channel only; a failure is logged and the engine goes on.
@@ -299,6 +318,13 @@ bool Core::start(const StartParams& params, StartFailure* failure) {
 
         phrases_.start();  // custom phrases, read again whenever the file changes
         phrases_started_ = true;
+        {
+            // As ServerApp starts it. The settings in force: the writer may have applied since.
+            const std::shared_ptr<const cxxime::Config> current = this->config();
+            aux_codes_.start(current->advanced.aux_code, current->advanced.aux_code_show,
+                             current->advanced.aux_code_scheme);
+            aux_codes_started_ = true;
+        }
         maintenance_.start();
         maintenance_started_ = true;
         saver_started_ = saver_.start([this](bool force) {
@@ -344,6 +370,13 @@ void Core::exit_sequence() {
     // handlers that run; they use the SessionManager and the settings writer, both running still
     // (a backup import or a mutation waits for the writer, which is stopped last).
     exit_step("control", [&] { stop_control_server(); });
+    // Model plugins next: every request waiting for one ends at once, so neither voice input, the
+    // translator nor a worker joined below waits for a plugin's answer. Not destroyed here.
+    exit_step("plugins", [&] {
+        // A question on screen is withdrawn, an import under way ends. The writer still runs.
+        if (admin_) admin_->stop();
+        if (plugins_) plugins_->stop();
+    });
     // Voice input: what is being recorded or recognized is dropped, the recognizer processes
     // (which read the models in the user data folder) end, and its threads are joined. Not
     // destroyed here: the writer, still running, may give it settings.
@@ -361,6 +394,7 @@ void Core::exit_sequence() {
     exit_step("translator", [] {
         MachineTranslator::instance().set_callback({});
         MachineTranslator::instance().unload();
+        MachineTranslator::instance().set_plugin_host(nullptr);  // it outlives this core
     });
     exit_step("continuation", [&] {
         mgr_.stop_background_continuation();  // before anything it reports to; idempotent
@@ -382,6 +416,12 @@ void Core::exit_sequence() {
         if (phrases_started_) {
             phrases_.stop();
             phrases_started_ = false;
+        }
+    });
+    exit_step("aux_codes", [&] {
+        if (aux_codes_started_) {
+            aux_codes_.stop();  // before a data folder move copies the user's packs
+            aux_codes_started_ = false;
         }
     });
     // prepare_user_data_shutdown

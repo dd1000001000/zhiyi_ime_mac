@@ -18,6 +18,10 @@ constexpr std::uint32_t kBoundaries =
     cxxime::preedit_presentation_flag(cxxime::PreeditPresentationFlag::SyllableBoundaries);
 constexpr std::uint32_t kLetters =
     cxxime::preedit_presentation_flag(cxxime::PreeditPresentationFlag::LetterLabels);
+constexpr std::uint32_t kAuxSuffix =
+    cxxime::preedit_presentation_flag(cxxime::PreeditPresentationFlag::AuxSuffix);
+constexpr std::uint32_t kAuxError =
+    cxxime::preedit_presentation_flag(cxxime::PreeditPresentationFlag::AuxError);
 
 cxxime::CandidatePresentationItem item(const std::string& text) {
     cxxime::CandidatePresentationItem candidate;
@@ -135,7 +139,28 @@ void test_invalid_answers() {
     CHECK(fails(r));
 
     r = composing_answer("nihao");
-    r.preedit_presentation_flags = 4;  // a flag nobody knows
+    r.preedit_presentation_flags = 16;  // a flag nobody knows
+    CHECK(fails(r));
+
+    // The aux-code suffix: its flag and its length together, the error flag only with them.
+    r = composing_answer("shi`q");
+    r.preedit_presentation_flags = kAuxSuffix;  // no length
+    CHECK(fails(r));
+    r.preedit_presentation_flags = 0;
+    r.aux_suffix_bytes = 2;  // a length without the flag
+    CHECK(fails(r));
+    r.preedit_presentation_flags = kAuxError;
+    r.aux_suffix_bytes = 0;
+    CHECK(fails(r));
+    r.preedit_presentation_flags = kAuxSuffix;
+    r.aux_suffix_bytes = 6;  // longer than the preedit
+    CHECK(fails(r));
+    r.aux_suffix_bytes = 2;
+    r.converted_prefix_bytes = 4;  // longer than what follows the converted prefix
+    CHECK(fails(r));
+    r = composing_answer("\xE4\xBD\xA0");
+    r.preedit_presentation_flags = kAuxSuffix;
+    r.aux_suffix_bytes = 1;  // splits a character
     CHECK(fails(r));
 
     r = composing_answer("nihao");
@@ -167,6 +192,36 @@ void test_invalid_answers() {
     out = decode_process_key_result(r);
     CHECK(out.status == cxxime::IPCStatus::ERR_ENGINE_PROCESS_FAILED);
     CHECK(out.commit_text.empty());
+}
+
+void test_aux_suffix() {
+    // "ni'hao`n": the suffix in UTF-16 units, in both texts.
+    ProcessKeyResult r = composing_answer("ni'hao`n");
+    r.preedit_presentation_flags = kBoundaries | kAuxSuffix;
+    r.aux_suffix_bytes = 2;
+    KeyDispatchOutput out = decode_process_key_result(r);
+    CHECK(out.status == cxxime::IPCStatus::OK);
+    CHECK(!out.presentation.aux_error);
+    CHECK(out.presentation.display_preedit.aux_suffix == 2);
+    CHECK(out.presentation.logical_preedit.aux_suffix == 2);
+    CHECK(out.presentation.logical_preedit.text == u"nihao`n");
+    CHECK(out.presentation.candidates.highlighted == 0);
+
+    // An apostrophe inside the suffix is what was typed: it stays.
+    r.preedit = "ni'hao`'";
+    out = decode_process_key_result(r);
+    CHECK(out.presentation.logical_preedit.text == u"nihao`'");
+
+    // A suffix of three bytes (one unit), and the error state: nothing is highlighted.
+    r = composing_answer("shi\xE4\xBD\xA0");
+    r.preedit_presentation_flags = kAuxSuffix | kAuxError;
+    r.aux_suffix_bytes = 3;
+    out = decode_process_key_result(r);
+    CHECK(out.status == cxxime::IPCStatus::OK);
+    CHECK(out.presentation.aux_error);
+    CHECK(out.presentation.display_preedit.aux_suffix == 1);
+    CHECK(out.presentation.candidates.highlighted == -1);
+    CHECK(out.presentation.candidates.items.size() == 2);
 }
 
 void test_commit_text() {
@@ -342,6 +397,7 @@ int main() {
     test_field_sizes();
     test_preedit_offsets();
     test_invalid_answers();
+    test_aux_suffix();
     test_commit_text();
     test_page_counts();
     test_eaten();

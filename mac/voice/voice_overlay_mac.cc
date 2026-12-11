@@ -18,7 +18,8 @@
 
 #include "zy_voice_overlay.h"
 
-static_assert(static_cast<int>(VoiceOverlay::Message::kFailed) == ZY_VOICE_MESSAGE_FAILED,
+static_assert(static_cast<int>(VoiceOverlay::Message::kFailed) == ZY_VOICE_MESSAGE_FAILED &&
+                  static_cast<int>(VoiceOverlay::Message::kPluginLanguage) == ZY_VOICE_MESSAGE_PLUGIN_LANGUAGE,
               "VoiceOverlay::Message and ZY_VOICE_MESSAGE_* are one list");
 static_assert(static_cast<int>(VoiceOverlay::Message::kMicrophoneDenied) == ZY_VOICE_MESSAGE_MICROPHONE_DENIED,
               "VoiceOverlay::Message and ZY_VOICE_MESSAGE_* are one list");
@@ -91,13 +92,17 @@ void VoiceOverlay::stop() {
 
 void VoiceOverlay::update_config(const std::shared_ptr<const cxxime::Config>& config) {
     if (!config) return;
+    // A skin styles the candidate window only.
+    const cxxime::Config& look = config->unskinned_config ? *config->unskinned_config : *config;
     Impl::Config shown;
     shown.language = config->ui_language;
-    shown.font = config->font_name;
+    shown.font = look.font_name;
     // The scheme of the candidate window, as build_theme_from_config (ui/src/theme.cc) picks it.
-    auto scheme = config->preset_color_schemes.find(config->theme);
-    if (scheme == config->preset_color_schemes.end()) scheme = config->preset_color_schemes.find("aqua");
-    if (scheme != config->preset_color_schemes.end()) {
+    // Following the system no theme is given: the bar then takes moon_light or moon_dark by the
+    // system's appearance, and changes with it without a new configuration.
+    auto scheme = look.preset_color_schemes.find(look.theme);
+    if (scheme == look.preset_color_schemes.end()) scheme = look.preset_color_schemes.find("aqua");
+    if (!look.theme_follow_system && scheme != look.preset_color_schemes.end()) {
         const auto& colors = scheme->second;
         zy_voice_overlay_theme theme;
         theme.background = static_cast<uint32_t>(colors.back_color) & 0xffffff;
@@ -119,8 +124,13 @@ void VoiceOverlay::set_anchor(double x, double y, double width, double height, i
     impl_->apply_anchor_locked();
 }
 
-void VoiceOverlay::show_listening() {
-    impl_->with_handle([](zy_voice_overlay* handle) { zy_voice_overlay_show_listening(handle); });
+void VoiceOverlay::show_listening(const std::wstring& plugin) {
+    // The recording goes to a plugin: its name where the text while speaking would be.
+    const std::string name = plugin.empty() ? std::string() : zhiyi::platform::wide_to_utf8(L"\u2192 " + plugin);
+    impl_->with_handle([&](zy_voice_overlay* handle) {
+        zy_voice_overlay_show_listening(handle);
+        if (!name.empty()) zy_voice_overlay_show_partial(handle, name.data(), name.size());
+    });
 }
 
 void VoiceOverlay::add_level(float level, bool speaking) {
@@ -133,11 +143,27 @@ void VoiceOverlay::show_partial(const std::wstring& text) {
         [&](zy_voice_overlay* handle) { zy_voice_overlay_show_partial(handle, utf8.data(), utf8.size()); });
 }
 
-void VoiceOverlay::show_recognizing() {
-    impl_->with_handle([](zy_voice_overlay* handle) { zy_voice_overlay_show_recognizing(handle); });
+void VoiceOverlay::show_recognizing(const std::wstring& plugin, int seconds) {
+    const std::string name = zhiyi::platform::wide_to_utf8(plugin);
+    impl_->with_handle([&](zy_voice_overlay* handle) {
+        if (name.empty()) {
+            zy_voice_overlay_show_recognizing(handle);
+        } else {
+            zy_voice_overlay_show_recognizing_plugin(handle, name.data(), name.size(), seconds, false);
+        }
+    });
 }
 
-void VoiceOverlay::show_message(Message message) { show_notice(static_cast<int32_t>(message)); }
+void VoiceOverlay::show_recognizing_keeping_text(const std::wstring& plugin, int seconds) {
+    const std::string name = zhiyi::platform::wide_to_utf8(plugin);
+    impl_->with_handle([&](zy_voice_overlay* handle) {
+        zy_voice_overlay_show_recognizing_plugin(handle, name.data(), name.size(), seconds, true);
+    });
+}
+
+void VoiceOverlay::show_message(Message message) {
+    show_notice(static_cast<int32_t>(message));
+}
 
 void VoiceOverlay::show_notice(int32_t message) {
     impl_->with_handle([&](zy_voice_overlay* handle) { zy_voice_overlay_show_message(handle, message); });

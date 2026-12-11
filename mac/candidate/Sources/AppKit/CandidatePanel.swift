@@ -29,12 +29,22 @@ final class CandidatePanel: NSPanel {
     /// What the system says about transparency and contrast; tests give their own.
     var displayOptions: () -> DisplayOptions = { DisplayOptionsObserver.current() }
     private var displayObserver: DisplayOptionsObserver?
+    /// Whether the system's appearance is dark, for a style that follows it; tests give their own.
+    var systemIsDark: () -> Bool = { AppearanceObserver.systemIsDark() }
+    private var appearanceObserver: AppearanceObserver?
     /// What the window is drawn on now (`DisplayOptions.surface` at the last layout).
     private(set) var surface = PanelSurface.opaque
 
+    /// Around the decoding and the first drawing of a skin's pictures; the input method connects
+    /// it to the engine's crash guard before the first `configure`.
+    var skinCrashGuard = SkinCrashGuard()
+    private var skinPictures: SkinPictures?
+    /// The skin drawn now: nil without one, and under "Increase contrast".
+    private(set) var drawnSkin: SkinLook?
+    private let skinOverlays = SkinOverlays()
+
     private(set) var style = CandidateStyle()
     private var catalog = ThemeCatalog()
-    private var configuredTheme = Theme()
     private(set) var layout = CandidateWindowLayout()
 
     private var input = CandidateWindowInput(page: CandidatePageInput())
@@ -71,17 +81,23 @@ final class CandidatePanel: NSPanel {
         panelView.onCandidateClicked = { [weak self] index in self?.onCandidateSelected?(index) }
         panelView.onPageRequested = { [weak self] direction in self?.onPageRequested?(direction) }
         panelView.onHoverChanged = { [weak self] index in self?.onCandidateHovered?(index) }
-        configuredTheme = Theme(style: style, catalog: catalog)
         // "Reduce transparency" and "Increase contrast" change the window while it shows, without a restart.
         displayObserver = DisplayOptionsObserver { [weak self] _ in self?.relayout() }
+        // The system turned light or dark: a style that follows it changes with it.
+        appearanceObserver = AppearanceObserver { [weak self] in
+            guard let self, self.style.followSystem else { return }
+            self.relayout()
+        }
     }
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
 
-    /// The theme as the user chose it, before the glass or the system colours: the mode indicator
-    /// takes its look from it.
-    var configuredLook: Theme { configuredTheme }
+    /// The theme as the user chose it (following the system if they said so), before the glass or
+    /// the system colours: the mode indicator takes its look from it.
+    var configuredLook: Theme {
+        Theme(style: style, catalog: catalog, systemIsDark: style.followSystem && systemIsDark())
+    }
 
     // MARK: Configuration
 
@@ -90,8 +106,17 @@ final class CandidatePanel: NSPanel {
     func configure(style: CandidateStyle, catalog: ThemeCatalog) {
         self.style = style
         self.catalog = catalog
-        configuredTheme = Theme(style: style, catalog: catalog)
+        loadSkinPictures()
         relayout()
+    }
+
+    /// The pictures are decoded here, when the skin is taken, so that no key press waits for them.
+    private func loadSkinPictures() {
+        let wanted = style.skin.map(SkinPictures.Key.init)
+        if wanted != skinPictures?.key {
+            skinPictures = style.skin.map { SkinPictures($0, crashGuard: skinCrashGuard) }
+        }
+        skinOverlays.invalidate()  // colours, shadow and placement may have changed
     }
 
     // MARK: Content
@@ -101,7 +126,7 @@ final class CandidatePanel: NSPanel {
     ///
     /// `pageCurrent` / `pageTotal` are the page numbers of the engine (1 and 1 when unknown).
     func update(page: CandidatePageInput, pageCurrent: Int = 1, pageTotal: Int = 1,
-                preedit: PreeditInput? = nil, letterLabels: Bool = false) {
+                preedit: PreeditInput? = nil, letterLabels: Bool = false, auxError: Bool = false) {
         // A cursor that moved inside an unchanged preedit shows in its accent colour for a moment.
         if let preedit, let previous = previousPreedit, previous.text == preedit.text,
            previous.cursor != preedit.cursor {
@@ -114,7 +139,7 @@ final class CandidatePanel: NSPanel {
 
         panelView.updateSparkle(items: page.items)
         input = CandidateWindowInput(page: page, pageCurrent: pageCurrent, pageTotal: pageTotal,
-                                     preedit: preedit, letterLabels: letterLabels)
+                                     preedit: preedit, letterLabels: letterLabels, auxError: auxError)
         relayout()
     }
 
@@ -137,17 +162,24 @@ final class CandidatePanel: NSPanel {
         // appearance of the theme (the system's would give a light theme the dark material in a dark
         // system); the opaque one the system's, as before, and the "Increase contrast" colours with it.
         let options = displayOptions()
-        surface = options.surface
+        let skinPass = SkinPass(look: configuredLook, style: style, options: options, pictures: skinPictures)
+        surface = skinPass.surface
+        drawnSkin = skinPass.skin
+        let configuredTheme = skinPass.theme
+        effectiveInput.preeditIcon = skinPass.preeditIcon
+        // The system's shadow is that of the window's pixels; a skin draws its own.
+        hasShadow = drawnSkin == nil
         let wanted = surface == .glass ? PanelBackdrop.appearance(for: configuredTheme) : nil
         if appearance?.name != wanted?.name { appearance = wanted }
         let palette = options.increaseContrast
             ? HighContrastPalette.systemColors(appearance: effectiveAppearance) : nil
         let theme = configuredTheme.forRendering(highContrast: palette)
-        backdrop.apply(surface: surface)
-        panelView.surface = surface
         layout = calculateCandidateWindowLayout(effectiveInput, style: style, theme: theme,
                                                 measurer: measurer)
-        panelView.apply(layout: layout, theme: theme, style: style)
+        backdrop.apply(surface: surface,
+                       radius: style.skinApplied ? layout.config.roundCornerEx : PanelGlass.cornerRadius)
+        panelView.surface = surface
+        panelView.apply(layout: layout, theme: theme, style: style, skin: drawnSkin, pictures: skinPictures)
 
         let size = layout.size
         if isVisible, let caret = lastCaretRect, let origin = placementOrigin(for: caret, size: size) {
@@ -156,6 +188,21 @@ final class CandidatePanel: NSPanel {
             setContentSize(size)
         }
         invalidateShadow()
+        updateSkinOverlays()
+    }
+
+    /// The shadow and the decorations of a skin, around the visible window.
+    private func updateSkinOverlays() {
+        let frames = screens()
+        guard isVisible, let skin = drawnSkin, skin.hasOverlays, let pictures = skinPictures,
+              let index = screenIndex(for: frame, in: frames) else {
+            skinOverlays.hide()
+            return
+        }
+        skinOverlays.show(around: self, skin: skin, pictures: pictures,
+                          scale: NSScreen.screens[index].backingScaleFactor, monitor: frames[index],
+                          aboveCaret: placement.side == .above, caret: lastCaretRect,
+                          cornerRadius: layout.config.roundCornerEx)
     }
 
     /// The star of a newly recommended word is playing its animation (for --selftest-window).
@@ -175,6 +222,7 @@ final class CandidatePanel: NSPanel {
         }
         orderFrontRegardless()
         panelView.needsDisplay = true
+        updateSkinOverlays()
     }
 
     /// Moves a visible window to follow the caret.
@@ -184,9 +232,11 @@ final class CandidatePanel: NSPanel {
         relayoutIfScreenWidthChanged()
         guard let origin = placementOrigin(for: caretRect, size: layout.size) else { return }
         setFrameOrigin(origin)
+        updateSkinOverlays()
     }
 
     func hide() {
+        skinOverlays.hide()
         orderOut(nil)
     }
 

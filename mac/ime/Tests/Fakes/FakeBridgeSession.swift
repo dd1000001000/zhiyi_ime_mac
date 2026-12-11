@@ -241,7 +241,13 @@ final class FakeBridgeSession: BridgeSession {
     @discardableResult
     func setPrivateInput(_ isPrivate: Bool) -> Bool {
         record(.setPrivateInput(isPrivate))
-        return false
+        return true
+    }
+
+    @discardableResult
+    func setPluginsAllowed(_ allowed: Bool) -> Bool {
+        record(.setPluginsAllowed(allowed))
+        return !(isDead || ended)
     }
 
     // MARK: Voice input

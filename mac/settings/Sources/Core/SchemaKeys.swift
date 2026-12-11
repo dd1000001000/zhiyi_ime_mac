@@ -11,8 +11,8 @@ extension ConfigSchema {
     static let pageDownKeys = ["", "=", ".", "]"]
 
     static let keysSpecs: [ConfigKeySpec] = [
-        .init("shortcuts.page_up", .choice(pageUpKeys), default: .string(""), from: .defaultsFile),
-        .init("shortcuts.page_down", .choice(pageDownKeys), default: .string(""), from: .defaultsFile),
+        .init("shortcuts.page_up", .choice(pageUpKeys), default: .string("-"), from: .defaultsFile),
+        .init("shortcuts.page_down", .choice(pageDownKeys), default: .string("="), from: .defaultsFile),
         .init("voice.key_mode", .choice(voiceKeyModes), default: .string("tap"), from: .defaultsFile),
     ]
 }

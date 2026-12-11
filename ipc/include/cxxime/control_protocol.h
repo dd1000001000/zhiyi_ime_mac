@@ -38,6 +38,11 @@ enum class ControlMessageType : std::uint16_t {
     // not handle it (its settings program moves the data itself, settings/data_move.cc).
     kDataFolderRequest = 14,
     kDataFolderResult = 15,
+    // The model plugins of the macOS input method: what is installed, import, confirm, delete
+    // (JSON both ways; server/src/plugin_admin.h). The Windows server does not handle it (its
+    // settings program does this on the files itself).
+    kPluginRequest = 16,
+    kPluginResult = 17,
 };
 
 enum class UserConfigMutationKind : std::uint8_t {

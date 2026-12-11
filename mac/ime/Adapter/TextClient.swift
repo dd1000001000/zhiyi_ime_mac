@@ -20,11 +20,12 @@ struct MarkedText: Equatable, Sendable {
     /// How a part of the marked text is drawn. Chromium keeps only the thickness and colour of
     /// the underline, so the focused part is the thick one:
     /// `.plain` thin underline, `.converted` thin underline (the words already picked),
-    /// `.focused` thick underline.
+    /// `.focused` thick underline, `.error` dotted red underline (aux codes that match nothing).
     enum Style: Equatable, Sendable {
         case plain
         case converted
         case focused
+        case error
     }
 
     struct Segment: Equatable, Sendable {

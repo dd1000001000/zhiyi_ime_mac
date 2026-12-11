@@ -64,6 +64,12 @@ final class ConfigModel: ObservableObject {
     var translatorCheck: () -> Bool = { true }
     /// What the voice input controls depend on (VoiceController sets it).
     var voiceGate: () -> VoiceGate = { VoiceGate() }
+    /// The Models page's rows (ModelsController sets them): what a row shows, and what the person
+    /// chose in it.
+    var shownRole: ((ModelRole) -> String)?
+    var chooseRole: ((ModelRole, String) -> Void)?
+    /// A plugin is being confirmed, imported or deleted: the rows wait.
+    var modelsBusy: () -> Bool = { false }
     /// Called after the user changed a control (`request`, Core/PageLogic.swift): not for changes
     /// made elsewhere or by the program. The pages that try a model then take it from here.
     var edited: ((ConfigKey) -> Void)?
@@ -105,7 +111,8 @@ final class ConfigModel: ObservableObject {
     /// (LearningRules.completing).
     var pendingPatch: JSONValue? {
         MergePatch.diff(from: confirmed, to: document).map {
-            LearningRules.completing(SwitchKeys.completing($0, from: document), from: document)
+            ModelRules.completing(LearningRules.completing(SwitchKeys.completing($0, from: document), from: document),
+                                  from: document)
         }
     }
     var hasUnsavedChanges: Bool { pendingPatch != nil }
@@ -215,6 +222,96 @@ final class ConfigModel: ObservableObject {
         document = next
         scheduleSave()
         return true
+    }
+
+    /// Writes theme_follow_system (not a key of the schema: it has no control of its own, the
+    /// candidate box's colors write it with `theme`, setBoxLook). A file without it does not
+    /// follow the system, so false is only written over a true.
+    @discardableResult
+    func setFollowSystem(_ follow: Bool) -> Bool {
+        guard loadState == .ready else { return false }
+        if !follow && value(ConfigKey("theme_follow_system")) != .bool(true) { return true }
+        let next = document.setting(["theme_follow_system"], to: .bool(follow))
+        guard next != document else { return true }
+        document = next
+        scheduleSave()
+        return true
+    }
+
+    /// Writes what choosing a row of the Models page says (ModelRules.changes) as one edit, with
+    /// none of the rules by which single controls move other keys (the row is the one source of
+    /// them). False, and nothing changes, when a value is not one the page may write or nothing is
+    /// loaded.
+    @discardableResult
+    func writeModelChoice(_ changes: [(ConfigKey, JSONValue)]) -> Bool {
+        guard loadState == .ready,
+              changes.allSatisfy({ ConfigSchema.spec(for: $0.0)?.accepts($0.1) == true }) else { return false }
+        var next = document
+        for (key, value) in changes {
+            // Not added to a file that never had it just to say what it says anyway.
+            if next.value(at: key.path) == nil && ConfigSchema.spec(for: key)?.defaultValue == value { continue }
+            next = next.setting(key.path, to: value)
+        }
+        guard next != document else { return true }
+        let voiceWasOn = value(VoiceKeys.enable) == .bool(true)
+        let translatorWasOn = value(LearningKeys.translator) == .bool(true)
+        let deviceBefore = value(LearningKeys.device)
+        document = next
+        if voiceWasOn && value(VoiceKeys.enable) != .bool(true) { voiceSwitchOffs += 1 }
+        if translatorWasOn && value(LearningKeys.translator) != .bool(true) { translatorSwitchOffs += 1 }
+        scheduleSave()
+        // Chosen to be used: the translator is tried.
+        if (!translatorWasOn && value(LearningKeys.translator) == .bool(true)) || deviceBefore != value(LearningKeys.device) {
+            edited?(LearningKeys.translator)
+        }
+        return true
+    }
+
+    /// Writes what choosing a skin or a built-in look says: the patch of its entry in
+    /// `zhiyi-skin list` (skin, theme, theme_follow_system), or {"skin": ""} before the skin in use
+    /// is removed. False, and nothing changes, for anything else or when nothing is loaded.
+    @discardableResult
+    func chooseSkin(_ patch: JSONValue) -> Bool {
+        guard loadState == .ready, let members = patch.objectValue else { return false }
+        var next = document
+        for (name, chosen) in members {
+            switch name {
+            case "skin":
+                guard let id = chosen.stringValue, id.isEmpty || SchemeID.isValid(id) else { return false }
+            case "theme":
+                guard ConfigSchema.themes.contains(chosen.stringValue ?? "") else { return false }
+            case "theme_follow_system":
+                guard let follow = chosen.boolValue else { return false }
+                // As setFollowSystem: a file without it does not follow.
+                if !follow && value(ConfigKey(name)) != .bool(true) { continue }
+            default:
+                return false
+            }
+            next = next.setting([name], to: chosen)
+        }
+        guard next != document else { return true }
+        document = next
+        scheduleSave()
+        return true
+    }
+
+    /// The files of the skin or the scheme pack in use were replaced: the empty patch has the input
+    /// method read them again (mac/bridge/README.md "User skins", "Input schemes").
+    func reloadFiles() async {
+        await flush()
+        do {
+            let reply = try await backend.applyPatch(.object([:]))
+            receive(external: reply)
+        } catch {
+            report(error)
+        }
+    }
+
+    /// The person called off a model that was on its way (the Models page): counted as switching it
+    /// off, so that its arrival does not turn it on.
+    func recordSwitchOff(_ role: ModelRole) {
+        if role == .voice { voiceSwitchOffs += 1 }
+        if role == .translate { translatorSwitchOffs += 1 }
     }
 
     /// Removes the user's value of `key`, so the default applies again.

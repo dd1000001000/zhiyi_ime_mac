@@ -54,6 +54,10 @@ public:
                            std::chrono::milliseconds poll = std::chrono::milliseconds(100));
     ~VoiceHooksMac() override;  // stop()
 
+    // The host a plugin chosen for voice is asked through (VoiceService::set_plugin_host); before
+    // start(), and it must outlive stop(). Without it such a plugin is "not ready".
+    void set_plugin_host(cxxime::plugin::Host* host) { service_.set_plugin_host(host); }
+
     // `sessions`: voice_sessions() below; its functions are only ever called on the main thread
     // (`admit` is not used). An object is started once; after its stop() (which ends the
     // recognizer processes) a new object may be started, and the proxy serves again: the engine

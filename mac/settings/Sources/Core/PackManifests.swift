@@ -29,6 +29,8 @@ struct GlossaryPackInfo: Equatable, Sendable {
     var size: UInt64
     var sha256: String
     var entries: UInt32
+    /// The source this manifest was fetched from; nil: not fetched from one of two.
+    var checkedFrom: PackSource? = nil
 
     var packFile: PackFile { PackFile(file: file, size: size, sha256: sha256) }
 
@@ -45,6 +47,7 @@ struct TranslatorManifest: Equatable, Sendable {
     var minApp: String
     var prompt: String  // how the model is asked; "": Hy-MT2's way
     var model: PackFile
+    var checkedFrom: PackSource? = nil
 
     var shownVersion: String { name.isEmpty ? String(version) : name }
 }
@@ -69,6 +72,7 @@ struct VoiceManifest: Equatable, Sendable {
     var version: UInt32
     var minApp: String
     var files: [PackFile]
+    var checkedFrom: PackSource? = nil
 
     var totalSize: UInt64 { files.reduce(0) { $0 &+ $1.size } }
 }

@@ -6,7 +6,8 @@
 //     key, cold context    the keystroke's word choice (score with the typed input as slots, 14
 //                          candidates, 2 * page_size) after a context not seen before
 //     key, warm context    the same with the context's cache in (the next keys of one word)
-//     sentence             the background composition's continuation head (6 to 8 syllables)
+//     sentence             the background composition: the decoder's sentences (6 to 8 syllables,
+//                          compose_scored with the config's beam, sentences and weight)
 //     next words           the decoder's next words after a commit (5 words, beam 12)
 //   typing (SessionManager over the real dictionaries, as the input method runs it):
 //     last key, model off  dispatch_process_key of a word's last letter without the model
@@ -27,7 +28,7 @@
 
 #include <cxxime/laya_rerank.h>
 
-#include "laya/model_sentences.h"
+#include "laya/decoder_composer.h"
 #include "laya/next_words.h"
 #include "laya/reranker.h"
 #include "laya/slots.h"
@@ -131,12 +132,15 @@ void model_alone(const std::string& dir) {
         warm.push_back(ms_since(t0));
         CHECK(q.size() == d.candidates.size());
     }
+    const laya::DecoderComposer composer(model, dir);
     for (int i = 0; i < n; ++i) {
         const SentenceCase& c = sentence_cases()[static_cast<size_t>(i) % sentence_cases().size()];
+        const std::string ctx = context(i);
         const auto t0 = Clock::now();
-        const auto scores = model.continuation(context(i), units_of(c.syllables));
+        const auto rows = composer.compose_scored(ctx, composer.sequence(ctx, units_of(c.syllables)), {},
+                                                  laya::kComposeLmWeightSimplified, {});
         sentence.push_back(ms_since(t0));
-        CHECK(scores.size() == c.syllables.size());
+        CHECK(rows && !rows->empty());
     }
     for (int i = 0; i < n; ++i) {
         const auto t0 = Clock::now();

@@ -1,6 +1,6 @@
 Zhiyi voice input models
 
-No model is part of this application. The Voice input page of the settings downloads the model that
+No model is part of this application. The Models page of the settings downloads the model that
 is chosen from the release tagged "voice" of https://github.com/dd1000001000/zhiyi_ime (or imports
 an offline package of it) into the user data folder; zhiyi-asr-worker in Contents/Helpers runs it
 with the ONNX Runtime in Contents/Frameworks.

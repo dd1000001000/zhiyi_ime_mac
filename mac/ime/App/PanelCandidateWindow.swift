@@ -7,6 +7,7 @@
 
 import AppKit
 import Foundation
+import ZhiyiBridge
 
 /// The window as AppEnvironment uses it: what the adapters need, and the settings' look. (A check
 /// puts a made-up one in: Tests/voice/wiring.swift.)
@@ -23,6 +24,10 @@ final class PanelCandidateWindow: ConfigurableCandidateWindow {
 
     init(panel: CandidatePanel = .shared) {
         self.panel = panel
+        // The engine's crash guard (a marker file) around the window's own work on a skin's
+        // pictures: a process that dies in there starts the next time with them off.
+        panel.skinCrashGuard = SkinCrashGuard(begin: { ZYBService.beginSkinImageUse($0) },
+                                              end: { ZYBService.endSkinImageUse($0) })
     }
 
     /// Applies the style and the themes (a settings change redraws a visible window).
@@ -40,7 +45,7 @@ final class PanelCandidateWindow: ConfigurableCandidateWindow {
     func update(_ content: CandidateWindowContent) {
         panel.update(page: content.page, pageCurrent: content.pageCurrent,
                      pageTotal: content.pageTotal, preedit: content.preedit,
-                     letterLabels: content.letterLabels)
+                     letterLabels: content.letterLabels, auxError: content.auxError)
         shownCount = panel.layout.rows.count
     }
 

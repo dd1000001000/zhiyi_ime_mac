@@ -51,7 +51,7 @@ TMPDIR="$out/tmp" xcrun --sdk macosx swiftc -swift-version 6 -warnings-as-errors
     "$root"/mac/ime/Adapter/*.swift "${sources[@]}" \
     "$root"/mac/candidate/Sources/Layout/*.swift "$root"/mac/candidate/Sources/AppKit/*.swift \
     "$here/main.swift" "$archive" -Xlinker -lc++ \
-    -framework Cocoa -framework InputMethodKit -framework Carbon -framework Foundation \
+    -framework Cocoa -framework InputMethodKit -framework Carbon -framework Foundation -framework Security \
     -o "$exe"
 
 i=1

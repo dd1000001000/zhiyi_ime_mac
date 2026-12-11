@@ -20,11 +20,11 @@ struct VoiceOverlayPalette: Equatable, Sendable {
     var accentText: UInt32
 
     // moon_light and moon_dark of data/themes.json (a test compares them with the file): used when
-    // no theme was given, by the system's appearance.
-    static let light = VoiceOverlayPalette(background: 16_777_215, border: 13_418_937, text: 2_562_065,
-                                           commentText: 7_562_587, accent: 2_562_065, accentText: 16_777_215)
-    static let dark = VoiceOverlayPalette(background: 2_038_295, border: 6_115_398, text: 16_184_563,
-                                          commentText: 12_695_472, accent: 9_139_300, accentText: 16_777_215)
+    // no theme was given (following the system), by the system's appearance.
+    static let light = VoiceOverlayPalette(background: 16_447_735, border: 14_013_394, text: 2_234_645,
+                                           commentText: 4_734_006, accent: 14_181_139, accentText: 16_777_215)
+    static let dark = VoiceOverlayPalette(background: 3_090_469, border: 1_249_295, text: 16_315_634,
+                                          commentText: 14_669_521, accent: 16_237_729, accentText: 3_349_003)
 }
 
 struct VoiceOverlayConfig: Equatable, Sendable {
@@ -47,6 +47,12 @@ struct VoiceOverlayAnchor: Equatable, Sendable {
     }
 }
 
+/// A voice plugin recognizing: its name and the seconds waited so far.
+struct VoiceOverlayWait: Equatable, Sendable {
+    var name: String
+    var seconds: Int
+}
+
 enum VoiceOverlayMode: Equatable, Sendable {
     case hidden, listening, recognizing, message
 }
@@ -57,6 +63,10 @@ struct VoiceOverlayState: Equatable, Sendable {
     /// Newest last; 0 while nobody speaks.
     var levels = [Float](repeating: 0, count: voiceOverlayLevelCount)
     var partial = ""
+    /// While a plugin recognizes.
+    var wait: VoiceOverlayWait?
+    /// Recognizing: `partial`, the plugin's text while speaking, stays on the bar.
+    var keepsText = false
     var config = VoiceOverlayConfig()
     var anchor: VoiceOverlayAnchor?
     /// Counts the show and hide calls: a new one restarts the animation or the message's time.
@@ -68,6 +78,8 @@ struct VoiceOverlayState: Equatable, Sendable {
         mode = .listening
         levels = [Float](repeating: 0, count: voiceOverlayLevelCount)
         partial = ""
+        wait = nil
+        keepsText = false
         serial &+= 1
         return true
     }
@@ -86,7 +98,21 @@ struct VoiceOverlayState: Equatable, Sendable {
 
     mutating func showRecognizing() -> Bool {
         mode = .recognizing
+        wait = nil
+        keepsText = false
         serial &+= 1
+        return true
+    }
+
+    /// show_recognizing and show_recognizing_keeping_text of the Windows window with a plugin: it is
+    /// called again each second, which does not start the animation over.
+    mutating func showRecognizing(plugin: VoiceOverlayWait, keepText: Bool) -> Bool {
+        // Only the plugin's text is kept, not its name shown while nothing came yet.
+        keepsText = keepText && (mode == .listening || keepsText) && !partial.isEmpty
+            && partial != "\u{2192} " + plugin.name
+        if mode != .recognizing { serial &+= 1 }
+        mode = .recognizing
+        wait = plugin
         return true
     }
 

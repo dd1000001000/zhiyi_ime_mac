@@ -24,6 +24,7 @@ func registerPunctuationViewTests() {
             #"Button(text.tr("mac.punct.reset_cell")) { punctuation.reset(key, .join) }"#,
             #"Button(text.tr("mac.punct.reset_cell")) { punctuation.reset(key, fullWidth ? .full : .half) }"#,
             #"Button { punctuation.toggleJoin(key) } label: {"#,
+            #".disabled(punctuation.isPageKey(key))"#,
             #"Button { punctuation.beginEdit(key, fullWidth: fullWidth) } label: {"#,
             #"valueCell(fullWidth: false)"#, #"valueCell(fullWidth: true)"#,
             #"punctuation.type(new, key: key, fullWidth: fullWidth)"#,
@@ -62,9 +63,11 @@ func registerPunctuationViewTests() {
         for (language, join) in [("zh-CN", "右键单击（或按住 Control 单击）"), ("en-US", "Control-click")] {
             let strings = UIStrings.load(language: language, from: directory)
             TestKit.expect(strings("punct.table_hint").contains(join), "\(language): the Mac hint")
+            TestKit.expect(strings("punct.table_hint").contains(strings("punct.join_page_key")),
+                           "\(language): the hint says what a page key's cell is")
             for key in ["punct.card", "punct.hint", "punct.reset_all", "punct.reset_all_confirm", "punct.col_key",
                         "punct.col_half", "punct.col_full", "punct.col_join", "punct.join_code", "punct.join_commit",
-                        "punct.open", "punct.all_default", "punct.changed"] {
+                        "punct.open", "punct.all_default", "punct.changed", "punct.join_page_key"] {
                 TestKit.expectEqual(strings.resolution(of: key).layer, "ui.\(language)", "\(key): the shared text")
             }
         }

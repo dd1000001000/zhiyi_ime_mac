@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<!-- Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only. Filled in by make_pkg.sh. -->
+<html lang="en">
+<head><meta charset="utf-8"><style>
+body { font-family: -apple-system, sans-serif; font-size: 13px; line-height: 1.6; }
+h2 { font-size: 16px; }
+</style></head>
+<body>
+<h2>Before you install @DISPLAY_NAME@</h2>
+<p>There is no privacy option to choose during the installation. Collecting records is off by default; switch it on under "Setup guide" or "Privacy" in Settings. Records stay on this Mac and are never uploaded.</p>
+<h2>Experimental: model plugins</h2>
+<p>Model plugins let a program you add handle word choice, sentence composition, next words, translation or voice. No plugin is used by default. One runs only after you choose it on the Models page of Settings and allow it in the window the input method shows ("Don't Allow" is the default).</p>
+<p>A plugin receives the pinyin, candidates and composed sentences typed with it and the text before the caret, as much as set for its role; a voice plugin gets the recording.</p>
+<p>It runs with your account's rights, is not sandboxed, and may use the network or write files. Zhiyi cannot promise anything for third-party plugins.</p>
+<p>Nothing is sent to a plugin, and no voice plugin works, in password fields (secure keyboard entry), in terminal programs, or in text boxes whose program cannot be told. Not recognised: a terminal built into an editor and a browser's private window; plugins work there as anywhere else.</p>
+<p><a href="@PRIVACY_URL@">Read the privacy notes</a></p>
+</body>
+</html>

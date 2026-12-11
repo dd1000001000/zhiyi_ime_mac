@@ -178,6 +178,19 @@ func registerWindowTests() {
         T.expectEqual(window.frame.width, 236)
         T.expect(window.view.content.phase > 0)
 
+        // A plugin: its name while recording, then the label with the seconds and the kept text.
+        zy_voice_overlay_show_listening(overlay)
+        zy_voice_overlay_show_partial(overlay, "so far", 6)
+        zy_voice_overlay_show_recognizing_plugin(overlay, "Echo", 4, 3, true)
+        Fixture.pump()
+        T.expectEqual(window.view.content.wait, VoiceOverlayWait(name: "Echo", seconds: 3))
+        T.expectEqual(window.view.recognizingLabel, "Recognizing 3 s · Echo · Esc cancels")
+        T.expectEqual(window.view.fittedPartial, "so far")
+        T.expectEqual(window.frame.width, 560)
+        zy_voice_overlay_show_recognizing(overlay)
+        Fixture.pump()
+        T.expect(window.view.content.wait == nil && window.view.content.partial.isEmpty)
+
         zy_voice_overlay_hide(overlay)
         Fixture.pump()
         T.expect(!window.visible)
@@ -275,7 +288,7 @@ func registerWindowTests() {
         Fixture.install()
         let overlay = Fixture.start()
         let calls = zy_overlay_check_hammer(overlay, 8, 500)
-        T.expectEqual(calls, 8 * 500 * 8)
+        T.expectEqual(calls, 8 * 500 * 9)
         zy_voice_overlay_show_message(overlay, Int32(ZY_VOICE_MESSAGE_NO_MODEL))
         Fixture.pump(0.1)
         T.expectEqual(Fixture.presenters.count, 1)

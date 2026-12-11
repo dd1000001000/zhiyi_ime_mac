@@ -480,8 +480,7 @@ enum HeadlessTyping {
         for rawLine in input.split(separator: "\n", omittingEmptySubsequences: true) {
             let line = String(rawLine).trimmingCharacters(in: CharacterSet(charactersIn: "\r"))
             if line.isEmpty || line.hasPrefix("#") { continue }
-            let settings = AppSettings(runtimeJSON: host.runtimeConfigJSON,
-                                       uiLanguageIsChinese: host.uiLanguageIsChinese)
+            let settings = host.appSettings(runtimeJSON: host.runtimeConfigJSON)
             let result = runCase(line, host: host, settings: settings.adapter, style: settings.style,
                                  voice: voice)
             if result["error"] != nil { exitCode = 2 }

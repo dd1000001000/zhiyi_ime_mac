@@ -6,6 +6,12 @@ name: macOS release
 # (docs/macos/release.md). A manual run on the default branch is a rehearsal: it builds, signs and
 # attests, and makes no release. The .pkg itself is not signed.
 #
+# For a tag mac-v<x>.<y>.<z> (not a pre-release) the update manifest latest-mac.json is then signed
+# and put into the release tagged "mac": the job sign-manifest waits for the owner's approval, which
+# is given after the draft has been checked and published; publish-manifest uploads what it signed.
+# Approved while the draft is not published, sign-manifest signs, checks the signature and fails
+# without handing anything on, and nothing is uploaded.
+#
 # The certificate and its password are the secrets MACOS_SIGNING_P12_BASE64 and
 # MACOS_SIGNING_P12_PASSWORD of the environment "release", which the owner protects (required
 # reviewer; only the default branch and mac-v* tags). Only the build job names that environment, it
@@ -13,6 +19,13 @@ name: macOS release
 # one step of it. They are imported into a keychain of the runner that is removed after the build,
 # also when the build failed (mac/release/ci_keychain.sh). Without them a tag fails and a rehearsal
 # is signed ad-hoc and says so.
+#
+# The update key is the secrets MACOS_UPDATE_KEY_PEM and MACOS_UPDATE_KEY_PASSPHRASE of the
+# environment "update-signing", which the owner protects (required reviewer; only mac-v* tags, not
+# the default branch). Only the job sign-manifest names it, for a pushed tag of this repository, and
+# one step of it gets the secrets (mac/release/ci_sign_manifest.sh). Without them, or when the
+# signature does not verify with the public key built into the app, the job fails and the manifest
+# in "mac" stays as it is. The key is never printed and is in no artifact.
 #
 # Only the job that needs a permission has it. Nothing here runs for pull requests.
 # Artifact attestations need a public repository (or GitHub Enterprise Cloud).
@@ -40,6 +53,8 @@ jobs:
     timeout-minutes: 120
     permissions:
       contents: read
+    outputs:
+      stable: ${{ steps.tag.outputs.stable }}
 
     steps:
       - name: Check out source
@@ -50,6 +65,7 @@ jobs:
           persist-credentials: false
 
       - name: Check the tag against VERSION
+        id: tag
         if: startsWith(github.ref, 'refs/tags/')
         env:
           TAG: ${{ github.ref_name }}
@@ -63,6 +79,8 @@ jobs:
             echo "the tag does not match VERSION ($version)" >&2
             exit 1
           fi
+          # Only such a tag gets an update manifest (the job sign-manifest).
+          if [[ "$TAG" =~ ^mac-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "stable=true" >>"$GITHUB_OUTPUT"; fi
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -197,3 +215,137 @@ jobs:
           options=(--draft --verify-tag --latest=false --title "macOS ${TAG#mac-v}" --notes-file notes.md)
           if [[ "$TAG" == mac-v*-* ]]; then options+=(--prerelease); fi
           gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" "${options[@]}"
+
+  # Signs latest-mac.json for the package of this run, with the key of the environment
+  # update-signing, and checks the signature with the public key built into that package's app. The
+  # owner approves this job after publishing the draft: the app reads the release "mac" at once, so
+  # the manifest is handed on only when the release of the tag is published with this very package.
+  # It leaves the job as outputs, not as an artifact.
+  sign-manifest:
+    name: Sign the update manifest
+    needs:
+      - build
+      - draft-release
+    if: >-
+      github.event_name == 'push' && startsWith(github.ref, 'refs/tags/mac-v') &&
+      github.repository == 'dd1000001000/zhiyi_ime_mac' && needs.build.outputs.stable == 'true'
+    environment: update-signing
+    runs-on: xcode-27
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      manifest: ${{ steps.publication.outputs.manifest }}
+      signature: ${{ steps.publication.outputs.signature }}
+      manifest_sha256: ${{ steps.publication.outputs.manifest_sha256 }}
+      signature_sha256: ${{ steps.publication.outputs.signature_sha256 }}
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the built files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: zhiyi-macos-release
+          path: dist
+
+      # The only step with the secrets.
+      - name: Sign latest-mac.json and check it with the app's public key
+        env:
+          MACOS_UPDATE_KEY_PEM: ${{ secrets.MACOS_UPDATE_KEY_PEM }}
+          MACOS_UPDATE_KEY_PASSPHRASE: ${{ secrets.MACOS_UPDATE_KEY_PASSPHRASE }}
+        run: mac/release/ci_sign_manifest.sh dist manifest
+
+      - name: Hand it on only for the published release
+        id: publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          installer="$(cd dist && echo *.pkg)"
+          want="sha256:$(shasum -a 256 "dist/$installer" | cut -d' ' -f1)"
+          have="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,assets \
+            --jq "select((.isDraft or .isPrerelease) | not) | .assets[] | select(.name == \"$installer\") | .digest")" || have=""
+          if [[ "$have" != "$want" ]]; then
+            echo "::error::the release $TAG is not published with this run's $installer (it has '$have'): nothing is uploaded. Publish the draft, then re-run the failed jobs."
+            exit 1
+          fi
+          {
+            echo "manifest=$(base64 <manifest/latest-mac.json | tr -d '\n')"
+            echo "signature=$(base64 <manifest/latest-mac.json.sig | tr -d '\n')"
+            echo "manifest_sha256=$(shasum -a 256 manifest/latest-mac.json | cut -d' ' -f1)"
+            echo "signature_sha256=$(shasum -a 256 manifest/latest-mac.json.sig | cut -d' ' -f1)"
+          } >>"$GITHUB_OUTPUT"
+
+  # Puts the signed manifest into the release tagged "mac", where the app reads it. No environment
+  # and no secret: only the two files the job above checked. It can be run again without a new
+  # approval, so it asks once more whether the release of the tag is still published with the
+  # package the manifest names. The runs of all tags take turns here, so that none replaces a
+  # manifest between another's version check and upload.
+  publish-manifest:
+    name: Publish the update manifest
+    needs: sign-manifest
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/mac-v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: macos-update-manifest
+      cancel-in-progress: false
+    permissions:
+      contents: write
+
+    steps:
+      - name: The signed manifest
+        env:
+          MANIFEST: ${{ needs.sign-manifest.outputs.manifest }}
+          SIGNATURE: ${{ needs.sign-manifest.outputs.signature }}
+          MANIFEST_SHA256: ${{ needs.sign-manifest.outputs.manifest_sha256 }}
+          SIGNATURE_SHA256: ${{ needs.sign-manifest.outputs.signature_sha256 }}
+        run: |
+          mkdir -p manifest
+          base64 -d <<<"$MANIFEST" >manifest/latest-mac.json
+          base64 -d <<<"$SIGNATURE" >manifest/latest-mac.json.sig
+          printf '%s  %s\n' "$MANIFEST_SHA256" manifest/latest-mac.json "$SIGNATURE_SHA256" manifest/latest-mac.json.sig \
+            | sha256sum --check --strict -
+
+      - name: Upload it to the release mac
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          files=(manifest/latest-mac.json manifest/latest-mac.json.sig)
+          installer="$(jq -r -e .file manifest/latest-mac.json)"
+          want="sha256:$(jq -r -e .sha256 manifest/latest-mac.json)"
+          have="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,assets \
+            --jq "select((.isDraft or .isPrerelease) | not) | .assets[] | select(.name == \"$installer\") | .digest")" || have=""
+          if [[ "$have" != "$want" ]]; then
+            echo "::error::the release $TAG is not published with the $installer of the manifest any more: nothing is uploaded"
+            exit 1
+          fi
+          if assets="$(gh release view mac --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"; then
+            # An older run approved late must not take the place of a newer version's manifest.
+            if grep -q -x latest-mac.json <<<"$assets"; then
+              gh release download mac --repo "$GITHUB_REPOSITORY" --pattern latest-mac.json --dir published
+              old="$(jq -r -e .version published/latest-mac.json)"
+              new="$(jq -r -e .version manifest/latest-mac.json)"
+              if [[ "$(printf '%s\n%s\n' "$old" "$new" | sort -V | tail -n 1)" != "$new" ]]; then
+                echo "::error::the release mac announces $old, which is newer than $new: it is not replaced"
+                exit 1
+              fi
+            fi
+            gh release upload mac "${files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create mac "${files[@]}" --repo "$GITHUB_REPOSITORY" --latest=false \
+              --title "macOS update manifest" --notes "The signed manifest that the macOS app's update check reads."
+          fi
+          gh release download mac --repo "$GITHUB_REPOSITORY" --pattern 'latest-mac.json*' --dir uploaded
+          for file in "${files[@]}"; do cmp "$file" "uploaded/${file##*/}"; done
+          # A draft (left by an upload that was cut off) can be read with this token, not by the app.
+          if [[ "$(gh release view mac --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" != false ]]; then
+            echo "::error::the release mac is a draft, which the app cannot read: publish it on GitHub"
+            exit 1
+          fi
+          echo "latest-mac.json and latest-mac.json.sig are in the release mac"

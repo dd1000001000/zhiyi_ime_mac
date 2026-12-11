@@ -1,6 +1,6 @@
 Zhiyi offline translation model
 
-The model is not part of this application. The Learning page of the settings downloads it from the
+The model is not part of this application. The Models page of the settings downloads it from the
 release tagged "translator" of https://github.com/dd1000001000/zhiyi_ime (or imports an offline
 package of it) into the user data folder; the llama-server in Contents/Helpers runs it.
 

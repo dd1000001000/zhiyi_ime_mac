@@ -41,6 +41,10 @@ final class PunctuationController: ObservableObject {
         /// The settings when it was opened: OK writes what differs from these.
         let opened: PunctSettings
         var draft: PunctSettings
+        /// The page keys when it was opened (shortcuts.page_up / page_down, "Keys > Candidate
+        /// pages"): with candidates shown they turn the page before the punctuation table is
+        /// asked, so their In pinyin cell does not apply (editor_punctuation.cc is_page_key).
+        let pageKeys: Set<UInt8>
     }
 
     /// The cell being edited.
@@ -117,7 +121,8 @@ final class PunctuationController: ObservableObject {
             edit = nil
             notice = nil
             resetQuestion = nil
-            table = Table(defaults: defaults, opened: settings, draft: settings)
+            let pageKeys = ["shortcuts.page_up", "shortcuts.page_down"].compactMap { model.string($0).utf8.first }
+            table = Table(defaults: defaults, opened: settings, draft: settings, pageKeys: Set(pageKeys))
         } catch {
             openFailure = PunctMessages.failure("mac.punct.error_open", error)
         }
@@ -179,9 +184,12 @@ final class PunctuationController: ObservableObject {
         return table.defaults.applying(table.draft).entry(key, fullWidth: fullWidth).display
     }
 
-    /// "Joins the code" or "Commits first".
+    func isPageKey(_ key: UInt8) -> Bool { table?.pageKeys.contains(key) == true }
+
+    /// "Page key", "Joins the code" or "Commits first".
     func joinKey(_ key: UInt8) -> String {
         guard let table else { return "punct.join_commit" }
+        if isPageKey(key) { return "punct.join_page_key" }
         return table.defaults.applying(table.draft).joins(key) ? "punct.join_code" : "punct.join_commit"
     }
 
@@ -254,7 +262,7 @@ final class PunctuationController: ObservableObject {
 
     func toggleJoin(_ key: UInt8) {
         commitEdit()
-        guard let current = table else { return }
+        guard let current = table, !isPageKey(key) else { return }
         let joins = !current.defaults.applying(current.draft).joins(key)
         change(key) { $0.join = joins == current.defaults.joins(key) ? nil : joins }
     }

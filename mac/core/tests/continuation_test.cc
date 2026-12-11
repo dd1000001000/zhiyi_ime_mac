@@ -55,6 +55,7 @@ struct Notifications {
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 asked.push_back(id);
+                signal.notify_all();
                 if (!can_notify) return {};
             }
             return [this, id] {
@@ -76,6 +77,11 @@ struct Notifications {
     std::size_t asked_count() {
         std::lock_guard<std::mutex> lock(mutex);
         return asked.size();
+    }
+    bool wait_asked(std::size_t count, int milliseconds = 10000) {
+        std::unique_lock<std::mutex> lock(mutex);
+        return signal.wait_for(lock, std::chrono::milliseconds(milliseconds),
+                               [&] { return asked.size() >= count; });
     }
 };
 
@@ -740,6 +746,131 @@ void test_next_words_context_line_breaks() {
     CHECK(contexts.size() == 1 && contexts[0] == expected);
 }
 
+// Every switch of the input mode or scheme ends the next words, shown or still being computed:
+// none stays behind for a later digit to type (the Windows server leaves them on its menu bar
+// toggle and on a choice of input method).
+void test_next_words_end_at_every_switch() {
+    struct Switch {
+        const char* name;
+        std::function<void(World&, std::uint32_t)> run;
+        bool told_here;  // the session itself is switched: the words are gone without a key
+    };
+    const auto settings = [](World& world, const std::function<void(cxxime::Config&)>& edit) {
+        auto next = std::make_shared<cxxime::Config>(*world.config());
+        edit(*next);
+        CHECK(world.mgr().apply_config(next));
+    };
+    const std::vector<Switch> switches = {
+        {"menu bar toggle",
+         [](World& w, std::uint32_t id) { dispatch_toggle_chinese(w.mgr(), id); }, true},
+        {"menu: English", [](World& w, std::uint32_t id) { dispatch_set_chinese_mode(w.mgr(), id, false); },
+         true},
+        {"language bar sync", [](World& w, std::uint32_t id) { w.mgr().sync_ascii_mode(id, true); }, true},
+        {"Caps Lock sync", [](World& w, std::uint32_t id) { dispatch_sync_caps_lock(w.mgr(), id, true); },
+         true},
+        {"input mode: Wubi",
+         [](World& w, std::uint32_t id) {
+             dispatch_switch_input_mode(w.mgr(), id, cxxime::InputMode::WUBI);
+         },
+         true},
+        {"pinyin style: initials",
+         [](World& w, std::uint32_t id) { dispatch_set_input_style(w.mgr(), id, 2u); }, true},
+        {"pinyin style: shuangpin",
+         [](World& w, std::uint32_t id) { dispatch_set_input_style(w.mgr(), id, 4u); }, true},
+        {"English word completion",
+         [](World& w, std::uint32_t id) {
+             const bool on = dispatch_get_status(w.mgr(), id).ime_status.english_words();
+             dispatch_set_input_style(w.mgr(), id, 1u | (on ? 0u : 2u));
+         },
+         true},
+        {"another shuangpin scheme",
+         [&](World& w, std::uint32_t) {
+             settings(w, [](cxxime::Config& c) { c.shuangpin_scheme = "ziranma_shuangpin"; });
+         },
+         true},
+        {"settings: Wubi",
+         [&](World& w, std::uint32_t) {
+             settings(w, [](cxxime::Config& c) {
+                 c.input_mode = static_cast<int>(cxxime::InputMode::WUBI);
+             });
+         },
+         true},
+        {"another program's toggle",
+         [](World& w, std::uint32_t) {
+             Typist other(w.mgr(), kNextWordsCapabilities);
+             dispatch_toggle_chinese(w.mgr(), other.id());
+             other.end();
+         },
+         false},
+    };
+
+    // The words are still being computed when `change` (none: null) is made, and arrive after it.
+    const auto computing = [](const Switch* change) {
+        fake_laya::reset();
+        fake_laya::set_next_words(true, {"w1", "w2"});
+        ModelGate model;
+        fake_laya::set_next_words_hook([&](const std::string&, const std::string&) { model.pass(); });
+        Notifications notes;
+        World world(laya_world());
+        world.mgr().start_background_continuation(notes.make());
+        model.close();
+        Typist t(world.mgr(), kNextWordsCapabilities);
+        commit_nihao(t);
+        CHECK(model.wait_arrived(1));
+        const std::size_t asked = notes.asked_count();
+        if (change) change->run(world, t.id());
+        model.open();
+        // The worker asks the notifier before it takes or drops the words: once it has asked, stop()
+        // joins it after that decision (a stop before would discard the words whatever the switch did).
+        CHECK(notes.wait_asked(asked + 1));
+        world.mgr().stop_background_continuation();
+        notes.closed = true;
+        // Another program's switch reaches this session at its next key or refresh: it is still told.
+        CHECK(notes.fired_count() == (change && change->told_here ? 0u : 1u));
+        CHECK(t.refresh().predicting == !change);
+        if (!change) CHECK(t.key('1').commit_text == "w1");
+    };
+
+    // Control: without a switch the digit types the word.
+    computing(nullptr);
+    {
+        fake_laya::reset();
+        fake_laya::set_next_words(true, {"w1", "w2"});
+        Notifications notes;
+        World world(laya_world());
+        world.mgr().start_background_continuation(notes.make());
+        Typist t(world.mgr(), kNextWordsCapabilities);
+        commit_nihao(t);
+        CHECK(notes.wait_fired(1));
+        CHECK(t.refresh().predicting);
+        CHECK(t.key('1').commit_text == "w1");
+        world.mgr().stop_background_continuation();
+        notes.closed = true;
+    }
+    for (const Switch& change : switches) {
+        const int before = test_support::failures().load();
+        {   // shown
+            fake_laya::reset();
+            fake_laya::set_next_words(true, {"w1", "w2"});
+            Notifications notes;
+            World world(laya_world());
+            world.mgr().start_background_continuation(notes.make());
+            Typist t(world.mgr(), kNextWordsCapabilities);
+            commit_nihao(t);
+            CHECK(notes.wait_fired(1));
+            CHECK(t.refresh().predicting);
+            change.run(world, t.id());
+            if (change.told_here) CHECK(!t.refresh().predicting);
+            const KeyDispatchOutput digit = t.key('1');
+            CHECK(!digit.predicting && digit.commit_text.find("w1") == std::string::npos);
+            world.mgr().stop_background_continuation();
+            notes.closed = true;
+        }
+        computing(&change);
+        if (test_support::failures().load() != before) std::printf("  switch: %s\n", change.name);
+    }
+}
+
 // How many words are asked for: the page size, at least 1 and at most 10.
 void test_next_words_count_follows_the_page_size() {
     for (const auto& [page_size, expected] : {std::pair<int, std::size_t>{0, 1}, {1, 1}, {5, 5}, {10, 10},
@@ -894,6 +1025,7 @@ int main() {
         {"next words: revision rises", test_next_words_raise_the_candidate_revision},
         {"next words: context line breaks", test_next_words_context_line_breaks},
         {"next words: count from page size", test_next_words_count_follows_the_page_size},
+        {"next words: every switch ends them", test_next_words_end_at_every_switch},
         {"refresh without composition forgets", test_a_refresh_without_a_composition_forgets_the_result},
         {"next words: stress", test_next_words_stress},
     };

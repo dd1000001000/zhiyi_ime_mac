@@ -2,7 +2,9 @@
 //
 // Whose manifests are installed and where they come from (update/src/update_crypto.cc,
 // update/include/cxxime/update.h of the Windows build): the built-in public key and the releases of
-// the Windows repository on GitHub, which also serve the macOS build's language packs and models.
+// the Windows repository on GitHub, which also serve the macOS build's language packs and models, and
+// the ModelScope mirror of those releases (PackSources.swift). The application's own updates have no
+// mirror.
 //
 // The product has one trust for packs, `PackTrust.product`, and `releases(at:publicKey:)` for the
 // application's own updates, with a key of their own that the application was built with: neither
@@ -22,19 +24,29 @@ struct PackTrust: Sendable {
     static let releaseDownloads = "https://github.com/dd1000001000/zhiyi_ime/releases/download/"
     /// kOfflinePackagesUrl of update.h: where the offline packages are, for the page's link.
     static let offlinePackagesPage = "https://www.modelscope.cn/models/dd1000001000/zhiyi_packages/files"
+    /// kMirrorBase + kMirrorReleasesPath of update.h: the same releases on ModelScope. A manifest is
+    /// at the same path as on GitHub; a model's files are in a folder of their manifest's version.
+    static let mirrorDownloads = "https://www.modelscope.cn/models/dd1000001000/zhiyi_packages/resolve/master/releases/"
 
     let publicKey: String
     /// Ends in '/'.
     let downloadPrefix: String
-    /// Set only by `testing`: requests go to this port of 127.0.0.1 and nowhere else.
+    /// The second source (ends in '/'); nil: there is none.
+    let mirrorPrefix: String?
+    /// Set only by `testing`: requests go to these ports of 127.0.0.1 and nowhere else.
     let loopbackPort: Int?
+    let mirrorLoopbackPort: Int?
 
-    static let product = PackTrust(publicKey: builtinPublicKey, downloadPrefix: releaseDownloads, loopbackPort: nil)
+    static let product = PackTrust(publicKey: builtinPublicKey, downloadPrefix: releaseDownloads,
+                                   mirrorPrefix: mirrorDownloads)
 
-    private init(publicKey: String, downloadPrefix: String, loopbackPort: Int?) {
+    private init(publicKey: String, downloadPrefix: String, mirrorPrefix: String? = nil, loopbackPort: Int? = nil,
+                 mirrorLoopbackPort: Int? = nil) {
         self.publicKey = publicKey
         self.downloadPrefix = downloadPrefix
+        self.mirrorPrefix = mirrorPrefix
         self.loopbackPort = loopbackPort
+        self.mirrorLoopbackPort = mirrorLoopbackPort
     }
 
     /// The application's own releases (UpdateFeed.swift): the address and the public key the
@@ -50,23 +62,28 @@ struct PackTrust: Sendable {
         guard address.utf8.allSatisfy({ $0 > 0x20 && $0 < 0x7F }), address.hasPrefix("https://"), address.hasSuffix("/"),
               let parts = URLComponents(string: address), !(parts.host ?? "").isEmpty, parts.user == nil,
               parts.password == nil, parts.query == nil, parts.fragment == nil, URL(string: address) != nil else { return nil }
-        return PackTrust(publicKey: publicKey, downloadPrefix: address, loopbackPort: nil)
+        return PackTrust(publicKey: publicKey, downloadPrefix: address)
     }
 
 #if ZHIYI_PACK_TEST_TRUST
-    static func testing(publicKey: String, port: Int) -> PackTrust {
-        PackTrust(publicKey: publicKey, downloadPrefix: "http://127.0.0.1:\(port)/", loopbackPort: port)
+    static func testing(publicKey: String, port: Int, mirrorPort: Int? = nil) -> PackTrust {
+        PackTrust(publicKey: publicKey, downloadPrefix: "http://127.0.0.1:\(port)/",
+                  mirrorPrefix: mirrorPort.map { "http://127.0.0.1:\($0)/releases/" }, loopbackPort: port,
+                  mirrorLoopbackPort: mirrorPort)
     }
 #endif
 
     /// The address of a release's file, e.g. "glossary/glossary.json".
     func url(_ path: String) -> URL? { URL(string: downloadPrefix + path) }
+    /// The same on the mirror; nil without one.
+    func mirrorURL(_ path: String) -> URL? { mirrorPrefix.flatMap { URL(string: $0 + path) } }
 
     /// Whether a request (the first one or a redirect, as GitHub's to its file servers) may go
-    /// there: https only; the tests' trust, its own server only.
+    /// there: https only; the tests' trust, its own servers only.
     func allows(_ url: URL) -> Bool {
         if let loopbackPort {
-            return url.scheme == "http" && url.host == "127.0.0.1" && url.port == loopbackPort
+            return url.scheme == "http" && url.host == "127.0.0.1"
+                && (url.port == loopbackPort || (mirrorLoopbackPort != nil && url.port == mirrorLoopbackPort))
         }
         return url.scheme == "https" && !(url.host ?? "").isEmpty && url.user == nil && url.password == nil
     }

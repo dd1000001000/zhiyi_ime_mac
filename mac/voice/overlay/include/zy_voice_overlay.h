@@ -34,7 +34,8 @@ typedef struct zy_voice_overlay zy_voice_overlay;
 
 typedef void (*zy_voice_overlay_stop_fn)(void* context);
 
-// VoiceOverlay::Message, in its order; values past kFailed are macOS additions.
+// VoiceOverlay::Message (server/src/voice_ui.h), in its order; values past kPluginLanguage are
+// macOS additions.
 enum {
     ZY_VOICE_MESSAGE_NO_SPEECH = 0,       // kNoSpeech
     ZY_VOICE_MESSAGE_NO_TEXT = 1,         // kNoText
@@ -45,10 +46,18 @@ enum {
     ZY_VOICE_MESSAGE_DISABLED = 6,        // kDisabled
     ZY_VOICE_MESSAGE_RESTART_PROGRAM = 7,  // kRestartProgram
     ZY_VOICE_MESSAGE_FAILED = 8,          // kFailed
+    // A voice plugin.
+    ZY_VOICE_MESSAGE_PLUGIN_NOT_READY = 9,          // kPluginNotReady
+    ZY_VOICE_MESSAGE_PLUGIN_LOADING = 10,           // kPluginLoading
+    ZY_VOICE_MESSAGE_PLUGIN_FAILED = 11,            // kPluginFailed
+    ZY_VOICE_MESSAGE_PLUGIN_TIMEOUT = 12,           // kPluginTimeout
+    ZY_VOICE_MESSAGE_PLUGIN_PRIVATE = 13,           // kPluginPrivate
+    ZY_VOICE_MESSAGE_PLUGIN_SETTINGS_CHANGED = 14,  // kPluginSettingsChanged
+    ZY_VOICE_MESSAGE_PLUGIN_LANGUAGE = 15,          // kPluginLanguage
     // macOS: the system has just been asked for the microphone; nothing was recorded.
-    ZY_VOICE_MESSAGE_MICROPHONE_ASK = 9,
+    ZY_VOICE_MESSAGE_MICROPHONE_ASK = 16,
     // macOS: a password field or secure keyboard entry; recording is refused or dropped.
-    ZY_VOICE_MESSAGE_SECURE_INPUT = 10,
+    ZY_VOICE_MESSAGE_SECURE_INPUT = 17,
 };
 
 // The colours of the candidate window's theme the bar uses, each 0xBBGGRR as in themes.json and
@@ -92,6 +101,12 @@ void zy_voice_overlay_add_level(zy_voice_overlay* overlay, float level, bool spe
 void zy_voice_overlay_show_partial(zy_voice_overlay* overlay, const char* utf8, size_t length);
 
 void zy_voice_overlay_show_recognizing(zy_voice_overlay* overlay);
+
+// The same while a voice plugin recognizes: after the label the seconds waited and the plugin's
+// name (`length` bytes of UTF-8; at most 40 characters are shown). `keep_text`: the text last shown
+// while speaking stays, greyed, after the dots (not the "\u2192 name" shown before there was any).
+void zy_voice_overlay_show_recognizing_plugin(zy_voice_overlay* overlay, const char* name, size_t length,
+                                              int32_t seconds, bool keep_text);
 
 // A ZY_VOICE_MESSAGE_* value (anything else is ignored). Goes away after 2.2 s.
 void zy_voice_overlay_show_message(zy_voice_overlay* overlay, int32_t message);

@@ -14,6 +14,7 @@ struct DiagnosticsSection: View {
     var body: some View {
         Section(text.tr("mac.diag.card")) {
             HintText(text.tr("mac.diag.hint"))
+                .searchAnchor("diagnostics")
             switch diagnostics.state {
             case .idle:
                 Button(text.tr("mac.diag.export")) { Task { await diagnostics.prepare() } }

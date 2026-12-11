@@ -23,13 +23,14 @@ Developer ID，`.pkg` 不签名、不公证），应用内更新用一把**只�
 | `mac/release/build_release.sh` | 从源码到 `.pkg`、`SHA256SUMS` 和调试符号的整个过程 |
 | `mac/release/make_signing_cert.sh` | 发布者手动运行一次：生成签名证书文件 |
 | `mac/release/make_update_key.sh` | 发布者手动运行一次：生成更新清单的密钥对 |
-| `mac/release/make_update_manifest.py` | 发布者每次手动运行：生成并签名 `latest-mac.json` |
+| `mac/release/make_update_manifest.py` | 生成、签名和核对 `latest-mac.json`（工作流用它；发布者也可以手动运行） |
+| `mac/release/ci_sign_manifest.sh` | 只在 GitHub 运行器上用：用 secret 里的更新私钥签名清单，并用包内应用的公钥核对 |
 | `mac/release/ci_keychain.sh` | 只在 GitHub 运行器上用：把 secret 里的证书放进临时钥匙串，用完删除（**不要在自己的机器上运行**） |
 | `mac/release/check_signature.sh` | 核对应用里的代码都是指定证书签的（只读） |
 | `mac/release/ci_tests.sh` | CI 运行的构建和测试 |
 | `mac/release/test_release.sh` | 发布脚本和工作流自身的检查（不联网、不构建） |
 | `.github/workflows/macos-ci.yml` | 推送和拉取请求时构建、测试 |
-| `.github/workflows/macos-release.yml` | 构建并签名安装包、生成 build provenance attestation、建草稿 Release |
+| `.github/workflows/macos-release.yml` | 构建并签名安装包、生成 build provenance attestation、建草稿 Release；发布草稿并批准后签名并上传更新清单 |
 
 打包本身（应用的组成、签名、安装脚本）在 [mac/package/README.md](../../mac/package/README.md)。
 
@@ -42,7 +43,7 @@ Developer ID，`.pkg` 不签名、不公证），应用内更新用一把**只�
 | ONNX Runtime 1.24.4（`libonnxruntime.dylib`） | nuget.org 的 `Microsoft.ML.OnnxRuntime` | `inputs.pins` |
 | `llama-server` | llama.cpp 标签 `b11480` 的源码加 `scripts/llama_server_pos` 的补丁，构建时现编 | 源码包在 `inputs.pins` |
 | 中英、英中语言包和 `glossary.json` | github.com/dd1000001000/zhiyi_ime 的 Release `glossary` | `inputs.pins` |
-| 推荐模型（4 个文件） | Hugging Face `zhiyi-ime/zhiyi-zhen-feather-E28M` 的固定提交 | `scripts/fetch_model.py` |
+| 推荐模型（4 个文件） | Hugging Face `zhiyi-ime/zhiyi-zhen-feather-E25M` 的固定提交 | `scripts/fetch_model.py` |
 | 词 n-gram `zh.ngram` | github.com/dd1000001000/zhiyi_models 的 Release `ngram-zh-1017` | `scripts/fetch_model.py` |
 
 翻译模型和语音模型**不在安装包里**，构建时也不下载，由用户在设置程序里下载。构建只取成品模型文件，
@@ -117,8 +118,8 @@ mac/release/build_release.sh --channel release
    mac/release/make_update_key.sh <密钥目录>
    ```
 
-   得到 `zhiyi-mac-update.key.pem`（加密的私钥）和 `zhiyi-mac-update.pub`。私钥只留在你自己的机器和离线备份里，
-   **不进仓库，也不进 GitHub**。丢了它，已经装好的应用就再也收不到更新提示。
+   得到 `zhiyi-mac-update.key.pem`（加密的私钥）和 `zhiyi-mac-update.pub`。私钥**不进仓库**；除了你自己的机器和
+   离线备份，它只放进下面第 6 步的 GitHub environment secret。丢了它，已经装好的应用就再也收不到更新提示。
 
 3. 把两条脚本打印出的值填进 `mac/package/product.env`（替换原有的空行），提交并推送到默认分支：
 
@@ -152,10 +153,31 @@ mac/release/build_release.sh --channel release
    rm <密钥目录>/zhiyi-mac-signing.p12.base64
    ```
 
+6. **建 environment `update-signing`，放入更新私钥**。同样要在**第一次推送版本标签之前**建好。
+   - Settings → Environments → New environment，名字就叫 `update-signing`。
+     - Required reviewers：加上你自己（只有你一个人时不要勾 Prevent self-review）。
+     - Deployment branches and tags：选 Selected branches and tags，**只加一条：标签 `mac-v*`**（类型选 Tag）。
+       不要加任何分支：这样默认分支上改过的工作流、手动运行和拉取请求都拿不到这把私钥。
+   - 在这个环境里（不要放成仓库级 secret，也不要放进 `release` 环境）加两个 secret：
+
+     | 名字 | 内容 |
+     |---|---|
+     | `MACOS_UPDATE_KEY_PEM` | `zhiyi-mac-update.key.pem` 整个文件的原文，从 `-----BEGIN ENCRYPTED PRIVATE KEY-----` 到 `-----END ENCRYPTED PRIVATE KEY-----`（PEM 文本，**不要**再做 base64） |
+     | `MACOS_UPDATE_KEY_PASSPHRASE` | 运行 `make_update_key.sh` 时输入的密码，只有这一行 |
+
+     用 GitHub CLI（第二条命令会提示你输入密码，不写在命令行里）；也可以在网页上的环境设置里粘贴：
+
+     ```sh
+     gh secret set MACOS_UPDATE_KEY_PEM --env update-signing --repo dd1000001000/zhiyi_ime_mac \
+       < <密钥目录>/zhiyi-mac-update.key.pem
+     gh secret set MACOS_UPDATE_KEY_PASSPHRASE --env update-signing --repo dd1000001000/zhiyi_ime_mac
+     ```
+
 ### 二、预演
 
 在 Actions 页面选 “macOS release” → Run workflow，分支选**默认分支**（选别的分支时构建作业不运行），然后在
-运行页面批准 `release` 环境。它构建、签名、生成 attestation、上传产物，**不建 Release**。
+运行页面批准 `release` 环境。它构建、签名、生成 attestation、上传产物，**不建 Release**，也不签更新清单（手动运行拿不到
+更新私钥；清单签名怎么试见下一节）。
 
 - 看 “Prepare the signing certificate” 一步写的是 `signing with the release certificate`；下载产物，
   `build-info.txt` 里应是 `signing: certificate SHA-256 …`。
@@ -166,6 +188,25 @@ mac/release/build_release.sh --channel release
 **第一次预演要特别看**：运行器能否导入 `.p12`、`codesign` 能否用这张未被信任的自签名证书签名，以及整个带证书的
 构建能否走完（`llama-server` 与编译结果的比对、各程序的签名和自检）。用真证书的完整构建还没有跑过，脚本检查里
 只用替身模拟了证书签名的大小。
+
+#### 不发布任何东西地试清单签名
+
+1. **在本机，不用真私钥**：`mac/release/test_release.sh`。它现场生成一次性的密钥和一个只含 `Info.plist` 的假安装包，
+   运行工作流用的签名脚本和签名之后的几个步骤（`gh` 用替身函数），不联网。
+2. **在本机，用真私钥**（提示时输入密码）：拿任意一个名为 `ZhiyiIME-v<x.y.z>.pkg` 的文件签名，再用 `product.env`
+   里的公钥核对。结果只在 `<工作目录>`，什么都不上传；试完删掉，不要把它传到 `mac` Release。
+
+   ```sh
+   /usr/bin/python3 -I mac/release/make_update_manifest.py --pkg <工作目录>/ZhiyiIME-v<x.y.z>.pkg \
+     --key <密钥目录>/zhiyi-mac-update.key.pem --out <工作目录>/manifest
+   /usr/bin/python3 -I mac/release/make_update_manifest.py --verify <工作目录>/manifest \
+     --public-key "$(ZHIYI_CHANNEL=release mac/package/product_env.sh get UPDATE_PUBLIC_KEY)"
+   ```
+
+3. **在 GitHub 上，用两个 secret**：推送版本标签、批准 `release`，等草稿 Release 建好后，**先不发布草稿**就批准
+   `update-signing`。“Sign latest-mac.json and check it with the app's public key” 一步成功，说明 secret 的内容、密码
+   和应用内的公钥对得上；下一步随后因为 Release 还没发布而**故意失败**，什么都不上传。之后要么照第三节发布草稿再
+   “Re-run failed jobs”（要重新批准），要么删掉草稿和标签。
 
 ### 三、每次发布
 
@@ -181,7 +222,8 @@ mac/release/build_release.sh --channel release
    `mac-v1.2.3-beta.1`（草稿标为 prerelease；应用内版本号和安装包文件名仍只有数字部分）。
    `mac-v` 前缀用来和 Windows 版的 `v*` 标签区分。
 3. 在 Actions 页面批准 `release` 环境。完成后会有一个**草稿** Release，里面是安装包、`build-info.txt`、
-   `SHA256SUMS`。
+   `SHA256SUMS`。正式版（标签不带后缀）的运行随后停在 “Sign the update manifest”，等 `update-signing` 的批准：
+   **先不要批准**，做完下面两步再说（第四节）。批准请求 30 天后过期。
 4. 发布之前：
    - 下载三个文件，按“核对下载到的文件”核对校验和、attestation 和签名证书；
    - 在一台 Mac 上实际安装、添加输入法、打字、试语音和翻译（CI 做不了这些）。从上一个版本升级时，确认麦克风
@@ -190,10 +232,11 @@ mac/release/build_release.sh --channel release
    - 需要长期保留调试符号就下载这次运行的产物 `zhiyi-macos-symbols`。它不在草稿里，30 天后过期；公开仓库的
      运行产物，登录 GitHub 的人可以下载（里面有 GitHub 运行器上的源码路径）。它没有 attestation，用旁边的
      `.sha256` 核对下载是否完整；
-   - 补写发布说明。
+   - 补写发布说明：工作流写的草稿说明只有核对下载的内容；把 `docs/release-notes/<版本>.zh-CN.md`
+     （和 `.en-US.md`）的正文贴在它前面。
 5. 在 GitHub 上手动点 **Publish release**。工作流不会替你发布。
 
-### 四、签名并发布更新清单（只在发布者自己的机器上做）
+### 四、签名并发布更新清单（工作流做，在发布草稿之后批准）
 
 应用内更新的地址是 `https://github.com/dd1000001000/zhiyi_ime_mac/releases/download/`。GitHub 上标签为 `T` 的
 Release，它的文件在这个地址的 `T/` 下面：
@@ -204,6 +247,32 @@ Release，它的文件在这个地址的 `T/` 下面：
 | `mac-v<版本>/ZhiyiIME-v<版本>.pkg` | 版本 Release `mac-v<版本>` |
 
 做完第三步（版本 Release **已经公开发布**）之后：
+
+1. 在 Actions 页面回到那次运行，批准 `update-signing` 环境。工作流依次：
+   - 用这次运行构建的 `.pkg`（核对过 `SHA256SUMS`）生成清单并签名；发布说明取 `docs/release-notes/<版本>.zh-CN.md`
+     和 `.en-US.md`（有哪个带哪个）；
+   - 从这个包里取出应用内置的 `ZhiyiUpdatePublicKey`，用它核对签名；对不上、缺 secret、密码错或私钥不是
+     `product.env` 里公钥的那一对，作业失败，什么都不上传；
+   - 确认 `mac-v<版本>` Release 已经公开发布（不是草稿或预发布）、里面的安装包和这次构建的逐字节相同（上传前
+     的最后一步再确认一次）；
+   - 把两个文件传到 `mac` Release（第一次会建立它，不标为 latest），再下载回来比对。`mac` 里已经是更新的版本时
+     拒绝替换。
+2. 在装着上一版的 Mac 上打开设置 → 更新 → 检查更新，应看到新版本；“立即更新”下载后打开系统的安装器。
+
+草稿还没发布就批准了的话，作业会失败并说明；发布后点 “Re-run failed jobs”，重新批准即可。替换两个文件之间的几秒钟里，
+正在检查更新的应用可能说清单无效，再查一次即可；上传中途失败时同样重跑失败的作业。
+
+**重新打同一个标签**：只在 Release 还是草稿、清单还没签出时这样做（否则改用新版本号）。同一个标签的运行排在同一个
+并发组里、互不取消，所以先在旧运行上 **Reject** 还在等待的 `update-signing` 批准（或取消旧运行），再删草稿和标签重新
+推送；不然新运行会一直排队。
+
+**预发布版**（标签带后缀）不签清单，应用不会提示它。
+
+#### 手动签名（备用；撤回一个版本时用）
+
+工作流用不了，或要撤回一个版本（把上一版的清单重新签名上传；应用只提示比自己新的版本，已经升级的不会降级；工作流
+拒绝用旧版本替换新版本，所以撤回只能手动）时，在自己的机器上做。撤回时先在那个版本的运行上 **Reject** 还在等待的
+`update-signing` 批准，以后也不要重跑它的作业，否则它会把撤回的版本重新公布。
 
 1. 下载**发布出去的那一个** `.pkg`（本机重新构建的包字节不同，不能用）：
 
@@ -223,25 +292,12 @@ Release，它的文件在这个地址的 `T/` 下面：
 
    名称、地址和公钥取自 `product.env` 的 release 身份；私钥和那里的公钥不是一对时脚本拒绝签名。清单改动任何
    一个字节（包括换行）都要重新生成。**预发布版不要生成清单**。
-3. 上传。第一次建立 `mac` Release：
-
-   ```sh
-   gh release create mac <工作目录>/manifest/latest-mac.json <工作目录>/manifest/latest-mac.json.sig \
-     --repo dd1000001000/zhiyi_ime_mac --title "macOS update manifest" \
-     --notes "The signed manifest that the macOS app's update check reads." --latest=false
-   ```
-
-   以后每次替换：
+3. 上传（`mac` Release 还不存在时改用 `gh release create mac <两个文件> … --latest=false`）：
 
    ```sh
    gh release upload mac <工作目录>/manifest/latest-mac.json <工作目录>/manifest/latest-mac.json.sig \
      --repo dd1000001000/zhiyi_ime_mac --clobber
    ```
-
-   替换两个文件之间的几秒钟里，正在检查更新的应用可能说清单无效，再查一次即可。
-4. 在装着上一版的 Mac 上打开设置 → 更新 → 检查更新，应看到新版本；“立即更新”下载后打开系统的安装器。
-
-要撤回一个版本：把上一版的清单重新签名上传（应用只提示比自己新的版本，已经升级的不会降级）。
 
 ### 五、把安装包上传到 ModelScope（手动）
 
@@ -249,7 +305,7 @@ Release，它的文件在这个地址的 `T/` 下面：
 （仓库 `dd1000001000/zhiyi_packages`）的 `installers/mac/` 下。仓库里的工作流和脚本都不做这一步，由发布者在 GitHub
 Release **发布之后**手动做：
 
-1. 用第四步从 Release 下载的**那一个** `.pkg`（不要用本机重新构建的包）。
+1. 用从 Release 下载的**那一个** `.pkg`（第三节第 4 步下载的；不要用本机重新构建的包）。
 2. 用 `modelscope` 客户端自己的登录方式登录（访问令牌只交给客户端，不写进仓库、脚本或 GitHub secret）。
 3. 上传（写法按 `modelscope` 1.40 的 `modelscope upload --help`，其他版本以帮助为准）：
 
@@ -261,14 +317,23 @@ Release **发布之后**手动做：
 
 应用内更新只从 GitHub Release 下载，不从 ModelScope 下载。
 
+语言包和翻译、语音模型不一样：设置程序同时从 GitHub 和 ModelScope 的镜像（`releases/` 目录）下载它们。这些文件和 Windows
+版是同一批，不随 Mac 版发布，发布 Mac 版时不用上传。
+
 ### 工作流里的密钥和权限
 
-- 三个作业权限分开：`build` 只读源码；`attest` 有 `id-token: write` 和 `attestations: write`；`draft-release`
-  有 `contents: write`。从不为拉取请求执行，用到的 Actions 都固定到完整的提交号。
+- 作业权限分开：`build` 和 `sign-manifest` 只读；`attest` 有 `id-token: write` 和 `attestations: write`；
+  `draft-release` 和 `publish-manifest` 有 `contents: write`。从不为拉取请求执行，用到的 Actions 都固定到完整的提交号。
 - 只有 `build` 作业使用 environment `release`，只在 `mac-v*` 标签推送和默认分支上的手动运行时执行；两个 secret
   只交给 “Prepare the signing certificate” 这一步。证书导入运行器上 `$RUNNER_TEMP` 里的临时钥匙串，构建一结束
   （失败也一样）就删除；证书和密码不打印，也不进任何产物。
 - 签名后核对应用里每个程序的签名证书；`draft-release` 拒绝临时签名的包。
+- 更新私钥：只有 `sign-manifest` 作业使用 environment `update-signing`，只在本仓库（不是复刻）的
+  `mac-v<x.y.z>` 标签推送时执行；两个 secret 只交给签名那一步。私钥写进运行器 `$RUNNER_TEMP` 里单独的目录，脚本
+  结束（失败也一样）就删除；私钥和密码不打印、不作为命令行参数，也不进任何产物。清单和签名以作业输出交给
+  `publish-manifest`，那个作业没有任何 secret。
+- 放进 GitHub 的代价：标签推送运行的是**那个提交里的**工作流和脚本，所以能推送 `mac-v*` 标签、又得到你批准的改动，
+  就能用到这把私钥。批准 `update-signing` 前看清这次运行的标签和提交；用第 4 步的 tag ruleset 限制谁能打标签。
 - 仍要注意：同一个作业里构建时运行的所有代码（包括下载后编译的 llama.cpp 和依赖）在钥匙串存在期间都能请求用
   这张证书签名。批准运行前看清要构建的提交。
 
@@ -338,8 +403,8 @@ SIGN_IDENTITY="<证书名>" mac/release/build_release.sh [--channel release]
 ```
 
 这样构建的包不是工作流构建的那一个，没有 attestation。设置了 `ZHIYI_EXPECTED_CERT_SHA256` 时，脚本还核对包里
-的代码是这张证书签的。Developer ID 签名和公证还需要开启 hardened runtime 等改动，见 mac/package/README.md 的
-“hardened runtime” 一节，目前没有做。
+的代码是这张证书签的。代码都带 hardened runtime（见 mac/package/README.md 的 “hardened runtime” 一节）；
+Developer ID 签名和公证目前没有做。
 
 ## CI 测什么、不测什么
 

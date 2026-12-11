@@ -279,4 +279,144 @@ func registerContextTests() {
         r.key(KC.space)
         T.expectEqual(contexts(r).count, 1, "only the first key")
     }
+
+    // MARK: what a model plugin may be given
+
+    func pluginReports(_ r: Rig) -> [Bool] {
+        r.sessions.flatMap { session in
+            session.calls.compactMap { call -> Bool? in
+                if case .setPluginsAllowed(let allowed) = call { return allowed }
+                return nil
+            }
+        }
+    }
+
+    T.test("plugins: allowed for an ordinary application, before any text is read") {
+        let r = rig(text: "你好")
+        r.activate()
+        T.expect(!pluginReports(r).isEmpty && pluginReports(r).allSatisfy { $0 }, "\(pluginReports(r))")
+        let calls = r.session.calls
+        let told = calls.firstIndex(of: .setPluginsAllowed(true))
+        let read = calls.firstIndex { if case .setContext = $0 { return true } else { return false } }
+        T.expect(told != nil && (read == nil || told! < read!), "\(calls)")
+    }
+
+    T.test("plugins: never for a terminal") {
+        for bundle in ["com.apple.Terminal", "com.googlecode.iterm2", "org.tabby"] {
+            let r = rig(text: "你好")
+            r.client.bundleIdentifier = bundle
+            r.activate()
+            r.answerKeyDowns([Out.composing("n", candidates: ["你"])])
+            r.key(KC.n)
+            T.expect(!pluginReports(r).isEmpty && pluginReports(r).allSatisfy { !$0 }, "\(bundle)")
+        }
+        let unknown = rig(text: "你好")
+        unknown.client.bundleIdentifier = nil
+        unknown.activate()
+        T.expect(!pluginReports(unknown).contains(true), "a client that cannot be told from a terminal")
+    }
+
+    // MARK: private boxes and the units read
+
+    func privateReports(_ r: Rig) -> [Bool] {
+        r.sessions.flatMap { session in
+            session.calls.compactMap { call -> Bool? in
+                if case .setPrivateInput(let isPrivate) = call { return isPrivate }
+                return nil
+            }
+        }
+    }
+
+    T.test("context: a password field is reported private once, and the box after it as a new one") {
+        let r = rig(text: "你好")
+        r.client.textReadable = false
+        r.answerKeyDowns([Out.composing("n", candidates: ["你"]), Out.commit("你"),
+                          Out.composing("n", candidates: ["你"])])
+        r.key(KC.n)
+        r.key(KC.space)
+        let reads = r.client.totalTextReads
+        r.client.isSecureInputActive = true
+        r.key(KC.n)
+        r.key(KC.i)
+        r.flagsChanged(KC.shift, Flags.shiftDown)
+        r.flagsChanged(KC.shift, [])
+        T.expectEqual(privateReports(r), [true], "once")
+        T.expectEqual(r.client.totalTextReads, reads, "nothing read in the password field")
+        // The same client again, still unreadable: it says "new box", or the engine would keep
+        // taking it for the private one.
+        r.client.isSecureInputActive = false
+        r.key(KC.n)
+        T.expectEqual(privateReports(r), [true, false])
+        T.expectEqual(contexts(r).last, Context(text: "", textRead: false, newInputBox: true))
+    }
+
+    T.test("context: a password field is reported also where no context is read, and left again") {
+        let r = rig(text: "x", enabled: false)
+        r.ensureSession()
+        r.client.isSecureInputActive = true
+        r.key(KC.n)
+        r.client.isSecureInputActive = false
+        r.client.bundleIdentifier = "com.apple.Terminal"
+        r.key(KC.n)
+        T.expectEqual(privateReports(r), [true, false])
+        T.expect(contexts(r).isEmpty)
+    }
+
+    T.test("context: a password field is reported at the focus, and the focus elsewhere lifts it, before any key") {
+        let r = rig(text: "x")
+        r.client.isSecureInputActive = true
+        r.activate()
+        T.expectEqual(privateReports(r), [true])
+        r.client.isSecureInputActive = false
+        r.activate()
+        T.expectEqual(privateReports(r), [true, false])
+        T.expect(contexts(r).isEmpty)
+        T.expectEqual(r.client.totalTextReads, 0)
+        T.expect(r.sessions.allSatisfy { $0.keys.isEmpty })
+    }
+
+    T.test("context: no units to read still report the box, without asking for text") {
+        let r = rig(text: "你好")
+        r.world.settings.contextReadUnits = 0
+        r.answerKeyDowns([Out.composing("n", candidates: ["你"])])
+        r.key(KC.n)
+        T.expectEqual(r.client.textRequests.count, 0)
+        T.expectEqual(contexts(r), [Context(text: "", textRead: true, newInputBox: false)])
+    }
+
+    T.test("context: as many units as the settings say are read") {
+        let r = rig(text: String(repeating: "好", count: 600))
+        r.world.settings.contextReadUnits = 400
+        r.answerKeyDowns([Out.composing("n", candidates: ["你"])])
+        r.key(KC.n)
+        T.expectEqual(contexts(r).first?.text.utf16.count, 400)
+    }
+
+    T.test("next words: new settings under which the engine dropped them close the window") {
+        for dropped in [true, false] {
+            let world = World()
+            world.settings.showsNextWords = true
+            let r = Rig(world: world)
+            r.startComposition("ni")
+            r.answerKeyDowns([Out.commit("你")])
+            r.key(KC.space)
+            var words = Out.composing("", candidates: ["好", "们"], revision: 2)
+            words.composing = false
+            words.predicting = true
+            let shown = words
+            r.session.responder = { call in call == .refreshCandidates ? shown : nil }
+            r.session.candidatesDidChange?()
+            T.expect(r.adapter.isPredicting && r.window.isVisible, "setup: next words shown")
+            if dropped {
+                var gone = KeyOutput()
+                gone.status = .processFailed  // refreshCandidates with nothing to show
+                let answer = gone
+                r.session.responder = { call in call == .refreshCandidates ? answer : nil }
+            }
+            r.adapter.settingsDidChange()
+            T.expectEqual(r.adapter.isPredicting, !dropped)
+            T.expectEqual(r.window.isVisible, !dropped)
+            T.expect(!r.adapter.isComposing, "no composition either way")
+        }
+    }
 }

@@ -75,14 +75,22 @@ struct InstalledModelRecord: Equatable, Sendable {
 /// application, which holds the settings program in Contents/Helpers.
 struct PackApplication: Sendable {
     var builtinGlossaries: URL?
+    /// The aux-code packs the program carries (Core/SchemeChoices.swift).
+    var builtinAuxCodes: URL?
+    /// The engine's table of characters and their readings: pinyin for the search of the settings
+    /// (Core/SettingsSearch.swift).
+    var characterReadings: URL?
     var translatorServer: URL?
     /// The recognition program (mac/voice/remote_recognizer.cc starts it) and the ONNX Runtime it
     /// loads.
     var voiceWorker: URL?
     var onnxRuntime: URL?
 
-    init(builtinGlossaries: URL? = nil, translatorServer: URL? = nil, voiceWorker: URL? = nil, onnxRuntime: URL? = nil) {
+    init(builtinGlossaries: URL? = nil, translatorServer: URL? = nil, voiceWorker: URL? = nil, onnxRuntime: URL? = nil,
+         builtinAuxCodes: URL? = nil, characterReadings: URL? = nil) {
+        self.characterReadings = characterReadings
         self.builtinGlossaries = builtinGlossaries
+        self.builtinAuxCodes = builtinAuxCodes
         self.translatorServer = translatorServer
         self.voiceWorker = voiceWorker
         self.onnxRuntime = onnxRuntime
@@ -101,7 +109,9 @@ struct PackApplication: Sendable {
         self.init(builtinGlossaries: contents.appendingPathComponent("Resources/data/glossary", isDirectory: true),
                   translatorServer: helpers.appendingPathComponent("llama-server"),
                   voiceWorker: helpers.appendingPathComponent("zhiyi-asr-worker"),
-                  onnxRuntime: contents.appendingPathComponent("Frameworks/libonnxruntime.dylib"))
+                  onnxRuntime: contents.appendingPathComponent("Frameworks/libonnxruntime.dylib"),
+                  builtinAuxCodes: contents.appendingPathComponent("Resources/data/auxcode", isDirectory: true),
+                  characterReadings: contents.appendingPathComponent("Resources/data/uv_chars.tsv"))
     }
 
     private static func isProgram(_ url: URL?) -> Bool {

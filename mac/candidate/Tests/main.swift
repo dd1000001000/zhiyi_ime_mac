@@ -12,6 +12,7 @@ registerPreeditTests()
 registerPlacementTests()
 registerScrollTests()
 registerSparkleTests()
+registerSkinTests()
 #if HAS_LOCAL_TESTS
 // test/mac/candidate/*.swift: local, git-ignored tests (see build_and_test.sh).
 registerLocalTests()

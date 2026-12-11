@@ -16,69 +16,112 @@ import SwiftUI
 struct GeneralPage: View {
     @EnvironmentObject var model: ConfigModel
     @EnvironmentObject var text: Localizer
+    /// The schemes to pick from (the imported ones are in the data folder).
+    @EnvironmentObject var schemes: SchemeCatalog
 
     var body: some View {
         PageScaffold(title: text.tr("nav.general")) {
             Section(text.tr("general.card_input")) {
-                Picker(text.tr("general.chinese_input"), selection: model.choiceBinding("engine.input_style")) {
-                    ForEach(ConfigSchema.inputStyles, id: \.self) { style in
-                        Text(text.tr(InputStyleChoice.titleKey(for: style))).tag(style)
+                // A picker's hint and buttons are in its row, as a toggle's are.
+                VStack(alignment: .leading, spacing: 3) {
+                    Picker(text.tr("general.chinese_input"), selection: model.choiceBinding("engine.input_style")) {
+                        ForEach(ConfigSchema.inputStyles, id: \.self) { style in
+                            Text(text.tr(InputStyleChoice.titleKey(for: style))).tag(style)
+                        }
+                    }
+                    .searchAnchor("input-style")
+                    HintText(text.tr("general.input_style_hint"))
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    Picker(text.tr("general.shuangpin_scheme"), selection: model.choiceBinding("engine.shuangpin_scheme")) {
+                        ForEach(schemes.choices(.shuangpin, configured: model.string("engine.shuangpin_scheme"),
+                                                language: text.strings.language), id: \.value) { choice in
+                            Text(choice.title.resolve(text.strings)).tag(choice.value)
+                        }
+                    }
+                    .searchAnchor("shuangpin-scheme")
+                    .disabled(!model.isEnabled("engine.shuangpin_scheme"))
+                    SchemeButtons(kind: .shuangpin)
+                }
+                HintedToggle(title: text.tr("general.aux_code"), hint: text.tr("general.aux_code_hint"),
+                             isOn: model.boolBinding("advanced.aux_code"))
+                    .searchAnchor("aux-code")
+                // The scheme only while aux codes are on, as on Windows.
+                if model.bool("advanced.aux_code") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Picker(text.tr("advanced.aux_code_scheme"), selection: model.choiceBinding("advanced.aux_code_scheme")) {
+                            ForEach(schemes.choices(.aux, configured: model.string("advanced.aux_code_scheme"),
+                                                    language: text.strings.language), id: \.value) { choice in
+                                Text(choice.title.resolve(text.strings)).tag(choice.value)
+                            }
+                        }
+                        .searchAnchor("aux-scheme")
+                        if let status = schemes.auxStatus(configured: model.string("advanced.aux_code_scheme")) {
+                            HintText(status.resolve(text.strings))
+                        }
+                        SchemeButtons(kind: .aux)
                     }
                 }
-                HintText(text.tr("general.input_style_hint"))
-                Picker(text.tr("general.shuangpin_scheme"), selection: model.choiceBinding("engine.shuangpin_scheme")) {
-                    ForEach(ConfigSchema.shuangpinSchemes, id: \.self) { scheme in
-                        Text(text.tr(ShuangpinChoice.titleKey(for: scheme))).tag(scheme)
+                VStack(alignment: .leading, spacing: 3) {
+                    Picker(text.tr("general.english_input"), selection: model.boolBinding("english.word_mode")) {
+                        Text(text.tr("general.english_words")).tag(true)
+                        Text(text.tr("general.english_letters")).tag(false)
                     }
+                    .searchAnchor("english-input")
+                    HintText(text.tr("general.english_input_hint"))
                 }
-                .disabled(!model.isEnabled("engine.shuangpin_scheme"))
-                Picker(text.tr("general.english_input"), selection: model.boolBinding("english.word_mode")) {
-                    Text(text.tr("general.english_words")).tag(true)
-                    Text(text.tr("general.english_letters")).tag(false)
-                }
-                HintText(text.tr("general.english_input_hint"))
                 HintedToggle(title: text.tr("general.english_correction"), hint: text.tr("general.english_correction_hint"),
                              isOn: model.boolBinding("english.correction"))
                     .disabled(!model.isEnabled("english.correction"))
+                    .searchAnchor("english-correction")
                 HintedToggle(title: text.tr("general.auto_space"), hint: text.tr("general.auto_space_hint"),
                              isOn: model.boolBinding("engine.auto_space"))
+                    .searchAnchor("auto-space")
+                HintedToggle(title: text.tr("general.english_mixed"), hint: text.tr("general.english_mixed_hint"),
+                             isOn: model.boolBinding("english.mixed_in_sentence"))
+                    .searchAnchor("english-mixed")
                 HintedToggle(title: text.tr("general.emoji_candidates"), hint: text.tr("general.emoji_hint"),
                              isOn: model.boolBinding("engine.emoji_candidates"))
+                    .searchAnchor("emoji")
             }
-            Section(text.tr("general.laya")) {
+            Section(text.tr("general.card_recommend")) {
                 HintedToggle(title: text.tr("general.laya_enable"), hint: text.tr("general.laya_hint"),
                              isOn: model.boolBinding("laya.enable"))
                     .disabled(!model.isEnabled("laya.enable"))
+                    .searchAnchor("laya")
                 HintedToggle(title: text.tr("general.exact_pinyin"), hint: text.tr("general.exact_pinyin_hint"),
                              isOn: model.boolBinding("laya.exact_pinyin_first"))
                     .disabled(!model.isEnabled("laya.exact_pinyin_first"))
+                    .searchAnchor("exact-pinyin")
                 HintedToggle(title: text.tr("general.next_words"), hint: text.tr("general.next_words_hint"),
                              isOn: model.boolBinding("laya.next_words"))
                     .disabled(!model.isEnabled("laya.next_words"))
-                if !model.hasContextModel { HintText(text.tr("mac.general.no_model")) }
+                    .searchAnchor("next-words")
+                // Not while a model plugin keeps one of them usable (ControlRules.servedByPlugin).
+                if !model.hasContextModel && !model.isEnabled("laya.exact_pinyin_first") && !model.isEnabled("laya.next_words") {
+                    HintText(text.tr("mac.general.no_model"))
+                }
             }
-            Section(text.tr("general.card_appearance")) {
-                Picker(text.tr("general.theme"), selection: model.choiceBinding("theme")) {
-                    Text(text.tr("general.light")).tag("moon_light")
-                    Text(text.tr("general.dark")).tag("moon_dark")
-                }
-                Picker(text.tr("general.font_size"), selection: model.fontSizeBinding("style.font_point")) {
-                    ForEach(FontSizeChoice.allCases, id: \.self) { Text(text.tr($0.titleKey)).tag($0) }
-                }
-                Picker(text.tr("general.layout"), selection: model.choiceBinding("style.layout")) {
-                    Text(text.tr("general.vertical")).tag("vertical")
-                    Text(text.tr("general.horizontal")).tag("horizontal")
-                }
-                HintText(text.tr("general.layout_hint"))
-                Picker(text.tr("mac.general.page_size"), selection: model.intBinding("engine.page_size")) {
-                    ForEach(Array(ConfigSchema.pageSizes), id: \.self) { Text(String($0)).tag($0) }
+            Section(text.tr("general.card_interface")) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Picker(text.tr("general.settings_theme"), selection: model.settingsThemeBinding("ui.settings_theme")) {
+                        ForEach(SettingsTheme.allCases, id: \.self) { Text(text.tr($0.titleKey)).tag($0) }
+                    }
+                    .searchAnchor("settings-theme")
+                    HintText(text.tr("general.settings_theme_hint"))
                 }
                 Picker(text.tr("general.language"), selection: model.choiceBinding("ui.language")) {
                     Text(text.tr("general.follow_system")).tag(UIStrings.autoLanguage)
                     ForEach(text.languages, id: \.code) { Text($0.name).tag($0.code) }
                 }
+                .searchAnchor("language")
             }
             DataFolderCard()
+        }
+        .modifier(SchemeDialogs())
+        .task { await schemes.load() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await schemes.load() }
         }
     }
 }

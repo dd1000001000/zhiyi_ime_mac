@@ -191,7 +191,9 @@ LAYA_ORT_DIR="$cache/onnxruntime" \
 [ -d "$app" ] || die "build_app.sh left no $app"
 for part in Contents/Resources/laya/laya.feather.onnx Contents/Resources/ngram/zh.ngram \
     Contents/Frameworks/libonnxruntime.dylib Contents/Helpers/llama-server \
-    Contents/Helpers/zhiyi-asr-worker Contents/Helpers/ZhiyiSettings.app; do
+    Contents/Helpers/zhiyi-asr-worker Contents/Helpers/zhiyi-plugin-guard Contents/Helpers/zhiyi-skin \
+    Contents/Helpers/zhiyi-scheme \
+    Contents/Helpers/ZhiyiSettings.app; do
     [ -e "$app/$part" ] || die "the app lacks $part"
 done
 

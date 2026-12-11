@@ -167,6 +167,19 @@ public func zyVoiceOverlayShowRecognizing(_ overlay: OpaquePointer?) {
     handle(overlay)?.change { $0.showRecognizing() }
 }
 
+@_cdecl("zy_voice_overlay_show_recognizing_plugin")
+public func zyVoiceOverlayShowRecognizingPlugin(_ overlay: OpaquePointer?, _ name: UnsafePointer<CChar>?,
+                                                _ length: Int, _ seconds: Int32, _ keepText: Bool) {
+    var text = ""
+    if let name, length > 0 {
+        text = name.withMemoryRebound(to: UInt8.self, capacity: length) {
+            String(decoding: UnsafeBufferPointer(start: $0, count: length), as: UTF8.self)
+        }
+    }
+    let wait = VoiceOverlayWait(name: text, seconds: max(Int(seconds), 0))
+    handle(overlay)?.change { $0.showRecognizing(plugin: wait, keepText: keepText) }
+}
+
 @_cdecl("zy_voice_overlay_show_message")
 public func zyVoiceOverlayShowMessage(_ overlay: OpaquePointer?, _ message: Int32) {
     guard let shown = VoiceOverlayMessage(rawValue: message) else { return }

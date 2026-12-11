@@ -141,6 +141,13 @@ c++{enter}
 {ctrl+.}ni=
 {ctrl+.}\
 {ctrl+.}ni\
+# "- =" are page keys by default; cleared, they are punctuation keys like the others.
+@config {"shortcuts":{"page_up":"","page_down":""}}
+ni-
+ni=
+{ctrl+.}ni-
+{ctrl+.}ni=
+@config
 
 # 18a. Full width (Shift+Space): the punctuation of the full width column, idle.
 {shift+space}!

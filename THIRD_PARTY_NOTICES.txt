@@ -186,6 +186,14 @@ compact property ranges for personal vocabulary and learning admission.
 The emoji category (/bq) of data/symbols.json lists emoji from emoji-test.txt.
 Its emoji_words, the emoji offered after Chinese words, are derived from the
 unmodified CLDR Chinese annotations in data/unicode/cldr48/annotations.zh.json.
+engine/src/common_characters.inc (the common characters that are never ranked as
+rare) lists level 1 of the Table of General Standard Chinese Characters (2013),
+taken from the Unihan field kTGH of Unicode 17.0 (Unihan.zip, downloaded
+separately) by data/tools/generate_common_characters.py; the source URL and
+SHA-256 are recorded in the generated file.
+engine/src/cjk_compatibility_fold.inc maps the CJK compatibility ideographs to
+the unified ideographs they stand for, taken from the Unicode 15.1.0 character
+data (through Python's unicodedata module).
 
 UNICODE LICENSE V3
 
@@ -252,7 +260,7 @@ The trained weights in models/laya/ and of every model below are 知意输入法
 are licensed under the Apache License, Version 2.0 (data/licenses/Apache-2.0.txt) since
 2026-10-20 (GPL-3.0-only before). The upstream parts below keep their licenses.
 
-The model that ships now is Zhiyi zhen-feather-1127, described at the end of this section. Its
+The model that ships now is Zhiyi zhen-feather-1206, described at the end of this section. Its
 files are laya.feather.onnx, next_rows.json, tokenizer.json and unified_vocab.json, in
 models/laya/ (Contents/Resources/laya/ in macOS packages built with the model).
 
@@ -343,8 +351,8 @@ FineWeb, FineWeb-2 (ODC-By 1.0), the Cantonese Wikipedia), with new rare-charact
 FineWeb-2 cmn_Hani; readings as ML-pumpkin-1026's. These only produced training rows; none of
 them is in the model.
 
-Zhiyi zhen-feather-1127 (https://huggingface.co/zhiyi-ime/zhiyi-zhen-feather-E28M, the model that
-ships now, its ONNX files) is zhen-feather-preview-1121 retrained in full: its token table cut
+Zhiyi zhen-feather-1127 (https://huggingface.co/zhiyi-ime/zhiyi-zhen-feather-E28M, its ONNX files;
+the model in macOS builds of 1.7.3-1.7.4) is zhen-feather-preview-1121 retrained in full: its token table cut
 to a 32k subset of mmBERT-small's vocabulary (MIT) with that subset as its tokenizer, and one
 hashed n-gram table read by its word choice, composition and next words. Its word-choice and
 composition rows were scored by Qwen3.5-9B teachers retrained with LoRA and by our own 8-layer
@@ -355,6 +363,13 @@ came from other input-method engines run on the typed letters (Rime with rime-ic
 luna_pinyin, libpinyin, libime, Qingjian and Microsoft Pinyin), readings from pypinyin, OpenCC
 and librime with the Rime schemas. These only produced training rows; none of them is in the
 model.
+
+Zhiyi zhen-feather-1206 (https://huggingface.co/zhiyi-ime/zhiyi-zhen-feather-E25M, the model that
+ships now, its ONNX files; Apache License 2.0) is Feather in the structure of Zhiyi Mini,
+pre-trained and then trained jointly. It chooses words and gives next words as before (its next
+words start from a Chinese word-list vector) and composes sentences with its next-word decoder (one
+encoder run, a beam search over the characters of the typed syllables, re-ranked by the same
+decoder as a language model); one n-gram memory table is inside the graph.
 
 C4, FineWeb and FineWeb-2 are web text from Common Crawl; their dataset cards say that use of
 them is also subject to Common Crawl's Terms of Use, https://commoncrawl.org/terms-of-use. The
@@ -389,7 +404,7 @@ Attribution License 1.0 is at https://opendatacommons.org/licenses/by/1-0/ .
 Voice input models (downloaded separately, not in the installer)
 ----------------------------------------------------------------
 
-Settings > Voice input downloads these from the release tagged "voice" of
+Settings > Models (the voice row) downloads these from the release tagged "voice" of
 https://github.com/dd1000001000/zhiyi_ime, with their license files, except that the Qwen3-ASR
 download, which holds the Silero VAD file too, has none for Silero VAD (its MIT text,
 Copyright (c) 2020-present Silero Team, is in the SenseVoice download, and macOS packages with
@@ -410,6 +425,22 @@ voice input have it in voice-models-NOTICE.txt among their license files):
   processor (Qwen/Qwen3-ASR-0.6B-hf). No retraining.
 - Silero VAD v4 (silero_vad.onnx), Silero Team, https://github.com/snakers4/silero-vad .
   License: MIT License.
+
+Aux code scheme packs (in the app)
+----------------------------------
+
+The shape codes of the built-in aux-code schemes ship in the app as
+Contents/Resources/data/auxcode/<id>.scheme.json, <id>.chars.tsv and <id>.LICENSE.txt for
+components, wubi and strokes (each LICENSE.txt names that pack's sources and licenses). The packs
+are GPL-3.0-only as a whole (they include rime-ice data). They are generated at build time by
+data/tools/build_aux_data.py from files in this repository: the part splits, stroke orders and
+part readings of data/uv_chars.tsv (U mode character data above: 漢語拆字字典 / kfcd/chaizi,
+CC BY 3.0, licenses/chaizi-CC-BY-3.0.txt; rime-stroke, LGPL-3.0, licenses/LGPL-3.0.txt;
+mozillazg/pinyin-data, MIT, licenses/pinyin-data-MIT.txt), the Wubi 86 codes of
+rime-wubi86-jidian (Apache License 2.0, licenses/Apache-2.0.txt) and the characters, frequencies
+and common readings of the rime-ice pinyin dictionary (GPL-3.0-only,
+licenses/rime-ice-GPL-3.0.txt). The codes are derived (the initials of the first and last parts,
+the longest Wubi codes, the first eight strokes).
 
 
 ONNX Runtime
@@ -555,7 +586,7 @@ SOFTWARE.
 Offline translation model (downloaded separately, not in the installer)
 -----------------------------------------------------------------------
 
-Settings > Learning downloads it from the release tagged "translator" of
+Settings > Models (the translation row) downloads it from the release tagged "translator" of
 https://github.com/dd1000001000/zhiyi_ime . NOTICE records the Apache License, Version 2.0
 (data/licenses/Apache-2.0.txt) for the weights of the offline translation models 知意输入法
 trained, naming versions 2, 3, 4 and 5.

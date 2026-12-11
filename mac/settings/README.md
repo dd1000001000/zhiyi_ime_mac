@@ -109,7 +109,7 @@ not guessed: the window says it could not load (`EINVAL`).
 | `Core/JSONValue.swift` | JSON value, strict RFC 8259 reader (true is not 1, surrogate pairs, depth limit), sorted writer |
 | `Core/MergePatch.swift` | RFC 7386 `apply`, `diff(from:to:)` (smallest patch), `leafPaths` |
 | `Core/ConfigSchema.swift` | what a key of the schema is (type, writable values, default, where the default is written) and the list of all of them: the areas' lists put together |
-| `Core/Schema<Area>.swift` | one per page: `SchemaGeneral`, `SchemaFuzzy`, `SchemaKeys`, `SchemaDictionary`, `SchemaPhrases`, `SchemaLearning` (with `LearningRules`), `SchemaVoice` (with `VoiceRules`), `SchemaAdvanced`, `SchemaPrivacy` (with `ConfigRules`), `SchemaAbout` (links): the page's keys, option lists and the texts of its choices |
+| `Core/Schema<Area>.swift` | one per page: `SchemaGeneral`, `SchemaFuzzy`, `SchemaKeys`, `SchemaSkin`, `SchemaDictionary`, `SchemaPhrases`, `SchemaLearning` (with `LearningRules`), `SchemaVoice` (with `VoiceRules`), `SchemaModels`, `SchemaAdvanced`, `SchemaPrivacy` (with `ConfigRules`), `SchemaAbout` (links): the page's keys, option lists and the texts of its choices |
 | `Core/ConfigModel.swift` | the observable document, debounce, coalescing, rollback (below) |
 | `Core/PageLogic.swift` | what the controls do: `request` (edit, or "ask first"), greyed-out rules (`ControlRules`), fuzzy pair toggles, font sizes, `perform` (buttons), `finishBeforeQuit` |
 | `Core/ReduceTransparency.swift` | whether the system's Reduce Transparency is on, and the notification that it changed (the glassy window falls back to opaque while it is) |
@@ -126,7 +126,12 @@ not guessed: the window says it could not load (`EINVAL`).
 | `Core/SettingsError.swift` | errors and the errno-to-message mapping |
 | `Core/ExperienceRecords.swift` | the Privacy page's two buttons: where the logs are, deleting them, the log folder (below, "Records, context recommendation, starting the input method") |
 | `Core/InputMethodHost.swift` | the input method this app is packaged in: whether it has the context model, and starting it (same section) |
+| `Core/SchemeChoices.swift` | the shuangpin and aux-code schemes offered (built in, and the imported ones found in `<data folder>/schemes/`), what is said about the chosen aux scheme's data, the user's aux tables in `<data folder>/auxcode/` (`SchemeCatalog`) |
 | `Core/PageRegistry.swift` | the pages, the sidebar, `Router`, `--page` |
+| `Core/HelperTool.swift`, `SkinLogic.swift`, `FakeSkinTool.swift` | the bundled tools and how they are run; what the Skins page lists, does and asks (`SkinController`; below, "The Skins page") |
+| `Core/SchemeLogic.swift`, `FakeSchemeTool.swift` | what the scheme manager and the import of a pack list, do and ask (`SchemeController`; below, "Input schemes") |
+| `Core/SettingsSearch.swift` | the search's entries, matching and ranking, the readings for pinyin, the box's state (`SearchController`; below, "Settings search") |
+| `Core/PluginClient.swift`, `ModelRules.swift`, `ModelsLogic.swift`, `FakePlugins.swift` | `kPluginRequest` / `kPluginResult`; what a row of the Models page shows and writes; what the page does and asks (`ModelsController`; below, "The Models page") |
 | `Core/SetupGuide.swift` | what the setup guide knows: the input source's state, first run, `--guide`, opening the Keyboard pane (`GuideController`) |
 | `Core/DiagnosticsFilters.swift`, `DiagnosticsRedactor.swift` | what of each file may go into the diagnostics, and the taking out of paths and names |
 | `Core/DiagnosticsCollector.swift`, `DiagnosticsLogic.swift`, `ZipWriter.swift` | collecting the files, where they are, what the card does (`DiagnosticsController`), the zip |
@@ -135,19 +140,19 @@ not guessed: the window says it could not load (`EINVAL`).
 | `Core/PhraseFile.swift` | reading and atomic replacing of `phrases/phrases.ini`; where the data folder is (`PhraseFolderLocator`) |
 | `Core/PhrasesLogic.swift` | what the phrase list does (`PhrasesController`, `PhraseDraft`) |
 | `Core/PackTrust.swift`, `PackManifests.swift` | language packs and models: the built-in key and address; the signed manifests and versions |
-| `Core/PackDownloader.swift`, `PackArchive.swift` | resumable download; offline packages (zip, folder) |
+| `Core/PackSources.swift`, `PackDownloader.swift`, `PackArchive.swift` | the two download sources and when to change over; resumable download; offline packages (zip, folder) |
 | `Core/PackStore.swift`, `PackFiles.swift` | what is installed and where; installing, removing, seeding; the file helpers |
 | `Core/PackLogic.swift` | what the learning and voice pages do with downloads (`PackController`), and the check of the language packs when the window opens |
-| `Core/ModelTrials.swift`, `TranslatorTrial.swift`, `SpeechTrial.swift` | the trial runs of the translation model and of SenseVoice: starting llama-server and zhiyi-asr-worker, asking them, timing them (below, "The Learning page", "The Voice input page") |
+| `Core/ModelTrials.swift`, `TranslatorTrial.swift`, `SpeechTrial.swift` | the trial runs of the translation model and of SenseVoice: starting llama-server and zhiyi-asr-worker, asking them, timing them (below, "The Learning page", "Voice input") |
 | `Core/LearningLogic.swift` | the Learning page's menus, preview, notes, translator controls, and what a download or removal changes in the settings (`LearningController`) |
-| `Core/VoiceLogic.swift` | the Voice input page: which model is shown, notes, the key line, the way to the Microphone pane, and what a download or removal changes in the settings (`VoiceController`) |
+| `Core/VoiceLogic.swift` | voice input on the Models page: which model is shown, notes, the key line, the way to the Microphone pane, and what a download or removal changes in the settings (`VoiceController`) |
 | `Core/UpdateManifest.swift`, `UpdateFeed.swift` | the application's own releases: the signed `latest-mac.json`, where it is, fetching the package (below, "Updates") |
 | `Core/UpdateStore.swift`, `UpdateLogic.swift` | the skipped and pending versions and the downloads; what the Updates page does (`UpdateController`) |
 | `Core/GlossaryReader.swift` | looking a word up in a language pack, for the preview (a port of `cxxime::Glossary`) |
 | `Core/SwitchKeys.swift` | the switch keys: the rules of `shared/src/keyboard_shortcut.cc`, the boxes of `settings/switch_keys.cc`, what is written (below, "Switch keys") |
 | `Core/KeyRecording.swift`, `SwitchKeysLogic.swift` | one recording of a key from the keyboard's events; what the card does and says (`SwitchKeysEditor`, `SystemShortcutAdvice`) |
 | `Core/Punctuation.swift`, `PunctuationLogic.swift` | custom punctuation: the engine's rules; what the table does and writes (below, "Custom punctuation") |
-| `App/*.swift` | `SettingsApp` (launcher; `AppDelegate` owns the model and saves before quitting), `RootView`, one `<Name>Page.swift` per page, `Bindings`, `Components`, `GlassTheme` (the glassy window), `SelfTest`; `BackupViews` (the backup card: file dialogs and questions), `WordListViews` (the word lists page), `MyWordsViews` (the Add words and Edit dialogs), `PhraseViews` (the phrase list and its dialog), `SwitchKeyViews` (the switch key card), `LearningViews` (the Learning page's language menus, preview, pack rows, model rows and alerts), `VoiceViews` (the Voice input page's notes, key line, model rows and microphone card), `UpdateViews` (the Updates page's check and new version, and the reminder), `KeyRecorder` (the event monitor of a recording box) and `PunctuationViews` (the custom punctuation card and its table); `GuidePage`, `GuideViews` (the setup guide), `SystemInputSources` (reading the input sources), `DiagnosticsViews` (the About page's diagnostics card), `SystemFacts` (what the diagnostics ask the system) |
+| `App/*.swift` | `SettingsApp` (launcher; `AppDelegate` owns the model and saves before quitting), `RootView`, one `<Name>Page.swift` per page, `Bindings`, `Components`, `GlassTheme` (the glassy window), `SelfTest`; `BackupViews` (the backup card: file dialogs and questions), `WordListViews` (the word lists page), `MyWordsViews` (the Add words and Edit dialogs), `PhraseViews` (the phrase list and its dialog), `SwitchKeyViews` (the switch key card), `LearningViews` (the Learning page's language menus, preview, pack rows and alerts, and the translator's rows of the Models page), `VoiceViews` (voice input's notes, key line, model rows and microphone card, on the Models page), `SkinViews` (the skin list and its questions), `SchemeViews` (the Import and Manage buttons, the manager and its questions), `SearchViews` (the sidebar with the search box, the results, the mark on a row), `ModelsViews` (the Models page's rows, installed list and questions), `UpdateViews` (the Updates page's check and new version, and the reminder), `KeyRecorder` (the event monitor of a recording box) and `PunctuationViews` (the custom punctuation card and its table); `GuidePage`, `GuideViews` (the setup guide), `SystemInputSources` (reading the input sources), `DiagnosticsViews` (the About page's diagnostics card), `SystemFacts` (what the diagnostics ask the system) |
 
 A change to one page touches its `App/<Name>Page.swift` and `Core/Schema<Area>.swift`. Still shared
 by all pages: `PageLogic.swift` (`ControlRules`), `PageRegistry.swift`, the strings files and the
@@ -155,15 +160,20 @@ tables in the tests.
 
 ### The pages
 
-Sidebar: General, Fuzzy pinyin, Keys, Dictionaries, Word lists (with My words), Quick phrases,
-Voice input, Learning, Advanced, Privacy, Updates, Setup guide, About (the order of the Windows
-window; the setup guide is the Mac's own).
+Sidebar: General, Skins, Fuzzy pinyin, Keys, Dictionaries, Word lists (with My words), Quick
+phrases, Learning, Models, Advanced, Privacy, Updates, Setup guide, About (the order of the Windows
+window; the setup guide is the Mac's own). The search box is above them.
 
-Connected to configuration keys: General (input style, shuangpin scheme, English word
-mode and correction, auto space, emoji, theme, font size, layout, page size, interface language),
+Connected to configuration keys: General (input style, shuangpin scheme, aux codes and their
+scheme, English word mode and correction, auto space, English words inside pinyin sentences,
+emoji, the window's theme, interface language), Skins (the skin, the candidate box's colors, font
+size, layout and page size; Windows has these on its Skin page too, and a skin chosen there greys
+the color control), Models (which model serves word choice, sentences, next words, translation
+and voice, the text before the caret each gets, and voice input's settings),
 Fuzzy pinyin (switch and ten pairs), Keys (the four switch keys, below "Switch keys", and the two page keys), Dictionaries (self-learning;
 "clear learning data" is a `SettingsAction`), Quick phrases (switch and three built-ins), Advanced
-(U and V mode), Privacy (improvement program, input log, "delete all records"). The
+(U and V mode; the aux codes' lead key, which character, showing the code, and the folder of the
+user's own table), Privacy (improvement program, input log, "delete all records"). The
 Dictionaries page has the backup card (Export…, Import…) and the Word lists page its lists (switch,
 readings, Remove, Import…) and the My words row (switch, Remove). The Quick phrases page has the
 phrase list (below, "Quick phrases"), and the Word lists page adds and edits My words (below,
@@ -179,7 +189,7 @@ of the page the window shows). Its
 folder dialog opens in the folder that holds the data folder in use (the folder the user chose:
 the data is `<chosen>/<name>/`). The General page has the three recommendation (`laya.*`) switches
 of the Windows page (below). The Learning page has the `learning.*` keys of "The Learning page", the
-Voice input page the `voice.*` keys of "The Voice input page". While
+Models page the `voice.*` keys of "Voice input". While
 a language pack or a model is being fetched or installed the data-folder card is disabled and says
 so. The Windows
 "start when I sign in" switch is left out: the system starts the input method.
@@ -203,9 +213,9 @@ so. The Windows
   (`tokenizer.json`, a whole graph or a one graph with `unified_vocab.json`, ONNX Runtime). An app
   that is not inside an input method (a build directory) cannot tell and leaves them enabled.
   `laya.enable` also decides whether the input method reads the text before the caret. Offline
-  translation uses the end of that text as its context (`learning.translator_context_chars`, default
-  32 characters, at most 256; no control here); with `laya.enable` off the context is what the input
-  method committed before.
+  translation uses the end of that text as its context (`context.translate` on the Models page,
+  default 32 characters); with `laya.enable` off the context is what the input method committed
+  before.
 * **Move progress**: "{MB copied} / {MB} MB", every 200 ms, as `editor_data_folder.cc`. The input
   method does not answer while it copies, so this program counts the files that have arrived in the
   new folder (`DataFolderMeasure`) as long as it has the input method's marker of an unfinished copy
@@ -224,7 +234,8 @@ so. The Windows
 ### The glassy window
 
 The light and the dark look of the window are both glassy now (`App/GlassTheme.swift`); General >
-Theme still chooses between them, and nothing else was added: no option, no third theme.
+Settings window theme chooses between them or follows the system (`ui.settings_theme`; a file
+without it follows the system), and nothing else was added: no third theme.
 
 * The window is a blurred material over what is behind it (`glassWindow()` on the root view). The
   sidebar keeps the system's own sidebar material. The pages are the same grouped forms, with their
@@ -297,11 +308,20 @@ The views only say which control edits which key; what a control does is in Core
   (`privacy.collect_input` on) is not made but answered `needsConfirmation`; the page then shows
   `privacy.input_confirm` and its OK button sets the value (which also joins the program). A
   binding without a `confirm` handler cannot turn it on. Turning it off never asks.
+* The candidate box's colors are one choice over `theme` and `theme_follow_system`
+  (`ConfigModel.setBoxLook`): light and dark end following the system; following keeps `theme`.
+* An imported scheme is listed when its folder and `scheme.json` are plain files with the right
+  kind, id and name; the engine's full check of a pack is not repeated, and importing, checking and
+  deleting packs is not in this window yet.
 * Greyed out (`ControlRules.guardKey`, `.disabled(!model.isEnabled(key))` on the control): the
   shuangpin scheme unless the input style is shuangpin, spelling correction unless English words
   are on, the fuzzy pairs unless fuzzy pinyin is on (as editor_general_panel.cc), the three
   built-in phrases unless quick phrases are on. The guard is always a key of the same page. The
-  Learning and Voice input controls have rules of their own (their sections below).
+  Learning and Voice input controls have rules of their own (their sections below). So have the
+  box colors (greyed out while a `skin` is chosen) and the recommendation switches: a model plugin
+  chosen for their scenario (`plugins.enable` and `plugins.rank` / `compose` / `next`) keeps them
+  usable without the built-in model. "Show the code" (Advanced) is not greyed out while aux codes
+  are off, unlike on Windows: their switch is on the General page.
 * A fuzzy pair toggle keeps the list in the engine's order (`kFuzzyGroupNames`) whatever the order
   of the clicks; the font size picker writes 12, 14 or 17 points and shows the nearest choice.
 * "Clear learning data" and "Delete all records" call `model.perform(action)` from their
@@ -338,6 +358,9 @@ and why:
 | `learning.translator_hint` | the timing of a Windows processor is left out |
 | `keys.voice_hint` | Ctrl and Alt, and a combination cannot be held on macOS |
 | `voice.usage` | the same for holding the key; the Windows text also names the Windows microphone setting |
+| `privacy.doc_url`, `plugins.doc_url` | this repository's documents, not the Windows one's |
+| `offline.place_translator`, `offline.place_voice`, `scheme.err_is_offline_pack` | the translation and voice models are imported on the Models page |
+| `models.privacy` | only secure keyboard entry is recognised, not a browser's private window |
 
 Also replaced: `backup.exported` (the Windows text ends with the yes/no question "Open its
 folder?"; here the alert has a Show in Finder button) and
@@ -349,7 +372,8 @@ boxes with Yes/No) and `mac.words.close` (the Edit dialog's Close button).
 
 New keys (all `mac.*`): `mac.pending`, `mac.retry`, `mac.keys.*` (clear, the Command key, keys the
 input method did not keep, what Restore defaults does to the voice key, a combination in hold
-mode, the notes about macOS shortcuts), `mac.voice.*` (below, "The Voice input page"),
+mode, the notes about macOS shortcuts), `mac.voice.*` (below, "Voice input"), `mac.skin.*`,
+`mac.models.*`,
 `mac.error.*`
 (errno texts), `mac.general.page_size` (the English `general.page_size` and `general.layout` are
 both "Candidates:", which made two rows of the General page read the same; the Windows file is not
@@ -638,8 +662,16 @@ nothing from the environment, preferences or arguments (the app's own updates ha
 address of their own, `PackTrust.releases(at:publicKey:)`; neither key does the other's work). The manifest's signature (ECDSA P-256 over its exact
 bytes) is checked before it is read; each file's size and SHA-256 before it gets its name. Redirects
 are followed to any https address (GitHub redirects to its file servers; the hash decides).
-`PackTrust.testing(publicKey:port:)` (a server on 127.0.0.1) exists only when compiled with
+`PackTrust.testing(publicKey:port:mirrorPort:)` (a server on 127.0.0.1) exists only when compiled with
 `-D ZHIYI_PACK_TEST_TRUST`, which `build_settings.sh` gives the test program alone.
+
+**Two sources** (`update/update_source.cc`, `update_http.cc`). The packs and models are also on a ModelScope
+mirror (`PackTrust.mirrorDownloads`, laid out as `releases/<release>/...` with the models one folder per version);
+the app's own update is not. A manifest is asked from both at once and the first one that is signed and parses
+wins. A file comes from the side that last delivered in this run, else the side of the manifest, else GitHub, and
+moves to the other on a failure, a 404, an HTML page, a wrong length or too slow a transfer (`PackTuning`). The
+sizes and SHA-256 are those of the one signed manifest whichever side serves; a wrong or failing source installs
+nothing. Tests: `PackSourceTests.swift` (two local servers).
 
 **Where the files go** (`<data>` is the folder the input method names, as for the phrases):
 
@@ -795,10 +827,13 @@ three numbers; a pre-release (`1.8.0-rc.1`) is never offered.
 
 **The signature** has the form of `latest.json`'s: ECDSA P-256 with SHA-256 over the exact bytes of
 the manifest, written as the base64 of r followed by s (64 bytes), checked with
-`ZhiyiUpdatePublicKey`. No private key is in this repository or in CI; it stays with whoever releases.
+`ZhiyiUpdatePublicKey`. No private key is in this repository. The release workflow signs with the one
+of the protected environment `update-signing`, which a person approves; whoever releases keeps the
+original (`docs/macos/release.md`).
 
 **To make a release**: `docs/macos/release.md`. `mac/release/make_update_key.sh` makes the key pair
-once, `mac/release/make_update_manifest.py` writes and signs the manifest for the published package.
+once; the release workflow then signs the manifest of each published release
+(`mac/release/ci_sign_manifest.sh`, with `mac/release/make_update_manifest.py`).
 Any change to the manifest, a line ending included, needs a new signature.
 
 **Behaviour**, as on Windows unless said:
@@ -843,7 +878,7 @@ test program, not in the built app; no upgrade has been tried.
 
 | Key | Control | Rules (`LearningRules`, `ControlRules`) |
 |---|---|---|
-| `learning.chinese_target`, `learning.english_target` | the two language menus; a language without its pack is greyed | choosing one also writes `style.layout` "vertical"; the patch that chooses a language states the layout even when the window already showed it |
+| `learning.chinese_target`, `learning.english_target` | the two language menus; a language without its pack is greyed, unless the chosen translation plugin's manifest lists it for those candidates ("(plugin)"; the list is the Models page's "list" request, read again when the Learning page opens or the program comes to the front) | choosing one also writes `style.layout` "vertical"; the patch that chooses a language states the layout even when the window already showed it |
 | `learning.digits_type_translation` | switch | greyed while both are Off; goes off when the second one is turned Off |
 | `learning.translator` | switch | greyed without a model or without llama-server; turning it on writes the device "metal" unless "metal" or "cpu" is named |
 | `learning.translator_device` | menu: graphics processor (`metal`), `cpu` | greyed as the switch, and while it is off; any other value is shown as an entry of its own |
@@ -857,7 +892,8 @@ test program, not in the built app; no upgrade has been tried.
 * **Language packs**: the two directions, each seven rows (download, check, update, cancel, remove),
   "Check all", "Import from file…" and the link to the offline packages. **Offline translation**: the
   model's row (download, check, update, cancel, remove) and its import.
-* **Events** (`LearningController.handle`): a removed pack turns its language Off; a downloaded or
+* **Events** (`LearningController.handle`): a removed pack turns its language Off, unless the
+  translation plugin still translates into it; a downloaded or
   imported model turns the translator on, on "metal" unless "cpu" or "metal" is named; a removed
   model turns it off. A model does not turn the translator on when it was turned off after that
   download, update or import was started (`ConfigModel.translatorSwitchOffs`, as for voice input).
@@ -876,7 +912,7 @@ Different from Windows:
 
 * The switch is saved before the trial (every change is saved at once), so the input method may
   start its own llama-server while the trial's runs; Windows tries on OK / Apply.
-* The failure's message is shown on the Learning or Voice input page (when one of them is next
+* The failure's message is shown on the Learning or Models page (when one of them is next
   looked at, if another page is open by then).
 * A stored value is changed only by a choice: Windows shows Off for a language without its pack and
   saves that; here the menu keeps showing it, greyed, with a note. A graphics card's name from a
@@ -893,17 +929,83 @@ rules are tested, and that the views use them is read from the source); the tria
 stand-in, not llama-server and a model; Control+number; the "about 1 GB of memory" of the model's
 note is the Windows figure, not measured on a Mac.
 
-## The Voice input page
+## The Skins page
 
-`settings/editor_voice_panel.cc`, `docs/voice-input.md`, `mac/voice/README.md`.
-`App/VoicePage.swift` has the configuration controls, `App/VoiceViews.swift` the rest. The input
+`App/SkinPage.swift`, `App/SkinViews.swift`, `Core/SkinLogic.swift`; the contract is
+mac/bridge/README.md "User skins". This program never reads or writes a skin folder: it runs
+`Contents/Helpers/zhiyi-skin` of the input method it is inside (`list`, `validate`, `import`,
+`rename`, `remove`, `where`) and writes the settings.
+
+* A zip (or `skin.json`) the user picked is imported from a staged copy. An id that is taken is
+  asked about: replace, keep both, or neither. Replacing the skin in use is followed by the patch
+  that has it read again.
+* Deleting the skin in use first saves `{"skin": ""}`, and removes nothing when that save failed.
+* A build directory has no input method around it: the list says so and its buttons are greyed.
+
+Not covered by the tests: the real tool (its commands and options are read from its source); the
+file panel; the page on screen apart from the alerts.
+
+## Input schemes
+
+General > Shuangpin scheme and Aux-code scheme each have Import… and Manage… (the aux ones while
+aux codes are on). `Core/SchemeLogic.swift`, `App/SchemeViews.swift`; the contract is
+mac/bridge/README.md "Input schemes". This program reads no pack: it runs
+`Contents/Helpers/zhiyi-scheme` and writes the settings.
+
+* A picked zip is imported from a staged copy and the scheme is chosen in its picker. A taken id is
+  asked about: replace, keep both, or neither.
+* Deleting the pack in use first saves the default scheme, and removes nothing when that save
+  failed.
+* Export writes into the staging area and moves the file to where the person chose.
+* Without the tool (a build directory) the pickers still list the imported schemes found in the
+  data folder (`SchemeCatalog`), and the buttons say there is no tool.
+
+Not covered by the tests: the file panels; the sheet on screen apart from the alerts.
+
+## Settings search
+
+Command+F, or the box above the sidebar: the Windows search (`settings/web/search.js`) over the
+pages and rows of this window. Chinese and English text whatever the interface language, pinyin of
+the Chinese titles in full or by initials, the keywords and the config key; arrows and Return pick,
+Esc clears. The chosen row is scrolled to and marked for a moment. The readings come from
+`uv_chars.tsv` of the input method's data folder (`PackApplication.characterReadings`); without it
+there is no pinyin matching.
+
+A new row of a page needs an entry in `SettingsSearch.rows` and `.searchAnchor("…")` on its view
+(Tests/SearchTests.swift checks both ways).
+
+`Tests/alerts` presses the keys in the real window. Not covered by the tests: composing with an input method in
+the search field.
+
+## The Models page
+
+`App/ModelsPage.swift`, `App/ModelsViews.swift`, `Core/ModelsLogic.swift`. As Windows 1.8.0, it has
+voice input's settings; there is no Voice input page.
+
+* A row writes `plugins.*` (with all five ids, so that one that showed as nothing does not come
+  back), `learning.translator` and `voice.enable` / `voice.model`. A changed number of characters
+  writes all four `context.*`.
+* A plugin is written into the settings only after the input method confirmed it. The question is
+  the input method's own window; no request of this program answers it. Microphone use asks a
+  second time.
+* A built-in model that is not downloaded is asked about: download, import an offline package, or
+  keep the previous choice. The choice is written when the model is there.
+* Import copies the zip to `<data>/plugins/.incoming/`; the input method unpacks and removes it.
+* Plugins do not work in terminal programs; the page says so.
+
+Not covered by the tests: the input method's side of the plugin requests (`FakeBackend` stands in);
+the confirmation window; the file panels; nothing is downloaded from the release server.
+
+## Voice input
+
+`settings/editor_voice_panel.cc` (before 1.8.0), `docs/voice-input.md`, `mac/voice/README.md`.
+On the Models page; `App/VoiceViews.swift` has its notes and rows. The input
 method records and recognizes; this program writes settings and fetches model files.
 
 | Key | Control | Rules (`VoiceRules`, `ControlRules`) |
 |---|---|---|
-| `voice.enable` (default off) | switch | turned on only when the chosen model is installed and the input method can recognize; greyed otherwise, and while a voice model is fetched or installed; it can always be turned off |
-| `voice.model` | menu: `sensevoice`, `qwen3-asr` | choosing a model that is not installed turns voice input off in the same patch; held while a voice model is fetched or installed |
-| `voice.language` | menu: `auto`, `zh`, `en`, `yue` | |
+| `voice.enable`, `voice.model` | the Voice row: Not used, `sensevoice`, `qwen3-asr` or a plugin | a model that is not installed is asked about first (above, "The Models page"); a write that turns voice input on without the model or the recognizer is refused |
+| `voice.language` | menu: `auto`, `zh`, `en`, `yue` | greyed with Qwen3-ASR; usable under a plugin |
 | `voice.itn` | switch | greyed with Qwen3-ASR, which has its own number format |
 | `shortcuts.voice_input`, `voice.key_mode` | on the Keys page ("Switch keys"); this page names the key and links there | |
 
@@ -916,12 +1018,12 @@ method records and recognizes; this program writes settings and fetches model fi
 * **Events** (`VoiceController.handle`): an offline package makes its model the chosen one; a download,
   update or import of the chosen model turns voice input on; its removal turns it off. The other
   model changes nothing. A model does not turn voice input on when it was turned off after that
-  download, update or import was started (the switch, or a change made elsewhere:
+  download, update or import was started (the Voice row, or a change made elsewhere:
   `ConfigModel.voiceSwitchOffs`); voice input that was off before is turned on, as on Windows.
 * **Without recognition** (the app is inside an input method that lacks an executable
-  `Contents/Helpers/zhiyi-asr-worker` or `Contents/Frameworks/libonnxruntime.dylib`) the switch, the
-  model and language menus, the number switch, download, check, update and import are greyed and the
-  card says why (`mac.voice.no_recognizer`); Remove stays. A build directory cannot tell and leaves
+  `Contents/Helpers/zhiyi-asr-worker` or `Contents/Frameworks/libonnxruntime.dylib`) the Voice row
+  offers no built-in model, the language menu, the number switch, download, check, update and import
+  are greyed and the page says why (`mac.voice.no_recognizer`); Remove stays. A build directory cannot tell and leaves
   them usable. The voice key on the Keys page stays usable.
 * **Microphone**: the permission belongs to the input method process. This program neither asks for
   it nor queries it (a test reads the sources for the calls); the card says where to allow it and its
@@ -941,9 +1043,9 @@ Different from Windows:
 * A stored `voice.enable` true without the chosen model's files is shown as on, with a note, and is
   not rewritten by opening the page (Windows shows it off and saves that).
 * Every change is saved at once; the question before a removal has Remove / Cancel.
-* The switch can turn voice input off while a model is fetched or installed (Windows greys the box,
-  and turns it on when the model has arrived). A download can take long, and the choice is saved at
-  once, so it must not be overwritten.
+* The Voice row stays usable while a model is fetched or installed: choosing something else means
+  the arriving model does not turn voice input on. A download can take long, and the choice is saved
+  at once, so it must not be overwritten.
 
 Not covered by the tests: the page on screen; the open panel; the link to the Microphone pane (that
 it shows that pane and that the input method is listed there); nothing is downloaded from the
@@ -1011,6 +1113,9 @@ values with a space between are a pair, empty is the default), a click on "In pi
 click elsewhere keep a box's text and close it. The engine's rules are ported in
 `Core/Punctuation.swift`; the controller is `Core/PunctuationLogic.swift`, the views
 `App/PunctuationViews.swift`.
+
+The "In pinyin" cell of a page key (`shortcuts.page_up` / `page_down` as they are when the table is
+opened) says "Page key" and cannot be switched; its menu still restores the default.
 
 Differences from Windows: a right click (or Control click) opens a menu with "restore the default"
 instead of restoring at once; a value that cannot be used is said in red instead of a beep, and OK
@@ -1132,7 +1237,7 @@ fails its test); the others are still caught by the run's watchdog, which fails 
   `mac/package/default.mac.json`, the C++ defaults in `engine/include/cxxime/config.h` (members
   found by pattern, so a renamed member fails loudly) and the loader in `engine/src/config.cc`
   (the key and its section appear in it); options against `kFuzzyGroupNames`, `load_page_key`,
-  the input style names, the clamps, `data/schemas/*.json` scheme ids and `data/themes.json`.
+  the input style names, the clamps, the scheme ids of `data/schemes/shuangpin/` and `data/themes.json`.
 * `StringsTests`: lookup order, missing key, missing language, broken files, overlay precedence,
   languages list, language resolution, placeholders; on the real files: overlay keys exist (or are
   `mac.*`) in both languages, same placeholders as the Windows text, no dead overlay key, every

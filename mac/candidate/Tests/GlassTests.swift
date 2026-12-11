@@ -16,6 +16,19 @@ private func shippedTheme(_ name: String) -> Theme? {
     return Theme(style: style, catalog: catalog)
 }
 
+/// The colours of a shipped theme under another scheme name: not the built-in look, so its glass
+/// selection is the soft veil.
+@MainActor
+private func customTheme(_ name: String) -> Theme? {
+    let path = TestKit.repositoryRoot + "/data/themes.json"
+    guard let text = try? String(contentsOfFile: path, encoding: .utf8),
+          let catalog = ThemeCatalog(json: Data(text.replacingOccurrences(of: "\"\(name)\"", with: "\"custom\"").utf8))
+    else { return nil }
+    var style = CandidateStyle()
+    style.themeName = "custom"
+    return Theme(style: style, catalog: catalog)
+}
+
 @MainActor
 func registerGlassTests() {
     typealias T = TestKit
@@ -60,9 +73,9 @@ func registerGlassTests() {
         }
     }
 
-    T.test("glass: the text colours of the theme stay, the selection and the border become veils") {
+    T.test("glass: on another scheme the text colours stay, the selection and the border become veils") {
         for name in ["moon_light", "moon_dark"] {
-            guard let theme = shippedTheme(name) else { T.expect(false, "no theme \(name)"); continue }
+            guard let theme = customTheme(name) else { T.expect(false, "no theme \(name)"); continue }
             let glass = theme.forGlass()
             for (role, a, b) in [("text", theme.text, glass.text), ("comment", theme.commentText, glass.commentText),
                                  ("label", theme.labelText, glass.labelText), ("preedit", theme.preeditText, glass.preeditText),
@@ -80,9 +93,9 @@ func registerGlassTests() {
         }
     }
 
-    T.test("glass: the selected row and the row under the pointer are translucent veils, the pointer's the lighter") {
+    T.test("glass: on another scheme the selected row and the hovered one are veils, the pointer's the lighter") {
         for name in ["moon_light", "moon_dark"] {
-            guard let theme = shippedTheme(name) else { T.expect(false, "no theme \(name)"); continue }
+            guard let theme = customTheme(name) else { T.expect(false, "no theme \(name)"); continue }
             let glass = theme.forGlass()
             let veil: UInt8 = theme.appearance == .dark ? 255 : 0
             for (what, color) in [("selection", glass.hilitedBack), ("hover", glass.hoverBack)] {
@@ -97,7 +110,7 @@ func registerGlassTests() {
             T.expect(theme.hilitedText != theme.text, "\(name): the solid selection has its own text colour")
         }
         T.expectEqual(PanelGlass.lightSelectionAlpha, 0.10)
-        T.expectEqual(PanelGlass.darkSelectionAlpha, 0.20)
+        T.expectEqual(PanelGlass.darkSelectionAlpha, 0.19)
         T.expect(PanelGlass.lightHoverAlpha < PanelGlass.lightSelectionAlpha && PanelGlass.darkHoverAlpha < PanelGlass.darkSelectionAlpha)
         T.expect(PanelGlass.hairlineAlpha(.light) > 0 && PanelGlass.hairlineAlpha(.dark) > 0)
         // The border is a hairline, the divider and the active preedit part let the material show.
@@ -106,6 +119,67 @@ func registerGlassTests() {
             T.expect(glass.preeditDivider.alpha > 0 && glass.preeditDivider.alpha < 80)
             T.expect(glass.preeditActiveBack.alpha == PanelGlass.byte(PanelGlass.preeditActiveAlpha))
         }
+    }
+
+    T.test("built-in look: moon_light and moon_dark without a skin, and only those") {
+        for (name, dark) in [("moon_light", false), ("moon_dark", true)] {
+            guard let theme = shippedTheme(name), let custom = customTheme(name) else {
+                T.expect(false, "no theme \(name)")
+                continue
+            }
+            T.expect(theme.builtIn && theme.dark == dark && !theme.softSelection, name)
+            T.expectEqual(theme.typeScale, TypeScale(label: 0.80, comment: 0.74))
+            T.expect(!custom.builtIn && custom.typeScale == TypeScale(), "\(name) under another name")
+            T.expectEqual(custom.recommendation, nil)
+        }
+        var skinned = CandidateStyle()
+        skinned.skinApplied = true
+        let path = T.repositoryRoot + "/data/themes.json"
+        if let data = FileManager.default.contents(atPath: path), let catalog = ThemeCatalog(json: data) {
+            T.expect(!Theme(style: skinned, catalog: catalog).builtIn, "a skin keeps the sizes and selection it had")
+        }
+    }
+
+    T.test("built-in look: the selection is a solid accent pill on the glass path too, with the 1.8.0 colours") {
+        func c(_ r: UInt8, _ g: UInt8, _ b: UInt8, _ a: UInt8 = 255) -> RGBColor {
+            RGBColor(red: r, green: g, blue: b, alpha: a)
+        }
+        guard let light = shippedTheme("moon_light"), let dark = shippedTheme("moon_dark") else {
+            T.expect(false, "no theme")
+            return
+        }
+        // data/themes.json, 1.8.0.
+        T.expectEqual(light.background, c(247, 248, 250))
+        T.expectEqual(light.hilitedBack, c(19, 99, 216))
+        T.expectEqual(light.hilitedText, c(255, 255, 255))
+        T.expectEqual(dark.hilitedBack, c(161, 196, 247))
+        T.expectEqual(dark.hilitedText, c(11, 26, 51))
+        // GlassColors: on_highlight_secondary, hover, greyed, aux_error.
+        T.expectEqual(light.selectedLabelText, c(255, 255, 255, 235))
+        T.expectEqual(light.selectedAnnotationText, c(255, 255, 255, 235))
+        T.expectEqual(dark.selectedLabelText, c(11, 26, 51, 194))
+        T.expectEqual(light.hoverBack, c(19, 99, 216, 26))
+        T.expectEqual(dark.hoverBack, c(161, 196, 247, 20))
+        T.expectEqual(light.greyedText, c(81, 86, 96))
+        T.expectEqual(dark.greyedText, c(166, 173, 185))
+        T.expectEqual(light.auxErrorText, c(119, 24, 19))
+        T.expectEqual(dark.auxErrorText, c(255, 200, 206))
+        for theme in [light, dark] {
+            let glass = theme.forGlass()
+            T.expectEqual(glass.hilitedBack, theme.hilitedBack)
+            T.expectEqual(glass.hilitedText, theme.hilitedText)
+            T.expectEqual(glass.hoverBack, theme.hoverBack)
+            T.expect(glass.glass && glass.background.alpha < 255 && !glass.softSelection)
+        }
+        // "Increase contrast" takes the colours and keeps the sizes.
+        let palette = HighContrastPalette(window: c(0, 0, 0), windowText: c(255, 255, 255),
+                                          highlight: c(26, 235, 255), highlightText: c(0, 0, 0))
+        let contrast = light.forRendering(highContrast: palette)
+        T.expect(contrast.highContrast && contrast.builtIn && contrast.typeScale == TypeScale.builtIn)
+        T.expectEqual(contrast.selectedLabelText, nil)
+        T.expectEqual(contrast.greyedText, nil)
+        T.expectEqual(contrast.auxErrorText, c(255, 255, 255))
+        T.expectEqual(contrast.recommendation, nil)
     }
 
     T.test("glass: Reduce transparency and Increase contrast fall back to the opaque surface") {

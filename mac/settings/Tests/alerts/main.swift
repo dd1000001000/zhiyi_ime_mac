@@ -105,7 +105,8 @@ struct Screen {
     /// The window on `page`. Tall by default, so that every section of the page is there.
     init(_ page: SettingsPage, _ dismissal: Dismissal, strings: URL, height: CGFloat = 1800,
          claimsVisible: Bool = false, updates: UpdateController? = nil, trials: ModelTrials = .none,
-         prepare: (AlertBackend) -> Void = { _ in }) async {
+         skinTool: (any HelperTool)? = nil,
+         schemeTool: (any HelperTool)? = nil, prepare: (AlertBackend) -> Void = { _ in }) async {
         router = Router(initial: page)
         // $TMPDIR first: FileManager's temporary folder does not follow it.
         let temporary = ProcessInfo.processInfo.environment["TMPDIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
@@ -118,7 +119,8 @@ struct Screen {
                           folders: InMemoryFolderMemory(), model: model,
                           phraseFolder: FixedPhraseFolder(folder: folder.appendingPathComponent("data", isDirectory: true)),
                           punctuationDefaults: strings.appendingPathComponent("punctuation.json"),
-                          appVersion: "1.7.4", updates: updates, trials: trials)
+                          appVersion: "1.7.4", updates: updates, trials: trials, skinTool: skinTool,
+                          schemeTool: schemeTool)
         text = Localizer(directory: strings)
         text.follow(model)
         await model.load()
@@ -136,7 +138,8 @@ struct Screen {
     func show(_ view: some View) {
         let size = NSRect(origin: .zero, size: window.contentRect(forFrameRect: window.frame).size)
         let hosting = NSHostingView(rootView: view.environmentObject(model).environmentObject(text)
-            .environmentObject(files.packs).environmentObject(files.learning).environmentObject(files.voice))
+            .environmentObject(files.packs).environmentObject(files.learning).environmentObject(files.voice)
+            .environmentObject(files.models).environmentObject(files.skins))
         window.contentView = hosting
         hosting.frame = size
         hosting.layoutSubtreeIfNeeded()
@@ -941,7 +944,7 @@ func learningTransitions(_ dismissal: Dismissal, _ strings: URL) async {
     expect(menu("zh").map(enabled) == [""], "after removing: \(menu("zh").map(enabled) ?? [])")
 }
 
-// MARK: The Voice input page
+// MARK: Voice input, on the Models page
 
 /// The page as the window shows it: the removal of the chosen model asks, Cancel keeps it, Remove
 /// takes it and turns voice input off. (The opener of the microphone pane is the one that opens
@@ -949,7 +952,7 @@ func learningTransitions(_ dismissal: Dismissal, _ strings: URL) async {
 @MainActor
 func voiceTransitions(_ dismissal: Dismissal, _ strings: URL) async {
     Tally.scenario = "voice input, sheets \(dismissal.name)"
-    let s = await Screen(.voice, dismissal, strings: strings)
+    let s = await Screen(.models, dismissal, strings: strings)
     defer { s.close() }
     let folder = s.dataFolder.appendingPathComponent("local/voice", isDirectory: true)
     let version = folder.appendingPathComponent("v1", isDirectory: true)
@@ -974,6 +977,183 @@ func voiceTransitions(_ dismissal: Dismissal, _ strings: URL) async {
     await s.answer("learning.remove", then: []) { packs.voices[.senseVoice]?.installed == nil && !s.model.bool("voice.enable") }
     expect(!FileManager.default.fileExists(atPath: version.path), "the model's files are still there")
     expect(!s.model.set("voice.enable", .bool(true)), "turned on without a model")
+}
+
+// MARK: The Models and Skins pages
+
+/// The plugins' questions: replace or keep both, delete; and the question about a model that is not
+/// downloaded (only its Cancel: Download would go to the network, the file button opens a panel).
+@MainActor
+func modelsTransitions(_ dismissal: Dismissal, _ strings: URL) async {
+    Tally.scenario = "models, sheets \(dismissal.name)"
+    let s = await Screen(.models, dismissal, strings: strings)
+    defer { s.close() }
+    let models = s.files.models
+    await s.files.packs.load()
+    await models.refresh()
+    await pause(0.5)
+    let zip = s.file("mine.zip", "zip")
+
+    await models.importPlugin(zip)
+    expect(models.installedRows.map(\.id).contains("mine"), "not imported: \(String(describing: models.note))")
+    let exists = s.title("models.exists_title")
+    for (button, count) in [("button.cancel", 2), ("web.keep_both", 3), ("web.replace", 3)] {
+        await models.importPlugin(zip)
+        guard await s.appears(exists) else { return }
+        await s.answer(button, then: []) { models.question == nil && !models.busy }
+        expect(models.installedRows.count == count, "\(button): \(models.installedRows.map(\.id))")
+    }
+
+    models.select("mine")
+    let delete = s.title("models.delete_confirm")
+    for button in ["button.cancel", "models.delete"] {
+        models.askDelete()
+        guard await s.appears(delete) else { return }
+        await s.answer(button, then: []) { models.question == nil && !models.busy }
+    }
+    expect(!models.installedRows.map(\.id).contains("mine"), "not deleted")
+
+    // Chosen in the row, as the picker does it.
+    s.model.roleBinding("plugins.voice").wrappedValue = RoleValue.qwen
+    guard await s.appears(s.title("models.download_ask")) else { return }
+    await s.answer("button.cancel", then: []) { models.question == nil }
+    expect(!s.model.bool("voice.enable") && models.pending.isEmpty, "Cancel chose the model")
+}
+
+/// The skins' questions: replace or keep both, delete.
+@MainActor
+func skinTransitions(_ dismissal: Dismissal, _ strings: URL) async {
+    Tally.scenario = "skins, sheets \(dismissal.name)"
+    let temporary = ProcessInfo.processInfo.environment["TMPDIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+        ?? FileManager.default.temporaryDirectory
+    let own = temporary.appendingPathComponent("alert-skins-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: own) }
+    let tool = FakeSkinTool(folder: own.path)
+    let s = await Screen(.skin, dismissal, strings: strings, skinTool: tool)
+    defer { s.close() }
+    let skins = s.files.skins
+    await skins.load()
+    await pause(0.5)
+    let zip = s.file("sakura.zip", "zip")
+
+    await skins.importSkin(zip)
+    expect(skins.listed.map(\.id).contains("sakura"), "not imported: \(String(describing: skins.failure))")
+    let exists = s.title("skin.import_exists_sheet")
+    for (button, count) in [("button.cancel", 3), ("web.keep_both", 4), ("web.replace", 4)] {
+        await skins.importSkin(zip)
+        guard await s.appears(exists) else { return }
+        await s.answer(button, then: []) { skins.question == nil && !skins.working }
+        expect(skins.listed.count == count, "\(button): \(skins.listed.map(\.id))")
+    }
+
+    let delete = s.title("skin.delete_confirm")
+    for button in ["button.cancel", "skin.delete"] {
+        skins.askDelete("sakura", strings: s.text.strings)
+        guard await s.appears(delete) else { return }
+        await s.answer(button, then: []) { skins.question == nil && !skins.working }
+    }
+    expect(!skins.listed.map(\.id).contains("sakura"), "not deleted")
+}
+
+/// The schemes' questions on the General page (replace or keep both, delete, what an import said)
+/// and the manager's sheet.
+@MainActor
+func schemeTransitions(_ dismissal: Dismissal, _ strings: URL) async {
+    Tally.scenario = "schemes, sheets \(dismissal.name)"
+    // claimsVisible: SwiftUI presents a `.sheet` only then.
+    let s = await Screen(.general, dismissal, strings: strings, claimsVisible: true, schemeTool: FakeSchemeTool())
+    defer { s.close() }
+    let schemes = s.files.schemeManager
+    await s.files.schemes.load()
+    await pause(0.5)
+    let zip = s.file("moqi.zip", "zip")
+    func imported() -> [String] { schemes.entries(.shuangpin).filter { !$0.builtin }.map(\.packID) }
+    let done = s.title("scheme.import_done")
+
+    await schemes.importPack(zip)
+    guard await s.appears(done) else { return }
+    await s.answer("button.ok", then: []) { schemes.message == nil }
+    expect(imported() == ["moqi"], "not imported: \(imported())")
+
+    let exists = s.title("scheme.import_exists_sheet")
+    for (button, after) in [("button.cancel", [String]()), ("web.keep_both", [done]), ("web.replace", [done])] {
+        await schemes.importPack(zip)
+        guard await s.appears(exists) else { return }
+        await s.answer(button, then: after) { schemes.question == nil && !schemes.working }
+        if !after.isEmpty { await s.answer("button.ok", then: []) { schemes.message == nil } }
+    }
+    expect(imported().sorted() == ["moqi", "moqi-2"], "after the three answers: \(imported())")
+
+    // Deleting: one that is not in use, then the one in use (the fallback's message follows).
+    s.model.set("engine.shuangpin_scheme", .string("custom:moqi"))
+    await s.model.flush()
+    let delete = s.title("scheme.delete_confirm")
+    schemes.select("custom:moqi-2")
+    for button in ["button.cancel", "scheme.delete"] {
+        schemes.askDelete()
+        guard await s.appears(delete) else { return }
+        await s.answer(button, then: []) { schemes.question == nil && !schemes.working }
+    }
+    schemes.select("custom:moqi")
+    schemes.askDelete()
+    guard await s.appears(s.title("scheme.delete_in_use")) else { return }
+    let fallback = s.title("scheme.deleted_fallback")
+    await s.answer("scheme.delete", then: [fallback]) { schemes.question == nil && !schemes.working }
+    await s.answer("button.ok", then: []) { schemes.message == nil }
+    expect(imported().isEmpty, "not deleted: \(imported())")
+    expect(s.model.string("engine.shuangpin_scheme") == "xiaohe_shuangpin", "the default is chosen")
+
+    // The manager.
+    await schemes.open(.shuangpin).value
+    // The sheet's own texts and buttons are SwiftUI's: only that a sheet is there can be seen.
+    let up = await wait { s.window.attachedSheet != nil }
+    expect(up, "the manager did not appear")
+    schemes.managing = false
+    let gone = await wait { s.window.attachedSheet == nil }
+    expect(gone, "the manager did not close")
+}
+
+/// The search box in the real window: Command+F, typing, the arrows, Return and Esc.
+@MainActor
+func searchKeys(_ strings: URL) async {
+    Tally.scenario = "search keys"
+    let s = await Screen(.general, Dismissal.all[0], strings: strings, height: 700)
+    defer { s.close() }
+    let search = s.files.search
+    func editor() -> NSTextView? {
+        let editor = s.window.firstResponder as? NSTextView
+        return editor?.delegate is NSSearchField ? editor : nil
+    }
+    func command(_ selector: Selector) { editor()?.doCommand(by: selector) }
+    guard let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+                                     windowNumber: s.window.windowNumber, context: nil, characters: "f",
+                                     charactersIgnoringModifiers: "f", isARepeat: false, keyCode: 3) else {
+        return expect(false, "no event")
+    }
+    expect(editor() == nil, "the search field has the keyboard before Command+F")
+    _ = s.window.performKeyEquivalent(with: key)
+    let focused = await wait { editor() != nil }
+    expect(focused, "Command+F did not reach the search field (\(String(describing: s.window.firstResponder)))")
+    guard focused else { return }
+
+    editor()?.insertText("皮肤", replacementRange: NSRange(location: NSNotFound, length: 0))
+    let found = await wait { search.results.count > 1 }
+    expect(found, "typing found nothing (query \"\(search.query)\")")
+    command(#selector(NSResponder.moveDown(_:)))
+    expect(search.active == 1, "Down: \(search.active)")
+    command(#selector(NSResponder.moveUp(_:)))
+    expect(search.active == 0, "Up: \(search.active)")
+    command(#selector(NSResponder.insertNewline(_:)))
+    expect(s.router.selection == .skin && search.query.isEmpty, "Return: \(s.router.selection), \"\(search.query)\"")
+    let emptied = await wait { editor()?.string.isEmpty ?? true }
+    expect(emptied, "the field kept \"\(editor()?.string ?? "")\"")
+
+    _ = s.window.performKeyEquivalent(with: key)
+    _ = await wait { editor() != nil }
+    editor()?.insertText("page", replacementRange: NSRange(location: NSNotFound, length: 0))
+    _ = await wait { search.searching }
+    command(#selector(NSResponder.cancelOperation(_:)))
+    expect(search.query.isEmpty && (editor()?.string.isEmpty ?? true), "Esc: \"\(search.query)\"")
 }
 
 // MARK: The reminder of a new version
@@ -1073,8 +1253,8 @@ func translatorTrialTransitions(_ dismissal: Dismissal, _ strings: URL) async {
     await s.answer("button.ok", then: []) { s.files.packs.notice == nil }
 }
 
-/// The window follows General > Theme, and a link's address can be copied (to a pasteboard of the
-/// test's own: the user's is not touched).
+/// The window follows General > Settings window theme (not the candidate box's colors), and a link's
+/// address can be copied (to a pasteboard of the test's own: the user's is not touched).
 @MainActor
 func themeAndLinks(_ strings: URL) async {
     Tally.scenario = "theme and links"
@@ -1083,11 +1263,16 @@ func themeAndLinks(_ strings: URL) async {
         s.close()
         NSApplication.shared.appearance = nil
     }
-    for (theme, appearance) in [("moon_dark", NSAppearance.Name.darkAqua), ("moon_light", .aqua), ("moon_dark", .darkAqua)] {
-        s.model.set("theme", .string(theme))
+    for (theme, appearance) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua), ("dark", .darkAqua)] {
+        s.model.set("ui.settings_theme", .string(theme))
         expect(await wait { NSApplication.shared.appearance?.name == appearance },
                "\(theme): the appearance is \(NSApplication.shared.appearance?.name.rawValue ?? "the system's")")
     }
+    s.model.set("theme", .string("moon_light"))
+    await pause(0.3)
+    expect(NSApplication.shared.appearance?.name == .darkAqua, "the candidate box's colors changed the window")
+    s.model.set("ui.settings_theme", .string("system"))
+    expect(await wait { NSApplication.shared.appearance == nil }, "the window does not follow the system again")
     let pasteboard = NSPasteboard(name: NSPasteboard.Name("zhiyi-alert-tests-\(UUID().uuidString)"))
     defer { pasteboard.releaseGlobally() }
     pasteboard.clearContents()
@@ -1119,10 +1304,14 @@ Task { @MainActor in
         await myWordsTransitions(dismissal, strings)
         await learningTransitions(dismissal, strings)
         await voiceTransitions(dismissal, strings)
+        await modelsTransitions(dismissal, strings)
+        await skinTransitions(dismissal, strings)
+        await schemeTransitions(dismissal, strings)
         await updateTransitions(dismissal, strings)
         await translatorTrialTransitions(dismissal, strings)
     }
     await themeAndLinks(strings)
+    await searchKeys(strings)
     await refusalIsInSight(strings)
     Tally.scenario = "the screen"
     expect(screenAttempts.isEmpty, "something would have been shown: \(screenAttempts)")

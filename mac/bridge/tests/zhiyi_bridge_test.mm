@@ -418,10 +418,12 @@ void test_typing_and_lifecycle() {
     CHECK([session setContext:@"" textRead:NO newInputBox:YES]);
     CHECK([session setContext:@"" textRead:NO newInputBox:NO]);
     NSMutableString* long_context = [NSMutableString string];
-    for (int i = 0; i < 300; ++i) [long_context appendString:@"\U0001F600"];
-    CHECK([session setContext:long_context textRead:YES newInputBox:NO]);  // cut to 256 units
+    for (int i = 0; i < 600; ++i) [long_context appendString:@"\U0001F600"];
+    CHECK([session setContext:long_context textRead:YES newInputBox:NO]);  // cut to 1024 units
     CHECK([session setInputTargetApp:@"com.example.app" windowTitle:@""]);
-    CHECK(![session setPrivateInput:YES]);  // not supported yet: always NO
+    // A password box and another box after it.
+    CHECK([session setPrivateInput:YES]);
+    CHECK([session setPrivateInput:NO]);
 
     // ---- settings: a style key and a patch both come back through configDidChange ----
     const NSUInteger before_changes = changes.count;
@@ -544,15 +546,23 @@ void test_candidates_notification() {
     NSError* error = nil;
     CHECK([service startWithConfiguration:config error:&error]);
 
+    // The shipped settings have the model on: the text before the caret is wanted, 256 units of it.
+    CHECK(service.contextWanted);
+    CHECK(service.contextReadUnits == 256);
+    CHECK(!service.voicePluginChosen);
+
     // The capabilities the engine keeps: voice is never there; refresh and next words are, with
     // backgroundRefresh.
     const ZYBClientCapabilities everything =
         kMacCapabilities | ZYBClientCapabilityCandidateRefresh | ZYBClientCapabilityVoiceInput |
-        ZYBClientCapabilityVoiceKey | ZYBClientCapabilityNextWords;
+        ZYBClientCapabilityVoiceKey | ZYBClientCapabilityNextWords | ZYBClientCapabilityAuxCode |
+        ZYBClientCapabilityLongContext;
+    const ZYBClientCapabilities without_refresh =
+        kMacCapabilities | ZYBClientCapabilityAuxCode | ZYBClientCapabilityLongContext;
     ZYBSession* session = [service createSessionWithCapabilities:everything];
     CHECK(session != nil);
     const uint64_t kept = [session coreForTesting]->sessions().client_capabilities(session.sessionID);
-    CHECK(kept == (kMacCapabilities | ZYBClientCapabilityCandidateRefresh | ZYBClientCapabilityNextWords));
+    CHECK(kept == (without_refresh | ZYBClientCapabilityCandidateRefresh | ZYBClientCapabilityNextWords));
 
     __block int notifications = 0;
     __block BOOL on_main = YES;
@@ -600,8 +610,9 @@ void test_candidates_notification() {
     ZYBSession* plain_session = [plain createSessionWithCapabilities:everything];
     CHECK(plain_session != nil);
     CHECK([plain_session coreForTesting]->sessions().client_capabilities(plain_session.sessionID) ==
-          kMacCapabilities);
+          without_refresh);
     [plain stop];
+    CHECK(!plain.contextWanted && plain.contextReadUnits == 0);
 }
 
 // Typing on the main thread while other threads change the settings, read them, save, and the

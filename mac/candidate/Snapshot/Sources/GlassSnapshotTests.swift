@@ -74,6 +74,20 @@ private func glassTheme(_ scene: SceneTheme) -> Theme {
     return Theme(style: style, catalog: SceneCache.catalog)
 }
 
+/// The shipped colours under another scheme name: not the built-in look, so the glass keeps the soft
+/// veil, the grey comment on it and the blue-to-purple washes.
+@MainActor
+private func customTheme(_ scene: SceneTheme) -> Theme? {
+    let path = TestKit.repositoryRoot + "/data/themes.json"
+    guard let text = try? String(contentsOfFile: path, encoding: .utf8),
+          let catalog = ThemeCatalog(json: Data(text.replacingOccurrences(of: "\"\(scene.rawValue)\"",
+                                                                          with: "\"custom\"").utf8))
+    else { return nil }
+    var style = CandidateStyle()
+    style.themeName = "custom"
+    return Theme(style: style, catalog: catalog)
+}
+
 /// The grounds a text role can have: the scrim over each stand-in, with the veils on top.
 @MainActor
 private func glassGrounds(_ scene: SceneTheme, _ backdrop: SceneBackdrop)
@@ -176,26 +190,49 @@ func registerGlassSnapshotTests() {
                  "the straight edge starts at the end of the arc")
     }
 
-    T.test("glass: the selected row is a soft veil, the text of it keeps its colour") {
-        for scene in SceneFactory.glassMatrix() where scene.orientation == .vertical && scene.content == .comment {
+    /// The darkest pixel (r + g + b) of the selected row's text.
+    func darkest(_ r: RenderedScene) -> Int {
+        var value = 765
+        let range = r.pixels.pixelRange(r.layout.rows[r.layout.highlighted].textRect)
+        for y in range.y { for x in range.x {
+            let p = r.image.pixel(x, y)
+            value = min(value, p.r + p.g + p.b)
+        } }
+        return value
+    }
+
+    T.test("glass: the selected row of the built-in look is the solid accent pill, as without glass") {
+        for scene in SceneFactory.glassMatrix() where scene.content == .comment {
             let r = SceneCache.scene(scene)
             let row = r.layout.rows[r.layout.highlighted]
-            let veil = WindowPixels.distance(r.pixels.color(atX: row.highlightRect.left + 2, y: row.highlightRect.midY), r.theme.background)
-            T.expect(veil > 12 && veil < 150, "\(scene.name): the selection differs from the window by \(veil)")
+            let pill = r.pixels.color(atX: row.highlightRect.left + 2, y: row.highlightRect.midY)
+            T.expect(WindowPixels.near(pill, glassTheme(scene.theme).hilitedBack, tolerance: 2),
+                     "\(scene.name): the selection is \(pill)")
         }
-        // The solid pill of the opaque path, for comparison, is far from the background.
-        let solid = SceneCache.scene(SnapshotScene(orientation: .vertical, theme: .moonLight, content: .comment))
-        T.expect(WindowPixels.distance(solid.pixels.color(atX: 10, y: solid.layout.rows[1].highlightRect.midY), solid.theme.background) > 300)
-        // Dark text in the selected row of the light theme (the solid selection has white text).
         let light = SceneCache.scene(SnapshotScene(orientation: .vertical, theme: .moonLight, content: .comment, backdrop: .blue))
-        let row = light.layout.rows[light.layout.highlighted]
-        var darkest = 765
-        let range = light.pixels.pixelRange(row.textRect)
-        for y in range.y { for x in range.x {
-            let p = light.image.pixel(x, y)
-            darkest = min(darkest, p.r + p.g + p.b)
-        } }
-        T.expect(darkest < 150, "the text of the selected row is dark: \(darkest)")
+        T.expect(darkest(light) > 150, "white text on the pill: \(darkest(light))")
+    }
+
+    T.test("glass: on another scheme the selected row is a soft veil, the text of it keeps its colour") {
+        let path = TestKit.repositoryRoot + "/data/themes.json"
+        let text = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
+        for name in ["moon_light", "moon_dark"] {
+            guard let catalog = ThemeCatalog(json: Data(text.replacingOccurrences(of: "\"\(name)\"", with: "\"custom\"").utf8)) else {
+                T.expect(false, "no catalog")
+                continue
+            }
+            var style = CandidateStyle()
+            style.themeName = "custom"
+            var scene = SnapshotScene(orientation: .vertical, theme: .moonLight, content: .comment, backdrop: .blue)
+            scene.variant = "custom-" + name
+            let r = RenderedScene(SceneFactory.build(scene, style: style, theme: Theme(style: style, catalog: catalog)))
+            let row = r.layout.rows[r.layout.highlighted]
+            let veil = WindowPixels.distance(r.pixels.color(atX: row.highlightRect.left + 2, y: row.highlightRect.midY), r.theme.background)
+            T.expect(veil > 12 && veil < 150, "\(name): the selection differs from the window by \(veil)")
+            report(scene, SceneChecks.referenceInkProblems(r.built))
+            report(scene, SceneChecks.rowProblems(r))
+            if name == "moon_light" { T.expect(darkest(r) < 150, "the text of the selected row is dark: \(darkest(r))") }
+        }
     }
 
     T.test("glass: a part that is drawn again does not double the scrim") {
@@ -235,9 +272,23 @@ func registerGlassSnapshotTests() {
                 }
                 // The word and the label of the selected row are drawn in `hilitedText`.
                 expectContrast(context, "text and label on the selection", glass.hilitedText, over: g.selected, atLeast: 4.5)
+                // The label and the comment on the pill are the pill's text colour, slightly through.
+                for ground in g.selected {
+                    for (what, color) in [("label", glass.selectedLabelText), ("comment", glass.selectedAnnotationText)] {
+                        guard let color else { T.expect(false, "\(context): no colour on the pill"); continue }
+                        expectContrast(context, what + " on the selection", color.composited(over: ground),
+                                       over: [ground], atLeast: 4.5)
+                    }
+                }
                 expectContrast(context, "gloss", glass.commentText, over: g.windows, atLeast: 3)
                 expectContrast(context, "gloss on the hovered row", glass.commentText, over: g.hovered, atLeast: 3)
-                expectContrast(context, "gloss on the selected row", glass.selectedCommentText, over: g.selected, atLeast: 3)
+                // An aux code that matches nothing greys the list; the error colour is on the preedit line.
+                // Greyed candidates are in the grey tier (as the gloss and the disabled button).
+                for (what, color, minimum) in [("greyed candidate", glass.greyedText, 3.0),
+                                               ("aux error", Optional(glass.auxErrorText), 4.5)] {
+                    guard let color else { T.expect(false, "\(context): no \(what) colour"); continue }
+                    expectContrast(context, what, color, over: g.windows, atLeast: minimum)
+                }
                 expectContrast(context, "page buttons", glass.prevPage, over: g.windows, atLeast: 3)
                 expectContrast(context, "page button under the pointer", glass.hilitedText, over: g.selected, atLeast: 4.5)
                 // The disabled page button is drawn in the preedit colour.
@@ -246,21 +297,58 @@ func registerGlassSnapshotTests() {
         }
     }
 
-    T.test("glass: the recommendation wash keeps the text readable") {
+    T.test("glass: the recommendation wash and the selected recommendation keep the text readable") {
+        for scene in [SceneTheme.moonLight, .moonDark] {
+            let glass = glassTheme(scene).forGlass()
+            guard let colors = glass.recommendation else {
+                T.expect(false, "no recommendation colours")
+                continue
+            }
+            for backdrop in SceneBackdrop.allCases {
+                for ground in glassGrounds(scene, backdrop).windows {
+                    let alpha = PanelGlass.byte(colors.washOpacity)
+                    for end in [colors.from, colors.to] {
+                        let wash = [end.withAlpha(alpha).composited(over: ground)]
+                        let context = "\(scene.rawValue) over \(backdrop.rawValue), wash"
+                        expectContrast(context, "text", glass.text, over: wash, atLeast: 4.5)
+                        expectContrast(context, "comment", glass.commentText, over: wash, atLeast: 3)
+                    }
+                }
+            }
+            // The selected recommendation is the solid gradient: the pill's text on both its ends.
+            for end in [colors.selectedFrom, colors.selectedTo] {
+                expectContrast(scene.rawValue, "text on the gradient", glass.hilitedText, over: [end], atLeast: 3)
+            }
+        }
+    }
+
+    T.test("glass: on another scheme the veil of the selection and its washes keep the text readable") {
         let from = RGBColor(red: 66, green: 133, blue: 255), to = RGBColor(red: 156, green: 104, blue: 255)
         let selectedFrom = RGBColor(red: 52, green: 112, blue: 240), selectedTo = RGBColor(red: 128, green: 82, blue: 236)
         for scene in [SceneTheme.moonLight, .moonDark] {
-            let base = glassTheme(scene)
+            guard let base = customTheme(scene) else {
+                T.expect(false, "no custom theme")
+                continue
+            }
             let glass = base.forGlass()
+            T.expect(!base.builtIn && glass.softSelection, scene.rawValue)
             for backdrop in SceneBackdrop.allCases {
-                for ground in glassGrounds(scene, backdrop).windows {
-                    for (selected, ends) in [(false, [from, to]), (true, [selectedFrom, selectedTo])] {
-                        let alpha = PanelGlass.byte(PanelGlass.washAlpha(base.appearance, selected: selected))
+                for under in backdrop.colors(base.appearance) {
+                    let ground = glass.background.composited(over: under)
+                    let name = "\(scene.rawValue) over \(backdrop.rawValue)"
+                    let selected = [glass.hilitedBack.composited(over: ground)]
+                    expectContrast(name, "text and label on the veil", glass.hilitedText, over: selected, atLeast: 4.5)
+                    expectContrast(name, "gloss on the veil", glass.selectedCommentText, over: selected, atLeast: 3)
+                    T.expect(contrast(glass.selectedCommentText, selected[0]) > contrast(glass.commentText, selected[0]),
+                             "\(name): the comment on the veil is the stronger grey")
+                    expectContrast(name, "page button under the pointer", glass.hilitedText, over: selected, atLeast: 4.5)
+                    for (isSelected, ends) in [(false, [from, to]), (true, [selectedFrom, selectedTo])] {
+                        let alpha = PanelGlass.byte(PanelGlass.washAlpha(base.appearance, selected: isSelected))
                         for end in ends {
                             let wash = [end.withAlpha(alpha).composited(over: ground)]
-                            let context = "\(scene.rawValue) over \(backdrop.rawValue), wash \(selected ? "selected" : "plain")"
+                            let context = "\(name), wash \(isSelected ? "selected" : "plain")"
                             expectContrast(context, "text", glass.text, over: wash, atLeast: 4.5)
-                            expectContrast(context, "gloss", selected ? glass.selectedCommentText : glass.commentText,
+                            expectContrast(context, "gloss", isSelected ? glass.selectedCommentText : glass.commentText,
                                            over: wash, atLeast: 3)
                         }
                     }

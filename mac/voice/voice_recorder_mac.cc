@@ -118,6 +118,7 @@ void VoiceRecorder::Impl::deliver(const float* data, std::size_t count) {
             const float level = static_cast<float>(
                 std::clamp((20.0 * std::log10(rms + 1e-9) + 50.0) / 40.0, 0.0, 1.0));
             const bool speaking = detector && detector->accept(window.data());
+            if (listener.audio) listener.audio(window.data(), cxxime::voice::kVadWindow, speaking);
             if (listener.level) listener.level(level, speaking);
             window.erase(window.begin(), window.begin() + cxxime::voice::kVadWindow);
         }

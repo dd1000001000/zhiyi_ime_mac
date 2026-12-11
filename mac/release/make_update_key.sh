@@ -10,11 +10,12 @@
 # OUTPUT_FOLDER is outside the repository. The password is typed at a prompt. Written there, never
 # over an existing file:
 #   zhiyi-mac-update.key.pem   the private key (ECDSA P-256), encrypted with the password. SECRET:
-#                              it stays on the releaser's own machine and offline copies, never in the
-#                              repository and never in GitHub. When it is lost, installed
-#                              applications cannot be offered updates any more.
+#                              never in the repository. Besides the releaser's own machine and offline
+#                              copies it is only a secret of the GitHub environment "update-signing"
+#                              (docs/macos/release.md). When it is lost, installed applications cannot
+#                              be offered updates any more.
 #   zhiyi-mac-update.pub       the public key as the application takes it (public).
-# Put the printed line into mac/package/product.env; make_update_manifest.py signs with the key.
+# Put the printed line into mac/package/product.env; the release workflow signs with the key.
 set -euo pipefail
 umask 077
 PATH=/usr/bin:/bin:/usr/sbin:/sbin

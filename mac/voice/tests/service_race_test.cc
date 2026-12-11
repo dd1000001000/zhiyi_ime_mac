@@ -110,7 +110,7 @@ void VoiceOverlay::update_config(const std::shared_ptr<const cxxime::Config>&) {
 void VoiceOverlay::set_anchor(double, double, double, double, int32_t) {}
 void VoiceOverlay::add_level(float, bool) {}
 
-void VoiceOverlay::show_listening() {
+void VoiceOverlay::show_listening(const std::wstring&) {
     bar::make(bar::Call::kListening, [](bar::State& s) {
         s.shows = bar::Shows::kListening;
         s.partial.clear();
@@ -125,7 +125,10 @@ void VoiceOverlay::show_partial(const std::wstring& text) {
         s.partial.assign(text.size(), 'x');  // the length is all the test needs
     });
 }
-void VoiceOverlay::show_recognizing() {
+void VoiceOverlay::show_recognizing(const std::wstring&, int) {
+    bar::make(bar::Call::kNone, [](bar::State& s) { s.shows = bar::Shows::kRecognizing; });
+}
+void VoiceOverlay::show_recognizing_keeping_text(const std::wstring&, int) {
     bar::make(bar::Call::kNone, [](bar::State& s) { s.shows = bar::Shows::kRecognizing; });
 }
 void VoiceOverlay::show_message(Message) {

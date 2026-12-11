@@ -116,18 +116,23 @@ final class IMKTextClient: TextClient {
     /// The underline of each part: thin for the plain and the converted part, thick for the focused
     /// one (Chromium keeps only the thickness and the colour of an underline). Every run carries
     /// its clause number so that applications that draw the clauses themselves can tell them
-    /// apart.
+    /// apart. The part in error has a dotted red one; what an application makes of the pattern and
+    /// the colour is its own affair.
     static func attributedString(for marked: MarkedText) -> NSAttributedString {
         let result = NSMutableAttributedString(string: marked.text)
         let length = (marked.text as NSString).length
         for (clause, segment) in marked.segments.enumerated() {
             let range = segment.range
             guard range.location >= 0, range.length > 0, NSMaxRange(range) <= length else { continue }
-            let underline: NSUnderlineStyle = segment.style == .focused ? .thick : .single
+            var underline: NSUnderlineStyle = segment.style == .focused ? .thick : .single
+            if segment.style == .error { underline.insert(.patternDot) }
             result.addAttributes([
                 .underlineStyle: underline.rawValue,
                 .markedClauseSegment: clause,
             ], range: range)
+            if segment.style == .error {
+                result.addAttribute(.underlineColor, value: NSColor.systemRed, range: range)
+            }
         }
         return result
     }

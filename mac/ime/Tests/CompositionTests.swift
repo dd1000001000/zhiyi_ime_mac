@@ -267,6 +267,73 @@ func registerCompositionTests() {
         T.expectEqual(r.window.lastContent?.preedit, Out.windowPreedit(answer))
     }
 
+    T.test("preview type: aux codes that match nothing show the typed text, not a candidate") {
+        let r = Rig()
+        r.world.settings.preeditType = "preview"
+        var answer = Out.composing("shi`q", candidates: ["是", "时"], highlighted: -1)
+        answer.auxError = true
+        answer.displayPreedit.auxSuffix = 2
+        answer.logicalPreedit.auxSuffix = 2
+        r.answerKeyDowns([answer])
+        r.key(KC.h)
+        T.expectEqual(r.client.markedString, "shi`q")
+        T.expectEqual(r.window.lastContent?.page.highlighted, -1)
+    }
+
+    T.test("aux codes: a suffix that matches nothing is marked in the application's text") {
+        for type in ["composition", "preview"] {
+            let r = Rig()
+            r.world.settings.preeditType = type
+            // "shi" focused with the two units of the suffix, then the same with a match.
+            var wrong = Out.composing("shi`q", candidates: ["是"], highlighted: -1)
+            wrong.auxError = true
+            wrong.displayPreedit.auxSuffix = 2
+            wrong.logicalPreedit.auxSuffix = 2
+            var right = Out.composing("shi`r", candidates: ["是"])
+            right.displayPreedit.auxSuffix = 2
+            right.logicalPreedit.auxSuffix = 2
+            r.answerKeyDowns([wrong, right])
+            r.key(KC.h)
+            guard let marked = r.client.markedHistory.last else { T.fail("no marked text"); return }
+            T.expectEqual(marked.text, "shi`q", type)
+            T.expectEqual(styleString(marked), "fffee", type)
+            r.key(KC.i)
+            guard let after = r.client.markedHistory.last else { T.fail("no marked text"); return }
+            // Preview shows the candidate then; neither has a part in error.
+            T.expectEqual(styleString(after), String(repeating: "f", count: after.text.utf16.count), type)
+        }
+    }
+
+    T.test("aux codes: the part in error stops the other parts before it") {
+        let r = Rig()
+        // A converted word, nothing focused before the suffix: "你" + "`q".
+        var answer = Out.composing("你`q", prefix: 1, focus: (1, 3), candidates: ["好"], highlighted: -1)
+        answer.auxError = true
+        answer.displayPreedit.auxSuffix = 2
+        answer.logicalPreedit.auxSuffix = 2
+        r.answerKeyDowns([answer])
+        r.key(KC.h)
+        guard let marked = r.client.markedHistory.last else { T.fail("no marked text"); return }
+        T.expectEqual(styleString(marked), "cee")
+    }
+
+    T.test("aux codes: the window gets the suffix in bytes and whether it matches nothing") {
+        for error in [false, true] {
+            let r = Rig()
+            r.world.settings.preeditType = "preview"
+            // The suffix is counted in UTF-16 units (3 here, the last a surrogate pair) and is
+            // 5 bytes of the text.
+            var answer = Out.composing("shi`𠀀", candidates: ["是"], highlighted: error ? -1 : 0)
+            answer.auxError = error
+            answer.displayPreedit.auxSuffix = 3
+            answer.logicalPreedit.auxSuffix = 3
+            r.answerKeyDowns([answer])
+            r.key(KC.h)
+            T.expectEqual(r.window.lastContent?.auxError, error)
+            T.expectEqual(r.window.lastContent?.preedit?.auxSuffixBytes, 5)
+        }
+    }
+
     T.test("composition type: the window shows candidates without a preedit line") {
         let r = Rig()
         r.answerKeyDowns([Out.composing("ni", candidates: ["你", "尼"])])

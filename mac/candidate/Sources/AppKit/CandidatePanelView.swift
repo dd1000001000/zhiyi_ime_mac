@@ -17,6 +17,11 @@ final class CandidatePanelView: NSView {
     private(set) var theme = Theme()
     private var configuredTheme = Theme()
     private var style = CandidateStyle()
+    /// The skin drawn (nil without one, and under "Increase contrast") and its pictures.
+    private var skin: SkinLook?
+    private var pictures: SkinPictures?
+    /// Device pixels per point of the drawing in progress.
+    private var pixelScale: CGFloat = 1
 
     /// What the window is drawn on. `.opaque` (the default) is the drawing of the Windows build;
     /// `.glass` draws a translucent scrim and a soft selection, for a window over a material (the
@@ -65,7 +70,10 @@ final class CandidatePanelView: NSView {
     /// The panel never takes focus; the first click must act on the candidate.
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    func apply(layout: CandidateWindowLayout, theme: Theme, style: CandidateStyle) {
+    func apply(layout: CandidateWindowLayout, theme: Theme, style: CandidateStyle,
+               skin: SkinLook? = nil, pictures: SkinPictures? = nil) {
+        self.skin = theme.skinned ? skin : nil
+        self.pictures = theme.skinned ? pictures : nil
         self.layout = layout
         configuredTheme = theme
         self.theme = renderingTheme(theme)
@@ -80,9 +88,11 @@ final class CandidatePanelView: NSView {
         surface == .glass ? theme.forGlass() : theme
     }
 
-    /// The window corner radius: 12 on the glass path, the configured one (4) on the opaque path.
+    /// The window corner radius: 12 on the glass path, the configured one (4) on the opaque path;
+    /// a skin's own on both.
     private var windowRadius: CGFloat {
-        PanelGlass.windowRadius(surface, configured: layout.config.roundCornerEx)
+        theme.skinned ? layout.config.roundCornerEx
+            : PanelGlass.windowRadius(surface, configured: layout.config.roundCornerEx)
     }
 
     // MARK: The recommendation star
@@ -192,12 +202,12 @@ final class CandidatePanelView: NSView {
 
         let cfg = layout.config
         let radius = windowRadius
-        // The scrim is translucent: a part that is drawn again (the pointer moved over a row) must
-        // not lie on the scrim that is already there.
-        if surface == .glass { context.cgContext.clear(dirtyRect) }
+        pixelScale = max(1, abs(context.cgContext.convertToDeviceSpace(CGSize(width: 1, height: 0)).width))
+        // The scrim (and a skin's box) may be translucent: a part that is drawn again (the pointer
+        // moved over a row) must not lie on what is already there.
+        if surface == .glass || theme.skinned { context.cgContext.clear(dirtyRect) }
         let windowPath = NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius)
-        theme.background.nsColor.setFill()
-        windowPath.fill()
+        drawBox(windowPath, radius: radius)
         windowPath.addClip()
 
         let fonts = CandidateFontCache.shared
@@ -216,11 +226,75 @@ final class CandidatePanelView: NSView {
 
         if cfg.borderWidth > 0 {
             let inset = cfg.borderWidth / 2
+            // With a skin the outer edge of the border is the box's rounded shape.
+            let edge = theme.skinned ? max(0, radius - inset) : radius
             let path = NSBezierPath(roundedRect: bounds.insetBy(dx: inset, dy: inset),
-                                    xRadius: radius, yRadius: radius)
+                                    xRadius: edge, yRadius: edge)
             path.lineWidth = cfg.borderWidth
             theme.border.nsColor.setStroke()
             path.stroke()
+        }
+    }
+
+    /// The box: a skin's picture, else the background colour.
+    private func drawBox(_ path: NSBezierPath, radius: CGFloat) {
+        var picture: CGImage?
+        if let skin, let spec = skin.background, let pictures {
+            pictures.firstDraw(.box, scale: pixelScale) {
+                picture = pictures.boxPicture(spec, width: pixels(bounds.width), height: pixels(bounds.height),
+                                              scale: pixelScale, fill: theme.background,
+                                              radius: pixels(radius))
+                if let picture { draw(picture, in: bounds) }
+            }
+        }
+        // The window server gives the clicks on a clear pixel to what is under it: the least alpha
+        // keeps hover, clicks and the paging arrows on the whole box of a see-through skin.
+        if theme.skinned && (picture != nil || theme.background.alpha < 255) {
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current?.compositingOperation = .destinationOver
+            NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 1.0 / 255).setFill()
+            path.fill()
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        if picture == nil {
+            theme.background.nsColor.setFill()
+            path.fill()
+        }
+    }
+
+    private func pixels(_ points: CGFloat) -> Int { Int((points * pixelScale).rounded()) }
+
+    /// A picture drawn upright into `rect` of this flipped view, a pixel on a pixel when it was
+    /// made for the size.
+    private func draw(_ image: CGImage, in rect: CGRect) {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        context.saveGState()
+        context.translateBy(x: rect.minX, y: rect.maxY)
+        context.scaleBy(x: 1, y: -1)
+        context.draw(image, in: CGRect(x: 0, y: 0, width: rect.width, height: rect.height))
+        context.restoreGState()
+    }
+
+    /// The skin's picture as the selection of a row; false when there is none to draw.
+    private func drawHighlightPicture(_ rect: CGRect) -> Bool {
+        guard let skin, let spec = skin.highlight, let pictures else { return false }
+        var drawn = false
+        pictures.firstDraw(.box, scale: pixelScale) {
+            guard let picture = pictures.highlightPicture(spec, width: pixels(rect.width),
+                                                          height: pixels(rect.height), scale: pixelScale)
+            else { return }
+            draw(picture, in: rect)
+            drawn = true
+        }
+        return drawn
+    }
+
+    private func drawPreeditIcon(_ rect: CGRect) {
+        guard rect.width > 0, let pictures, let icon = pictures.icon else { return }
+        pictures.firstDraw(.box, scale: pixelScale) {
+            if let picture = pictures.scaled(icon, width: pixels(rect.width), height: pixels(rect.height)) {
+                draw(picture, in: rect)
+            }
         }
     }
 
@@ -234,6 +308,11 @@ final class CandidatePanelView: NSView {
         NSGraphicsContext.restoreGraphicsState()
     }
 
+    /// How far below its rectangle's top a smaller text starts, to sit on the candidate's baseline.
+    static func baselineShift(_ font: NSFont, _ small: NSFont) -> CGFloat {
+        max(0, font.ascender.rounded() - small.ascender.rounded())
+    }
+
     private func drawRow(_ row: CandidateRow, font: NSFont, glossFont: NSFont) {
         let cfg = layout.config
         let highlighted = row.index == layout.highlighted
@@ -241,30 +320,50 @@ final class CandidatePanelView: NSView {
         let recommended = row.recommended && row.markRect.width > 0
         let box = NSBezierPath(roundedRect: row.highlightRect, xRadius: cfg.roundCorner, yRadius: cfg.roundCorner)
 
-        if (highlighted && !recommended) || (hovered && !highlighted) {
-            (highlighted ? theme.hilitedBack : theme.hoverBack).nsColor.setFill()
+        // A skin's highlight picture is the selection, recommended or not; the recommendation then
+        // shows as the light wash and the coloured star on it.
+        let pictured = highlighted && drawHighlightPicture(row.highlightRect)
+        let gradientSelection = highlighted && !pictured
+        if highlighted && !recommended && !pictured {
+            theme.hilitedBack.nsColor.setFill()
+            box.fill()
+        } else if hovered && !highlighted && !(theme.builtIn && recommended) {
+            // The built-in look never puts the hover tint on the recommendation's wash.
+            theme.hoverBack.nsColor.setFill()
             box.fill()
         }
-        if recommended { drawRecommendationWash(box, highlighted: highlighted) }
+        if recommended { drawRecommendationWash(box, highlighted: gradientSelection) }
 
-        // The solid selection turns every text of the row into the highlight text colour; the soft
-        // selection of the glass path keeps the text colour for the label and the word (`hilitedText`
-        // is the text colour there) and only softens the comment and the gloss.
-        let soft = theme.glass
-        drawText(row.label, in: row.labelRect, font: font,
-                 color: highlighted ? theme.hilitedText : theme.labelText)
+        // A solid selection turns every text of the row into its own colours; the soft selection of
+        // a glass window keeps the text colour for the label and the word (`hilitedText` is the
+        // text colour there) and only softens the comment and the gloss.
+        let onSelection = theme.selectedAnnotationText
+            ?? (theme.softSelection ? theme.selectedCommentText : theme.hilitedText)
+        // The built-in look's labels and comments are smaller and sit on the candidate's baseline.
+        let labelFont = CandidateFontCache.shared.font(for: TypeScale.font(
+            name: style.fontName, points: style.fontSize, scale: theme.typeScale.label))
+        let commentFont = CandidateFontCache.shared.font(for: TypeScale.font(
+            name: style.fontName, points: style.fontSize, scale: theme.typeScale.comment))
+        func onBaseline(_ rect: CGRect, _ small: NSFont) -> CGRect {
+            let shift = Self.baselineShift(font, small)
+            return CGRect(x: rect.minX, y: rect.minY + shift, width: rect.width, height: rect.height - shift)
+        }
+        drawText(row.label, in: onBaseline(row.labelRect, labelFont), font: labelFont,
+                 color: highlighted ? (theme.selectedLabelText ?? theme.hilitedText) : theme.labelText)
+        // An aux code that matches nothing greys the list.
         drawText(row.text, in: row.textRect, font: font,
-                 color: highlighted ? theme.hilitedText : theme.text)
+                 color: highlighted ? theme.hilitedText
+                     : (layout.candidatesGreyed ? (theme.greyedText ?? theme.commentText) : theme.text))
         if !row.comment.isEmpty {
-            drawText(row.comment, in: row.commentRect, font: font,
-                     color: highlighted ? (soft ? theme.selectedCommentText : theme.hilitedText)
-                         : (hovered ? theme.text : theme.commentText))
+            drawText(row.comment, in: onBaseline(row.commentRect, commentFont), font: commentFont,
+                     color: highlighted ? onSelection
+                         : (hovered && !theme.builtIn ? theme.text : theme.commentText))
         }
         if !row.gloss.isEmpty {
             drawText(row.gloss, in: row.glossRect, font: glossFont,
-                     color: highlighted ? (soft ? theme.selectedCommentText : theme.hilitedText) : theme.commentText)
+                     color: highlighted ? onSelection : theme.commentText)
         }
-        if recommended { drawRecommendationStar(in: row.markRect, highlighted: highlighted) }
+        if recommended { drawRecommendationStar(in: row.markRect, highlighted: gradientSelection) }
     }
 
     private func drawPreedit(_ preedit: PreeditGeometry) {
@@ -283,14 +382,18 @@ final class CandidatePanelView: NSView {
             }
         }
         for run in preedit.runs {
-            let color: RGBColor
+            var color: RGBColor
             switch run.kind {
             case .converted: color = theme.text
             case .separator: color = theme.preeditSeparator
             case .active: color = theme.preeditText
+            case .auxSuffix: color = theme.highContrast ? theme.preeditText : theme.preeditCursor
+            case .auxError: color = theme.highContrast ? theme.preeditText : theme.auxErrorText
             }
+            if theme.highContrast && run.focused { color = theme.hilitedText }
             drawText(run.text, in: run.rect, font: font, color: color)
         }
+        drawPreeditIcon(preedit.iconRect)
         if preedit.cursorRect.width > 0 {
             var color = theme.preeditCursor
             if preedit.cursorInFocus && !cursorEmphasized { color = theme.preeditCursorIdle }
@@ -343,6 +446,14 @@ final class CandidatePanelView: NSView {
     private static let recommendPurple = RGBColor(red: 156, green: 104, blue: 255)
 
     private func drawRecommendationWash(_ box: NSBezierPath, highlighted: Bool) {
+        if let colors = theme.recommendation {
+            let opacity = highlighted ? 1 : CGFloat(colors.washOpacity)
+            let from = highlighted ? colors.selectedFrom : colors.from
+            let to = highlighted ? colors.selectedTo : colors.to
+            NSGradient(colors: [from.nsColor.withAlphaComponent(opacity), to.nsColor.withAlphaComponent(opacity)])?
+                .draw(in: box, angle: -45)
+            return
+        }
         let from = highlighted ? RGBColor(red: 52, green: 112, blue: 240) : Self.recommendBlue
         let to = highlighted ? RGBColor(red: 128, green: 82, blue: 236) : Self.recommendPurple
         let luma = 0.2126 * Double(theme.background.red) + 0.7152 * Double(theme.background.green)
@@ -378,6 +489,12 @@ final class CandidatePanelView: NSView {
                        controlPoint2: point(0.07, k, 0.22, next))
         }
         path.close()
+        if let colors = theme.recommendation {
+            let from = highlighted ? colors.selectedStarFrom : colors.starFrom
+            let to = highlighted ? colors.selectedStarTo : colors.starTo
+            NSGradient(colors: [from.nsColor, to.nsColor])?.draw(in: path, angle: -45)
+            return
+        }
         // White on the solid gradient; on the soft wash of a light window white would vanish.
         let white = highlighted && !(theme.glass && theme.appearance == .light)
         (white ? NSColor(white: 1, alpha: 0.96) : Self.recommendPurple.nsColor).setFill()

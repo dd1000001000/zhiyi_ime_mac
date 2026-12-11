@@ -244,7 +244,7 @@ func registerLearningTests() {
         for (hasTranslator, installed) in [(true, true), (true, false), (false, true), (false, false)] {
             let page = await Page.make(hasTranslator: hasTranslator, translatorInstalled: installed)
             let usable = hasTranslator && installed
-            TestKit.expectEqual(page.model.isEnabled("learning.translator"), usable, "\(hasTranslator) \(installed)")
+            TestKit.expectEqual(page.model.translatorCheck(), usable, "\(hasTranslator) \(installed)")
             TestKit.expect(!page.model.isEnabled("learning.translator_device"), "the switch is off")
             page.model.set("learning.translator", .bool(true))
             TestKit.expectEqual(page.model.isEnabled("learning.translator_device"), usable, "\(hasTranslator) \(installed)")
@@ -263,7 +263,7 @@ func registerLearningTests() {
         TestKit.expectEqual(page.learning.translatorNote, nil)
         // Before the packs are read nothing is known to be installed.
         let unread = await Page.make(translatorInstalled: true, load: false)
-        TestKit.expect(!unread.model.isEnabled("learning.translator"))
+        TestKit.expect(!unread.model.translatorCheck())
     }
 
     TestKit.test("learning: whether the input method around the program has the translator") {
@@ -304,9 +304,14 @@ func registerLearningTests() {
             TestKit.expectEqual(views.components(separatedBy: call).count, 2, call)
         }
         let page = readText(app + "LearningPage.swift")
-        for part in ["LanguagePackSection()", "TranslatorModelRows()", "GlossPreviewView()", "LearningNotes()",
+        for part in ["LanguagePackSection()", "GlossPreviewView()", "LearningNotes()",
                      ".modifier(LearningAlerts())", ".task { await packs.load() }"] {
             TestKit.expect(page.contains(part), part)
+        }
+        // The translation model is on the Models page, as on Windows.
+        let models = readText(app + "ModelsPage.swift")
+        for part in ["TranslatorModelRows()", ".modifier(LearningAlerts())", "await packs.load()"] {
+            TestKit.expect(models.contains(part), part)
         }
         // The data folder is not moved while something is being fetched into it.
         TestKit.expectEqual(readText(app + "DataFolderCard.swift").components(separatedBy: ".disabled(!flow.canChange || packs.isBusy)").count, 2)
@@ -472,7 +477,7 @@ func registerLearningTests() {
         page.packs.askRemove(.translator)
         await page.packs.answer(true)?.value
         TestKit.expect(!page.bool("learning.translator"))
-        TestKit.expect(!page.model.isEnabled("learning.translator"), "no model any more")
+        TestKit.expect(!page.model.translatorCheck(), "no model any more")
     }
 
     TestKit.test("learning: the question of an older model's import waits until an open question is answered") {

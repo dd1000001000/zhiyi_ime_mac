@@ -50,6 +50,7 @@ struct WordListsSection: View {
     private var filesSection: some View {
         Section(text.tr("wordlists.card")) {
             HintText(text.tr("wordlists.hint"))
+                .searchAnchor("wordlists-list")
             HStack {
                 Button(text.tr("wordlists.import")) { chooseFileToImport() }
                     .disabled(lists.busy)
@@ -87,6 +88,7 @@ struct WordListsSection: View {
                 Button(text.tr("wordlists.edit")) { lists.openEditWords() }
             }
             HintText(text.tr("wordlists.hint_add"))
+                .searchAnchor("my-words")
         }
     }
 

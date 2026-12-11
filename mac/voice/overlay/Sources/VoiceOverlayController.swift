@@ -84,7 +84,9 @@ final class VoiceOverlayController {
         content.mode = state.mode
         content.message = state.message
         content.levels = shownLevels
-        content.partial = state.mode == .listening ? voiceOverlaySingleLine(state.partial) : ""
+        let showsText = state.mode == .listening || (state.mode == .recognizing && state.keepsText)
+        content.partial = showsText ? voiceOverlaySingleLine(state.partial) : ""
+        content.wait = state.mode == .recognizing ? state.wait : nil
         content.phase = phase
         content.theme = state.config.theme
         content.english = voiceOverlayUsesEnglish(uiLanguage: state.config.uiLanguage,

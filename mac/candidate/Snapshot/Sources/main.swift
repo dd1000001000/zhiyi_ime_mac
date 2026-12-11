@@ -22,6 +22,14 @@ MainActor.assumeIsolated {
         print(problems.isEmpty ? "liquid glass: ok" : "liquid glass: FAILED")
         exit(problems.isEmpty ? 0 : 1)
     }
+    if args.contains("--skin-window-check") {
+        // Run by a skin test in a child process: windows make the NSApplication. None is shown.
+        let problems = skinWindowProblems()
+        problems.forEach { print("skin windows: \($0)") }
+        print(problems.isEmpty ? "skin windows: ok" : "skin windows: FAILED")
+        removeSkinFixtures()
+        exit(problems.isEmpty ? 0 : 1)
+    }
     var pngDir: String?
     if let i = args.firstIndex(of: "--png-dir"), i + 1 < args.count { pngDir = args[i + 1] }
     SnapshotRun.pngDirectory = pngDir
@@ -30,6 +38,9 @@ MainActor.assumeIsolated {
     if args.contains("--hashes") {
         for scene in SceneCache.goldenScenes() {
             print("\(scene.name) \(SceneCache.scene(scene).image.sha256)")
+        }
+        for scene in SkinScenes.all() {
+            print("\(scene.name) \(RenderedSkin(scene).canvas.sha256)")
         }
         exit(0)
     }
@@ -40,7 +51,11 @@ MainActor.assumeIsolated {
         // Before the test that says no application and no window exists: the glass container tests make views only.
         registerGlassSnapshotTests()
         registerSnapshotTests()
+        registerSkinSnapshotTests()
+        registerSkinWindowTests()
         registerGoldenTests()
     }
-    exit(TestKit.run())
+    let status = TestKit.run()
+    removeSkinFixtures()
+    exit(status)
 }

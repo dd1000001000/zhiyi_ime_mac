@@ -23,7 +23,7 @@ extension ImeStatus {
 }
 extension PreeditUnits {
     init(_ p: ZYBPreedit) {
-        self.init(text: p.text, cursor: Int(p.cursor), convertedPrefix: Int(p.convertedPrefix), focusedStart: Int(p.focusedStart), focusedEnd: Int(p.focusedEnd))
+        self.init(text: p.text, cursor: Int(p.cursor), convertedPrefix: Int(p.convertedPrefix), focusedStart: Int(p.focusedStart), focusedEnd: Int(p.focusedEnd), auxSuffix: Int(p.auxSuffix))
     }
 }
 extension CandidateExtentState {
@@ -51,6 +51,7 @@ extension KeyOutput {
         displayPreedit = PreeditUnits(r.displayPreedit)
         logicalPreedit = PreeditUnits(r.logicalPreedit)
         hasSyllableBoundaries = r.hasSyllableBoundaries
+        auxError = r.auxError
         var page = CandidatePage()
         page.input = CandidatePageInput(items: r.page.items.map { CandidateItem(text: $0.text, comment: $0.comment, recommended: $0.recommended, gloss: $0.gloss) },
             highlighted: r.page.highlighted, pageOffset: r.page.pageOffset,
@@ -98,6 +99,7 @@ final class BridgeBackedSession: BridgeSession {
     func setContext(_ t: String, textRead: Bool, newInputBox: Bool) -> Bool { raw.setContext(t, textRead: textRead, newInputBox: newInputBox) }
     func setInputTarget(app: String, windowTitle: String) -> Bool { raw.setInputTarget(app: app, windowTitle: windowTitle) }
     func setPrivateInput(_ p: Bool) -> Bool { raw.setPrivateInput(p) }
+    func setPluginsAllowed(_ allowed: Bool) -> Bool { raw.setPluginsAllowed(allowed) }
     func takeVoiceStatus() -> VoiceStatus {
         let status = raw.takeVoiceStatus()
         return VoiceStatus(state: VoiceState(rawValue: status.state.rawValue) ?? .idle, text: status.text)

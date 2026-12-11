@@ -19,6 +19,10 @@
 #include "process_key_dispatch.h"
 #include "session_manager.h"
 
+namespace cxxime::plugin {
+class Host;
+}
+
 namespace zyb {
 
 // The voice key as one input controller reads it (mac/core/voice_key.h, where each call is told).
@@ -42,7 +46,9 @@ public:
 // beside the keys. Everything is for the main thread but update_config. One start and one stop.
 class VoiceFeature : public zhiyi::mac::VoiceHooks {
 public:
-    virtual void start(SessionManager& sessions, const std::shared_ptr<const cxxime::Config>& config) = 0;
+    // `plugins`: the host a plugin chosen for voice is asked through; outlives stop().
+    virtual void start(SessionManager& sessions, const std::shared_ptr<const cxxime::Config>& config,
+                       cxxime::plugin::Host* plugins) = 0;
     // Drops what is going on and ends every thread and process; `sessions` is not used afterwards.
     virtual void stop() = 0;
     virtual void update_config(const std::shared_ptr<const cxxime::Config>& config) = 0;  // any thread

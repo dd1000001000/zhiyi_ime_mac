@@ -204,10 +204,22 @@ enum SceneChecks {
         var problems: [String] = []
         let font = candidateFont(built.style), gloss = glossFont(built.style)
         let tolerance: CGFloat = 0.3
+        // The built-in look's labels and comments are smaller and start lower, on the baseline.
+        let scale = built.theme.typeScale
+        let label = CandidateFontCache.shared.font(for: TypeScale.font(
+            name: built.style.fontName, points: built.style.fontSize, scale: scale.label))
+        let comment = CandidateFontCache.shared.font(for: TypeScale.font(
+            name: built.style.fontName, points: built.style.fontSize, scale: scale.comment))
+        func lowered(_ rect: CGRect, _ small: NSFont) -> CGRect {
+            let shift = CandidatePanelView.baselineShift(font, small)
+            return rect == .zero ? rect
+                : CGRect(x: rect.minX, y: rect.minY + shift, width: rect.width, height: rect.height - shift)
+        }
         for row in built.layout.rows {
             let elements: [(String, String, CGRect, NSFont)] = [
-                ("label", row.label, row.labelRect, font), ("text", row.text, row.textRect, font),
-                ("comment", row.comment, row.commentRect, font), ("gloss", row.gloss, row.glossRect, gloss),
+                ("label", row.label, lowered(row.labelRect, label), label), ("text", row.text, row.textRect, font),
+                ("comment", row.comment, lowered(row.commentRect, comment), comment),
+                ("gloss", row.gloss, row.glossRect, gloss),
             ]
             for (name, text, rect, f) in elements where rect != .zero && !text.isEmpty {
                 guard let ink = SnapshotRenderer.inkBounds(of: text, font: f) else { continue }

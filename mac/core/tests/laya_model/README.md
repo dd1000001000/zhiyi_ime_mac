@@ -45,9 +45,9 @@ to load. This is `laya::load_onnx_runtime` in `engine/src/laya/reranker.h`:
    *before* the rpaths, unless the process is restricted (hardened runtime without the
    allow-dyld-environment-variables entitlement, setuid). A folder in `DYLD_LIBRARY_PATH` wins
    over the executable's own rpath; with the hardened runtime (`codesign -o runtime`) it is ignored;
-   `DYLD_FALLBACK_LIBRARY_PATH` is never searched for an `@rpath` name. The ad-hoc signed
-   development app has no hardened runtime, so the
-   environment of its process can hand it another `libonnxruntime.dylib`.
+   `DYLD_FALLBACK_LIBRARY_PATH` is never searched for an `@rpath` name. The packaged app has
+   the hardened runtime (`mac/package/signing.sh`), so the environment of its process cannot hand
+   it another `libonnxruntime.dylib`; the test programs built here have not.
 2. `dlsym("OrtGetApiBase")`.
 3. `GetApi(ORT_API_VERSION)`, where `ORT_API_VERSION` is 24 for the headers built against.
 4. `Ort::InitApi`. The C++ API is compiled with `ORT_API_MANUAL_INIT`.
@@ -72,8 +72,8 @@ them under the server executable's folder.
 
 ONNX Runtime 1.24.4 on arm64 crashes while creating the session: SIGSEGV in
 `SQ4BitGemmPackQuantBDataAndBlkSum` (sqnbitgemm_neon), during prepacking. It happens for
-`MatMulNBits` with `accuracy_level` 4 (int8 compute) and no zero points; `laya.feather.onnx` has 78
-such nodes.
+`MatMulNBits` with `accuracy_level` 4 (int8 compute) and no zero points; `laya.feather.onnx`
+(zhen-feather-1206) has 119 such nodes, and without the change it still crashes.
 
 On arm64, `cpu_session` reads the model into memory and rewrites each of these attributes to
 `accuracy_level` 1 (fp32 compute). This is `laya::matmulnbits_int8_compute_to_fp32`, a one-byte
@@ -129,7 +129,7 @@ now adds in 64 bits.
 | `laya_model_reranker_test` | See [laya_model_reranker_test](#laya_model_reranker_test) below |
 | `laya_model_rerank_test` | `LayaRerank` with the shipped *relative* paths under the resources (`ZHIYI_RESOURCE_DIR` set to a folder of symbolic links): the model and the n-gram load; a relative folder the resources lack fails cleanly; a key's choice, next words and an English word. Four threads at once: keys, next words, English, and a configuration with the model off. Every answer equals the one-thread answer, and the model stays loaded |
 | `laya_model_runtime_{none,garbage,foreign,null_base,old,counting,real}` | See [laya_model_runtime_*](#laya_model_runtime_) below |
-| `laya_model_session_test` | Typing through `SessionManager` with the real dictionaries and model. Seven keystroke word choices: the model's word is first, recommended, and committed by space. In four of them the dictionary alone puts another word first (公式, 水饺, 涨幅, 输血). Four long-pinyin pauses: the background sentence reaches the client by notify and refresh. The test refreshes after every notification, as the shell does, because the earlier keys' background passes may notify first. Next words after a commit include 不错. With the model folder missing, the first five candidates are the dictionary's, none is recommended, and nothing is notified |
+| `laya_model_session_test` | Typing through `SessionManager` with the real dictionaries and model. Seven keystroke word choices: the model's word is first, recommended, and committed by space. In four of them the dictionary alone puts another word first (公式, 水饺, 涨幅, 输血). Four long-pinyin pauses where the dictionary alone puts a wrong sentence first: the sentence the model's decoder wrote reaches the client by notify and refresh, first and recommended. Four more the dictionary already gets right stay first, three of them marked as the model's; the fourth, 保护环境, is the only candidate for the whole input, so nothing marks it. The test refreshes after every notification, as the shell does, because the earlier keys' background passes may notify first. In shuangpin two long sentences ending in the keys of "jiao hua" do not come out ending in 换 (huan). Next words after a commit include 不错. With the model folder missing, the first five candidates are the dictionary's, none is recommended, and nothing is notified |
 | `laya_model_session_no_runtime_test` | The same typing with the real model folder but no rpath, so ONNX Runtime cannot be found. The pages are the dictionary's, and typing and committing go on |
 | `laya_model_exit_{waits,hang,change}` | See [laya_model_exit_*](#laya_model_exit_) below: the process ends while the model loads |
 | `laya_model_latency_test` | P50 and P95 over 200 runs. Prints the numbers and checks only that every run answered. `RUN_SERIAL` |
@@ -138,12 +138,13 @@ now adds in 64 bits.
 
 - The arm64 patch:
   - on a synthetic protobuf;
-  - on the real model, where exactly 78 bytes change, each from 4 to 1.
-- The model loads with slots, continuation and the next-word decoder, on the CPU.
+  - on the real model, where exactly 119 bytes change, each from 4 to 1.
+- The model loads with slots, the composition decoder and the next-word decoder, on the CPU.
 - Seven word choices with P > 0.9, for example 今天的 → 天气.
-- Four long-pinyin sentences come first by a margin, for example 我觉得 + jintiantianqihenhao →
-  今天天气很好.
-- Next words: 今天天气 → 不错, with the n-gram mixed in.
+- Four long-pinyin sentences the decoder composes come first by a margin, for example 我觉得 +
+  jintiantianqihenhao → 今天天气很好.
+- Next words: after 今天天气 the decoder's own list of words has 怎么样 first and 不错 in it; the list
+  with the n-gram mixed in is not empty.
 - Results are bit-exact across:
   - a reload;
   - five load/unload cycles;
@@ -271,7 +272,7 @@ is printed). Running a test binary directly, without ctest, has no such check.
 ## Latency
 
 `laya_model_latency_test` prints the P50 and P95 times of the model alone (a key with a cold and a
-warm context, the background sentence, next words) and of typing with the model off and on. The
+warm context, the decoder's background sentence, next words) and of typing with the model off and on. The
 numbers depend on the machine and its load: they are measured and printed, never asserted. The time
 until a long pinyin's page covers the background thread's whole pass: the translation again with the
 model's lattice scorer, the continuation, and the notification.
@@ -285,7 +286,7 @@ model's lattice scorer, the continuation, and the notification.
     compiled only for that architecture, which these tests have not been built for.
   - Configure picks `runtimes/osx-x64`, but no such build is tested.
   - A universal build (two architectures) is refused at configure time.
-- **Parity with Windows was not measured.** On arm64 the 78 `MatMulNBits` run with fp32 compute
+- **Parity with Windows was not measured.** On arm64 the 119 `MatMulNBits` run with fp32 compute
   instead of int8. The fixed cases above give the expected answers, but the ≥ 98% agreement with
   Windows on a benchmark set was not measured. The workaround should be dropped once ONNX Runtime
   fixes the crash.

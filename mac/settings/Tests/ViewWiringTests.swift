@@ -147,7 +147,7 @@ func scanControls(_ source: String) -> [ScannedControl] {
             let args = reader.text((open + 1)..<(end - 1))
             let title = firstMatch(#"^\s*(?:title:\s*)?text\.tr\("([^"]+)"\)"#, in: args)?[1]
                 ?? args.prefix { $0 != "(" && $0 != "," }.trimmingCharacters(in: .whitespacesAndNewlines)
-            let bindings = allMatches(#"(?:bool|choice|int|member|fontSize)Binding\("([^"]+)""#, in: args)
+            let bindings = allMatches(#"(?:bool|choice|int|member|fontSize|boxLook|settingsTheme|role)Binding\("([^"]+)""#, in: args)
             let after = reader.modifiers(after: end)
             controls.append(ScannedControl(title: title, key: bindings.count == 1 ? bindings[0][1] : nil, bindingText: args,
                                            disabled: after.modifiers.filter { $0.name == "disabled" }.map(\.args)))
@@ -207,12 +207,15 @@ func registerViewWiringTests() {
     /// Title (text key, or the expression of a title that is not a text) -> configuration key, per page.
     let expected: [String: [String: String]] = [
         "GeneralPage": ["general.chinese_input": "engine.input_style", "general.shuangpin_scheme": "engine.shuangpin_scheme",
+                        "general.aux_code": "advanced.aux_code", "advanced.aux_code_scheme": "advanced.aux_code_scheme",
+                        "general.english_mixed": "english.mixed_in_sentence",
                         "general.english_input": "english.word_mode", "general.english_correction": "english.correction",
                         "general.auto_space": "engine.auto_space", "general.emoji_candidates": "engine.emoji_candidates",
-                        "general.theme": "theme", "general.font_size": "style.font_point", "general.layout": "style.layout",
-                        "mac.general.page_size": "engine.page_size", "general.language": "ui.language",
+                        "general.settings_theme": "ui.settings_theme", "general.language": "ui.language",
                         "general.laya_enable": "laya.enable", "general.exact_pinyin": "laya.exact_pinyin_first",
                         "general.next_words": "laya.next_words"],
+        "SkinPage": ["skin.box_theme": "theme", "general.font_size": "style.font_point", "general.layout": "style.layout",
+                     "mac.general.page_size": "engine.page_size"],
         "FuzzyPage": ["fuzzy.enable": "engine.fuzzy_pinyin", "FuzzyLayout.label": "engine.fuzzy_groups"],
         "KeysPage": ["keys.voice": "voice.key_mode", "keys.page_up": "shortcuts.page_up",
                      "keys.page_down": "shortcuts.page_down"],
@@ -220,15 +223,17 @@ func registerViewWiringTests() {
         "WordListsPage": [:],
         "PhrasesPage": ["phrases.enable": "phrases.enable", "phrases.builtin_date": "phrases.builtin_date",
                         "phrases.builtin_time": "phrases.builtin_time", "phrases.builtin_week": "phrases.builtin_week"],
-        "AdvancedPage": ["advanced.u_mode": "advanced.u_mode", "advanced.v_mode": "advanced.v_mode"],
+        "AdvancedPage": ["advanced.u_mode": "advanced.u_mode", "advanced.v_mode": "advanced.v_mode",
+                         "advanced.aux_code_key": "advanced.aux_code_key", "advanced.aux_code_match": "advanced.aux_code_match",
+                         "advanced.aux_code_show": "advanced.aux_code_show"],
         "PrivacyPage": ["privacy.experience": "privacy.experience_program", "privacy.collect_input": "privacy.collect_input"],
         "AboutPage": [:],
         "LearningPage": ["learning.chinese": "learning.chinese_target", "learning.english": "learning.english_target",
-                         "learning.digits_translation": "learning.digits_type_translation",
-                         "learning.translator_enable": "learning.translator",
-                         "learning.translator_device": "learning.translator_device"],
-        "VoicePage": ["voice.enable": "voice.enable", "voice.model": "voice.model", "voice.language": "voice.language",
-                      "voice.itn": "voice.itn"],
+                         "learning.digits_translation": "learning.digits_type_translation"],
+        "ModelsPage": ["models.rank": "plugins.rank", "models.compose": "plugins.compose", "models.next": "plugins.next",
+                       "models.translate": "plugins.translate", "models.voice": "plugins.voice",
+                       "learning.translator_device": "learning.translator_device", "voice.language": "voice.language",
+                       "voice.itn": "voice.itn"],
         "UpdatePage": ["update.notify": "update.notify"],
         // The guide's privacy switches are in GuideViews.swift (GuideTests): the keys stay the
         // Privacy page's.
@@ -305,10 +310,15 @@ func registerViewWiringTests() {
             }
         }
         TestKit.expectEqual(expected.count, PageRegistry.sidebar.count, "every sidebar page is checked")
+        // Not a control of its own: what a row of the Models page writes with its choice
+        // (ModelRules.changes, ModelsTests), and the number box of each row (ContextField).
+        let byRows = ["ModelsPage": ["plugins.enable", "learning.translator", "voice.enable", "voice.model"]
+            + ModelRole.allCases.compactMap { $0.contextKey?.description }]
         // The table covers every key a page edits, on its page.
         for info in PageRegistry.sidebar {
             let name = expected.keys.first { $0.lowercased().hasPrefix(info.page.rawValue) } ?? "?"
-            TestKit.expectEqual(Set(expected[name]?.values.map { $0 } ?? []), Set(info.configKeys.map(\.description)),
+            TestKit.expectEqual(Set(expected[name]?.values.map { $0 } ?? []).union(byRows[name] ?? []),
+                                Set(info.configKeys.map(\.description)),
                                 "keys of \(info.page)")
         }
     }
@@ -325,9 +335,10 @@ func registerViewWiringTests() {
                 TestKit.expectEqual(control.disabled, [], "\(control.title) (\(key)) is never greyed out")
             }
         }
-        TestKit.expectEqual(guardedControls, 16,
-                            "shuangpin scheme, correction, the pair toggle, three phrases, three recommendation switches, "
-                            + "digits type the translation, the translator and its device, the four of voice input")
+        TestKit.expectEqual(guardedControls, 20,
+                            "shuangpin scheme, the box colors (a skin brings its own), correction, the pair toggle, three phrases, three recommendation switches, "
+                            + "digits type the translation, the translator's device, the language and digits of voice input, the five model rows, "
+                            + "show code (aux codes)")
         // No other `.disabled` (a container greyed out by hand) and no direct reads of a guard key for it.
         TestKit.expectEqual(SourceReader(source).calls("disabled", prefix: ".").count, guardedControls, "every .disabled is a control's")
     }
@@ -370,12 +381,24 @@ func registerViewWiringTests() {
         TestKit.expect(!source.contains("backend."), "a page goes through the model (it reports failures)")
     }
 
+    TestKit.test("views: the import dialogs choose files only, as on Windows") {
+        for (file, types) in [("SkinViews.swift", "[.zip]"), ("LearningViews.swift", "[.zip, .json]"),
+                              ("ModelsViews.swift", "[.zip, .json]")] {
+            let source = readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/" + file)
+            let panels = source.components(separatedBy: "NSOpenPanel()").dropFirst()
+                .map { $0.components(separatedBy: "runModal()")[0] }
+                .filter { $0.contains("allowedContentTypes = \(types)\n") }
+            TestKit.expectEqual(panels.count, 1, "\(file): one dialog for \(types)")
+            TestKit.expect(panels.allSatisfy { $0.contains("canChooseDirectories = false") }, "\(file): no folders")
+        }
+    }
+
     TestKit.test("views: the window shows each page for its own sidebar entry") {
         let root = readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/RootView.swift")
-        for (page, name) in [("general", "GeneralPage"), ("fuzzy", "FuzzyPage"), ("keys", "KeysPage"),
+        for (page, name) in [("general", "GeneralPage"), ("skin", "SkinPage"), ("fuzzy", "FuzzyPage"), ("keys", "KeysPage"),
                              ("dictionary", "DictionaryPage"), ("wordlists", "WordListsPage"), ("phrases", "PhrasesPage"),
                              ("advanced", "AdvancedPage"), ("privacy", "PrivacyPage"), ("about", "AboutPage"),
-                             ("learning", "LearningPage"), ("voice", "VoicePage"), ("update", "UpdatePage"),
+                             ("learning", "LearningPage"), ("models", "ModelsPage"), ("update", "UpdatePage"),
                              ("guide", "GuidePage")] {
             TestKit.expect(root.contains("case .\(page): \(name)()"), "RootView shows \(name) for .\(page)")
         }

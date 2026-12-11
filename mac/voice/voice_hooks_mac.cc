@@ -16,6 +16,7 @@ VoiceService::Sessions voice_sessions(SessionManager& sessions) {
     VoiceService::Sessions out;
     out.set_capture = [manager](uint32_t id, bool capturing) { return manager->set_voice_capture(id, capturing); };
     out.capabilities = [manager](uint32_t id) { return manager->client_capabilities(id); };
+    out.external_allowed = [manager](uint32_t id) { return manager->voice_plugin_allowed(id); };
     out.punctuation = [manager](uint32_t id) {
         const auto [status, ime_status] = manager->get_ime_status(id);
         VoiceService::Sessions::Punctuation punctuation;
@@ -56,6 +57,7 @@ bool VoiceHooksMac::start(VoiceService::Sessions sessions,
     };
     // Called by toggle() and take_status() only, both on the main thread.
     given.capabilities = sessions_.capabilities;
+    given.external_allowed = sessions_.external_allowed;
     given.punctuation = [this](uint32_t id) {
         std::lock_guard<std::mutex> lock(punctuation_mutex_);
         const auto found = punctuation_.find(id);

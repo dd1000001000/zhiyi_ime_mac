@@ -92,7 +92,8 @@ Hello{del}
 {end}
 {del}
 
-# 7. PageUp and PageDown always page; "- = , . [ ]" are not page keys unless configured
+# 7. PageUp and PageDown always page; "- =" page by default (data/default.json), ", ." only when
+# configured, "[ ]" never
 nihao{pgdn}{space}
 nihao{pgdn}{pgup}{space}
 nihao{pgdn*3}{space}
@@ -107,6 +108,13 @@ nihao.
 nihao[
 nihao]
 nihao=-
+# Without page keys "- =" commit the highlight and type; idle they pass.
+@config {"shortcuts":{"page_up":"","page_down":""}}
+nihao-
+nihao=
+nihao=-
+-
+=
 @config {"shortcuts":{"page_up":"-","page_down":"="}}
 nihao={space}
 nihao=-{space}

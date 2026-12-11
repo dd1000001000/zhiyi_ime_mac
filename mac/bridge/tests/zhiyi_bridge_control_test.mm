@@ -382,8 +382,8 @@ ExitSteps g_exit_steps;
 
 // The order of ServerApp::finalize / prepare_user_data_shutdown (ZhiyiBridge.h, -stop).
 const char* const kExitOrder =
-    "control translator continuation maintenance monitor phrases english_learning experience_log "
-    "candidate_preferences saver input_state patch_handler writer";
+    "control plugins translator continuation maintenance monitor phrases aux_codes english_learning "
+    "experience_log candidate_preferences saver input_state patch_handler writer";
 
 // ---- The service ----
 

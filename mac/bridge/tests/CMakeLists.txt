@@ -52,6 +52,27 @@ set_tests_properties(zhiyi_bridge_control_test PROPERTIES
     TIMEOUT 900
     SKIP_RETURN_CODE 77)
 
+# zhiyi_bridge_skin_test: a user skin through zhiyi-skin, the control socket, the engine's loader,
+# the runtime JSON ("skin_look") and the crash guard.
+set_source_files_properties(zhiyi_bridge_skin_test.mm PROPERTIES
+    LANGUAGE CXX
+    COMPILE_FLAGS "-x objective-c++ -fobjc-arc")
+add_executable(zhiyi_bridge_skin_test zhiyi_bridge_skin_test.mm)
+target_link_libraries(zhiyi_bridge_skin_test PRIVATE zhiyi-bridge cxxime-skin-tool-lib
+                                                     cxxime-control-socket "-framework Foundation"
+                                                     "-framework CoreFoundation")
+target_include_directories(zhiyi_bridge_skin_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+target_compile_definitions(zhiyi_bridge_skin_test PRIVATE ZHIYI_SOURCE_DATA="${CMAKE_SOURCE_DIR}/data")
+target_compile_options(zhiyi_bridge_skin_test PRIVATE -Wall -Wextra -Werror
+                       -Wno-unused-lambda-capture -Wno-unused-parameter
+                       -Wno-missing-field-initializers)
+add_test(NAME zhiyi_bridge_skin_test COMMAND zhiyi_bridge_skin_test)
+set_tests_properties(zhiyi_bridge_skin_test PROPERTIES
+    FIXTURES_REQUIRED mac_core_data
+    ENVIRONMENT "ZHIYI_TEST_DATA_DIR=${ZHIYI_TEST_DATA_DIR}"
+    TIMEOUT 600
+    SKIP_RETURN_CODE 77)
+
 # zhiyi_bridge_data_move_test: moving the user data folder (ZYBDataMove.mm, ZYBService.mm) over the
 # real engine and the real control socket: the pointer per channel and its fallback, every refusal,
 # a move in each mode, failures that must leave the old data in use, -stop during a copy. All in a
@@ -127,7 +148,7 @@ if(NOT CMAKE_CXX_FLAGS MATCHES "-fsanitize" AND EXISTS /usr/bin/leaks)
 endif()
 
 # zhiyi_bridge_bundle_link_check: the merged archive alone links into a program (as the Swift link
-# does: the archive, -lc++ and Foundation, no CMake closure). A library missing from the archive
+# does: the archive, -lc++, Foundation and Security, no CMake closure). A library missing from the archive
 # list in ../CMakeLists.txt is a build failure here, not only at the Swift link of mac/ime.
 if(ZHIYI_BRIDGE_BUNDLE)
     set_source_files_properties(bundle_link_check.m PROPERTIES
@@ -138,7 +159,8 @@ if(ZHIYI_BRIDGE_BUNDLE)
     target_include_directories(zhiyi_bridge_bundle_link_check PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
     target_compile_options(zhiyi_bridge_bundle_link_check PRIVATE -Wall -Wextra -Werror)
     target_link_libraries(zhiyi_bridge_bundle_link_check PRIVATE "${ZHIYI_BRIDGE_BUNDLE}" c++
-                                                                 "-framework Foundation")
+                                                                 "-framework Foundation"
+                                                                 "-framework Security")
     add_test(NAME zhiyi_bridge_bundle_link_check COMMAND zhiyi_bridge_bundle_link_check)
     set_tests_properties(zhiyi_bridge_bundle_link_check PROPERTIES TIMEOUT 60)
 endif()
@@ -209,5 +231,60 @@ if(ZHIYI_VOICE AND TARGET mac_voice_service_under_test)
                         -DPROGRAM=$<TARGET_FILE:zhiyi_bridge_bundle_link_check>
                         -P ${CMAKE_CURRENT_SOURCE_DIR}/no_devices_check.cmake)
         endif()
+    endif()
+endif()
+
+# zhiyi_bridge_plugin_test: model plugins through the whole process (import, confirmation, word
+# choice, composition, translation, next words, voice, delete, stop) with the made-up plugin of
+# mac/core/tests/plugins and a made-up application signed with the hardened runtime, as there.
+if(TARGET mac_plugin_fake)
+    set_source_files_properties(zhiyi_bridge_plugin_test.mm PROPERTIES
+        LANGUAGE CXX
+        COMPILE_FLAGS "-x objective-c++ -fobjc-arc")
+    add_executable(zhiyi_bridge_plugin_test zhiyi_bridge_plugin_test.mm)
+    target_link_libraries(zhiyi_bridge_plugin_test PRIVATE zhiyi-bridge cxxime-control-socket miniz
+                          nlohmann_json "-framework Foundation" "-framework CoreFoundation")
+    target_include_directories(zhiyi_bridge_plugin_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+    target_compile_options(zhiyi_bridge_plugin_test PRIVATE -Wall -Wextra -Werror
+                           -Wno-unused-lambda-capture -Wno-unused-parameter
+                           -Wno-missing-field-initializers -Wno-unused-function)
+    target_compile_definitions(zhiyi_bridge_plugin_test PRIVATE
+        FAKE_PLUGIN="$<TARGET_FILE:mac_plugin_fake>"
+        ZHIYI_UI_DIR="${CMAKE_SOURCE_DIR}/data"
+        # Without it nothing asks for translations (machine_translator_stub.cc).
+        ZYB_TEST_TRANSLATION=$<BOOL:${ZHIYI_TRANSLATION}>)
+    if(ZHIYI_VOICE AND TARGET mac_voice_service_under_test)
+        target_sources(zhiyi_bridge_plugin_test PRIVATE ${CMAKE_SOURCE_DIR}/mac/voice/tests/fake_recognizers.cc)
+        target_link_libraries(zhiyi_bridge_plugin_test PRIVATE zhiyi-bridge-voice mac_voice_service_under_test)
+        target_include_directories(zhiyi_bridge_plugin_test PRIVATE ${CMAKE_SOURCE_DIR}/mac/voice/tests
+                                   ${CMAKE_SOURCE_DIR}/mac/core/tests)
+        target_compile_definitions(zhiyi_bridge_plugin_test PRIVATE ZYB_TEST_VOICE=1)
+    endif()
+    add_dependencies(zhiyi_bridge_plugin_test mac_plugin_fake zhiyi-plugin-guard)
+    set(ZHIYI_BRIDGE_PLUGIN_APP "${CMAKE_CURRENT_BINARY_DIR}/BridgePlugin.app/Contents")
+    set(ZHIYI_PLUGIN_TEST_ENTITLEMENTS "${CMAKE_SOURCE_DIR}/mac/core/tests/plugins/test.entitlements")
+    add_custom_command(TARGET zhiyi_bridge_plugin_test POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${ZHIYI_BRIDGE_PLUGIN_APP}/MacOS"
+                "${ZHIYI_BRIDGE_PLUGIN_APP}/Helpers"
+        COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:zhiyi_bridge_plugin_test>
+                "${ZHIYI_BRIDGE_PLUGIN_APP}/MacOS/zhiyi_bridge_plugin_test"
+        COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:zhiyi-plugin-guard>
+                "${ZHIYI_BRIDGE_PLUGIN_APP}/Helpers/zhiyi-plugin-guard"
+        COMMAND codesign --force -s - --options runtime "${ZHIYI_BRIDGE_PLUGIN_APP}/Helpers/zhiyi-plugin-guard"
+        COMMAND codesign --force -s - --options runtime --entitlements "${ZHIYI_PLUGIN_TEST_ENTITLEMENTS}"
+                "${ZHIYI_BRIDGE_PLUGIN_APP}/MacOS/zhiyi_bridge_plugin_test"
+        VERBATIM)
+    add_test(NAME zhiyi_bridge_plugin_test
+             COMMAND "${ZHIYI_BRIDGE_PLUGIN_APP}/MacOS/zhiyi_bridge_plugin_test")
+    set_tests_properties(zhiyi_bridge_plugin_test PROPERTIES
+        FIXTURES_REQUIRED mac_core_data
+        ENVIRONMENT "ZHIYI_TEST_DATA_DIR=${ZHIYI_TEST_DATA_DIR}"
+        TIMEOUT 300
+        SKIP_RETURN_CODE 77)
+    if(ZHIYI_VOICE AND ZHIYI_BRIDGE_NM)
+        add_test(NAME zhiyi_bridge_plugin_symbols_check
+            COMMAND ${CMAKE_COMMAND} -DNM=${ZHIYI_BRIDGE_NM}
+                    -DPROGRAM=$<TARGET_FILE:zhiyi_bridge_plugin_test>
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/no_devices_check.cmake)
     endif()
 endif()

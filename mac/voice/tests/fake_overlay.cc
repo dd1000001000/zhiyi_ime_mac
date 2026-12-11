@@ -121,6 +121,16 @@ void zy_voice_overlay_show_recognizing(zy_voice_overlay* overlay) {
     with(overlay, [](fake::OverlayState& state) { state.bar = fake::Bar::kRecognizing; });
 }
 
+void zy_voice_overlay_show_recognizing_plugin(zy_voice_overlay* overlay, const char* name, size_t length,
+                                              int32_t seconds, bool keep_text) {
+    with(overlay, [&](fake::OverlayState& state) {
+        state.bar = fake::Bar::kRecognizing;
+        state.plugin.assign(name ? name : "", name ? length : 0);
+        state.seconds = seconds;
+        state.kept = keep_text;
+    });
+}
+
 void zy_voice_overlay_show_message(zy_voice_overlay* overlay, int32_t message) {
     with(overlay, [&](fake::OverlayState& state) {
         state.bar = fake::Bar::kMessage;

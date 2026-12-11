@@ -12,6 +12,8 @@ method process**, moving the user data folder, and their tests.
 | `ZYBCore.mm` | `zyb::Core`: start and exit sequence in the order of `ServerApp` |
 | `ZYBControl.mm` | the control server's glue (this file's subject) |
 | `ZYBDataMove.h`, `ZYBDataMove.mm` | moving the user data folder: the pointer, the checks, the copy, the status, `kDataFolderRequest` (below) |
+| `ZYBPlugins.mm` | model plugins: what `server/src/plugin_admin.h` needs of this process, `ZYBPluginQuestion`, `kPluginRequest` (below) |
+| `tests/zhiyi_bridge_plugin_test.mm` | model plugins through the whole process (below) |
 | `ZYBService.mm`, `ZYBSession.mm`, `ZYBValues.mm` | the Objective-C classes |
 | `CMakeLists.txt` | `zhiyi-bridge` and the merged archive `zhiyi-bridge-bundle` |
 | `tests/zhiyi_bridge_test.mm` | the service and sessions (typing, settings, menu, reload ...) |
@@ -21,6 +23,21 @@ method process**, moving the user data folder, and their tests.
 | `tests/bundle_link_check.m` | the merged archive links alone, as the Swift link does |
 | `tests/zhiyi_bridge_translation_test.mm` | offline translations through the service, with a fake llama-server (below; `ZHIYI_TRANSLATION` builds only) |
 | `check_header.sh` | `ZhiyiBridge.h` compiles from C and Swift 6 |
+
+## What 1.8.0 adds for the client
+
+* Capabilities `ZYBClientCapabilityAuxCode` (the preedit may carry an aux-code suffix,
+  `ZYBPreedit.auxSuffix`, and `ZYBKeyResult.auxError`) and `ZYBClientCapabilityLongContext`
+  (context up to `cxxime::kMaxContextChars`, 1024 UTF-16 units).
+* `contextWanted` / `contextReadUnits`: whether anything uses the text before the caret and how much
+  of it, by the running settings; NO / 0 without a running engine.
+* `voicePluginChosen`: the settings choose a voice plugin and this process can run plugins
+  (`zhiyi/plugin.h`); NO otherwise.
+* `setPrivateInput`: YES reports a private box (an empty text flagged read and private), NO another
+  box that is not private.
+* Aux-code packs and shuangpin scheme packs are found by path: `schemes/shuangpin` and `auxcode`
+  under the data folder, the user's own under the user data folder (`build_app.sh` ships the
+  built-in ones). `AuxCodeService` starts after the phrase service and stops after it.
 
 ## Voice input (ZYBVoice.mm, voice/)
 
@@ -69,6 +86,112 @@ callback does not need the main thread; `-stop` and a data folder move leave no 
 no translation from before a move is shown after it.
 Without `ZHIYI_TRANSLATION` the calls are the no-ops of `machine_translator_stub.cc`.
 
+## Model plugins (kPluginRequest, ZYBPlugins.mm)
+
+On Windows the settings program imports, confirms and deletes plugins on the files itself. On macOS
+the input method does it, asked over the control socket (`kPluginRequest` 16 / `kPluginResult` 17,
+JSON both ways), because a confirmation lets **the input method** give typed text and the microphone
+to a program. Replies are `{"ok":true,...}` or `{"ok":false,"error":CODE,"detail":TEXT}`.
+
+| `op` | Fields | Answer |
+|---|---|---|
+| `status` | | `available`, `reason` (why this process runs no plugins), `plugins` (the host's status by id) |
+| `list` | `offset` | `plugins` (id, valid, name, version, description, declares, recorded, voice_recorded; of a voice plugin also voice_stream, voice_max_seconds; of a translation plugin also translate_sources, translate_targets), `next`, `more` |
+| `reload` | | the plugins are read and started again |
+| `inspect` | `id` | a job: command, env, program, signature, files, bytes, digest, `consent` `granted`/`needed`, `voice_ack` |
+| `confirm` | `id` | a job: **the input method asks on screen**; `asked`, `voice_ack_needed` |
+| `confirm_voice` | `id` | a job: the second question, for voice input |
+| `import` | `file` (a name in `<user data>/plugins/.incoming/`, put there by the settings program) | a job: `id`, `version`; state `exists` with `installed_version`, `keep_both_id` when there is one already. `__pycache__`, `.DS_Store` and `._*` are not installed: the confirmation does not cover them |
+| `import_commit` | `job`, `mode` `replace`/`keep_both` | the same job runs on |
+| `import_cancel` | `job` | |
+| `delete` | `id` | a job: out of the settings, stopped, folder and `local/plugin-data/<id>` to the Trash, consent forgotten. A program that has not ended in time leaves everything as it was (`trash_failed`; a replacing import: `replace_failed`) |
+| `job` | `job` | `state` `running`/`waiting` (a question is on screen)/`exists`/`done`/`failed`, `result`, `error`, `done_bytes`, `total_bytes` |
+
+One job at a time (`busy`). No request answers a question: the shell sets
+`ZYBService.pluginQuestionHandler` (`mac/ime/App/PluginConfirmation.swift`), where not allowing is
+the default; without a handler, or after ten minutes, the answer is no. What was shown is checked
+again after a yes (`changed`). Processes started below the plugin guard are turned away from the
+socket. **Limit:** another program running as the same user can still write the consent file in the
+user data folder, or ask over the socket (and the person then sees the question).
+
+## User skins
+
+The skin format and its checks are the Windows ones (`data/skins/spec`, `skin_package.h`); the
+macOS parts are the file work (`shared/src/skin_files_mac.cc`, `skin_manage.cc`), the pictures
+(`skin_decode_mac.cc`, ImageIO) and `zhiyi-skin`. A skin zip and its pictures are untrusted input.
+
+**In the input method.** `Config::skin` is applied by the server's `SkinLoader` (last good version
+while the files are broken; `skin_status.json` in `<user data>/local/`). Every picture is decoded
+when a skin loads (`ZYBSkin.mm`). While a skin is applied the runtime JSON has `skin_applied`
+(and `skin_glass`), the skin's colours in `resolved_color_schemes`, its geometry in `layout`, its
+font in `style`, and `skin_look` (`shared/include/cxxime/skin_look.h`: pictures, shadow, colours
+with alpha) for the current candidate layout. The candidate window puts
+`+[ZYBService beginSkinImageUse:]` / `endSkinImageUse:` around its own first decoding and drawing
+of those pictures; dying in between turns that version's pictures off at the next start. Drawing
+`skin_look` is the candidate window's part and is not done by the bridge.
+
+**For the settings program: `Contents/Helpers/zhiyi-skin`.** No new control request: the settings
+program runs the tool (it is `ZhiyiSettings.app/../zhiyi-skin`) and sends settings patches over the
+control socket as it already does. Run from there the tool finds the input method's data, user data
+folder (also after a data folder move) and control channel from the `Info.plist` around it.
+
+With `--json` the answer is one JSON value on standard output; exit status 0 is success, 2 an
+error. Standard output empty: the error is a line on standard error. Messages are
+`{"zh": ..., "en": ...}`.
+
+| command | answer |
+| --- | --- |
+| `list --json` | an array: the looks `@light`, `@dark`, then the skins: `id`, `name`, `name_en`, `origin` (`look`, `user`, `built-in`), `ok`, `base`, `warnings`, `in_use`, `author`, `version`, `description`, `folder`, `renamable`, `deletable`, `look` (five `#RRGGBB` for a swatch), `patch` (what choosing it writes) or `problem`; looks also `following_system` |
+| `import <zip\|folder> [--id <id>] [--replace\|--rename] --json` | `ok`, `id`, `folder`, `replaced`, `id_taken` with `suggested_id` (ask: replace or rename), `ignored_files`, `errors`, `warnings` (`pointer`, `zh`, `en`), `error` |
+| `remove <id> --json` | `ok`, `error`; `in_use: true` when the skin is chosen (nothing is removed). The folder goes to the Trash |
+| `rename <id> <name> --json` | `ok`, `error` |
+| `validate <folder\|id> --json` | `ok`, `folder`, `id`, `errors`, `warnings` |
+| `where` | the user's skins folder (plain text) |
+
+Choosing is a settings patch, not a command: send the entry's `patch`
+(`{"skin":"","theme":"moon_light"|"moon_dark","theme_follow_system":false}` for a built-in look,
+`{"skin":id,"theme":base}` for a skin). Follow the system:
+`{"theme_follow_system":true,"skin":""}`. After replacing the skin in use send the patch `{}`
+(the loader reads it again). Before removing the skin in use send `{"skin":""}`, then `remove`.
+(`apply` and `reset` do the same from a terminal; `new` copies a template. There is no `preview`
+on macOS yet.) What the person picks in a file panel is read by a child process of the settings
+program; whether macOS then asks again for that folder has not been tried on an installed app.
+
+Tests: `mac_skin_test` (management with hostile archives, pictures, crash guard, loader, look,
+tool) and `zhiyi_bridge_skin_test` (tool, control socket, engine, runtime JSON). Neither puts
+anything into the real Trash.
+
+## Input schemes
+
+Shuangpin and aux-code packs have the Windows format and checks (`scheme_package.h`,
+`shuangpin_compiler.h`, `safe_zip`), and the same management code (`settings/scheme_manager.cc`,
+`scheme_choices.cc`). A scheme zip is untrusted input.
+
+**In the input method.** `engine.shuangpin_scheme` and `advanced.aux_code_scheme` name a built-in
+scheme or `custom:<id>`; the engine loads the pack from `<data folder>/schemes/` itself.
+
+**For the settings program: `Contents/Helpers/zhiyi-scheme`.** No new control request, as for
+`zhiyi-skin`: run from inside the app the tool finds the data and the user data folder from the
+`Info.plist` around it. Every command below answers one JSON object on standard output; exit status
+0 is done, 1 refused, 2 usage. A message is a key of the strings files with its `args`.
+
+| command | answer |
+| --- | --- |
+| `list` | `ok`, `shuangpin` and `aux`: `ref` (the setting's value), `id`, `builtin`, `label_key`, `name`, `name_en`, `version`, `author`, `license`, `format`, `folder`, `state` (`ok`, `warnings`, `failed`, `changed`, `not_checked`, `no_data`), `warnings`, `error`, `can_delete`, `can_export`, `selectable` |
+| `import <zip> [--replace\|--rename]` | `ok`, `kind` (`shuangpin`, `aux`), `id`, `ref`, `id_taken` with `free_id` (ask: replace or keep both), `replaced`, `renamed`, `issues` (`error`, `key`, `args`, `where`), `ignored_files`, `error_key`, `error_args` |
+| `export <kind> <ref> <zip>` | `ok`, `error_key`, `error_args` |
+| `remove <kind> <ref>` | `ok`, `fallback`. The folder goes to the Trash |
+| `check <kind> <ref>` | `ok`, `issues` |
+| `view <kind> <ref>` | a shuangpin scheme: `ok`, `error`, `keys` (`key`, `initials`, `finals`), `zero_initials`, `exceptions`, `single_key_codes`, `erhua_key`; an aux table: `ok`, `error`, `lines_read`, `skipped`, `characters`, `common_total`, `common_covered`, `max_code_len`, `samples` |
+
+Choosing is the settings patch. After replacing the pack in use send the patch `{}`. Before removing
+the pack in use save the default (`xiaohe_shuangpin`, `components`), then `remove`: the tool does
+not look at the settings. `validate` and `compile` (the Windows command line, and the build of the
+dictionaries) are unchanged.
+
+Tests: `mac_scheme_manage_test` (the commands over hostile and good packs; nothing goes into the
+real Trash).
+
 ## The control server (ZYBControl.mm)
 
 The settings program talks to the running engine over the Unix domain socket of `mac/control`
@@ -82,7 +205,7 @@ to `zhiyi-server` over its pipe. The wiring is `ServerApp`'s (`server/src/server
   writer's errno (`EILSEQ` not JSON / not an object, `EACCES` the file cannot be written, ...).
 * **Requests**: `kLexiconRequest` -> `handle_lexicon_control_request`, `kUserBackupRequest` ->
   `UserBackupService`, `kWordListRequest` -> `WordListService`, over the core's `SessionManager`
-  (and writer, for the backup import). Other kinds are not answered (the server closes the
+  (and writer, for the backup import); `kDataFolderRequest` and `kPluginRequest` (below). Other kinds are not answered (the server closes the
   connection).
 * **Snapshots**: every configuration the writer applied is published (`publish_snapshot` with
   `to_runtime_json()`) from the writer's apply handler, whoever queued it: a patch from the menu

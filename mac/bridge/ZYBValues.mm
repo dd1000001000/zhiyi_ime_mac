@@ -97,6 +97,7 @@ NSErrorUserInfoKey const ZYBStartPathsErrorKey = @"ZYBStartPaths";
         _convertedPrefix = preedit.converted_prefix;
         _focusedStart = preedit.focused_start;
         _focusedEnd = preedit.focused_end;
+        _auxSuffix = preedit.aux_suffix;
     }
     return self;
 }
@@ -119,6 +120,7 @@ NSErrorUserInfoKey const ZYBStartPathsErrorKey = @"ZYBStartPaths";
         _displayPreedit = [[ZYBPreedit alloc] initWithPreedit:output.presentation.display_preedit];
         _logicalPreedit = [[ZYBPreedit alloc] initWithPreedit:output.presentation.logical_preedit];
         _hasSyllableBoundaries = output.presentation.has_syllable_boundaries;
+        _auxError = output.presentation.aux_error;
         _page = [[ZYBCandidatePage alloc] initWithPresentation:output.presentation];
         _candidateRevision = output.candidate_revision;
         _imeStatus = zyb::ime_status_from(output.ime_status);

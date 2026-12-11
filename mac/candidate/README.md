@@ -56,6 +56,8 @@ internal); both Swift 5 and Swift 6 language modes compile.
 | `Layout/CandidateLayout.swift` | `layout.cc` | horizontal and vertical rows; `TextExtentMeasuring`, the row height for fallback glyphs |
 | `Layout/FontNames.swift` | | `FontNameMapper`: Windows face names to macOS families |
 | `Layout/PanelGlass.swift` | | (macOS only) the glass look: the surface chosen by `DisplayOptions`, the appearance of a theme, the scrim, the veils, `Theme.forGlass()`, the corner radius per path |
+| `Layout/SkinLook.swift` | `skin_look.h` | `skin_look` of the runtime configuration: pictures, shadow, colours with alpha; `Theme.applying` |
+| `Layout/SkinGeometry.swift` | `skin_placement.cc`, `skin_layers.cc`, `skin_images.cc` | nine slices, where decorations and the shadow go and when they hide, the shadow's pixels |
 | `Layout/PreeditLayout.swift` | `candidate_window.cc` | the preedit line inside the window |
 | `Layout/WindowLayout.swift` | `candidate_window.cc` | whole window: size, page buttons, hover and click |
 | `Layout/WindowPlacement.swift` | `window_position.cc` | below / above the caret, screen clamping, caret rectangle fallback |
@@ -63,6 +65,8 @@ internal); both Swift 5 and Swift 6 language modes compile.
 | `AppKit/AppKitText.swift` | | `CandidateFontCache` (mapper + font descriptors), `AppKitTextMeasurer`, system high-contrast colours |
 | `AppKit/CandidatePanel*.swift` | `d2d_renderer.cc`, window procedure | `CandidatePanel`, `CandidatePanelView` |
 | `AppKit/PanelBackdrop.swift` | | the panel's content view: the material (NSGlassEffectView or NSVisualEffectView) behind the drawing view, made once |
+| `AppKit/SkinPictures.swift` | `skin_images.cc`, `skin_painter_impl.cc` | decoding (limits, no links, EXIF), composing and caching a skin's pictures under the crash guard; `SkinPass`, what a skin decides in a layout |
+| `AppKit/SkinOverlays.swift` | `skin_layers.cc` | the two click-through child windows: shadow and decorations behind the box, decorations in front |
 | `AppKit/DisplayOptionsObserver.swift` | | "Reduce transparency" and "Increase contrast" as `DisplayOptions`, and the notification of a change |
 
 ## Using it
@@ -158,9 +162,7 @@ drew the product name there).
   highlighted (it is plain purple here).
 * **Glass.** The window and the 中 / 英 indicator (`mac/ime/App/PanelStatusIndicator.swift`) are glass:
   a material under a scrim, which is the theme's background colour at 0.60 (light themes) or 0.50 (dark
-  themes) opacity (`PanelGlass`, a first value to be tuned by eye). The two shipped themes are the only
-  ones changed; there is no option and no new theme, and nothing of it is in the Windows files
-  (`data/themes.json` is as it was). Details:
+  themes) opacity (`PanelGlass`, a first value to be tuned by eye). There is no option for it. Details:
   * *Material.* macOS 26 and later: `NSGlassEffectView`, style `.regular`, the drawing view as its
     content view (compiled only with an SDK that has it, `#if compiler(>=6.2)`, and used where
     `#available(macOS 26.0, *)`). macOS 14 and 15 (and macOS 26 with an older SDK): `NSVisualEffectView`,
@@ -170,10 +172,10 @@ drew the product name there).
     view always has the size of the container; the panel's `invalidateShadow()` after every layout is kept.
   * *Appearance.* The panel takes `aqua` or `darkAqua` from the luminance of the theme's background
     (light theme: light material, whatever the system is), not from the system.
-  * *Selection.* A soft veil (black 10 % on a light theme, white 20 % on a dark one) instead of the solid
-    pill, the hover half of that, the word and the label in the text colour and the comment and gloss in a
-    stronger grey (halfway to the text colour; the veil lowered the grey below 3:1 on a bright desktop under the dark theme). A
-    recommended row keeps its blue-to-purple wash, stronger when selected, instead of the solid gradient.
+  * *Selection.* The built-in look keeps its solid accent pill (see below). Any other colour scheme gets a
+    soft veil (black 10 % on a light theme, white 19 % on a dark one) instead of the solid pill, the hover
+    half of that, the word and the label in the text colour and the comment and gloss in a stronger grey
+    (halfway to the text colour); its recommended row keeps a blue-to-purple wash, stronger when selected.
   * *Radius.* 12 on the glass path, the configured 4 on the opaque path.
   * *Reduce transparency and Increase contrast* (`NSWorkspace.accessibilityDisplayShouldReduceTransparency`
     / `...ShouldIncreaseContrast`) give exactly the drawing of the Windows build: opaque, the radius of the
@@ -192,6 +194,17 @@ drew the product name there).
     which says nothing of how macOS 14 and 15 draw `.menu`. The fallbacks are written carefully
     (`#available`, an SDK without `NSGlassEffectView` still compiles) but nobody has seen them on those
     systems.
+* **Built-in look** (`moon_light` / `moon_dark` without a skin, as Windows 1.8.0): the colours of
+  `data/themes.json` and `GlassColors` of the Windows build, labels at 80 % and comments at 74 % of the
+  candidate size on its baseline, the solid accent pill on glass and without it. The Mac glass and radius
+  stay.
+* **Aux codes.** The code at the end of the typed text is coloured; one that matches nothing is in the
+  error colour, the candidates are grey and none is highlighted; with "Increase contrast", where colour
+  may not tell, a cross follows the code.
+* **Skins** (`docs/skins.md`). The panel draws the box (background picture, highlight picture, icon) and
+  owns two child windows for what lies around it. A skin has no material unless it asks (`glass`), no
+  system window shadow, and nothing of it under "Increase contrast". Pictures are decoded when the skin
+  is taken, between the engine's crash-guard calls; so is the first drawing of each part.
 * **Not ported:** the DPI code, GDI renderer, high-contrast detection through Win32 (replaced by
   "Increase contrast", `HighContrastPalette.current`), dragging the window, owner windows, the
   minimised-window and DWM cloaking handling. The horizontal layout does not wrap
@@ -203,10 +216,10 @@ drew the product name there).
 ## Snapshot tests (`Snapshot/`)
 
 ```sh
-mac/candidate/Snapshot/build_and_test.sh                 # about 30 s; 53 tests, no window
+mac/candidate/Snapshot/build_and_test.sh                 # about 30 s; 65 tests, nothing on the screen
 mac/candidate/Snapshot/build_and_test.sh /tmp/dir --png-dir /tmp/png   # also write every scene as PNG
 mac/candidate/Snapshot/build_and_test.sh /tmp/dir --update-golden      # rewrite this platform's hashes
-mac/candidate/Snapshot/mutations.sh                      # break the product code on a copy, see what catches it (44 mutations, minutes)
+mac/candidate/Snapshot/mutations.sh                      # break the product code on a copy, see what catches it (57 mutations, minutes)
 ```
 
 `SnapshotRenderer` makes a `CandidatePanelView`, gives it a layout, and calls its `draw(_:)` with a
@@ -219,7 +232,8 @@ them: `calculateCandidateWindowLayout` with `AppKitTextMeasurer`, the colours fr
 The matrix is vertical / horizontal x moon_light / moon_dark / high contrast (a fixed palette: white on
 black with a cyan highlight) x plain / comment / gloss / emoji / long text / preedit line / page
 buttons: 42 scenes, and 10 more (fallback glyphs at 8, 14 and 24 points, Segoe UI, SimSun and Consolas
-as the font name, the 1x scale, a middle page). The assertions, all on pixels:
+as the font name, the 1x scale, a middle page), and 14 with an aux code (matching and not). The
+assertions, all on pixels:
 
 * the margin around the window is fully transparent, the corner is rounded off, the border pixel has
   the border colour, free space has the background colour;
@@ -247,8 +261,8 @@ the glass of macOS 27 turned a black, white, red and blue desktop into, measured
 model of any system's material. The scenes: both orientations x light / dark theme x every content over
 the blue one, the gloss content over each of the five, and recommended rows (selected and not). The
 checks are those of the opaque scenes, with the expected colours laid over the stand-in (window colour,
-border, selected row, free zone, ink, clipping), the corner radius (12 against 4), the soft selection (a
-veil, not a pill; dark text in the selected row of the light theme), the contrast of every text role over
+border, selected row, free zone, ink, clipping), the corner radius (12 against 4), the selection (the
+solid pill in the built-in look, a veil with dark text under another scheme name), the contrast of every text role over
 each stand-in (text 4.5:1, grey gloss and page buttons 3:1, also on the selected and the hovered row and
 under the recommendation wash), a part that is drawn again does not double the scrim, and a view that goes
 back to the opaque path draws what a new one does. The container (`PanelBackdrop`) is tested without a
@@ -259,20 +273,26 @@ container's size after every resize; the Liquid Glass host is checked in a child
 process must not have. `DisplayOptionsObserver` is tested with a notification center of its own. The
 decisions (appearance by luminance, scrim, veils, fallback, radius) are also unit tests in `Tests/GlassTests.swift`.
 
-Golden hashes (`golden/hashes.txt`) are SHA-256 of the pixels of all 92 scenes. Glyph rasterisation
+**Skinned scenes** (`SkinSnapshotTests.swift`, 15): the configurations the engine gives for the two
+templates and for a skin with every kind of picture, the box drawn by the view between the pictures of the
+two child windows, composed as they lie on the screen. Checked on pixels: pictures, shadow, decorations and
+their hiding, no seam in a nine-sliced picture, no clear pixel in the box, "Increase contrast", glass, the
+crash guard, decoding limits and EXIF turns. The child windows themselves and the panel's relayout are
+checked in a child process (`--skin-window-check`) with a parent far off screen that is never ordered in.
+
+Golden hashes (`golden/hashes.txt`) are SHA-256 of the pixels of all 121 scenes. Glyph rasterisation
 belongs to the OS, so the file has one section per "macOS build, architecture, font of the default
 name" and a scene is only compared when this machine has a section; otherwise the test prints that
 it compared nothing and the pixel assertions still run. `--update-golden` writes this platform's
 section and no other. The glass scenes were added on one build only: on a machine whose build has
-another section, the test names every glass scene as "no golden hash" and fails until
-`--update-golden` is run there (the opaque scenes are unchanged and still match). `SNAPSHOT_SWIFT_FLAGS="-O -sanitize=thread"` builds the suite under ThreadSanitizer (the
+another section, nothing is compared (the section was last written on one machine). `SNAPSHOT_SWIFT_FLAGS="-O -sanitize=thread"` builds the suite under ThreadSanitizer (the
 font cache test runs 8 threads). Most of the mutations of `mutations.sh` are caught without the
 golden hashes; red/blue swapped in `RGBColor(bgr:)` only by the hashes, because the pixel assertions
 take their expected colours from the same theme. Not known: how the
 hashes behave on Intel, or on another machine with the same build (a different font set changes the
 section key only when the PingFang SC family is missing).
 
-What the snapshots do **not** cover: the real `NSPanel` (level, shadow, non-activation, ordering over
+What the snapshots do **not** cover: the real `NSPanel` on screen (level, shadow, non-activation, ordering over
 full-screen apps), placement on real screens, mouse hover and clicks (the view's hover state is
 private; hover colours are not drawn), the star's animation on a real screen (the frames are drawn
 into bitmaps; the hover colours of the glass path are tested as colours only), the Retina edge colours of a real window

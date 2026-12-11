@@ -117,7 +117,7 @@ sudo mac/package/dev_install.sh [--build] [--app <应用>]
 
 ## 签名
 
-默认临时签名，没有 Developer ID 签名、公证和 hardened runtime，`.pkg` 不签名。临时签名每次构建身份都会变，
+默认临时签名，带 hardened runtime，没有 Developer ID 签名和公证，`.pkg` 不签名。临时签名每次构建身份都会变，
 升级后麦克风授权会丢失；用 `SIGN_IDENTITY` 指定一张固定的证书可以避免。
 
 ## 分发前

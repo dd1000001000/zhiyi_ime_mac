@@ -17,11 +17,13 @@ struct PreeditInput: Equatable {
     var focusedStart: Int
     var focusedEnd: Int
     var hasSyllableBoundaries: Bool
+    /// The aux-code lead key and letters at the end of the text, in bytes; 0 for none.
+    var auxSuffixBytes: Int
 
     /// Offsets are moved back onto a character boundary, and a focused range that does not fit
     /// the text (or is empty at 0) becomes "no focus" (an empty range at the end).
     init(text: String, cursor: Int, convertedPrefix: Int = 0, focusedStart: Int? = nil,
-         focusedEnd: Int? = nil, hasSyllableBoundaries: Bool = false) {
+         focusedEnd: Int? = nil, hasSyllableBoundaries: Bool = false, auxSuffixBytes: Int = 0) {
         let bytes = Array(text.utf8)
         func clamp(_ offset: Int) -> Int {
             var value = min(max(0, offset), bytes.count)
@@ -43,6 +45,12 @@ struct PreeditInput: Equatable {
         self.focusedStart = start
         self.focusedEnd = end
         self.hasSyllableBoundaries = hasSyllableBoundaries
+        // A suffix that reaches into the converted part is not one (candidate_window.cc).
+        if auxSuffixBytes > 0 && auxSuffixBytes <= bytes.count - self.convertedPrefix {
+            self.auxSuffixBytes = bytes.count - clamp(bytes.count - auxSuffixBytes)
+        } else {
+            self.auxSuffixBytes = 0
+        }
     }
 
     /// The text with the cursor at its end and nothing converted or focused.
@@ -55,6 +63,10 @@ enum PreeditRunKind: Equatable {
     case converted
     case active
     case separator
+    /// The aux-code lead key and letters, in the accent colour, or in the warning colour when they
+    /// match no candidate.
+    case auxSuffix
+    case auxError
 }
 
 /// A piece of the preedit drawn in one style.
@@ -77,10 +89,20 @@ struct PreeditGeometry: Equatable {
     var cursorInFocus = false
     var cornerRadius: CGFloat = 0
     var borderWidth: CGFloat = 0
+    /// Where a skin's picture before the text goes; zero without one.
+    var iconRect: CGRect = .zero
     /// The height of the line including the highlight padding.
     var contentHeight: CGFloat = 0
     /// The width the line needs (to the right edge of its content plus the margin).
     var requiredWidth: CGFloat = 0
+}
+
+/// A skin's picture at the left of the preedit line: its drawn size and the gap to the text, in
+/// points. The text moves right by both.
+struct PreeditIconMetrics: Equatable {
+    var width: CGFloat
+    var height: CGFloat
+    var gap: CGFloat
 }
 
 /// Fixed gaps of the preedit cursor, in points.
@@ -122,6 +144,41 @@ private func appendRuns(_ runs: inout [PreeditRun], text: String, kind: PreeditR
         x += width
         begin = separatorIndex + 1
     }
+}
+
+/// Gives the bytes from `suffixStart` on the kind `kind`; a run that contains that offset is split
+/// there (mark_preedit_aux_suffix, ui/src/candidate_window.cc).
+private func markAuxSuffix(_ runs: [PreeditRun], from suffixStart: Int, kind: PreeditRunKind,
+                           measure: (String) -> CGFloat) -> [PreeditRun] {
+    var adjusted: [PreeditRun] = []
+    var runBegin = 0
+    for original in runs {
+        let runEnd = runBegin + original.text.utf8.count
+        if suffixStart > runBegin && suffixStart < runEnd {
+            let bytes = Array(original.text.utf8)
+            let split = suffixStart - runBegin
+            var prefix = original
+            prefix.text = String(decoding: bytes[0..<split], as: UTF8.self)
+            let prefixWidth = measure(prefix.text)
+            prefix.rect = original.rect.settingRight(original.rect.left + prefixWidth)
+            adjusted.append(prefix)
+
+            var suffix = original
+            suffix.text = String(decoding: bytes[split...], as: UTF8.self)
+            suffix.kind = kind
+            let left = original.rect.left + prefixWidth
+            suffix.rect = CGRect(left: left, top: original.rect.top,
+                                 right: left + measure(suffix.text) + max(2, (original.rect.height / 4).rounded(.down)),
+                                 bottom: original.rect.bottom)
+            adjusted.append(suffix)
+        } else {
+            var run = original
+            if runBegin >= suffixStart { run.kind = kind }
+            adjusted.append(run)
+        }
+        runBegin = runEnd
+    }
+    return adjusted
 }
 
 /// Opens a gap of `slotWidth` at byte offset `cursor` for the text cursor: later runs move
@@ -166,10 +223,14 @@ private func insertCursorSlot(_ runs: [PreeditRun], cursor: Int, caretX: CGFloat
 /// Lays the preedit out. `rowHeight` is the height of a candidate row (the preedit line is at
 /// least that tall); `measure` measures text in the preedit font and `measuredHeight` is that
 /// font's line height; `currentWidth` is the width the candidate rows already need (the line may
-/// widen the window up to `config.maxWidth`).
+/// widen the window up to `config.maxWidth`). `auxError`: the aux suffix matches no candidate;
+/// `markAuxError` adds a "×" after the text for it (Increase contrast, where the warning colour
+/// is not drawn). `icon`: a skin's picture before the text.
 func calculatePreeditGeometry(_ preedit: PreeditInput, config cfg: LayoutConfig, rowHeight: CGFloat,
                               textHeight measuredHeight: CGFloat, currentWidth: CGFloat,
                               cursorWidth: CGFloat = PreeditMetrics.cursorWidth,
+                              auxError: Bool = false, markAuxError: Bool = false,
+                              icon: PreeditIconMetrics? = nil,
                               measure: (String) -> CGFloat) -> PreeditGeometry {
     var geometry = PreeditGeometry()
     let bytes = Array(preedit.text.utf8)
@@ -191,9 +252,15 @@ func calculatePreeditGeometry(_ preedit: PreeditInput, config cfg: LayoutConfig,
 
     let textHeight = measuredHeight > 0 ? measuredHeight : rowHeight
     let rowH = rowHeight > 0 ? rowHeight : textHeight
-    let contentHeight = max(textHeight + paddingY * 2, rowH)
+    let iconSpace = icon.map { $0.width + $0.gap } ?? 0
+    let textLeft = cfg.marginX + iconSpace
+    let contentHeight = max(textHeight + paddingY * 2, rowH, icon?.height ?? 0)
     let textTop = cfg.marginY + ((contentHeight - textHeight) / 2).rounded(.down)
-    var x = cfg.marginX
+    var x = textLeft
+    if let icon {
+        let top = cfg.marginY + ((contentHeight - icon.height) / 2).rounded(.down)
+        geometry.iconRect = CGRect(x: cfg.marginX, y: top, width: icon.width, height: icon.height)
+    }
 
     let converted = min(preedit.convertedPrefix, bytes.count)
     let focusedStart = max(converted, min(preedit.focusedStart, bytes.count))
@@ -226,11 +293,25 @@ func calculatePreeditGeometry(_ preedit: PreeditInput, config cfg: LayoutConfig,
     }
     appendRuns(&geometry.runs, text: afterFocus, kind: .active, hasSyllableBoundaries: boundaries,
                focused: false, top: textTop, height: textHeight, x: &x, measure: measure)
+    if preedit.auxSuffixBytes > 0 {
+        geometry.runs = markAuxSuffix(geometry.runs, from: bytes.count - preedit.auxSuffixBytes,
+                                      kind: auxError ? .auxError : .auxSuffix, measure: measure)
+        if auxError && markAuxError, let last = geometry.runs.last {
+            let width = measure("\u{00D7}")
+            geometry.runs.append(PreeditRun(
+                text: "\u{00D7}",
+                rect: CGRect(left: x, top: last.rect.top,
+                             right: x + width + max(2, (last.rect.height / 4).rounded(.down)),
+                             bottom: last.rect.bottom),
+                kind: .auxError, focused: false))
+            x += width
+        }
+    }
 
     // x of the text cursor in front of the character at byte offset `cursor`.
     func cursorX(_ cursor: Int) -> CGFloat {
         let cursor = min(cursor, bytes.count)
-        var position = cfg.marginX
+        var position = textLeft
         if cursor < converted { return position + measure(sub(0, cursor)) }
         position += measure(convertedText)
         if !convertedText.isEmpty { position += convertedGap }
@@ -281,7 +362,7 @@ func calculatePreeditGeometry(_ preedit: PreeditInput, config cfg: LayoutConfig,
 
     // Everything stays between the margins of the (possibly widened) window.
     let width = max(currentWidth, requiredWidth)
-    let clipLeft = cfg.marginX
+    let clipLeft = textLeft
     let clipRight = max(clipLeft, width - cfg.marginX)
     func clip(_ rect: CGRect) -> CGRect {
         let left = min(max(rect.left, clipLeft), clipRight)

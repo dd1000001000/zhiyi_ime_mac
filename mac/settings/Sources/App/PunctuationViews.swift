@@ -17,6 +17,7 @@ struct PunctuationSection: View {
     var body: some View {
         Section(text.tr("punct.card")) {
             HintText(text.tr("punct.hint"))
+                .searchAnchor("punctuation")
             HStack {
                 Button(text.tr("punct.open")) { Task { await punctuation.open() } }
                     .disabled(punctuation.busy)
@@ -146,6 +147,8 @@ struct PunctuationRow: View {
                 cellLabel(text.tr(punctuation.joinKey(key)), .join, width: PunctColumns.join)
             }
             .buttonStyle(.plain)
+            // A page key's cell is gray and cannot be switched; its menu still gives the default.
+            .disabled(punctuation.isPageKey(key))
             .accessibilityLabel(label("punct.col_join", text.tr(punctuation.joinKey(key))))
             .contextMenu { Button(text.tr("mac.punct.reset_cell")) { punctuation.reset(key, .join) } }
         }
@@ -171,7 +174,7 @@ struct PunctuationRow: View {
     private func cellLabel(_ shown: String, _ column: PunctColumn, width: CGFloat) -> some View {
         Text(shown)
             .lineLimit(1)
-            .foregroundStyle(color(column))
+            .foregroundStyle(column == .join && punctuation.isPageKey(key) ? .secondary : color(column))
             .padding(.horizontal, 4)
             .frame(width: width, height: 22, alignment: .leading)
             .contentShape(Rectangle())

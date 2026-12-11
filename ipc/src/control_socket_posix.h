@@ -57,6 +57,9 @@ struct ControlSocketOptions {
     // connection that delivered a snapshot. Below 1: 100; a maximum below the minimum: the minimum.
     int reconnect_min_ms = 100;
     int reconnect_max_ms = 2000;
+    // Server: a connection from a process this says yes to is closed at once (nullptr: none).
+    // `pid` is the one that connected (LOCAL_PEERPID).
+    bool (*refuse_peer)(int pid) = nullptr;
 };
 
 // The default socket: <temporary folder of the user>/zhiyi-<channel>.sock, the folder being

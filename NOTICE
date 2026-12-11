@@ -5,7 +5,7 @@ Copyright (c) 2026 知意输入法 Contributors
 version 3 only (GPL-3.0-only); see LICENSE.
 
 MODIFIED VERSION: the macOS port. This source tree, and the packages built from it for
-macOS, are a modified version of 知意输入法 1.7.4 for Windows
+macOS, are a modified version of 知意输入法 1.8.0 for Windows
 (https://github.com/dd1000001000/zhiyi_ime), changed to run on macOS on Apple silicon.
 The changes were made from 2026-12-05 on. The modified work is released under the GNU
 General Public License, version 3 only (GPL-3.0-only); see LICENSE.

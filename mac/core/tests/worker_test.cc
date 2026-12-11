@@ -144,7 +144,8 @@ void test_continuation_delivers_on_its_own_thread() {
     std::atomic<std::thread::id> compute_thread{std::thread::id()};
     std::atomic<std::thread::id> done_thread{std::thread::id()};
     ContinuationWorker worker(
-        [&](const cxxime::ContinuationWork& work, const cxxime::EngineRuntimeState& runtime) {
+        [&](const cxxime::ContinuationWork& work, const cxxime::EngineRuntimeState& runtime,
+            const ContinuationWorker::Stale&) {
             seen_work = &work;
             seen_runtime = &runtime;
             compute_thread = std::this_thread::get_id();
@@ -171,7 +172,8 @@ void test_continuation_delivers_on_its_own_thread() {
 void test_continuation_waits_for_the_delay() {
     Log<Clock::time_point> computed;
     ContinuationWorker worker(
-        [&](const cxxime::ContinuationWork&, const cxxime::EngineRuntimeState&) {
+        [&](const cxxime::ContinuationWork&, const cxxime::EngineRuntimeState&,
+            const ContinuationWorker::Stale&) {
             computed.add(Clock::now());
             return true;
         },
@@ -192,7 +194,8 @@ void test_continuation_replaces_what_waits_for_a_session() {
     Log<std::string> computed;
     Log<std::string> done;
     ContinuationWorker worker(
-        [&](const cxxime::ContinuationWork& work, const cxxime::EngineRuntimeState&) {
+        [&](const cxxime::ContinuationWork& work, const cxxime::EngineRuntimeState&,
+            const ContinuationWorker::Stale&) {
             if (work.context == "gate") gate.arrive_and_wait();
             computed.add(work.context);
             return true;
@@ -224,7 +227,8 @@ void test_continuation_runs_the_earliest_due_first() {
     Gate gate;
     Log<std::string> computed;
     ContinuationWorker worker(
-        [&](const cxxime::ContinuationWork& work, const cxxime::EngineRuntimeState&) {
+        [&](const cxxime::ContinuationWork& work, const cxxime::EngineRuntimeState&,
+            const ContinuationWorker::Stale&) {
             if (work.context == "gate") gate.arrive_and_wait();
             computed.add(work.context);
             return true;
@@ -249,7 +253,8 @@ void test_continuation_a_failed_compute_reports_nothing_and_goes_on() {
     Log<std::string> computed;
     Log<std::string> done;
     ContinuationWorker worker(
-        [&](const cxxime::ContinuationWork& work, const cxxime::EngineRuntimeState&) {
+        [&](const cxxime::ContinuationWork& work, const cxxime::EngineRuntimeState&,
+            const ContinuationWorker::Stale&) {
             computed.add(work.context);
             return work.context != "no model";  // the model is not ready for the first one
         },
@@ -266,7 +271,8 @@ void test_continuation_a_failed_compute_reports_nothing_and_goes_on() {
 void test_continuation_ignores_a_submit_without_work_or_runtime() {
     Log<std::string> computed;
     ContinuationWorker worker(
-        [&](const cxxime::ContinuationWork& work, const cxxime::EngineRuntimeState&) {
+        [&](const cxxime::ContinuationWork& work, const cxxime::EngineRuntimeState&,
+            const ContinuationWorker::Stale&) {
             computed.add(work.context);
             return true;
         },
@@ -284,7 +290,8 @@ void test_continuation_every_session_is_served_once() {
     std::mutex mutex;
     std::map<std::uint32_t, int> counts;
     ContinuationWorker worker(
-        [](const cxxime::ContinuationWork&, const cxxime::EngineRuntimeState&) { return true; },
+        [](const cxxime::ContinuationWork&, const cxxime::EngineRuntimeState&,
+            const ContinuationWorker::Stale&) { return true; },
         [&](std::uint32_t session, const std::string&) {
             std::lock_guard<std::mutex> lock(mutex);
             ++counts[session];
@@ -310,7 +317,8 @@ void test_continuation_stop_waits_for_the_running_job_and_drops_the_rest() {
     std::atomic<int> computes{0};
     std::atomic<int> reports{0};
     auto worker = std::make_unique<ContinuationWorker>(
-        [&](const cxxime::ContinuationWork&, const cxxime::EngineRuntimeState&) {
+        [&](const cxxime::ContinuationWork&, const cxxime::EngineRuntimeState&,
+            const ContinuationWorker::Stale&) {
             ++computes;
             gate.arrive_and_wait();
             return true;
@@ -339,7 +347,8 @@ void test_continuation_destroying_the_worker_waits_too() {
     Gate gate;
     std::atomic<int> reports{0};
     auto worker = std::make_unique<ContinuationWorker>(
-        [&](const cxxime::ContinuationWork&, const cxxime::EngineRuntimeState&) {
+        [&](const cxxime::ContinuationWork&, const cxxime::EngineRuntimeState&,
+            const ContinuationWorker::Stale&) {
             gate.arrive_and_wait();
             return true;
         },
@@ -362,7 +371,8 @@ void test_continuation_destroying_the_worker_waits_too() {
 // work, and must not keep them until the worker object dies.
 void test_continuation_stop_releases_what_it_dropped() {
     ContinuationWorker worker(
-        [](const cxxime::ContinuationWork&, const cxxime::EngineRuntimeState&) { return true; },
+        [](const cxxime::ContinuationWork&, const cxxime::EngineRuntimeState&,
+            const ContinuationWorker::Stale&) { return true; },
         [](std::uint32_t, const std::string&) {});
     std::weak_ptr<const cxxime::EngineRuntimeState> weak_runtime;
     std::weak_ptr<const cxxime::ContinuationWork> weak_work;
@@ -383,7 +393,8 @@ void test_continuation_stop_releases_what_it_dropped() {
 void test_continuation_submit_after_stop_is_ignored_and_holds_nothing() {
     std::atomic<int> computes{0};
     ContinuationWorker worker(
-        [&](const cxxime::ContinuationWork&, const cxxime::EngineRuntimeState&) {
+        [&](const cxxime::ContinuationWork&, const cxxime::EngineRuntimeState&,
+            const ContinuationWorker::Stale&) {
             ++computes;
             return true;
         },
@@ -406,7 +417,8 @@ void test_continuation_submit_after_stop_is_ignored_and_holds_nothing() {
 void test_continuation_stop_while_waiting_for_a_delayed_job() {
     for (int round = 0; round < 40; ++round) {
         ContinuationWorker worker(
-            [](const cxxime::ContinuationWork&, const cxxime::EngineRuntimeState&) { return true; },
+            [](const cxxime::ContinuationWork&, const cxxime::EngineRuntimeState&,
+                const ContinuationWorker::Stale&) { return true; },
             [](std::uint32_t, const std::string&) { CHECK(false); });
         worker.submit(1, "later", make_work("later"), make_runtime(), 60s);
         worker.submit(2, "later too", make_work("later too"), make_runtime(), 90s);
@@ -420,7 +432,8 @@ void test_continuation_stop_while_waiting_for_a_delayed_job() {
 void test_continuation_replacing_the_job_it_waits_for() {
     Log<std::string> computed;
     ContinuationWorker worker(
-        [&](const cxxime::ContinuationWork& work, const cxxime::EngineRuntimeState&) {
+        [&](const cxxime::ContinuationWork& work, const cxxime::EngineRuntimeState&,
+            const ContinuationWorker::Stale&) {
             computed.add(work.context);
             return true;
         },
@@ -440,7 +453,8 @@ void test_continuation_done_may_submit_again() {
     Log<std::string> done;
     ContinuationWorker* self = nullptr;
     ContinuationWorker worker(
-        [](const cxxime::ContinuationWork&, const cxxime::EngineRuntimeState&) { return true; },
+        [](const cxxime::ContinuationWork&, const cxxime::EngineRuntimeState&,
+            const ContinuationWorker::Stale&) { return true; },
         [&](std::uint32_t session, const std::string& key) {
             done.add(key);
             if (key == "first") self->submit(session, "second", make_work("second"), make_runtime());
@@ -466,7 +480,8 @@ void test_continuation_stress_submits_against_stop() {
         std::mutex mutex;
         std::map<std::uint32_t, int> last_reported;
         ContinuationWorker worker(
-            [&](const cxxime::ContinuationWork&, const cxxime::EngineRuntimeState&) {
+            [&](const cxxime::ContinuationWork&, const cxxime::EngineRuntimeState&,
+                const ContinuationWorker::Stale&) {
                 CHECK(in_callback.fetch_add(1) == 0);
                 in_callback.fetch_sub(1);
                 return true;

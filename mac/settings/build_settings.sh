@@ -259,16 +259,40 @@ if [ "$interop" -eq 1 ]; then
         echo "pack oracle: SKIPPED (the engine's lookup did not build; see $out/pack-oracle-build.log)"
     fi
 fi
+# The two oracles below compile the engine's configuration code, which needs the schemes, the skins
+# (with miniz, which is C and whose export header CMake normally generates) and the platform layer.
+config_oracle() {
+    /usr/bin/c++ -std=c++17 -isysroot "$sdk" -mmacosx-version-min="$min_macos" -O1 -Wall -Wextra -Werror \
+        -DMINIZ_NO_ZLIB_COMPATIBLE_NAMES -I"$root/engine/include" -I"$root/engine/src" \
+        -I"$root/shared/include" -I"$root/platform/include" -isystem "$root/third_party/nlohmann" \
+        -I"$root/third_party/nlohmann" -I"$root/third_party/miniz" -I"$out/miniz" "$@" \
+        "$root/engine/src/config.cc" "$root/engine/src/config_skin.cc" "$root/engine/src/context_budget.cc" \
+        "$root/engine/src/model_provider.cc" "$root/engine/src/output_composer.cc" \
+        "$root/engine/src/pinyin_scheme.cc" "$root/engine/src/punctuation.cc" \
+        "$root/engine/src/scheme_package.cc" "$root/shared/src/data_path.cc" \
+        "$root/shared/src/diagnostics_config.cc" "$root/shared/src/keyboard_shortcut.cc" \
+        "$root/shared/src/skin_image_check.cc" "$root/shared/src/skin_package.cc" "$root/shared/src/utf8_path.cc" \
+        "$root/platform/macos/file.cc" "$root/platform/macos/log.cc" "$root/platform/macos/paths.cc" \
+        "$root/platform/macos/plugin.cc" "$root/platform/macos/system.cc" "$root/platform/macos/unicode.cc" \
+        "$out"/miniz/*.o \
+        -framework CoreFoundation
+}
+if [ "$interop" -eq 1 ]; then
+    mkdir -p "$out/miniz"
+    printf '#define MINIZ_EXPORT\n' > "$out/miniz/miniz_export.h"
+    : > "$out/miniz-build.log"
+    for name in miniz miniz_tdef miniz_tinfl miniz_zip; do
+        # A failure shows as the oracles not linking.
+        /usr/bin/cc -isysroot "$sdk" -mmacosx-version-min="$min_macos" -O1 -DMINIZ_NO_ZLIB_COMPATIBLE_NAMES \
+            -I"$out/miniz" -I"$root/third_party/miniz" -c "$root/third_party/miniz/$name.c" \
+            -o "$out/miniz/$name.o" >> "$out/miniz-build.log" 2>&1 || true
+    done
+fi
 # The engine's switch key rules and the Windows program's boxes as they are, for the differential
 # tests of the Swift port (Tests/SwitchKeyOracleTests.swift). Optional, as the interop server.
 switch_oracle=""
 if [ "$interop" -eq 1 ]; then
-    if /usr/bin/c++ -std=c++17 -isysroot "$sdk" -mmacosx-version-min="$min_macos" -O1 -Wall -Wextra -Werror \
-        -I"$here/Tests/interop/windows_shim" -I"$root/settings" -I"$root/engine/include" -I"$root/engine/src" \
-        -I"$root/shared/include" -I"$root/platform/include" -I"$root/third_party/nlohmann" \
-        "$root/settings/switch_keys.cc" "$root/engine/src/config.cc" "$root/engine/src/pinyin_scheme.cc" \
-        "$root/engine/src/punctuation.cc" "$root/engine/src/output_composer.cc" \
-        "$root/shared/src/keyboard_shortcut.cc" "$root/shared/src/diagnostics_config.cc" \
+    if config_oracle -I"$here/Tests/interop/windows_shim" -I"$root/settings" "$root/settings/switch_keys.cc" \
         "$here/Tests/interop/switch_key_oracle.cc" -o "$out/switch-key-oracle" > "$out/switch-oracle-build.log" 2>&1; then
         switch_oracle="$out/switch-key-oracle"
         echo "switch key oracle: $switch_oracle"
@@ -280,14 +304,9 @@ fi
 # Tests/PunctuationOracleTests.swift. Optional, as the interop server.
 punctuation_oracle=""
 if [ "$interop" -eq 1 ]; then
-    if /usr/bin/c++ -std=c++17 -isysroot "$sdk" -mmacosx-version-min="$min_macos" -O1 -Wall -Wextra -Werror \
-        -I"$root/engine/include" -I"$root/platform/include" -I"$root/shared/include" -I"$root/ipc/include" \
-        -isystem "$root/third_party/nlohmann" -I"$root/third_party/nlohmann" -I"$root/server/src" \
-        "$root/engine/src/config.cc" "$root/engine/src/punctuation.cc" "$root/engine/src/output_composer.cc" \
-        "$root/engine/src/pinyin_scheme.cc" "$root/shared/src/diagnostics_config.cc" \
-        "$root/shared/src/keyboard_shortcut.cc" "$root/server/src/config_store.cc" "$root/platform/macos/file.cc" \
-        "$root/platform/macos/unicode.cc" "$here/Tests/interop/punctuation_oracle.cc" \
-        -framework CoreFoundation -o "$out/punctuation-oracle" > "$out/punctuation-oracle-build.log" 2>&1; then
+    if config_oracle -I"$root/ipc/include" -I"$root/server/src" "$root/server/src/config_store.cc" \
+        "$root/server/src/skin_loader.cc" "$here/Tests/interop/punctuation_oracle.cc" \
+        -o "$out/punctuation-oracle" > "$out/punctuation-oracle-build.log" 2>&1; then
         punctuation_oracle="$out/punctuation-oracle"
         echo "punctuation oracle: $punctuation_oracle"
     else

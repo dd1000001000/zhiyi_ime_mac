@@ -13,7 +13,8 @@
 //   mac-v<version>/<product>-v<version>.pkg
 // The key is that of the macOS updates, never the built-in one of the language packs and models.
 // The names differ from Windows' latest.json, so a Windows program never reads a macOS release and
-// the other way round.
+// the other way round. They are on GitHub only: the ModelScope mirror (PackSources.swift) has the
+// language packs and models, and no macOS manifest.
 
 import Foundation
 

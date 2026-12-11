@@ -43,16 +43,18 @@ fi
 # The sources under test: the adapter (pure Swift) and the layout types it uses
 # (CandidatePageInput, PreeditInput, CandidatePageDirection), and the App's settings parser
 # (Settings.swift: the runtime JSON -> AdapterSettings, CandidateStyle) with the log it uses. They
-# import Foundation and os only (no AppKit, no bridge).
+# import Foundation and os only (no AppKit, no bridge). And the App's plugin confirmation window
+# (PluginConfirmation.swift: AppKit; the tests put no window on screen).
 adapter="$root/mac/ime/Adapter"
 layout="$root/mac/candidate/Sources/Layout"
 app_settings="$root/mac/ime/App/Settings.swift"
 app_log="$root/mac/ime/App/Log.swift"
+app_confirm="$root/mac/ime/App/PluginConfirmation.swift"
 
 # 1. Everything must type-check against the contract.
 # shellcheck disable=SC2086
 xcrun --sdk macosx swiftc $common $extra_flags -typecheck \
-    "$adapter"/*.swift "$layout"/*.swift "$app_settings" "$app_log" "$here"/*.swift "$here"/Fakes/*.swift $extra_tests
+    "$adapter"/*.swift "$layout"/*.swift "$app_settings" "$app_log" "$app_confirm" "$here"/*.swift "$here"/Fakes/*.swift $extra_tests
 
 if [ "$typecheck_only" -eq 1 ]; then
     echo "typecheck ok"
@@ -63,7 +65,7 @@ fi
 # a temporary directory: these tests touch no file, but nothing of the user's is in reach either.
 # shellcheck disable=SC2086
 xcrun --sdk macosx swiftc $common $extra_flags -Onone -o "$out/ime-adapter-tests" \
-    "$adapter"/*.swift "$layout"/*.swift "$app_settings" "$app_log" "$here"/*.swift "$here"/Fakes/*.swift $extra_tests
+    "$adapter"/*.swift "$layout"/*.swift "$app_settings" "$app_log" "$app_confirm" "$here"/*.swift "$here"/Fakes/*.swift $extra_tests
 
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/zhiyi-ime-tests.XXXXXX")"
 trap 'rm -rf "$scratch"' EXIT

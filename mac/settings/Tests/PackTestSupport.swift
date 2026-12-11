@@ -126,9 +126,17 @@ struct ServedFile: Sendable {
     var reset = false          // a dropped answer ends with a reset instead of a close
     var ignoreRange = false
     var status: Int?           // answer with this status and no body
+    var statusTimes: Int?      // ... only to this many requests (nil: to all)
     var redirect: String?      // answer 302 to this address
     var stallAfter: Int?       // send this much and then nothing (until the server stops)
     var extra: Data = Data()   // sent after the body, without a length
+    var type = "application/octet-stream"
+    /// A range is answered with "200 OK" and Content-Range, as ModelScope does for small files.
+    var okForRange = false
+    /// The body goes this many bytes at a time, 20 ms apart.
+    var trickle: Int?
+    /// Every answer ends after the next of these many bytes, in turn (it says the whole length).
+    var cuts: [Int] = []
 }
 
 struct ServedRequest: Sendable {
@@ -211,8 +219,16 @@ final class TestServer: @unchecked Sendable {
         let (served, dropping) = lock.withLock { () -> (ServedFile?, Bool) in
             log.append(ServedRequest(path: path, headers: headers))
             var file = files[path]
-            let dropping = (file?.drops ?? 0) > 0
+            var dropping = (file?.drops ?? 0) > 0
             if dropping { file!.drops -= 1; files[path] = file }
+            if let cut = file?.cuts.first {
+                files[path]!.cuts = Array(file!.cuts.dropFirst()) + [cut]
+                file!.dropAfter = cut
+                dropping = true
+            }
+            if let times = file?.statusTimes {
+                if times > 0 { files[path]!.statusTimes = times - 1 } else { file!.status = nil }
+            }
             return (file, dropping)
         }
         func head(_ status: String, _ more: [String]) -> Data {
@@ -227,10 +243,20 @@ final class TestServer: @unchecked Sendable {
             if from >= file.body.count { return send(client, head("416 Range Not Satisfiable", ["Content-Length: 0"])) }
         }
         let rest = Data(file.body.dropFirst(from))
-        var more = ["Content-Type: application/octet-stream"]
+        var more = ["Content-Type: " + file.type]
         if file.extra.isEmpty { more.append("Content-Length: \(rest.count)") }
         if from > 0 { more.append("Content-Range: bytes \(from)-\(file.body.count - 1)/\(file.body.count)") }
-        send(client, head(from > 0 ? "206 Partial Content" : "200 OK", more))
+        send(client, head(from > 0 && !file.okForRange ? "206 Partial Content" : "200 OK", more))
+        if let step = file.trickle {
+            var at = rest.startIndex
+            while at < rest.endIndex && !isStopped {
+                let next = min(at + step, rest.endIndex)
+                send(client, Data(rest[at..<next]))
+                at = next
+                usleep(20_000)
+            }
+            return
+        }
         if let stall = file.stallAfter {
             send(client, Data(rest.prefix(stall)))
             while !isStopped && recvWouldBlock(client) { usleep(10_000) }

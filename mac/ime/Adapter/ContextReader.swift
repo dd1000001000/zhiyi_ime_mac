@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
-// The text before the caret, for the reranking model (laya): read before a key that may start
-// text input, never in secure input and never in a terminal. On with laya.enable
+// The text before the caret, for the model and the offline translator: read before a key that may
+// start text input, never in secure input and never in a terminal. On when the engine wants it
 // (`AdapterSettings.readsContext`, InputAdapter.readContextIfStarting).
 // What the application cannot give is not guessed here: the engine keeps its own history of what
 // this input method committed and falls back to it when `textRead` is false.
@@ -9,7 +9,8 @@
 import Foundation
 
 enum ContextReader {
-    /// The most UTF-16 units read before the caret.
+    /// The UTF-16 units read before the caret when the settings do not say how many
+    /// (`AdapterSettings.contextReadUnits`).
     static let maximumUnits = 256
 
     /// Programs whose "text before the caret" is a command line or a screen, not prose.
@@ -23,6 +24,11 @@ enum ContextReader {
         "com.mitchellh.ghostty",
         "dev.warp.Warp-Stable",
         "co.zeit.hyper",
+        "org.tabby",
+        "com.raphaelamorim.rio",
+        "dev.commandline.waveterm",
+        "dev.warp.Warp-Preview",
+        "com.termius-dmg.mac",
     ]
 
     enum Result: Equatable {
@@ -34,16 +40,19 @@ enum ContextReader {
         case text(String)
     }
 
+    /// `maximum` 0: nothing uses the characters; the box is reported all the same, as empty (the
+    /// Windows read with no units), and the application is not asked for text.
     @MainActor
-    static func read(from client: TextClient) -> Result {
+    static func read(from client: TextClient, maximum: Int = maximumUnits) -> Result {
         if client.isSecureInputActive { return .skipped }
         if let bundle = client.bundleIdentifier, terminalBundleIdentifiers.contains(bundle) {
             return .skipped
         }
+        if maximum <= 0 { return .text("") }
         let selection = client.selectedRange()
         guard selection.location != NSNotFound, selection.location >= 0 else { return .unavailable }
         if selection.location == 0 { return .text("") }
-        let start = max(0, selection.location - maximumUnits)
+        let start = max(0, selection.location - maximum)
         guard var text = client.text(in: NSRange(location: start, length: selection.location - start))
         else { return .unavailable }
         // The first unit may have been the second half of a surrogate pair: the application's
@@ -52,8 +61,8 @@ enum ContextReader {
             text = String(text.unicodeScalars.dropFirst())
         }
         // An application that gave more than was asked for: keep the end.
-        if text.utf16.count > maximumUnits {
-            let excess = text.utf16.count - maximumUnits
+        if text.utf16.count > maximum {
+            let excess = text.utf16.count - maximum
             let cut = Utf16Offsets.boundary(excess, in: text)
             let index = text.utf16.index(text.utf16.startIndex, offsetBy: cut)
             text = String(text[index...])

@@ -54,6 +54,17 @@ func allScenes() -> [Scene] {
             add("partial-long") { $0.levels = spokenLevels(); $0.partial = english ? longEnglish : longChinese }
             add("partial-emoji") { $0.levels = spokenLevels(); $0.partial = longMixed }
             add("recognizing") { $0.mode = .recognizing; $0.phase = 0.2 }
+            add("recognizing-plugin") {
+                $0.mode = .recognizing
+                $0.phase = 0.2
+                $0.wait = VoiceOverlayWait(name: english ? "Echo recognizer" : "回声识别", seconds: 12)
+            }
+            add("recognizing-kept") {
+                $0.mode = .recognizing
+                $0.phase = 0.2
+                $0.wait = VoiceOverlayWait(name: english ? "Echo recognizer" : "回声识别", seconds: 3)
+                $0.partial = english ? longEnglish : longChinese
+            }
             for message in VoiceOverlayMessage.allCases {
                 add("message-\(message)") { $0.mode = .message; $0.message = message }
             }
@@ -165,7 +176,7 @@ func registerSnapshotTests() {
 
     T.test("snapshot: every state and message, light and dark, zh and en") {
         let scenes = allScenes()
-        T.expectEqual(scenes.count, 4 * (8 + VoiceOverlayMessage.allCases.count))
+        T.expectEqual(scenes.count, 4 * (10 + VoiceOverlayMessage.allCases.count))
         for scene in scenes {
             let view = makeView(scene)
             T.expect(view.window == nil)

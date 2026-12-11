@@ -15,7 +15,9 @@ struct DictionaryPage: View {
             Section(text.tr("dictionary.card")) {
                 HintedToggle(title: text.tr("dictionary.learning"), hint: text.tr("dictionary.learning_hint"),
                              isOn: model.boolBinding("engine.candidate_learning"))
+                    .searchAnchor("learning")
                 Button(text.tr("dictionary.clear")) { confirmClear = true }
+                    .searchAnchor("clear-learning")
                 if clearedNotice { HintText(text.tr("dictionary.clear_done")) }
             }
             // Export… and Import… (BackupViews.swift; what they do: Core/UserFilesLogic.swift).
