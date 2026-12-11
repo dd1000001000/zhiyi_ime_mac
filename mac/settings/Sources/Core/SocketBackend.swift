@@ -48,8 +48,8 @@ import Foundation
 struct SocketBackendOptions: Sendable {
     /// How long `loadConfig` waits for the first snapshot when the connection attempt is not over.
     var loadTimeout: TimeInterval = 2
-    /// A patch fails when no connection carried it within this time; a request's connection and
-    /// write must be done within it.
+    /// A patch fails when no connection carried it within this time; a request's connection must be
+    /// made within it (its write then has `ioTimeout`).
     var connectTimeout: TimeInterval = 2
     /// The answer to a patch (the server writes the file and applies it: settings/editor_app.cc
     /// gives a save 10 s).
@@ -385,7 +385,8 @@ final class SocketBackend: SettingsBackend, @unchecked Sendable {
                                                 deadline: connectDeadline, stopFD: cancel.readFD, retry: true)
         if connected.error != 0 { return .failure(requestError(connected.error)) }
         defer { close(connected.fd) }
-        let written = ControlSocketIO.writeAll(connected.fd, packet, stopFD: cancel.readFD, deadline: connectDeadline)
+        // The send has a time of its own: a connection made as the connect wait ended still carries it.
+        let written = ControlSocketIO.writeAll(connected.fd, packet, stopFD: cancel.readFD, deadline: .after(options.ioTimeout))
         if written != 0 { return .failure(requestError(written)) }
         let answer = ControlSocketIO.readFrame(connected.fd, stopFD: cancel.readFD, deadline: .after(answerTime))
         guard let frame = answer.frame else { return .failure(requestError(answer.error)) }

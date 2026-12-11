@@ -129,7 +129,8 @@ extension SocketBackend: DataFolderTransport {
                                                 deadline: connectDeadline, stopFD: cancel.readFD, retry: true)
         if connected.error != 0 { return .failure(failure(connected.error)) }
         defer { close(connected.fd) }
-        let written = ControlSocketIO.writeAll(connected.fd, packet, stopFD: cancel.readFD, deadline: connectDeadline)
+        // The send has a time of its own: a connection made as the connect wait ended still carries it.
+        let written = ControlSocketIO.writeAll(connected.fd, packet, stopFD: cancel.readFD, deadline: .after(options.ioTimeout))
         if written != 0 { return .failure(failure(written)) }
         let answer = ControlSocketIO.readFrame(connected.fd, stopFD: cancel.readFD, deadline: .after(answerTime))
         guard let frame = answer.frame else { return .failure(failure(answer.error)) }

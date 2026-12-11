@@ -169,9 +169,12 @@ SkyPile-150B 的科技类网页（Skywork Community License）、C4 中文部分
 - 底座模型是公开的：libime（https://github.com/fcitx/libime）和 youmo-ime（https://github.com/Sraw/youmo-ime），
   `THIRD_PARTY_NOTICES.txt` 把两者记为 LGPL-2.1-or-later。
 - 混合、裁剪用的转换脚本和模型训练代码不公开。
+- `zh.ngram` 的文本（ARPA）版本放在
+  [zhiyi_models 的 ngram-zh-1017 发布页](https://github.com/dd1000001000/zhiyi_models/releases/tag/ngram-zh-1017)：
+  它是从发布的成品文件导出的，数据相同，不是当初生成它所用的输入文件。
 - LGPL-2.1 第 4 节要求以目标码或可执行形式分发时附上对应的完整源码，或在同一处提供同等的获取方式（全文见
   包内 `LGPL-2.1.txt`）。安装包里是成品数据文件；如上所述，混合、裁剪它所用的脚本不公开。本页不判断现在公开的内容
-  是否满足这一条。不带它也能构建（不给 `ZHIYI_NGRAM_PATH`，见[从源码构建](build.md)）。
+  （含上面的文本版）是否满足这一条。不带它也能构建（不给 `ZHIYI_NGRAM_PATH`，见[从源码构建](build.md)）。
 
 ## 设置程序下载的
 
@@ -192,9 +195,10 @@ Qwen3-ASR 的下载带 `LICENSE-Qwen3-ASR.txt`，其中的 Silero VAD 没有单�
 Mac 版只下载模型文件，下载里不带许可文本和署名；它们在应用内的 `zhiyi-mt-NOTICE.txt`。清单里给 Windows 版的运行库
 压缩包带有 `licenses/LICENSE-zhiyi-mt.txt`（写的是 v4）。
 
-翻译模型的训练数据：zhiyi_models 仓库 translator-v3、translator-v4 的发布说明写明被翻译的原文取自 SkyPile-150B、
-LCCC、C4 和 Tatoeba；v5（V5-Preview）由 v4 一系续训而来，带上文的译文由 Qwen3.8-27B 写成，强化学习时用 GlotLID
-判断语种。之后几版的发布说明没有写新增数据的原文来源。`zhiyi-mt-NOTICE.txt` 照此写。
+翻译模型的训练数据：随 V5-Preview 发布的 NOTICE（huggingface.co/zhiyi-ime/zhiyi-ime-translator-0.5B）写明被翻译的
+原文取自 SkyPile-150B、LCCC、C4 与 mC4、FineWeb-2、粤语维基百科和 Tatoeba；带上文的译文由 Qwen3.8-27B 写成，强化学习时用
+GlotLID 判断语种；应用下载的文件另带词性头，用 Qwen3.8-27B、GLM-5.3 的标注和 Universal Dependencies 2.18 树库训练。
+LCCC 以 MIT 发布，它的作者另声明数据集仅限科研用途。`zhiyi-mt-NOTICE.txt` 和 `THIRD_PARTY_NOTICES.txt` 照此写。
 
 ## 只在构建时用、不进包
 

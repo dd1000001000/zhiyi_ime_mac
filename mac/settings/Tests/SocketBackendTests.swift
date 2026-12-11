@@ -443,7 +443,10 @@ func registerSocketBackendTests() {
         // Attempts at 0, then pauses of 0.05, 0.1, 0.2, 0.2, ...: at most 9 in 1.5 s (a busy machine
         // makes fewer); a loop without the pause makes thousands.
         TestKit.expect(count >= 2 && count <= 12, "\(count) connections in 1.5 s")
-        TestKit.expectEqual(backend.connectionCount, count)
+        // The backend still retries: stop it, then count what connected after the window.
+        backend.stop()
+        let late = await server.acceptAndHangUp(for: 0.2)
+        TestKit.expectEqual(backend.connectionCount, count + late)
     }
 
     TestKit.test("socket: when nothing listens, the load fails at once and a patch after connectTimeout") {

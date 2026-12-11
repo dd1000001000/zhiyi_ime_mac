@@ -21,19 +21,28 @@ https://huggingface.co/Qwen , Apache License 2.0), and GlotLID
 (https://huggingface.co/cis-lmu/glotlid , Apache License 2.0 with its authors' additional notices)
 told the language of translations in its reinforcement learning.
 
-Text translated for training. The release notes of versions 3 and 4
-(https://github.com/dd1000001000/zhiyi_models/releases) say that the source texts came from the
-following. Version 5 was trained further from the version 4 line; the release notes of the later
-versions do not name the sources of the text added after version 4.
+Version 5 as downloaded also has a part-of-speech head in the metadata of its GGUF file. It was
+trained on labels generated with Qwen3.8-27B and GLM-5.3 (Zhipu AI) and on the words of these
+Universal Dependencies 2.18 treebanks (https://universaldependencies.org; licenses per treebank,
+CC BY-SA 4.0 or CC BY 4.0): Chinese GSDSimp, Japanese GSDLUW, Korean KAIST and GSD, Vietnamese
+VTB, Russian GSD and Taiga, German GSD, French GSD, Spanish GSD and AnCora, English EWT.
+
+LMT-60 was itself continued from Qwen3 (https://huggingface.co/Qwen/Qwen3-0.6B-Base), Copyright 2024
+Alibaba Cloud, Apache License 2.0.
+
+Text translated for training. The notice published with Version 5 (V5-Preview)
+(https://huggingface.co/zhiyi-ime/zhiyi-ime-translator-0.5B) says that the source texts were
+drawn from:
 - SkyPile-150B (Skywork), https://huggingface.co/datasets/Skywork/SkyPile-150B,
   Skywork Community License;
-- LCCC (Wang et al., 2020), https://github.com/thu-coai/CDial-GPT, MIT License;
-- C4 (Raffel et al., 2020), https://huggingface.co/datasets/allenai/c4, ODC-By 1.0
+- LCCC (Wang et al., 2020), https://github.com/thu-coai/CDial-GPT, MIT License; its authors also
+  state that the data set is for research use only;
+- C4 and mC4 (Raffel et al., 2020), https://huggingface.co/datasets/allenai/c4, ODC-By 1.0
   (https://opendatacommons.org/licenses/by/1-0/), also subject to Common Crawl's Terms of Use
   (https://commoncrawl.org/terms-of-use);
+- FineWeb-2 (Hugging Face), ODC-By 1.0;
+- the Cantonese Wikipedia, CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/);
 - Tatoeba, https://tatoeba.org, CC BY 2.0 FR (https://creativecommons.org/licenses/by/2.0/fr/).
-The project's model pages also list mC4 and SODA (https://huggingface.co/datasets/allenai/soda,
-CC BY 4.0) among the training text of its models, without saying which model used them.
 
 The llama-server in Contents/Helpers
 ------------------------------------

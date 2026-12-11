@@ -240,6 +240,23 @@ func registerDataFolderTests() {
         TestKit.expect(flow.canChange, "the card works without being opened again")
     }
 
+    TestKit.test("data folder: a connection made as the connect wait ends still carries the request") {
+        // No time to wait at all: the one attempt connects with the connect deadline already passed.
+        guard let session = DataFolderSocket.session(connectTimeout: 0) else { return }
+        defer { session.close() }
+        let query = Task { try await session.client.query() }
+        await DataFolderSocket.serve(session.server, "query", DataFolderSocket.query())
+        do { _ = try await query.value } catch { TestKit.fail("the data folder request: \(error)") }
+
+        let words = Task { try await session.backend.request(.wordList, payload: Array(#"{"operation":"query"}"#.utf8)) }
+        guard let taken = await DataFolderSocket.take(session.server) else {
+            words.cancel()
+            return TestKit.fail("no word list request")
+        }
+        await DataFolderSocket.answer(taken, #"{"ok":1}"#, type: 13)
+        TestKit.expectEqual(try? await words.value, Array(#"{"ok":1}"#.utf8))
+    }
+
     TestKit.test("data folder: the folder dialog opens in the folder that holds the data folder") {
         TestKit.expectEqual(DataFolderFlow.panelStartFolder(current: "/Volumes/D/Stuff/ZhiyiIME/")?.path, "/Volumes/D/Stuff")
         TestKit.expectEqual(DataFolderFlow.panelStartFolder(current: "/Volumes/D/Stuff/ZhiyiIME")?.path, "/Volumes/D/Stuff")
