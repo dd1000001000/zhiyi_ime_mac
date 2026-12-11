@@ -1,8 +1,8 @@
 #!/bin/bash
 # Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 #
-# The builds and the public tests of the macOS port, as .github/workflows/macos-ci.yml runs them;
-# a person runs the same commands the same way:
+# The builds and the public tests of the macOS port, as .github/workflows/macos-ci.yml runs them
+# (one part per runner, side by side); a person runs the same commands the same way:
 #
 #   mac/release/ci_tests.sh PART...      PART: core, swift, app, release-app, scripts, or all
 #

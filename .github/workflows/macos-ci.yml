@@ -23,10 +23,28 @@ concurrency:
 
 jobs:
   test:
-    name: Build and test (arm64)
+    # One runner per part of ci_tests.sh, side by side: in one job they took about 1 h 50 min in a
+    # row, mostly the packaging script checks (about 55 min), which now set the wall time. The parts
+    # share nothing (app and release-app each build their own C++; on one machine they shared it).
+    name: ${{ matrix.name }} (arm64)
     runs-on: xcode-27
-    # The tests take tens of minutes on a developer's Mac; hosted runners have fewer cores.
-    timeout-minutes: 180
+    timeout-minutes: 120
+    strategy:
+      # Every part reports, even when another fails.
+      fail-fast: false
+      matrix:
+        include:
+          - part: core
+            name: C++ build and tests
+          - part: swift
+            name: Swift tests
+          - part: app
+            name: App, key checklists and package
+          # What is published (the release workflow builds it with the optional parts and signs it).
+          - part: release-app
+            name: Release identity - app, key checklists and package
+          - part: scripts
+            name: Script checks
 
     steps:
       - name: Check out source
@@ -47,18 +65,7 @@ jobs:
           xcodebuild -version
           test "$(xcodebuild -version | head -n 1)" = "Xcode 27.2"
 
-      - name: C++ build and tests
-        run: mac/release/ci_tests.sh core
-
-      - name: Swift tests
-        run: mac/release/ci_tests.sh swift
-
-      - name: App, key checklists and package
-        run: mac/release/ci_tests.sh app
-
-      # What is published (the release workflow builds it with the optional parts and signs it).
-      - name: Release identity - app, key checklists and package
-        run: mac/release/ci_tests.sh release-app
-
-      - name: Script checks
-        run: mac/release/ci_tests.sh scripts
+      - name: ${{ matrix.name }}
+        run: mac/release/ci_tests.sh "$PART"
+        env:
+          PART: ${{ matrix.part }}
