@@ -5,7 +5,7 @@
 - [Building from source](build.md) (Chinese)
 - [Licence inventory](licenses.md) (Chinese)
 - [Privacy notes, macOS section](../privacy.en.md#macos)
-- [Release notes for 1.8.0](../release-notes/1.8.0.en-US.md)
+- Release notes for [1.8.1](../release-notes/1.8.1.en-US.md) and [1.8.0](../release-notes/1.8.0.en-US.md)
 - Features: [Auxiliary codes](../aux-code.en.md), [Input scheme packs](../schemes.md) (Chinese), [Skins](../skins.en.md),
   [Next words](../next-words.md) (Chinese), [Model plugins](../model-plugins.en.md)
 

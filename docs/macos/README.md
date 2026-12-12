@@ -5,7 +5,7 @@
 - [从源码构建](build.md)
 - [许可证清单](licenses.md)
 - [隐私说明（含 macOS 一节）](../privacy.md#macos-版)
-- [1.8.0 版本说明](../release-notes/1.8.0.zh-CN.md)
+- [1.8.1 版本说明](../release-notes/1.8.1.zh-CN.md)、[1.8.0 版本说明](../release-notes/1.8.0.zh-CN.md)
 - 功能说明：[辅助码](../aux-code.md)、[输入方案包](../schemes.md)、[皮肤](../skins.md)、[联想](../next-words.md)、
   [模型插件](../model-plugins.md)
 

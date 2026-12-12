@@ -5,7 +5,7 @@
 > 轻量 · 开源 · 懂上文 —— 根据光标前的文字推荐候选的 macOS 中英文输入法
 
 知意（Zhiyi）是一个中英文输入法。本仓库是它的 **macOS 版**，面向 **macOS 14 及更新、Apple 芯片（arm64）** 的 Mac，
-不支持 Intel Mac。当前版本 **1.8.0**（[版本说明](docs/release-notes/1.8.0.zh-CN.md)），是 macOS 版第一个不带 beta 的版本。
+不支持 Intel Mac。当前版本 **1.8.1**（[版本说明](docs/release-notes/1.8.1.zh-CN.md)），是 1.8.0 的修复版本；1.8.0 是 macOS 版第一个不带 beta 的版本。
 
 ## 当前状态
 

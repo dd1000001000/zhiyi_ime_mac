@@ -6,8 +6,8 @@
 > candidates by the text before the caret
 
 Zhiyi (知意) is a Chinese/English input method. This repository is its **macOS version**, for Macs with
-**macOS 14 or later and Apple silicon (arm64)**; Intel Macs are not supported. The current version is **1.8.0**
-([release notes](docs/release-notes/1.8.0.en-US.md)), the first macOS release that is not a beta.
+**macOS 14 or later and Apple silicon (arm64)**; Intel Macs are not supported. The current version is **1.8.1**
+([release notes](docs/release-notes/1.8.1.en-US.md)), a fix release of 1.8.0, the first macOS release that is not a beta.
 
 ## Status
 
