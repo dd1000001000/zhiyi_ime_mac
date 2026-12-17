@@ -77,3 +77,7 @@ Windows 版的程序本身（输入法组件、候选窗口、安装程序等）
 离线翻译用 [llama.cpp](https://github.com/ggml-org/llama.cpp)（MIT）。上文推荐、离线翻译和语音识别用到的模型与训练数据，
 它们的来源和许可见上面列出的各份声明；知意自己训练的模型在 [zhiyi_models](https://github.com/dd1000001000/zhiyi_models)，
 学习模式的语言包词表在 [zhiyi-glossary](https://github.com/dd1000001000/zhiyi-glossary)。
+
+感谢为 macOS 版贡献代码的朋友：
+
+- [@ZSGe](https://github.com/ZSGe)：修复 QQ 等 Electron 程序里打拼音时候选框自己消失的问题（[#2](https://github.com/dd1000001000/zhiyi_ime_mac/pull/2)，1.8.3）

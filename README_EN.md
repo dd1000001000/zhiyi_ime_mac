@@ -109,3 +109,8 @@ translation uses [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT). The s
 models and training data behind recommendation, offline translation and voice recognition are in the notices
 listed above; the models Zhiyi trained are in [zhiyi_models](https://github.com/dd1000001000/zhiyi_models) and
 the language-pack word lists of learning mode in [zhiyi-glossary](https://github.com/dd1000001000/zhiyi-glossary).
+
+Thanks to the people who contributed code to the macOS version:
+
+- [@ZSGe](https://github.com/ZSGe): fixed the candidate box vanishing while typing pinyin in QQ and other Electron
+  programs ([#2](https://github.com/dd1000001000/zhiyi_ime_mac/pull/2), 1.8.3)
