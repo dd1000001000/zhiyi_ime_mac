@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
 // Candidate rows: where the label, text, comment, learning gloss and highlight of every
-// candidate go, in the horizontal and the vertical layout. Port of ui/src/layout.cc.
+// candidate go, in the horizontal and the vertical layout. Port of ui/src/layout.cc (Windows
+// 1.8.3; the expanded panel of the horizontal layout is in ExpandedLayout.swift).
 //
 // Coordinates are points with the origin at the top left of the window content and y growing
 // downward (an NSView with isFlipped = true draws them as they are). Every number is a whole
@@ -12,7 +13,8 @@ import Foundation
 
 /// A candidate laid out in a window.
 struct CandidateRow: Equatable {
-    /// Index within the page (0 is the first candidate; its label is "1.").
+    /// Index within the page (0 is the first candidate; its label is "1."). In the expanded panel,
+    /// the row's place in `rows` (hover and highlight go by it).
     var index: Int
     var label: String
     /// The text as drawn: shortened in the middle when it is the only candidate and too wide.
@@ -28,9 +30,32 @@ struct CandidateRow: Equatable {
     var recommended: Bool
     /// The space kept after the text of a recommended candidate for its mark; zero otherwise.
     var markRect: CGRect
-    /// The translation as drawn ("n. now · adv. at present"); vertical layout only.
+    /// The translation as drawn ("n. now · adv. at present"). Vertical: one line in a column
+    /// after the candidates. Horizontal: under the candidate, its lines split by "\n", each
+    /// `glossLineHeight` tall from the top of `glossRect`.
     var gloss: String
     var glossRect: CGRect
+    /// The height of one line of a horizontal translation; 0 in the vertical layout.
+    var glossLineHeight: CGFloat = 0
+    /// Issue #69: a cell of the expanded panel after the page: its global index, by which a click
+    /// selects it. Nil for the page's own candidates (`index`).
+    var globalIndex: Int? = nil
+    /// Issue #69: the expanded panel labels only the highlight's row; the others keep the room.
+    var labelHidden = false
+
+    /// Where each line of the translation is drawn: the vertical layout's one line in `glossRect`,
+    /// or the horizontal layout's lines one under another (gloss_lines, render_context.h).
+    var glossLines: [(text: String, rect: CGRect)] {
+        if gloss.isEmpty { return [] }
+        if glossLineHeight <= 0 { return [(gloss, glossRect)] }
+        var top = glossRect.top
+        return gloss.split(separator: "\n", omittingEmptySubsequences: false).map { line in
+            let rect = CGRect(left: glossRect.left, top: top, right: glossRect.right,
+                              bottom: top + glossLineHeight)
+            top += glossLineHeight
+            return (String(line), rect)
+        }
+    }
 }
 
 struct CandidateLayoutResult: Equatable {
@@ -39,6 +64,8 @@ struct CandidateLayoutResult: Equatable {
     var height: CGFloat = 0
     /// The measured height of one line of the candidate font.
     var rowHeight: CGFloat = 0
+    /// Horizontal: the lines of learning mode translations under the candidates (0: none).
+    var glossLines = 0
 }
 
 /// The size of the labels and the comments relative to the candidate font.
@@ -77,7 +104,7 @@ protocol TextExtentMeasuring: TextMeasuring {
     func drawnHeight(of text: String, font: FontSpec) -> CGFloat
 }
 
-private func formatComment(_ comment: String) -> String {
+func formatCandidateComment(_ comment: String) -> String {
     comment.isEmpty ? "" : " (" + comment + ")"
 }
 
@@ -97,18 +124,22 @@ private func rowHeight(_ m: RoundedMeasurer, font: FontSpec,
     return height
 }
 
-private func renderSlack(rowHeight: CGFloat) -> CGFloat {
+func renderSlack(rowHeight: CGFloat) -> CGFloat {
     max(2, (rowHeight / 4).rounded(.down))
 }
 
-private func contentRight(_ row: CandidateRow) -> CGFloat {
+func candidateContentRight(_ row: CandidateRow) -> CGFloat {
     row.comment.isEmpty ? row.textRect.right : row.commentRect.right
 }
 
 /// `text` shortened to fit `availableWidth` with an ellipsis in the middle: 70% of the room
 /// goes to the beginning, 30% to the end. Returns `text` itself when it fits.
+///
+/// `keepLast` (the expanded panel's narrow cells, issue #69): keep at least the last character
+/// when the room is so small that the 30% share would hold none, so the cut is still in the
+/// middle; and the room the split leaves unused goes to the beginning.
 func truncateMiddle(_ text: String, font: FontSpec, availableWidth: CGFloat,
-                    measurer: RoundedMeasurer) -> String {
+                    measurer: RoundedMeasurer, keepLast: Bool = false) -> String {
     if measurer.width(text, font) <= availableWidth { return text }
 
     let characters = Array(text)
@@ -131,8 +162,26 @@ func truncateMiddle(_ text: String, font: FontSpec, availableWidth: CGFloat,
         }
         return best
     }
-    let bestPrefix = longest(prefixTarget) { String(characters[0..<$0]) }
-    let bestSuffix = longest(suffixTarget) { String(characters[(characters.count - $0)...]) }
+    var bestPrefix = longest(prefixTarget) { String(characters[0..<$0]) }
+    var bestSuffix = longest(suffixTarget) { String(characters[(characters.count - $0)...]) }
+    if keepLast && bestSuffix == 0 && characters.count > 1 {
+        // The last character takes the room the 70/30 split left over, else one of the start's.
+        let lastWidth = measurer.width(String(characters[characters.count - 1]), font)
+        let prefixWidth = measurer.width(String(characters[0..<bestPrefix]), font)
+        if prefixWidth + lastWidth <= target {
+            bestSuffix = 1
+        } else if bestPrefix > 1 {
+            bestPrefix -= 1
+            bestSuffix = 1
+        }
+    }
+    if keepLast {
+        let suffixWidth = measurer.width(String(characters[(characters.count - bestSuffix)...]), font)
+        while bestPrefix + bestSuffix < characters.count
+            && measurer.width(String(characters[0..<(bestPrefix + 1)]), font) + suffixWidth <= target {
+            bestPrefix += 1
+        }
+    }
     if bestPrefix + bestSuffix >= characters.count { return text }
     return String(characters[0..<bestPrefix]) + ellipsis
         + String(characters[(characters.count - bestSuffix)...])
@@ -144,9 +193,16 @@ func truncateMiddle(_ text: String, font: FontSpec, availableWidth: CGFloat,
 /// then shows fewer candidates: see `rows.count`), except the first one, which is always shown
 /// and shortened in the middle when it alone is too wide. `pageTotal` > 1 reserves room for the
 /// page buttons at the end of the row.
+///
+/// Learning mode translations go under their candidates, wrapped onto more lines when long; the
+/// page gets the lines its longest one needs, at least `minGlossLines` (the window keeps the height
+/// while typing). No translation on the page and `minGlossLines` 0: no gloss lines.
+/// `expandButtonWidth` > 0 (issue #69): room for the expanded panel's open / close button after the
+/// page buttons, kept like theirs.
 func calculateHorizontalLayout(items: [CandidateItem], fontName: String, fontSize: Int,
                                config cfg: LayoutConfig, pageTotal: Int = 1,
                                letterLabels: Bool = false, typeScale: TypeScale = TypeScale(),
+                               minGlossLines: Int = 0, expandButtonWidth: CGFloat = 0,
                                measurer base: TextMeasuring) -> CandidateLayoutResult {
     let m = RoundedMeasurer(base: base)
     let font = FontSpec(name: fontName, typographicPoints: fontSize)
@@ -155,7 +211,7 @@ func calculateHorizontalLayout(items: [CandidateItem], fontName: String, fontSiz
     let commentFont = TypeScale.font(name: fontName, points: fontSize, scale: typeScale.comment)
     var result = CandidateLayoutResult()
     let rh = items.isEmpty ? m.lineHeight(font)
-        : rowHeight(m, font: font, texts: items.flatMap { [($0.text, font), (formatComment($0.comment), font)] })
+        : rowHeight(m, font: font, texts: items.flatMap { [($0.text, font), (formatCandidateComment($0.comment), font)] })
     result.rowHeight = rh
     if items.isEmpty {
         result.width = cfg.minWidth
@@ -166,9 +222,11 @@ func calculateHorizontalLayout(items: [CandidateItem], fontName: String, fontSiz
 
     var maxW = cfg.maxWidth > 0 ? cfg.maxWidth : 600
     var navExtra: CGFloat = 0
-    if pageTotal > 1 {
+    let pageArrows = pageTotal > 1
+    if pageArrows || expandButtonWidth > 0 {
         let nav = PageNavigationMetrics.standard
-        let buttonsWidth = nav.buttonWidth * 2 + nav.gap
+        var buttonsWidth = pageArrows ? nav.buttonWidth * 2 + nav.gap : 0
+        if expandButtonWidth > 0 { buttonsWidth += (pageArrows ? nav.gap : 0) + expandButtonWidth }
         let overlap = cfg.hilitePaddingX + nav.leadingGap - cfg.candidateSpacing
         navExtra = buttonsWidth + max(0, overlap)
         maxW = max(1, maxW - navExtra)
@@ -176,19 +234,38 @@ func calculateHorizontalLayout(items: [CandidateItem], fontName: String, fontSiz
     var minW = max(0, cfg.minWidth - navExtra)
     if minW > maxW { minW = maxW }
 
+    // Learning mode translations: under the candidate in the smaller font, in lines at most ten
+    // times the gloss line height wide (200 points at 14 points), where most translations fit on
+    // one line.
+    let glossFont = FontSpec(name: fontName, typographicPoints: glossFontPoint(fontSize: fontSize))
+    let glossLineHeight = m.lineHeight(glossFont)
+    let glossWrapWidth = glossLineHeight * 10
+    var glossLines = max(0, minGlossLines)
+
     var x = cfg.marginX
     let y = cfg.marginY
 
     for (i, item) in items.enumerated() {
         let label = candidateLabel(index: i, letters: letterLabels)
         let labelWidth = m.width(label, labelFont)
-        let comment = formatComment(item.comment)
+        let comment = formatCandidateComment(item.comment)
         let textWidth = m.width(item.text, font)
         let commentWidth = m.width(comment, commentFont)
 
         let markWidth = item.recommended ? recommendationMarkWidth(rowHeight: rh) : 0
         let cellTextWidth = textWidth + commentWidth + slack + markWidth
-        let totalWidth = labelWidth + cfg.hiliteSpacing + cellTextWidth
+
+        // All senses, never cut: a long translation takes more lines.
+        var gloss: [String] = []
+        var glossWidth: CGFloat = 0
+        if !item.gloss.isEmpty {
+            gloss = wrapGlossLines(glossAllSenses(item.gloss), width: glossWrapWidth) { m.width($0, glossFont) }
+            for line in gloss { glossWidth = max(glossWidth, m.width(line, glossFont)) }
+            // Room for the renderer: the drawn text can be a little wider than it was measured.
+            if glossWidth > 0 { glossWidth += slack + (glossWidth / 20).rounded(.down) }
+        }
+        // The translation starts under the label, so the candidate is as wide as the wider of the two.
+        let totalWidth = max(labelWidth + cfg.hiliteSpacing + cellTextWidth, glossWidth)
 
         // The first candidate is always added; a later one that does not fit ends the row.
         if x > cfg.marginX && x + totalWidth + cfg.candidateSpacing > maxW + cfg.marginX { break }
@@ -204,13 +281,29 @@ func calculateHorizontalLayout(items: [CandidateItem], fontName: String, fontSiz
             row.commentRect = CGRect(left: textLeft + textWidth, top: y,
                                      right: textLeft + textWidth + commentWidth + slack, bottom: y + rh)
         }
-        let right = contentRight(row)
+        let right = candidateContentRight(row)
         row.markRect = CGRect(left: right, top: y, right: right + markWidth, bottom: y + rh)
-        let bounds = CGRect(left: row.labelRect.left, top: y, right: right + markWidth, bottom: y + rh)
+        if !gloss.isEmpty {
+            row.gloss = gloss.joined(separator: "\n")
+            row.glossLineHeight = glossLineHeight
+            row.glossRect = CGRect(left: x, top: y + rh, right: x + glossWidth,
+                                   bottom: y + rh + CGFloat(gloss.count) * glossLineHeight)
+            glossLines = max(glossLines, gloss.count)
+        }
+        let bounds = CGRect(left: row.labelRect.left, top: y, right: max(right + markWidth, row.glossRect.right),
+                            bottom: y + rh)
         row.highlightRect = bounds.insetBy(dx: -cfg.hilitePaddingX, dy: -cfg.hilitePaddingY)
         result.rows.append(row)
         x += totalWidth + cfg.candidateSpacing
     }
+
+    // Every candidate's box takes the page's gloss lines, its own translation at their top.
+    let glossHeight = CGFloat(glossLines) * glossLineHeight
+    for i in result.rows.indices {
+        result.rows[i].highlightRect = result.rows[i].highlightRect.settingBottom(
+            result.rows[i].highlightRect.bottom + glossHeight)
+    }
+    result.glossLines = glossLines
 
     // Only one candidate fits: shorten it in the middle when it is wider than the window.
     if result.rows.count == 1 {
@@ -231,11 +324,11 @@ func calculateHorizontalLayout(items: [CandidateItem], fontName: String, fontSiz
                                          right: left + commentWidth + slack, bottom: row.commentRect.bottom)
             }
             let markWidth = row.markRect.width
-            let markLeft = contentRight(row)
+            let markLeft = candidateContentRight(row)
             row.markRect = CGRect(left: markLeft, top: row.markRect.top,
                                   right: markLeft + markWidth, bottom: row.markRect.bottom)
             row.highlightRect = CGRect(left: row.highlightRect.left, top: row.highlightRect.top,
-                                       right: row.markRect.right + cfg.hilitePaddingX,
+                                       right: max(row.markRect.right, row.glossRect.right) + cfg.hilitePaddingX,
                                        bottom: row.highlightRect.bottom)
             result.rows[0] = row
         }
@@ -244,13 +337,13 @@ func calculateHorizontalLayout(items: [CandidateItem], fontName: String, fontSiz
     // The width follows the last candidate, within [min, max]; the page buttons come on top.
     var contentWidth = cfg.marginX
     if let last = result.rows.last {
-        contentWidth = max(contentRight(last), last.markRect.right) + cfg.candidateSpacing
+        contentWidth = max(candidateContentRight(last), last.markRect.right, last.glossRect.right) + cfg.candidateSpacing
     }
     var width = contentWidth + cfg.marginX
     if width > maxW { width = maxW }
     if width < minW { width = minW }
     result.width = width + navExtra
-    result.height = rh + cfg.marginY * 2
+    result.height = rh + glossHeight + cfg.marginY * 2
     return result
 }
 
@@ -270,7 +363,7 @@ func calculateVerticalLayout(items: [CandidateItem], fontName: String, fontSize:
     var result = CandidateLayoutResult()
     let glossFont = FontSpec(name: fontName, typographicPoints: glossFontPoint(fontSize: fontSize))
     let rh = items.isEmpty ? m.lineHeight(font) : rowHeight(m, font: font, texts: items.flatMap {
-        [($0.text, font), (formatComment($0.comment), font),
+        [($0.text, font), (formatCandidateComment($0.comment), font),
          (glossDisplayText($0.gloss, count: Int.max), glossFont)]
     })
     result.rowHeight = rh
@@ -292,7 +385,7 @@ func calculateVerticalLayout(items: [CandidateItem], fontName: String, fontSize:
     var widestLabel: CGFloat = 0, widestText: CGFloat = 0
     for (i, item) in items.enumerated() {
         let labelWidth = m.width(candidateLabel(index: i, letters: letterLabels), labelFont)
-        let comment = formatComment(item.comment)
+        let comment = formatCandidateComment(item.comment)
         let textWidth = m.width(item.text, font) + m.width(comment, commentFont) + slack
             + (item.recommended ? recommendationMarkWidth(rowHeight: rh) : 0)
         widestLabel = max(widestLabel, labelWidth)
@@ -325,7 +418,7 @@ func calculateVerticalLayout(items: [CandidateItem], fontName: String, fontSize:
     for (i, item) in items.enumerated() {
         if maxH > 0 && y + rh + cfg.marginY > maxH { break }
 
-        let comment = formatComment(item.comment)
+        let comment = formatCandidateComment(item.comment)
         let textWidth = m.width(item.text, font)
         let textRight = comment.isEmpty ? textX + widestText : textX + textWidth + slack
         var row = CandidateRow(

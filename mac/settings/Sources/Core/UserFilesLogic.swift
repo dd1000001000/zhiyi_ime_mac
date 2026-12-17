@@ -40,6 +40,9 @@ indirect enum LocalText: Equatable, Sendable {
     case byLanguage(chinese: LocalText, english: LocalText)
     /// A text of the strings files whose {0}, {1}... are texts themselves.
     case filled(String, [LocalText])
+    /// The text up to its first "（" or " (" (short_name of web_api_models.cc: a built-in model's
+    /// name without its size and kind).
+    case shortName(LocalText)
 
     func resolve(_ strings: UIStrings) -> String {
         switch self {
@@ -49,7 +52,13 @@ indirect enum LocalText: Equatable, Sendable {
         case let .failure(error): return ErrorMessages.text(for: error, strings: strings)
         case let .byLanguage(chinese, english): return (strings.language.hasPrefix("zh") ? chinese : english).resolve(strings)
         case let .filled(key, args): return strings.format(key, args.map { $0.resolve(strings) })
+        case let .shortName(text): return Self.short(text.resolve(strings))
         }
+    }
+
+    static func short(_ text: String) -> String {
+        let cut = [text.range(of: "（"), text.range(of: " (")].compactMap { $0 }.min { $0.lowerBound < $1.lowerBound }
+        return cut.map { String(text[..<$0.lowerBound]) } ?? text
     }
 
     /// The parts, one per line.
@@ -440,6 +449,8 @@ final class WordListsController: ObservableObject {
         case confirmImport(LocalText)
         case confirmRemove(id: String, LocalText)
         case confirmRemoveMyWords(LocalText)
+        /// My words' Import…: add the lines of the file? (words.import_confirm)
+        case confirmMyWordsImport(LocalText)
         /// The readings worked out for a list.
         case readings(LocalText)
         /// Not an error: the file has nothing new.
@@ -460,6 +471,8 @@ final class WordListsController: ObservableObject {
     let requester: any ControlRequester
     let staging: StagingArea
     private(set) var pending: StagingArea.Item?
+    /// The boxes of the My words file being asked about, and its lines too long for one.
+    private(set) var pendingMyWords: (boxes: [String], tooLong: Int)?
 
     init(requester: any ControlRequester, staging: StagingArea) {
         self.requester = requester
@@ -468,6 +481,8 @@ final class WordListsController: ObservableObject {
 
     var fileLists: [WordListInfo] { lists.filter { !$0.isMyWords } }
     var myWords: [WordListInfo] { lists.filter(\.isMyWords) }
+    /// Export… is offered while My words has words (wordlists.js).
+    var myWordsHasWords: Bool { myWords.contains { $0.added > 0 } }
     /// The My words row is checked when one of its lists is enabled.
     var myWordsEnabled: Bool { myWords.contains(where: \.enabled) }
 
@@ -665,6 +680,112 @@ final class WordListsController: ObservableObject {
         if let item = pending { staging.discard(item) }
         pending = nil
     }
+
+    // MARK: My words to a file and back (Windows 1.8.2, issue #61; Core/MyWordsFile.swift)
+
+    /// Export…: every word, a page at a time, written to `destination` (`header` is
+    /// words.export_header in the window's language). A word added or removed meanwhile moves the
+    /// pages by one at most: the total of the last answer ends it.
+    func exportMyWords(to destination: URL, header: String) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        var words: [MyWord] = []
+        do {
+            for _ in 0..<100_000 {
+                let page = try await requester.queryWords("", offset: words.count, limit: MyWordOps.maxPage)
+                words += page.words
+                if page.words.isEmpty || words.count >= page.total { break }
+            }
+        } catch {
+            if error is CancellationError { return }
+            prompt = .failed(MyWordsText.failure(error, fallback: "words.error_load"))
+            return
+        }
+        guard !words.isEmpty else {
+            prompt = .failed(.key("words.export_empty"))
+            return
+        }
+        let bytes = Data(MyWordsFile.exportText(words, header: header).utf8)
+        do {
+            try await detachedWork { try bytes.write(to: destination, options: .atomic) }
+        } catch {
+            prompt = .failed(.key("words.export_failed"))
+            return
+        }
+        prompt = .notice(.key("words.exported", named: ["count": .literal(String(words.count)),
+                                                        "path": .literal(destination.path)]))
+    }
+
+    /// Import… of My words: the file's word lines (refused over 64 MB), then the question.
+    func beginMyWordsImport(from source: URL) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        pendingMyWords = nil
+        let read: (boxes: [String], tooLong: Int)?
+        do {
+            read = try await detachedWork { () -> (boxes: [String], tooLong: Int)? in
+                let size = (try FileManager.default.attributesOfItem(atPath: source.path)[.size] as? NSNumber)?.intValue ?? 0
+                if size > MyWordsFile.maxFileBytes { return nil }
+                return MyWordsFile.boxes(MyWordsFile.text(of: try Data(contentsOf: source)))
+            }
+        } catch {
+            prompt = .failed(.key("wordlists.error_open"))
+            return
+        }
+        guard let read else {
+            prompt = .failed(.key("wordlists.error_too_large"))
+            return
+        }
+        guard !read.boxes.isEmpty else {
+            prompt = .failed(.key("words.import_empty"))
+            return
+        }
+        let count = read.boxes.reduce(0) { $0 + MyWordOps.wordLineCount($1) }
+        pendingMyWords = read
+        prompt = .confirmMyWordsImport(.key("words.import_confirm", named: [
+            "name": .literal(source.lastPathComponent), "count": .literal(String(count)),
+        ]))
+    }
+
+    /// The question answered Add: a box at a time, as Add words does. What My words or the system
+    /// dictionary has already is left out; a box with nothing new counts as skipped; any other
+    /// error stops it there.
+    func confirmMyWordsImport() async {
+        guard !busy, let pending = pendingMyWords else { return }
+        busy = true
+        defer { busy = false }
+        pendingMyWords = nil
+        prompt = nil
+        var added = 0, skipped = pending.tooLong
+        var failure: Error?
+        for box in pending.boxes {
+            do {
+                let lines = try await requester.addWords(box)
+                for line in lines { if line.status == "added" { added += 1 } else { skipped += 1 } }
+            } catch {
+                if (error as? WordListRefusal)?.code == WordListOps.errorNothingNew {
+                    skipped += MyWordOps.wordLineCount(box)
+                    continue
+                }
+                failure = error
+                break
+            }
+        }
+        await load()
+        if let failure, added == 0 {
+            prompt = .failed(MyWordsText.failure(failure, fallback: "words.error_add"))
+            return
+        }
+        let key = failure != nil ? "words.import_stopped" : added > 0 ? "words.imported" : "words.import_nothing_new"
+        prompt = .notice(.key(key, named: ["added": .literal(String(added)), "skipped": .literal(String(skipped))]))
+    }
+
+    func cancelMyWordsImport() {
+        pendingMyWords = nil
+        prompt = nil
+    }
 }
 
 // MARK: - Together
@@ -737,7 +858,8 @@ final class UserFiles {
                                   requester: requester, locator: locator, openFolder: openPane)
         // The Learning page offers a translation plugin's languages from the list this one reads.
         learning.follow(models.$plugins)
-        skins = SkinController(model: model, tool: skinTool, staging: staging, locator: locator, openFolder: openPane)
+        skins = SkinController(model: model, tool: skinTool, staging: staging, locator: locator, openFolder: openPane,
+                               systemIsDark: { SkinRules.systemIsDark() })
         search = SearchController(readings: packApplication.characterReadings)
     }
 }

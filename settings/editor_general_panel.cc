@@ -22,6 +22,7 @@
 #include <cxxime/user_dict.h>
 
 #include "editor_app_internal.h"
+#include "fuzzy_regions.h"
 #include "hotkey_check.h"
 #include "key_capture.h"
 
@@ -31,7 +32,6 @@ namespace {
 
 enum ControlId {
     kFullPinyinId = 1001,
-    kInitialsId,
     kWubiId,
     kShuangpinId,
     kShuangpinSchemeId,
@@ -71,6 +71,7 @@ enum ControlId {
     kOpenLogsId,
     kDeleteLogsId,
     kFuzzyEnabledId = 1301,
+    kFuzzyRegionId = 1302,
     kFuzzyGroupFirstId = 1311,  // .. 1320, FuzzyGroup bit order
 };
 
@@ -200,12 +201,12 @@ void EditorApp::create_general_panel(HWND panel) {
     };
 
     // The input style at start; the style key cycles them in this order.
-    const int x = radios("general.chinese_input",
-                         {{kFullPinyinId, "general.full_pinyin"},
-                          {kInitialsId, "general.initials"},
-                          {kWubiId, "general.wubi"},
-                          {kShuangpinId, "general.shuangpin"}},
-                         {&hFullPinyin_, &hInitials_, &hWubi_, &hShuangpin_});
+    const int x = radio_row(panel, x0, labels, y, "general.chinese_input",
+                            {{kFullPinyinId, "general.full_pinyin"},
+                             {kWubiId, "general.wubi"},
+                             {kShuangpinId, "general.shuangpin"}},
+                            {&hFullPinyin_, &hWubi_, &hShuangpin_});
+    y += kRowH;
     make_hint(tr("general.input_style_hint"), x, y - S(6), S(480), panel, 1);
     y += S(20);
     const int scheme_x = make_aligned_label(tr("general.shuangpin_scheme"), x0, labels, y, panel);
@@ -289,11 +290,27 @@ void EditorApp::create_general_panel(HWND panel) {
     create_data_card(panel, y);
 }
 
+// Open the list before navigating with Page Up/Down, Home/End or arrows. Commit only an accepted
+// selection.
+static LRESULT CALLBACK region_combo_proc(HWND combo, UINT message, WPARAM key, LPARAM param,
+                                          UINT_PTR, DWORD_PTR) {
+    if (message == WM_KEYDOWN && key >= VK_PRIOR && key <= VK_DOWN &&
+        !SendMessageW(combo, CB_GETDROPPEDSTATE, 0, 0)) {
+        SendMessageW(combo, CB_SHOWDROPDOWN, TRUE, 0);
+    }
+    return DefSubclassProc(combo, message, key, param);
+}
+
 void EditorApp::create_fuzzy_panel(HWND panel) {
     const int x0 = kPanelPadLeft;
     int y = card_begin(panel, kPanelPadTop, tr("nav.fuzzy"));
     hFuzzyEnabled_ = make_check(kFuzzyEnabledId, tr("fuzzy.enable"), x0, y, S(400), panel);
     y += kRowH + S(4);
+
+    make_label(tr("fuzzy.region"), x0, y, panel);
+    hFuzzyRegion_ = make_combo(kFuzzyRegionId, x0 + S(130), y, S(265), panel);
+    SetWindowSubclass(hFuzzyRegion_, region_combo_proc, 2, 0);  // filled by populate_controls
+    y += kRowH;
 
     const int column_width = S(170);
     const int indent = x0 + S(22);
@@ -468,17 +485,19 @@ void EditorApp::delete_experience_log() {
 }
 
 void EditorApp::populate_controls() {
-    const bool wubi = config_.input_mode == 1;
-    set_check(hFullPinyin_, !wubi && config_.pinyin_style == PinyinStyle::kFull);
-    set_check(hInitials_, !wubi && config_.pinyin_style == PinyinStyle::kInitials);
-    set_check(hWubi_, wubi);
-    set_check(hShuangpin_, !wubi && config_.pinyin_style == PinyinStyle::kShuangpin);
-    combo_set_index(hShuangpinScheme_,
-                    static_cast<int>(shuangpin_scheme_index(config_.shuangpin_scheme)));
-    const bool dark = config_.theme == kDarkTheme;
-    set_check(hLight_, !dark);
-    set_check(hDark_, dark);
-    apply_ui_theme(dark);  // also after a change made elsewhere
+    // engine.input_style (settings_view_model.h, as the WebView2 page has it).
+    const std::string style = input_style_of(config_);
+    set_check(hFullPinyin_, style == "full");
+    set_check(hWubi_, style == "wubi");
+    set_check(hShuangpin_, style == "shuangpin");
+    fill_scheme_combos(config_.shuangpin_scheme, config_.advanced.aux_code_scheme);  // by id (F8)
+    // The window's own look (ui.settings_theme: system, light or dark); the candidate box's theme
+    // is not shown here.
+    const std::string settings_theme = stored_settings_theme(config_.settings_theme);
+    set_check(hSettingsSystem_, settings_theme == kSettingsThemeSystem);
+    set_check(hSettingsLight_, settings_theme == kSettingsThemeLight);
+    set_check(hSettingsDark_, settings_theme == kSettingsThemeDark);
+    apply_ui_theme(settings_theme_is_dark(settings_theme, system_prefers_dark()));  // also after a change made elsewhere
     const int font = config_.font_size;
     set_check(hFontSmall_, font <= kFontSmall);
     set_check(hFontMedium_, font > kFontSmall && font < kFontLarge);
@@ -515,6 +534,14 @@ void EditorApp::populate_controls() {
     set_check(hExperience_, config_.experience_program);
     set_check(hCollectInput_, config_.experience_program && config_.collect_input);
     set_check(hUpdateNotify_, config_.update_notify);
+    // The regions, then the presets saved on the WebView2 page (no save button here).
+    SendMessageW(hFuzzyRegion_, CB_RESETCONTENT, 0, 0);
+    for (const auto& region : kFuzzyRegions) combo_add(hFuzzyRegion_, tr(region.label));
+    for (const auto& preset : config_.fuzzy_presets) {
+        combo_add(hFuzzyRegion_, utf8_to_wstr(preset.name).c_str());
+    }
+    fuzzy_region_.refresh(config_.fuzzy_groups, config_.fuzzy_presets);
+    combo_set_index(hFuzzyRegion_, fuzzy_region_.region);
     set_check(hFuzzyEnabled_, config_.fuzzy_pinyin);
     for (int i = 0; i < kFuzzyGroupCount; ++i) {
         set_check(hFuzzyGroups_[i], (config_.fuzzy_groups & (1 << i)) != 0);
@@ -531,14 +558,15 @@ bool EditorApp::read_controls(bool report_errors) {
     read_phrase_switches();
     read_advanced();
     auto& c = config_;
-    c.input_mode = get_check(hWubi_) ? 1 : 0;
-    c.pinyin_style = get_check(hInitials_)     ? PinyinStyle::kInitials
-                     : get_check(hShuangpin_) ? PinyinStyle::kShuangpin
-                                              : PinyinStyle::kFull;
-    const int scheme = std::clamp(combo_index(hShuangpinScheme_), 0,
-                                  static_cast<int>(std::size(kShuangpinSchemeLabels)) - 1);
-    c.shuangpin_scheme = built_in_pinyin_schemes()[1 + static_cast<std::size_t>(scheme)].id;
-    c.theme = get_check(hDark_) ? kDarkTheme : kLightTheme;
+    models_read_controls(c);
+    set_input_style(c, get_check(hWubi_)         ? "wubi"
+                       : get_check(hShuangpin_) ? "shuangpin"
+                                                : "full");
+    // By id: a scheme not found keeps its row and is written back as it was (F8 §5.1).
+    c.shuangpin_scheme = chosen_shuangpin_scheme();
+    // Only the window's look: theme and skin (the candidate box) belong to the Skin page, which
+    // keeps them in config_ itself.
+    if (hSettingsLight_) c.settings_theme = chosen_settings_theme();
     c.font_size = get_check(hFontSmall_) ? kFontSmall
                   : get_check(hFontLarge_) ? kFontLarge
                                            : kFontMedium;
@@ -657,6 +685,7 @@ void EditorApp::restore_default_keys() {
 void EditorApp::update_enabled_controls() {
     // The pairs keep their check marks but are grayed out while fuzzy pinyin is off.
     const bool fuzzy = get_check(hFuzzyEnabled_);
+    EnableWindow(hFuzzyRegion_, fuzzy);
     for (HWND group : hFuzzyGroups_) {
         EnableWindow(group, fuzzy);
     }
@@ -666,7 +695,21 @@ void EditorApp::update_enabled_controls() {
 }
 
 bool EditorApp::handle_command(int control_id, int notification) {
-    if (handle_word_list_command(control_id, notification) ||
+    if (control_id >= kFuzzyGroupFirstId && control_id < kFuzzyGroupFirstId + kFuzzyGroupCount &&
+        notification == BN_CLICKED) {
+        int mask = 0;
+        for (int i = 0; i < kFuzzyGroupCount; ++i) {
+            if (get_check(hFuzzyGroups_[i])) mask |= 1 << i;
+        }
+        fuzzy_region_.manual(mask);
+        combo_set_index(hFuzzyRegion_, 0);
+        return true;
+    }
+    if (handle_models_command(static_cast<WORD>(control_id), static_cast<WORD>(notification))) {
+        update_enabled_controls();  // the choices of the Custom models page decide two switches here
+        return true;
+    }
+    if (handle_scheme_command(control_id, notification) || handle_word_list_command(control_id, notification) ||
         handle_phrase_command(control_id, notification) ||
         handle_punctuation_command(control_id, notification)) {
         return true;
@@ -676,6 +719,18 @@ bool EditorApp::handle_command(int control_id, int notification) {
     case kDarkId:
         if (notification == BN_CLICKED) {
             apply_ui_theme(get_check(hDark_));  // shown at once; saved with the others
+        }
+        return true;
+    case kFuzzyRegionId:
+        if (notification == CBN_SELENDOK) {
+            const int index = combo_index(hFuzzyRegion_);
+            if (index >= 0) {
+                fuzzy_region_.region = index;
+                const int mask = fuzzy_region_.groups(config_.fuzzy_presets);
+                for (int i = 0; i < kFuzzyGroupCount; ++i) {
+                    set_check(hFuzzyGroups_[i], (mask & (1 << i)) != 0);
+                }
+            }
         }
         return true;
     case kFuzzyEnabledId:

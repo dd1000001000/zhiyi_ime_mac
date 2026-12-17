@@ -47,7 +47,8 @@ actor FakeSchemeTool: HelperTool {
     }
 
     private static func builtInName(_ id: String) -> (String, String) {
-        (["xiaohe_shuangpin": ("小鹤双拼", "Xiaohe Shuangpin"), "components": ("部件首字母", "Initials of the parts")])[id] ?? (id, id)
+        (["xiaohe_shuangpin": ("小鹤双拼", "Xiaohe Shuangpin"), "shoudao_shuangpin": ("首道双拼", "Shoudao Shuangpin"),
+          "components": ("部件首字母", "Initials of the parts")])[id] ?? (id, id)
     }
 
     private func builtIn(_ kind: SchemeKind, _ id: String) -> JSONValue {

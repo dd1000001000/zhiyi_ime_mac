@@ -21,8 +21,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 
+#include <cxxime/candidate.h>
 #include <cxxime/candidate_presentation.h>
 #include <cxxime/engine.h>
 #include <cxxime/ipc_protocol.h>
@@ -57,6 +59,10 @@ struct PreeditText {
     std::size_t focused_end = 0;
     // Aux codes (docs/aux-code.md): units at the end of `text` that are the lead key and letters.
     std::size_t aux_suffix = 0;
+    // Issue #64: the keys the highlighted candidate reads as other letters, drawn faded; equal:
+    // none. Inside the active text (after the converted prefix, before the aux suffix).
+    std::size_t corrected_start = 0;
+    std::size_t corrected_end = 0;
 };
 
 // The composition and candidates of one answer, decoded as engine_response.cpp does.
@@ -70,6 +76,9 @@ struct DecodedPresentation {
     // The focused part of the display preedit in UTF-8 bytes, for the candidate window.
     std::size_t display_focused_start_bytes = 0;
     std::size_t display_focused_end_bytes = 0;
+    // The corrected keys (PreeditText::corrected_start) of the display preedit in UTF-8 bytes.
+    std::size_t corrected_start_bytes = 0;
+    std::size_t corrected_end_bytes = 0;
     bool has_syllable_boundaries = false;
     bool letter_labels = false;  // V mode: candidates labelled a, b, c ...
     // The aux codes (PreeditText::aux_suffix) match no candidate: nothing is highlighted and
@@ -119,6 +128,18 @@ struct KeyDispatchOutput {
     bool eaten = false;
     // Key up: whether the text service reports it handled (status OK and key_handled or eaten).
     bool key_up_handled = false;
+
+    // Issue #63: how far the caret moves after `commit_text` is inserted, in UTF-16 units: -1 puts
+    // it between a pair of symbols just committed, 1 steps over a closing symbol right after the
+    // caret (with no commit text: the key typed it again). As the text service checks it
+    // (caret_shift_after_commit): 0 while composing, and only 1 or -len16(commit_text) <= shift < 0;
+    // anything else is 0.
+    int32_t caret_shift = 0;
+    // Issue #69: the session's expanded candidate panel after the request, as the server gives
+    // its window with every answer (server_app.cc, set_expanded_view). Present when the panel is
+    // open or allowed for this session (the closed bar then keeps the button's room); absent with
+    // the panel off, with no session, or when the view fails its checks (decode_expanded_view).
+    std::optional<cxxime::ExpandedCandidateView> expanded;
 };
 
 // ---- Decoding (pure functions: no session, no lock) ----
@@ -152,6 +173,14 @@ bool utf8_prefix_to_utf16_units(const std::string& text, std::size_t bytes, std:
 // "\r\n" to "\n". Other carriage returns stay.
 std::string normalize_commit_newlines(const std::string& text);
 
+// Issue #69: an expanded panel view as the window may draw it; nullopt when the panel is neither
+// open nor allowed (the window keeps no view then), or when the view is not sound: cells and
+// places differ in number or exceed cxxime::kExpandedCandidateCapacity, or a cell's text is
+// empty, not valid UTF-8 or too long for a candidate. A comment or a gloss that is not valid text
+// is cleared (the cell stays), as for the page.
+std::optional<cxxime::ExpandedCandidateView> decode_expanded_view(
+    const cxxime::ExpandedCandidateView& view);
+
 // ---- PROCESS_KEY ----
 
 struct KeyDispatchInput {
@@ -168,12 +197,20 @@ struct KeyDispatchInput {
     // The shell has marked text (a composition) open for this client now: the text service's
     // `_composing`.
     bool was_composing = false;
+    // Issue #63: the characters around the caret, read with the key (punctuation.auto_pair pairs
+    // symbols only when `caret.readable`; engine.auto_space needs `caret.before` only, with
+    // `caret.before_only`). The default reads nothing: no pairing, no space.
+    cxxime::CaretText caret;
+    // Issue #69: the shell's window draws the expanded panel for this session, so Down may open
+    // it (the server's "presenter is SERVER"). Only for a session made with
+    // kClientCapabilityExpandedPanel; the shell sends it with every key, not a measured count.
+    bool expand_supported = false;
 };
 
 // One key down or key up. In order, as the server and the text service do:
 //  1. the visible candidate count (shared/key_gesture: cxxime::candidate_ui_visible_count, the
 //     function the server uses; presenter LOCAL with the window shown, NONE otherwise);
-//  2. SessionManager::process_key;
+//  2. SessionManager::process_key, with the caret text and expand_supported;
 //  3. key_handled: the engine said so, or the result is SWITCH_INPUT_MODE,
 //     INPUT_MODE_SHORTCUT_HANDLED, TOGGLE_ENGLISH_STYLE or CYCLE_INPUT_STYLE (not TOGGLE_SHAPE
 //     and TOGGLE_PUNCT: the Windows server does not set it for them);
@@ -221,14 +258,32 @@ struct SessionStart {
     uint64_t candidate_revision = 0;
 };
 // The capabilities the macOS shell asks for: SegmentedSelection | SegmentedPreeditPresentation |
-// CandidateRefresh | NextWords (the last two need a RefreshNotifier) | AuxCode | LongContext, and
-// VoiceInput and VoiceKey with voice input.
+// CandidateRefresh | NextWords (the last two need a RefreshNotifier) | AuxCode | LongContext,
+// VoiceInput and VoiceKey with voice input, and ExpandedPanel when its candidate window draws the
+// expanded panel and sends its clicks and wheel steps (dispatch_select_global_candidate,
+// dispatch_expanded_panel).
 SessionStart start_session(SessionManager& sessions, uint64_t client_capabilities);
 void end_session(SessionManager& sessions, uint32_t session_id, VoiceHooks* voice = nullptr);
+
+// Every request below that answers a KeyDispatchOutput for a session fills `expanded` from the
+// session's panel after the request, as the server does after every request.
 
 // A click on candidate `index` (from 0) of the page with `candidate_revision`.
 KeyDispatchOutput dispatch_select_candidate(SessionManager& sessions, uint32_t session_id,
                                             int index, uint64_t candidate_revision);
+// Issue #69 SELECT_GLOBAL_CANDIDATE: a click on a cell of the expanded panel; `global_index` is
+// the cell's global index (ExpandedCandidateView::first_index + its place), `candidate_revision`
+// the revision of the page the panel was drawn with.
+KeyDispatchOutput dispatch_select_global_candidate(SessionManager& sessions, uint32_t session_id,
+                                                   int global_index, uint64_t candidate_revision);
+// Issue #69 EXPANDED_PANEL: the panel's button (kOpen, kClose) or a wheel step on it (kStepNext,
+// kStepPrevious). `candidate_panel_visible` and `shell_visible_count` are the window's, as for a
+// key; with the window hidden the engine keeps the count it opened the panel with.
+// ERR_ENGINE_PROCESS_FAILED when nothing is typed or the action is unknown (nothing changes).
+KeyDispatchOutput dispatch_expanded_panel(SessionManager& sessions, uint32_t session_id,
+                                          cxxime::ExpandedPanelAction action,
+                                          bool candidate_panel_visible,
+                                          uint32_t shell_visible_count, bool expand_supported);
 // The input box lost the composition (the application asked, or the window changed): the engine
 // commits what is typed, or drops it.
 KeyDispatchOutput dispatch_commit_composition(SessionManager& sessions, uint32_t session_id);
@@ -254,8 +309,9 @@ StatusOutput dispatch_toggle_shape(SessionManager& sessions, uint32_t session_id
 StatusOutput dispatch_toggle_punct(SessionManager& sessions, uint32_t session_id);
 StatusOutput dispatch_switch_input_mode(SessionManager& sessions, uint32_t session_id,
                                         cxxime::InputMode mode);
-// SET_INPUT_STYLE: bit 0 English style (bit 1: word completion); else the pinyin style, bit 1
-// initials, bit 2 shuangpin, none full pinyin.
+// SET_INPUT_STYLE: bit 0 English style (bit 1: word completion); else the pinyin style, bit 2
+// shuangpin, none full pinyin. Bit 1 without bit 0 was the initials style, which Windows 1.8.3
+// removed (#79): it reads as full pinyin.
 StatusOutput dispatch_set_input_style(SessionManager& sessions, uint32_t session_id,
                                       uint32_t bits);
 // The Caps Lock state the system reports (SYNC_CAPS_LOCK), as modifier bits (0x08).

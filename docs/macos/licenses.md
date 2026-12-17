@@ -53,7 +53,7 @@
 | JSON for Modern C++ 3.11.3（编译进程序） | MIT | 包内 `nlohmann-json-LICENSE.txt` |
 | SQLite 3.45.0（源码在仓库里，列在链接清单中；现在的代码没有调用它，应用的可执行文件里没有它） | 公有领域 | 包内 `sqlite-PUBLIC-DOMAIN.txt` |
 | miniz 3.1.2（编译进程序） | MIT | 包内 `miniz-MIT.txt` |
-| 拼音词典和英文词表（来自 rime-ice） | GPL-3.0-only | 包内 `rime-ice-GPL-3.0.txt` |
+| 拼音词典、英文词表和字母词（来自 rime-ice；字母词取自它的 `others/cn_en.txt`，见 `data/pinyin_letter_words.tsv`） | GPL-3.0-only | 包内 `rime-ice-GPL-3.0.txt` |
 | 五笔词典和符号分类（rime-wubi86-jidian 4.3） | Apache-2.0 | 包内 `Apache-2.0.txt` |
 | 英文词频（wordfreq） | CC BY-SA 4.0 | 署名在包内 `THIRD_PARTY_NOTICES.txt` |
 | U 模式笔画（rime-stroke） | LGPL-3.0 | 包内 `LGPL-3.0.txt` |
@@ -79,8 +79,10 @@ macOS 版另外只使用系统自带的框架。设置程序不含第三方代�
 
 推荐模型的来历按 `THIRD_PARTY_NOTICES.txt`：这一系列模型登记的上游是 Laya（`convaiinnovations/laya`，Apache-2.0），
 早期版本由微调过的 Laya 检查点蒸馏而来；zhen-feather-1127 记为知意自己的较小模型整体重训的版本，训练中
-用 Qwen 系列模型（Apache-2.0）打分和出词，不含它们的权重。现在带的是 zhen-feather-1206（先预训练、再联合训练）；
-它的训练文本来源在本仓库的资料里没有另外写明。
+用 Qwen 系列模型（Apache-2.0）打分和出词，不含它们的权重。现在带的是 zhen-feather-1212：它就是 zhen-feather-1206
+（先预训练、再联合训练），只把解码器接着训练成在联想里也给标点，新加的训练行取自 FineWeb-2 的网页文本（cmn_Hani，ODC-By 1.0）
+和 LCCC-base 的对话（MIT）。1206 的预训练文本（FineWeb-2、FineWeb、LCCC、CSL、SODA）和读音来源（pypinyin、OpenCC、
+rime-cantonese、rime-essay）也写在 `THIRD_PARTY_NOTICES.txt` 里，同样适用于 1212。
 
 与它有关、使用者应当知道的两点：
 

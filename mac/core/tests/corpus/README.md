@@ -10,9 +10,9 @@ for this repository; the words and phrases are original.
 | File | Schema | What it types |
 |---|---|---|
 | `pinyin_full.txt` | full | words, phrases and sentences, apostrophes and ambiguous syllables, selection by digit, `{enter}` / `{bs}` / `{esc}` / `{pgdn}`, invalid and capitalised input, learning (the same word twice, `{reload}`) |
-| `pinyin_initials.txt` | initials | abbreviations (`nh`, `zgr`, ...), Shift+letter, editing |
+| `pinyin_initials.txt` | full | abbreviations (`nh`, `zgr`, ...), Shift+letter, editing. Typed in the initials style until Windows 1.8.3 removed it (#79); full pinyin reads the same abbreviations |
 | `wubi.txt` | wubi | one to four codes, auto commit, selection, Shift+U / Shift+V. Not `gggg`: its empty candidate is a private-use glyph, hidden on macOS on purpose (platform/README.md) |
-| `shuangpin_{xiaohe,ziranma,microsoft,sogou,abc}.txt` | the scheme | whole words as codes, committed or not, and a few lone keys. Every code was checked against the engine when the file was made: the word is on the first page |
+| `shuangpin_{xiaohe,ziranma,microsoft,sogou,abc,shoudao}.txt` | the scheme | whole words as codes, committed or not, and a few lone keys. Every code was checked against the engine when the file was made: the word is on the first page |
 | `english.txt` | english | English mode: words, capitals, punctuation and digits |
 | `uv_mode.txt` | full | U mode (strokes, components, `uu` symbols) and V mode (numbers, dates, arithmetic, code points) |
 | `punctuation.txt` | full | every punctuation key alone, after letters and after a commit; paired quotes; the `/` symbol menu; Ctrl+. and Shift+Space |

@@ -35,7 +35,7 @@ enum SelfTest {
                 FileHandle.standardError.write(Data("selftest FAILED: \(problem)\n".utf8))
                 exit(1)
             }
-            print("selftest ok: \(PageRegistry.sidebar.count) pages, the not-running pane (and the guide and About without the input method), the Info.plist channel, quit saved the pending edit")
+            print("selftest ok: \(PageRegistry.sidebar.count) pages, the shuangpin keyboard, the not-running pane (and the guide and About without the input method), the Info.plist channel, quit saved the pending edit")
             exit(0)
         }
         RunLoop.main.run()
@@ -92,9 +92,35 @@ enum SelfTest {
                 }
             }
         }
+        // The General page with shuangpin chosen draws its keyboard too (Windows 1.8.2): it differs
+        // from the page drawn before.
+        if let problem = await checkShuangpin(context, hosting) { return problem }
         if let problem = await checkNotRunning(arguments: arguments) { return problem }
         if let problem = checkChannelWiring() { return problem }
         return await checkQuit(delegate)
+    }
+
+    /// The General page, drawn with the input style as it is and then with shuangpin: both not
+    /// blank, and different (the keyboard is there).
+    private static func checkShuangpin(_ context: AppContext, _ hosting: NSView) async -> String? {
+        guard context.router.select(.general) else { return "cannot select the General page" }
+        func drawn() async -> Data? {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            hosting.layoutSubtreeIfNeeded()
+            guard let (detail, visible) = detailPane(in: hosting), let pane = draw(detail, in: visible),
+                  checkNotBlank(pane) == nil, let bytes = pane.bitmapData else { return nil }
+            return Data(bytes: bytes, count: pane.bytesPerRow * pane.pixelsHigh)
+        }
+        let before = context.model.string("engine.input_style")
+        if before == "shuangpin" { context.model.set("engine.input_style", .string("full")) }
+        guard let plain = await drawn() else { return "general: not drawn" }
+        context.model.set("engine.input_style", .string("shuangpin"))
+        defer { context.model.set("engine.input_style", .string(before)) }
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline {
+            if let shuangpin = await drawn(), shuangpin != plain { return nil }
+        }
+        return "general with shuangpin: not drawn, or drawn without the keyboard"
     }
 
     /// The app as the user launches it (no option at all) must use the control socket of the

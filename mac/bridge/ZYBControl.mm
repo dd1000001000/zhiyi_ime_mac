@@ -132,7 +132,14 @@ bool Core::handle_control_mutation(cxxime::UserConfigMutationKind kind, const st
     }
     // ServerApp: config_writer_.submit. It waits for the writer thread, which publishes the
     // applied configuration (the apply handler) before this returns.
-    return writer_.submit(kind, payload, config_json, error_code);
+    if (!writer_.submit(kind, payload, config_json, error_code)) return false;
+    // The writer answers with Config::to_runtime_json, which the control server publishes again:
+    // here the runtime JSON is runtime_json_of's (the applied skin's look, the expanded panel's
+    // cell width), which the apply handler has just published. Answering with the same text
+    // publishes nothing twice (and drops nothing of it); a settings apply that failed published
+    // nothing, and neither does this.
+    if (config_json) *config_json = runtime_json();
+    return true;
 }
 
 bool Core::handle_control_request(cxxime::ControlMessageType request_type, const std::string& payload,

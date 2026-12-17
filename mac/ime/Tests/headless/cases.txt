@@ -30,7 +30,8 @@ nihao,
 {menu:shuangpin}nihc
 {menu:shuangpin}nihc{space}
 {menu:shuangpin}vsgs{space}
-{menu:initials}nh
+# an abbreviation in full pinyin (Windows 1.8.3 retired the initials-only style, #79)
+nh
 # switch Chinese / English
 {shift}nihao
 {shift}nihao{shift}

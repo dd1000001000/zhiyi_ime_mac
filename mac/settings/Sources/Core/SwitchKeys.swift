@@ -10,7 +10,9 @@
 //
 // The voice key (shortcuts.voice_input, or "toggle_voice" on a modifier) is one of them. The input
 // method uses the combination and every tapped modifier of it (mac/core/voice_key.cc); its box shows
-// the combination first, as the others. voice.key_mode, tapped or held, is not here.
+// the combination first, as the others. Since Windows 1.8.2 its box is on the Voice input page and the
+// other four on the Keys page; each page restores its own (`restoringDefaults(slots:)`). voice.key_mode,
+// tapped or held, is not here.
 //
 // What differs from the Windows program, which writes every box when Apply is clicked (and so drops
 // every tap that no box shows): here a change of one switch rewrites the keys that switch had or
@@ -175,6 +177,12 @@ enum SwitchSlot: Int, CaseIterable, Sendable, Identifiable {
     case chineseEnglish, inputStyle, punctuation, width, voice
 
     var id: Int { rawValue }
+
+    /// The page the box is on (slot_page of basic_view_model.cc).
+    var page: SettingsPage { self == .voice ? .voice : .keys }
+
+    /// The boxes of the Keys page.
+    static let keysPage: [SwitchSlot] = [.chineseEnglish, .inputStyle, .punctuation, .width]
 
     /// The member of "shortcuts".
     var shortcutName: String {
@@ -377,8 +385,8 @@ struct SwitchKeys: Equatable, Sendable {
 
     // MARK: Restore defaults (reset_switch_keys)
 
-    /// Every switch at its default: the voice key has none, so it is cleared
-    /// (`restoringClearsVoice`: the question says so).
+    /// Every switch at its default (reset_switch_keys): the voice key has none. The pages restore
+    /// only their own boxes (`restoringDefaults(slots:)`), from this.
     func restoringDefaults() -> SwitchKeys {
         var result = self
         for slot in SwitchSlot.allCases {
@@ -392,8 +400,29 @@ struct SwitchKeys: Equatable, Sendable {
         return result
     }
 
-    /// There is a voice key that Restore defaults would take away.
-    var restoringClearsVoice: Bool { choice(.voice) != .none }
+    /// Only the boxes `slots` at their defaults (restore_defaults of basic_view_model.cc, Windows
+    /// 1.8.2: the Keys page restores its four, the Voice input page the voice key). A box of the other
+    /// page left with a key a restored box now has is cleared (two boxes never share a key): `cleared`,
+    /// in box order. The other boxes keep their keys and any hand-written action stays where it is
+    /// (`setting`).
+    func restoringDefaults(slots: [SwitchSlot]) -> (keys: SwitchKeys, cleared: [SwitchSlot]) {
+        let defaults = restoringDefaults()
+        var cleared: [SwitchSlot] = []
+        var result = self
+        for other in SwitchSlot.allCases where !slots.contains(other) {
+            let kept = choice(other)
+            if kept != .none && slots.contains(where: { kept.clashes(with: defaults.choice($0)) }) {
+                result = result.setting(other, to: .none)
+                cleared.append(other)
+            }
+        }
+        for slot in SwitchSlot.allCases where slots.contains(slot) {
+            // Emptied first: the default action goes on the default key (and a box with text the page
+            // cannot read is written over).
+            result = result.setting(slot, to: .none).setting(slot, to: defaults.choice(slot))
+        }
+        return (result, cleared)
+    }
 
     // MARK: Writing
 

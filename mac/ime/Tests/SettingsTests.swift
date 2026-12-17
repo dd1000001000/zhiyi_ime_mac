@@ -54,6 +54,21 @@ func registerSettingsTests() {
         }
     }
 
+    T.test("settings: style.pinyin_in_candidates, off by default and when not a boolean") {
+        T.expect(adapter(#"{"style": {"pinyin_in_candidates": true}}"#).pinyinInCandidates)
+        for json in [#"{}"#, #"{"style": {"pinyin_in_candidates": false}}"#,
+                     #"{"style": {"pinyin_in_candidates": 1}}"#, #"{"style": {"pinyin_in_candidates": "true"}}"#] {
+            T.expect(!adapter(json).pinyinInCandidates, json)
+        }
+    }
+
+    T.test("settings: auto pair and the space before English words come from the bridge, not the JSON") {
+        // ZYBService.autoPairWanted / caretBeforeWanted decide (ServiceHost.appSettings); the JSON
+        // alone sets neither.
+        let parsed = adapter(#"{"punctuation": {"auto_pair": true}, "engine": {"auto_space": true}, "learning": {"space_languages": ["en"]}}"#)
+        T.expect(!parsed.autoPairWanted && !parsed.caretBeforeWanted)
+    }
+
     T.test("settings: the other adapter settings are read as before") {
         let parsed = adapter(#"{"style": {"preedit_type": "preview"}, "privacy": {"collect_input": true}, "laya": {"enable": true}}"#)
         T.expectEqual(parsed.preeditType, "preview")

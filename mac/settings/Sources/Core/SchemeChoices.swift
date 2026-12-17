@@ -265,6 +265,42 @@ final class SchemeCatalog: ObservableObject {
         self.openFolder = openFolder
     }
 
+    // MARK: The shuangpin keyboard (General page, Windows 1.8.2 schemes.keys)
+
+    /// The legends of the keyboard under the shuangpin scheme; the previous ones until the new
+    /// scheme's come.
+    @Published private(set) var keyboard = SchemeKeyboard()
+    /// The scheme `keyboard` was last asked for.
+    private(set) var keyboardRef: String?
+    private var keyboardGeneration = 0
+
+    /// The key map of the shuangpin scheme `ref`, asked of zhiyi-scheme once per scheme; when it
+    /// cannot be read, Xiaohe's (what the input method uses then), else plain keys. An answer for a
+    /// scheme chosen before is dropped.
+    func loadKeyboard(_ ref: String) async {
+        guard ref != keyboardRef else { return }
+        keyboardRef = ref
+        keyboardGeneration += 1
+        let at = keyboardGeneration
+        var read: SchemeKeyboard?
+        if let tool {
+            read = await Self.keyboard(tool, ref)
+            let fallback = SchemeKind.shuangpin.fallbackRef
+            if read == nil && ref != fallback { read = await Self.keyboard(tool, fallback) }
+        }
+        guard at == keyboardGeneration else { return }
+        keyboard = read ?? SchemeKeyboard()
+    }
+
+    /// Asks again on the next `loadKeyboard` (a scheme imported again under the same name).
+    func forgetKeyboard() { keyboardRef = nil }
+
+    private static func keyboard(_ tool: any HelperTool, _ ref: String) async -> SchemeKeyboard? {
+        guard !ref.isEmpty, let answer = await tool.run(["view", SchemeKind.shuangpin.word, ref]),
+              let value = try? JSONValue.parse(answer.output) else { return nil }
+        return SchemeKeyboard(keyMap: value)
+    }
+
     private func listing() async -> SchemeListing? {
         guard let tool, let answer = await tool.run(["list"]), answer.status == 0,
               let value = try? JSONValue.parse(answer.output) else { return nil }

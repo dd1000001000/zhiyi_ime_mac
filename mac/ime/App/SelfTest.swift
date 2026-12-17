@@ -89,11 +89,12 @@ enum SelfTest {
 
         checkSettingsAndMenuParsing(report)
         // The sessions ask for the refresh after `candidatesDidChange` and for next words
-        // (the service runs the workers that answer them: ServiceHost.start).
+        // (the service runs the workers that answer them: ServiceHost.start), and say that the
+        // window draws the expanded panel (issue #69).
         report.check(ServiceHost.clientCapabilities.contains([.segmentedSelection, .segmentedPreeditPresentation,
                                                               .candidateRefresh, .nextWords,
-                                                              .auxCode, .longContext]),
-                     "the sessions ask for the refresh and the next words")
+                                                              .auxCode, .longContext, .expandedPanel]),
+                     "the sessions ask for the refresh and the next words, and draw the expanded panel")
         // ... and the service runs the workers that answer them: without `backgroundRefresh` the
         // bridge drops both bits of every session (usable_capabilities), and next words never come.
         report.check(host.lastConfiguration?.backgroundRefresh == true
@@ -243,7 +244,8 @@ enum SelfTest {
         _ = other.toggleChinese()
         report.check(engine.status()?.chineseMode == !before.chineseMode,
                      "menu bar: a switch made through another session is seen")
-        let wanted: [MenuCommand] = [.chinese, .english, .pinyin, .pinyinInitials, .wubi, .shuangpin,
+        // Windows 1.8.3 has no initials-only item any more (#79).
+        let wanted: [MenuCommand] = [.chinese, .english, .pinyin, .wubi, .shuangpin,
                                      .chinesePunct, .englishPunct, .halfShape, .fullShape, .about, .exit]
         let entries = InputMethodMenu.withSettings(engine.menuEntries(), chinese: chinese)
         report.check(entries.map(\.tag) == (wanted.dropLast(2) + [.settings, .about, .exit]).map(\.rawValue),

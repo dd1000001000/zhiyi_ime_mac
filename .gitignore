@@ -71,7 +71,9 @@ __pycache__/
 /scripts/install_payload.py
 /scripts/update_signing.py
 /scripts/verify_package.py
-/scripts/package_checks/
+/scripts/package_checks/*
+!/scripts/package_checks/__init__.py
+!/scripts/package_checks/reverse_index.py
 /scripts/zhiyi-setup.nsi
 /scripts/nsis/
 /scripts/benchmark.bat

@@ -8,6 +8,26 @@ import SwiftUI
 
 @MainActor
 func registerBindingTests() {
+    // fuzzy.js: only the list chooses a region; checking the pairs by hand until they are a region's
+    // still shows Custom (FuzzyPage passes each change to FuzzySelection.manual).
+    TestKit.test("bindings: pairs checked by hand show Custom, even when they make a region") {
+        let f = await Fixture.make()
+        let selection = FuzzySelection()
+        let southwest = FuzzyRules.regions[0].groups
+        _ = selection.shown(groups: f.model.stringList("engine.fuzzy_groups"), presets: [])
+        for group in southwest where !f.model.stringList("engine.fuzzy_groups").contains(group) {
+            f.model.memberBinding("engine.fuzzy_groups", member: group) { selection.manual($0) }.wrappedValue = true
+        }
+        for group in f.model.stringList("engine.fuzzy_groups") where !southwest.contains(group) {
+            f.model.memberBinding("engine.fuzzy_groups", member: group) { selection.manual($0) }.wrappedValue = false
+        }
+        TestKit.expectEqual(Set(f.model.stringList("engine.fuzzy_groups")), Set(southwest))
+        TestKit.expectEqual(selection.shown(groups: f.model.stringList("engine.fuzzy_groups"), presets: []), .custom)
+        TestKit.expectEqual(FuzzyRules.choice(for: southwest, presets: []), .region(0), "the list itself would name it")
+        let page = readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/FuzzyPage.swift")
+        TestKit.expect(page.contains("{ selection.manual($0) }") && page.contains("FuzzyPresetSection(selection: selection)"))
+    }
+
     TestKit.test("bindings: a switch, a choice and a number read the document and write through the checks") {
         let f = await Fixture.make()
         let uMode = f.model.boolBinding("advanced.u_mode")
@@ -66,6 +86,23 @@ func registerBindingTests() {
         toggles["n_l"]!.wrappedValue = false
         TestKit.expectEqual(f.model.stringList("engine.fuzzy_groups"), ["z_zh", "in_ing", "wang_huang"])
         TestKit.expect(!toggles["n_l"]!.wrappedValue)
+    }
+
+    TestKit.test("bindings: the input style shows the retired initials as full pinyin and writes only when picked") {
+        let old = ConfigSchema.defaultDocument().setting(["engine", "input_style"], to: .string("initials"))
+        let f = await Fixture.make(initial: old)
+        let style = f.model.inputStyleBinding("engine.input_style")
+        TestKit.expectEqual(style.wrappedValue, "full", "settings_view_model.cc input_style_of: initials is full pinyin")
+        TestKit.expectEqual(f.model.string("engine.input_style"), "initials", "reading writes nothing")
+        TestKit.expect(!f.model.hasUnsavedChanges)
+        style.wrappedValue = "initials"
+        TestKit.expectEqual(f.model.string("engine.input_style"), "initials", "the page never writes the retired style")
+        TestKit.expect(!f.model.hasUnsavedChanges)
+        style.wrappedValue = "shuangpin"
+        TestKit.expectEqual(f.model.string("engine.input_style"), "shuangpin")
+        style.wrappedValue = "full"
+        await f.settle()
+        TestKit.expectEqual(await f.backend.config.value(at: ["engine", "input_style"]), .string("full"))
     }
 
     TestKit.test("bindings: the font size picker writes the point size of the choice and shows the stored one") {

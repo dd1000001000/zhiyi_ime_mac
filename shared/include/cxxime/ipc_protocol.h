@@ -39,11 +39,11 @@ enum class InputMode : uint32_t {
     MIXED = 2,
 };
 
-// Chinese pinyin input style (InputMode::PINYIN): full pinyin, initials only (首字母) or
+// Chinese pinyin input style (InputMode::PINYIN): full pinyin or
 // shuangpin in the scheme chosen in settings (engine.shuangpin_scheme).
 enum class PinyinStyle : uint32_t {
     kFull = 0,
-    kInitials = 1,
+    kInitials = 1,  // Legacy wire value. The server maps it to full pinyin.
     kShuangpin = 2,
 };
 
@@ -54,10 +54,11 @@ enum class ImeStatusFlag : uint32_t {
     CHINESE_PUNCT = 1u << 3,
     // English mode style: word completion (set) or plain letter-by-letter input (clear).
     ENGLISH_WORDS = 1u << 4,
-    // Chinese pinyin style: initials only (set) or full pinyin (clear).
+    // Reserved for older clients that supported initials-only input.
     PINYIN_INITIALS = 1u << 5,
     // Chinese pinyin style: shuangpin (PINYIN_INITIALS clear), in the scheme numbered by the
-    // three SHUANGPIN_SCHEME bits (0 Microsoft, 1 Xiaohe, 2 Ziranma, 3 Sogou, 4 Smart ABC).
+    // three SHUANGPIN_SCHEME bits (0 Microsoft, 1 Xiaohe, 2 Ziranma, 3 Sogou, 4 Smart ABC,
+    // 5 Shoudao).
     SHUANGPIN = 1u << 6,
     SHUANGPIN_SCHEME_LOW = 1u << 7,
     SHUANGPIN_SCHEME_HIGH = 1u << 8,
@@ -148,7 +149,7 @@ struct ImeStatus {
         set_flag(ImeStatusFlag::SHUANGPIN, style == PinyinStyle::kShuangpin);
     }
 
-    // The shuangpin scheme (0-4, see SHUANGPIN), shown in the taskbar menu.
+    // The shuangpin scheme (0-5, see SHUANGPIN), shown in the taskbar menu.
     uint32_t shuangpin_scheme() const noexcept {
         return (has_flag(ImeStatusFlag::SHUANGPIN_SCHEME_LOW) ? 1u : 0u) |
                (has_flag(ImeStatusFlag::SHUANGPIN_SCHEME_HIGH) ? 2u : 0u) |
@@ -194,9 +195,9 @@ enum class IPCCommand : uint32_t {
     // The program and window title of the focused input (search_query: program file name,
     // search_result: window title, UTF-8). Sent only while input collection is allowed.
     SET_INPUT_TARGET = 28,
-    // The pinyin style (full pinyin / initials) or the English style (word completion /
+    // The pinyin style (full pinyin / shuangpin) or the English style (word completion /
     // letter by letter), from the taskbar menu. candidate_index: bit 0 selects the English
-    // style, bit 1 is the value (initials, word completion).
+    // style, bit 1 is English word completion (formerly initials for Chinese), bit 2 shuangpin.
     SET_INPUT_STYLE = 29,
     // The text before the caret, read when a composition starts (UTF-8, search_query then
     // search_result continuing it, both cut from the end on character boundaries; since F4 an
@@ -221,6 +222,22 @@ enum class IPCCommand : uint32_t {
     // (an imported scheme): commit_text the Chinese short name, preedit the English one (UTF-8,
     // set_scheme_name_response). An older server answers ERR_UNKNOWN_COMMAND ("custom").
     GET_SCHEME_NAME = 35,
+    // Issue #69: a click on a cell of the expanded candidate panel. candidate_index: the
+    // candidate's global index (its page offset, ExpandedCandidateView), candidate_revision as
+    // for SELECT_CANDIDATE. Answered like SELECT_CANDIDATE.
+    SELECT_GLOBAL_CANDIDATE = 36,
+    // Issue #69: the expanded panel's button or the mouse wheel over it. candidate_index: an
+    // ExpandedPanelAction; candidate_ui as for PROCESS_KEY. Answered like PROCESS_KEY (no commit).
+    EXPANDED_PANEL = 37,
+};
+
+// Issue #69: EXPANDED_PANEL's candidate_index and UiCommandType::kExpandedPanel's value.
+enum class ExpandedPanelAction : uint32_t {
+    kNone = 0,
+    kOpen = 1,          // the button while the panel is closed (as Down would)
+    kClose = 2,         // the button while it is open (as Esc's first press)
+    kStepNext = 3,      // wheel down: the next candidate, as Tab
+    kStepPrevious = 4,  // wheel up: the previous candidate, as Shift+Tab
 };
 
 // IPCResponse::voice_state.
@@ -272,6 +289,10 @@ constexpr uint64_t kClientCapabilityAuxCode = 1ULL << 6;
 // F4: the client sends SET_CONTEXT with a head (up to 1024 UTF-16 units read before the caret).
 // Correctness does not depend on it (an older server drops the head); for the log.
 constexpr uint64_t kClientCapabilityLongContext = 1ULL << 7;
+// Issue #69: the client sends the expanded panel's mouse actions (UiCommandType
+// kSelectGlobalCandidate / kExpandedPanel as SELECT_GLOBAL_CANDIDATE / EXPANDED_PANEL). Only its
+// sessions get the panel: an older DLL still loaded in a running program would drop the clicks.
+constexpr uint64_t kClientCapabilityExpandedPanel = 1ULL << 8;
 
 enum class PreeditPresentationFlag : uint32_t {
     SyllableBoundaries = 1u << 0,
@@ -354,6 +375,12 @@ struct IPCRequest {
     // context_head_offset on whenever the head starts inside the bytes it copied
     // (cxxime::request_field_bytes, context_wire.h). A SET_CONTEXT that needs such a field must send
     // its head after the grown struct.
+    // Issue #63, PROCESS_KEY: the characters on either side of the caret, read by the client for
+    // pairing symbols (docs/punctuation.md, CaretText below). An older client sends 0: no pairing.
+    uint32_t caret_text_flags = 0;  // kCaretTextRead
+    uint32_t caret_char_before = 0;
+    uint32_t caret_char_after = 0;
+    uint32_t caret_reserved = 0;
 };
 
 static_assert(std::is_standard_layout<IPCRequest>::value,
@@ -374,9 +401,46 @@ static_assert(offsetof(IPCRequest, client_capabilities) == IPC_REQUEST_BASELINE_
               "IPCRequest 0.5 extension moved into the 0.4 baseline");
 static_assert(offsetof(IPCRequest, context_head_offset) == IPC_REQUEST_BASELINE_SIZE + 16,
               "IPCRequest F4 head fields must follow candidate_revision");
-static_assert(sizeof(IPCRequest) == IPC_REQUEST_BASELINE_SIZE + 24, "IPCRequest size changed");
+static_assert(offsetof(IPCRequest, caret_text_flags) == IPC_REQUEST_BASELINE_SIZE + 24,
+              "IPCRequest caret fields must follow the F4 head fields");
+static_assert(sizeof(IPCRequest) == IPC_REQUEST_BASELINE_SIZE + 40, "IPCRequest size changed");
 // The longest head a SET_CONTEXT may carry after the struct.
 constexpr uint32_t kMaxContextHeadBytes = 4096;
+
+// Issue #63: IPCRequest::caret_text_flags. The client read the text around the caret (an input
+// box whose text it can read: not an IMM document, not a password box, nothing selected).
+constexpr uint32_t kCaretTextRead = 1u << 0;
+// engine.auto_space: only the character before the caret is known (taken from the text read
+// before it, caret_char_after 0 and unknown); an older server ignores it.
+constexpr uint32_t kCaretTextBeforeOnly = 1u << 1;
+
+// The characters on either side of the caret (UTF-16 units, or a whole code point taken from the
+// text before the caret; while composing, on either side of the composition). 0: the start or the
+// end of the text. `readable` false: not read, no pairing.
+struct CaretText {
+    bool readable = false;
+    uint32_t before = 0;
+    uint32_t after = 0;
+    // engine.auto_space (word_gap.h): only `before` is known; `after` is not, so it never pairs a
+    // symbol (pairing reads `readable` alone).
+    bool before_only = false;
+    bool before_known() const { return readable || before_only; }
+};
+
+inline void set_caret_text(IPCRequest& request, const CaretText& caret) {
+    request.caret_text_flags = caret.readable ? kCaretTextRead : caret.before_only ? kCaretTextBeforeOnly : 0;
+    request.caret_char_before = caret.before_known() ? caret.before : 0;
+    request.caret_char_after = caret.readable ? caret.after : 0;
+}
+
+inline CaretText caret_text(const IPCRequest& request) {
+    CaretText caret;
+    caret.readable = (request.caret_text_flags & kCaretTextRead) != 0;
+    caret.before_only = !caret.readable && (request.caret_text_flags & kCaretTextBeforeOnly) != 0;
+    if (caret.before_known()) caret.before = request.caret_char_before;
+    if (caret.readable) caret.after = request.caret_char_after;
+    return caret;
+}
 
 struct IPCResponse {
     IPCStatus status = IPCStatus::OK;
@@ -424,6 +488,15 @@ struct IPCResponse {
     // Aux codes: bytes at the end of preedit that are the lead key and letters (the flag AuxSuffix),
     // 0 otherwise.
     uint32_t aux_suffix_bytes = 0;
+    // Issue #63: after commit_text goes in, the caret moves this many UTF-16 units (negative: to
+    // the left, back between a pair just typed; positive: to the right, over a closing symbol;
+    // with no commit_text that is all the key does). Only with composing 0.
+    int32_t caret_shift = 0;
+    // Issue #64: the typed keys the highlighted candidate reads as other letters, bytes
+    // [start, end) of preedit (drawn faded); equal: none. After caret_shift's complete payload
+    // (an older server does not clear its tail padding); 0 when the payload ends before them.
+    alignas(8) uint32_t corrected_preedit_start_bytes = 0;
+    uint32_t corrected_preedit_end_bytes = 0;
 };
 
 static_assert(std::is_standard_layout<IPCResponse>::value,
@@ -470,6 +543,13 @@ static_assert(offsetof(IPCResponse, candidate_comments) == IPC_RESPONSE_BASELINE
 static_assert(offsetof(IPCResponse, aux_suffix_bytes) ==
                   offsetof(IPCResponse, predicting) + sizeof(uint32_t),
               "IPCResponse aux-code extension must follow predicting");
+static_assert(offsetof(IPCResponse, caret_shift) ==
+                  offsetof(IPCResponse, aux_suffix_bytes) + sizeof(uint32_t),
+              "IPCResponse caret_shift must follow aux_suffix_bytes");
+static_assert(offsetof(IPCResponse, corrected_preedit_start_bytes) % 8 == 0 &&
+                  offsetof(IPCResponse, corrected_preedit_start_bytes) >=
+                      offsetof(IPCResponse, caret_shift) + sizeof(int32_t),
+              "IPCResponse corrected keys must follow caret_shift's padding");
 
 // GET_SCHEME_NAME: the names into commit_text (Chinese) and preedit (English), each cut on a
 // UTF-8 character boundary to fit with its terminating zero.

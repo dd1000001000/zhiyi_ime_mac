@@ -18,25 +18,31 @@ private final class SkinBench {
 
     var model: ConfigModel { fixture.model }
 
-    private init(fixture: Fixture, tool: FakeSkinTool) {
+    /// What the system appearance is, as the controller reads it.
+    var dark: Bool
+
+    private init(fixture: Fixture, tool: FakeSkinTool, dark: Bool) {
+        self.dark = dark
         self.fixture = fixture
         self.tool = tool
         staging = StagingArea(root: makeTemporaryDirectory("skinstaging").appendingPathComponent("staging"))
         var record: (@MainActor (URL) -> Bool)?
+        var appearance: (@MainActor () -> Bool)?
         skins = SkinController(model: fixture.model, tool: tool, staging: staging, locator: data,
-                               openFolder: { record?($0) ?? false })
+                               openFolder: { record?($0) ?? false }, systemIsDark: { appearance?() ?? false })
+        appearance = { [unowned self] in self.dark }
         record = { [unowned self] url in
             opened.append(url.path)
             return true
         }
     }
 
-    static func make(_ list: [FakeSkinTool.Skin] = [], settings: [String: JSONValue] = [:]) async -> SkinBench {
+    static func make(_ list: [FakeSkinTool.Skin] = [], settings: [String: JSONValue] = [:], dark: Bool = false) async -> SkinBench {
         var initial = ConfigSchema.defaultDocument()
         for (key, value) in settings { initial = initial.setting(ConfigKey(key).path, to: value) }
         let tool = FakeSkinTool(folder: makeTemporaryDirectory("skins").appendingPathComponent("skins").path)
         await tool.set(skins: list, configured: settings["skin"]?.stringValue ?? "")
-        let bench = SkinBench(fixture: await Fixture.make(initial: initial), tool: tool)
+        let bench = SkinBench(fixture: await Fixture.make(initial: initial), tool: tool, dark: dark)
         await bench.skins.load()
         return bench
     }
@@ -78,11 +84,102 @@ func registerSkinTests() {
         TestKit.expectEqual(bench.skins.rows(strings("en-US")).map(\.name)[2], "樱花 EN (sakura)")
         TestKit.expectEqual(bench.skins.chosen, "@light", "the one in use")
         TestKit.expectEqual(bench.skins.statusLine(strings("en-US")), strings("en-US")("skin.status_builtin"))
-        // Following the system, neither look is "in use": both say they follow.
-        bench.model.setBoxLook(.system)
-        let following = bench.skins.rows(strings("zh-CN"))
-        TestKit.expectEqual(following[0].tags.map(\.text), ["跟随系统外观", "内置"])
-        TestKit.expectEqual(following[1].tags.map(\.text), ["跟随系统外观", "内置"])
+        // Following the appearance, no row is "in use": each mode's look says which mode it is
+        // for (lists_view_model.cc skin_rows, Windows 1.8.3).
+        bench.model.chooseSkin(.object(["theme_follow_system": .bool(true)]))
+        var following = bench.skins.rows(strings("zh-CN"))
+        TestKit.expectEqual(following[0].tags.map(\.text), ["浅色时", "内置"])
+        TestKit.expectEqual(following[1].tags.map(\.text), ["深色时", "内置"])
+        TestKit.expect(following[0].canLight && !following[0].canDark && !following[1].canLight && following[1].canDark,
+                       "a built-in look is the look of its own mode only")
+        TestKit.expect(following[2].canLight && following[2].canDark && !following[4].canLight)
+        TestKit.expectEqual(bench.skins.statusLine(strings("zh-CN")), strings("zh-CN")("skin.status_builtin_mode"))
+        bench.model.chooseSkin(.object(["skin_dark": .string("sakura")]))
+        following = bench.skins.rows(strings("zh-CN"))
+        TestKit.expectEqual(following[1].tags.map(\.text), ["内置"])
+        TestKit.expectEqual(following[2].tags.map(\.text), ["深色时"])
+        TestKit.expect(following[2].forDark && !following[2].inUse)
+        bench.skins.select("sakura")
+        TestKit.expectEqual(bench.skins.statusLine(strings("zh-CN")), strings("zh-CN")("skin.status_mode_in_use"))
+        bench.skins.select("twin")
+        TestKit.expectEqual(bench.skins.statusLine(strings("zh-CN")), strings("zh-CN")("skin.status_pick_mode"))
+    }
+
+    TestKit.test("skins: the switch follows the appearance, and off keeps the look of the present one") {
+        let bench = await SkinBench.make([skin("sakura"), skin("night")], settings: ["skin": .string("sakura")], dark: true)
+        TestKit.expect(!bench.skins.following)
+        await bench.skins.setFollowing(true)
+        TestKit.expect(bench.skins.following)
+        TestKit.expectEqual(await bench.sent(), [#"{"skin":"","theme_follow_system":true}"#], "skin.follow on")
+        // "For light" / "for dark" (skin.useFor).
+        await bench.skins.use("night", dark: true)
+        await bench.skins.use("@light", dark: false)
+        await bench.skins.use("@dark", dark: false)
+        TestKit.expectEqual(await bench.sent().dropFirst(), [#"{"skin_dark":"night"}"#],
+                            "the built-in light is light's already; the built-in dark is never light's")
+        await bench.skins.use("@dark", dark: true)
+        TestKit.expectEqual(bench.model.string("skin_dark"), "", "a built-in look is written as \"\"")
+        await bench.skins.use("night", dark: true)
+        // Off in the dark appearance: the dark mode's skin, written as "Use" writes it.
+        await bench.skins.setFollowing(false)
+        TestKit.expect(!bench.skins.following)
+        TestKit.expectEqual(bench.model.string("skin"), "night")
+        TestKit.expectEqual(await bench.sent().last, #"{"skin":"night","theme_follow_system":false}"#)
+        // Off in the light appearance with the light mode's skin gone: the built-in light.
+        await bench.skins.setFollowing(true)
+        bench.model.chooseSkin(.object(["skin_light": .string("gone")]))
+        bench.dark = false
+        TestKit.expect(bench.skins.listed.map(\.id).contains("gone"), "the configured light skin stays listed")
+        await bench.skins.setFollowing(false)
+        TestKit.expectEqual(bench.model.string("skin"), "")
+        TestKit.expectEqual(bench.model.string("theme"), "moon_light")
+        TestKit.expect(!bench.model.bool("theme_follow_system"))
+        // "Use" always ends following.
+        await bench.skins.setFollowing(true)
+        await bench.skins.use("sakura")
+        TestKit.expectEqual(await bench.sent().last, #"{"skin":"sakura","theme_follow_system":false}"#)
+        TestKit.expect(!bench.model.chooseSkin(.object(["skin_dark": .string("../x")])))
+    }
+
+    TestKit.test("skins: deleting a skin a mode uses lets go of it first, and names it again when it stays") {
+        let bench = await SkinBench.make([skin("night")], settings: ["theme_follow_system": .bool(true),
+                                                                     "skin_light": .string("night"), "skin_dark": .string("night")])
+        bench.skins.askDelete("night", strings: strings("en-US"))
+        TestKit.expect(bench.skins.question?.text.resolve(strings("en-US")).contains("It is in use") == true)
+        await bench.tool.script([HelperOutput(status: 1, output: Data(#"{"ok":false,"error":{"zh":"忙","en":"busy"}}"#.utf8), message: "")])
+        await bench.skins.answerDelete(true)?.value
+        TestKit.expectEqual(await bench.sent(), [#"{"skin_dark":"","skin_light":""}"#, #"{"skin_dark":"night","skin_light":"night"}"#],
+                            "let go of, then written back (web_api_lists.cc skin.delete)")
+        TestKit.expect(bench.skins.failure != nil)
+        bench.skins.askDelete("night", strings: strings("en-US"))
+        await bench.skins.answerDelete(true)?.value
+        TestKit.expectEqual(await bench.sent().last, #"{"skin_dark":"","skin_light":""}"#)
+        TestKit.expectEqual(bench.skins.listed.map(\.id), ["@light", "@dark"])
+    }
+
+    // As Windows (web_api_lists.cc skin rows): the question says "in use" for the skin in use, or
+    // while following for either mode's look; a mode's skin kept while following is off is let go of
+    // without it.
+    TestKit.test("skins: the delete question says in use as the Windows page does") {
+        let kept = await SkinBench.make([skin("sakura")], settings: ["theme_follow_system": .bool(false), "skin": .string(""),
+                                                                     "skin_light": .string("sakura")])
+        kept.skins.askDelete("sakura", strings: strings("en-US"))
+        let text = kept.skins.question?.text.resolve(strings("en-US")) ?? ""
+        TestKit.expect(text.contains("Trash") && !text.contains("It is in use"), text)
+        await kept.skins.answerDelete(true)?.value
+        TestKit.expectEqual(await kept.sent(), [#"{"skin_light":""}"#], "let go of all the same")
+        let dark = await SkinBench.make([skin("night")], settings: ["theme_follow_system": .bool(true), "skin_dark": .string("night")])
+        dark.skins.askDelete("night", strings: strings("en-US"))
+        TestKit.expect(dark.skins.question?.text.resolve(strings("en-US")).contains("It is in use") == true)
+    }
+
+    TestKit.test("skins: replacing the skin of a mode has the input method read it again") {
+        let bench = await SkinBench.make([skin("night")], settings: ["theme_follow_system": .bool(true), "skin_dark": .string("night")])
+        let folder = makeTemporaryDirectory("skinreplace").appendingPathComponent("night")
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        await bench.skins.importSkin(folder)
+        await bench.skins.answerExists("--replace")?.value
+        TestKit.expectEqual(await bench.sent(), ["{}"])
     }
 
     TestKit.test("skins: a configured skin whose folder is gone stays listed and says so") {
@@ -97,16 +194,14 @@ func registerSkinTests() {
         var warned = skin("sakura")
         warned.warnings = [("多了一项", "one unknown key", "/x")]
         let bench = await SkinBench.make([warned])
-        TestKit.expect(bench.model.isEnabled("theme"))
         await bench.skins.use("sakura")
         TestKit.expectEqual(bench.model.string("skin"), "sakura")
-        TestKit.expect(!bench.model.isEnabled("theme"), "a skin brings its own colors")
         let patches = await bench.sent()
         TestKit.expectEqual(patches, [#"{"skin":"sakura"}"#], "theme_follow_system is not written to say false")
         await bench.skins.select("sakura").value
         TestKit.expectEqual(bench.skins.statusLine(strings("en-US")), "Note: one unknown key (/x)")
         // A built-in look takes the skin away, and ends following the system.
-        bench.model.setBoxLook(.system)
+        bench.model.chooseSkin(.object(["theme_follow_system": .bool(true)]))
         await bench.skins.use("@dark")
         TestKit.expectEqual(bench.model.string("skin"), "")
         TestKit.expectEqual(bench.model.string("theme"), "moon_dark")
@@ -248,7 +343,8 @@ func registerSkinTests() {
 
     TestKit.test("skin views: the buttons and questions are the controller's") {
         let views = readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/SkinViews.swift")
-        for call in ["skins.use(chosen)", "skins.startRename(chosen, strings: text.strings)", "skins.askDelete(chosen, strings: text.strings)",
+        for call in ["skins.setFollowing(on)", "skins.use(chosen)", "skins.use(chosen, dark: false)", "skins.use(chosen, dark: true)",
+"skins.startRename(chosen, strings: text.strings)", "skins.askDelete(chosen, strings: text.strings)",
                      "skins.openSkinsFolder()", "skins.importSkin(url)", "skins.answerExists(\"--replace\")", "skins.answerExists(\"--rename\")",
                      "skins.answerExists(nil)", "skins.answerDelete(true)", "skins.answerDelete(false)"] {
             TestKit.expectEqual(views.components(separatedBy: call).count, 2, call)

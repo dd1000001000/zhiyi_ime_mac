@@ -18,7 +18,10 @@ struct Unit {
   char kind = 'f';   // 'f' a syllable typed in full, 'p' a prefix of one (an initial, or the
                      // unfinished last syllable), 'l' an English letter
   std::string text;  // the syllable, the prefix, or the letter
-  bool operator==(const Unit& o) const { return kind == o.kind && text == o.text; }
+  // A set slot (fuzzy pinyin): the slot writes the characters of these syllables, not kind:text's
+  // (still what the encoder reads). Empty: an ordinary slot.
+  std::vector<std::string> syllables;
+  bool operator==(const Unit& o) const { return kind == o.kind && text == o.text && syllables == o.syllables; }
 };
 
 // p2c_common.slot_units: the unit of each syllable as it was typed in `code` (letters only, no
@@ -28,7 +31,8 @@ struct Unit {
 // the last one after any, may be typed as r (儿化: huar f:hua f:er, yhr p:y p:h f:er); `erhua`,
 // when given, gets bit i set for each such slot. `erhua_key`: the key that types that 儿, the
 // scheme's (PinyinResourceSet::erhua_key: r in full pinyin, a shuangpin scheme's r initial key,
-// F8 §6.5); 0: the scheme has no erhua.
+// F8 §6.5); 0: the scheme has no erhua. A letter unit of a letter word (U盘 u:pan) is its letter's
+// slot ('l').
 std::vector<Unit> slot_units(const std::vector<std::string>& syllables, const std::string& code,
                              uint32_t* erhua = nullptr, char erhua_key = 'r');
 

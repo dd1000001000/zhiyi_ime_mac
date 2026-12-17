@@ -11,6 +11,8 @@ import Foundation
 enum SessionCall: Equatable {
     case key(EngineKey)
     case selectCandidate(Int, UInt64)
+    case selectGlobalCandidate(Int, UInt64)
+    case expandedPanel(ExpandedPanelAction, visible: Bool, count: Int, supported: Bool)
     case commitComposition
     case clearComposition
     case focusIn
@@ -44,6 +46,7 @@ final class CallLog {
         case clearMarked
         case lineRect(Int)
         case textRead(NSRange)
+        case moveCaret(Int)
         // The candidate window.
         case windowUpdate(CandidateWindowContent)
         case windowShow(CGRect, Int)

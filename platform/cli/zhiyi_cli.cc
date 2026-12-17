@@ -50,6 +50,7 @@
 #include <cxxime/dictionary_manifest.h>
 #include <cxxime/engine.h>
 #include <cxxime/engine_runtime.h>
+#include <cxxime/fuzzy_pinyin.h>
 #include <cxxime/english_learning.h>
 #include <cxxime/key_event.h>
 #include <cxxime/output_composer.h>
@@ -57,6 +58,7 @@
 #include <cxxime/pinyin_scheme.h>
 #include <cxxime/punctuation.h>
 #include <cxxime/symbol_table.h>
+#include <cxxime/typo_suppressions.h>
 
 #include "cli_box.h"
 
@@ -75,8 +77,8 @@ constexpr char kUsage[] =
     "  --data-dir DIR  runtime data: the generated dictionaries with dictionary_manifest.json,\n"
     "                  and default.json, punctuation.json, symbols.json, english.words.tsv,\n"
     "                  uv_chars.tsv\n"
-    "  --schema NAME   full (default), initials, wubi, english, or a shuangpin scheme:\n"
-    "                  microsoft, xiaohe, ziranma, sogou, abc (also with _shuangpin)\n"
+    "  --schema NAME   full (default; initials reads as full), wubi, english, or a shuangpin scheme:\n"
+    "                  microsoft, xiaohe, ziranma, sogou, abc, shoudao (also with _shuangpin)\n"
     "  --cases FILE    one key sequence per line (default: standard input)\n"
 #ifdef ZHIYI_CLI_SESSION
     "  --session       type through SessionManager and the input method's dispatch code, not\n"
@@ -104,10 +106,7 @@ bool apply_schema(const std::string& schema, cxxime::Config* config, bool* chine
     config->input_mode = 0;
     config->pinyin_style = cxxime::PinyinStyle::kFull;
     if (schema == "full") return true;
-    if (schema == "initials") {
-        config->pinyin_style = cxxime::PinyinStyle::kInitials;
-        return true;
-    }
+    if (schema == "initials") return true;  // Windows 1.8.3 removed the style (#79): full pinyin
     if (schema == "wubi") {
         config->input_mode = 1;
         return true;
@@ -223,6 +222,10 @@ bool open_runtime(const SharedData& shared,
         *error = "cannot open the pinyin dictionary";
         return false;
     }
+    // As SharedResources::load_dictionary_resources: the fuzzy pinyin picks and the inputs not to
+    // correct again (issue #64); a file that cannot be read starts with none.
+    pinyin->fuzzy_picks().load(cxxime::user_data_path("learning_fuzzy.txt"));
+    pinyin->typo_suppressions().load(cxxime::user_data_path("learning_typo.txt"));
     auto wubi = std::make_shared<cxxime::Dict>(cxxime::UserDictKind::WUBI);
     if (!wubi->open_wubi_bundle(shared.wubi_dict, cxxime::user_data_path("user_wubi.tsv"),
                                 shared.wubi_idx) ||
@@ -414,14 +417,12 @@ private:
         }
     }
 
-    // Full pinyin -> initials -> Wubi -> shuangpin -> full pinyin.
+    // Full pinyin -> Wubi -> shuangpin -> full pinyin (as the server's style key, 1.8.3).
     void cycle_input_style() {
         if (status_.input_mode == cxxime::InputMode::WUBI) {
             status_.input_mode = cxxime::InputMode::PINYIN;
             status_.set_pinyin_style(cxxime::PinyinStyle::kShuangpin);
         } else if (status_.pinyin_style() == cxxime::PinyinStyle::kFull) {
-            status_.set_pinyin_style(cxxime::PinyinStyle::kInitials);
-        } else if (status_.pinyin_style() == cxxime::PinyinStyle::kInitials) {
             status_.input_mode = cxxime::InputMode::WUBI; // the pinyin style stays for later
         } else {
             status_.set_pinyin_style(cxxime::PinyinStyle::kFull);
@@ -438,16 +439,19 @@ private:
         const cxxime::Context& context = engine_->context();
         std::size_t focused = context.active_input().size();
         std::string syllables;
+        const std::vector<std::size_t>* word_boundaries = nullptr;
+        const std::vector<std::size_t>* corrected_keys = nullptr;
         bool decorate = context.composition_scheme() == cxxime::CompositionScheme::kPinyin;
-        if (const cxxime::CandidateEntry* entry = context.candidate_entry(context.highlighted())) {
+        // As SessionManager::fill_session_presentation: the highlighted candidate's pieces and the
+        // keys it reads as other letters, the aux letters and the spaces of engine.auto_space.
+        if (const cxxime::CandidateEntry* entry = context.highlighted_entry()) {
             if (const auto* action = std::get_if<cxxime::TextSelectionAction>(&entry->selection)) {
                 focused = action->consumed_input_bytes;
                 if (action->primary_variant < action->variants.size()) {
                     syllables = action->variants[action->primary_variant].syllables;
                 }
-            }
-            if (context.composition_scheme() == cxxime::CompositionScheme::kMixed) {
-                decorate = entry->candidate.source == cxxime::CandidateSource::kPinyin;
+                if (!action->preedit_boundaries.empty()) word_boundaries = &action->preedit_boundaries;
+                corrected_keys = &action->corrected_keys;
             }
         }
         const cxxime::PinyinResourceSet* resources = engine_->active_pinyin_resources();
@@ -455,9 +459,8 @@ private:
         return cxxime::derive_composition_presentation(
                    context.composition(), resources, focused, decorate, syllables,
                    resources && resources->kind() == cxxime::PinyinSchemeKind::kShuangpin,
-                   policy.enable_fuzzy,
-                   engine_->pinyin_initials() && engine_->mode() == cxxime::InputMode::PINYIN,
-                   policy.fuzzy_groups)
+                   policy.enable_fuzzy, policy.fuzzy_groups, word_boundaries,
+                   engine_->typed_aux_input_bytes(), corrected_keys, context.word_spacing().on)
             .display_preedit;
     }
 

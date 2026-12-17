@@ -1,65 +1,87 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
-// The switch key card of the Keys page (settings/editor_general_panel.cc, create_keys_panel). What
-// it does is in Core/SwitchKeys.swift and Core/SwitchKeysLogic.swift; the recording of a key in
-// KeyRecorder.swift.
+// The switch key boxes of the Keys page and the voice key's of the Voice input page
+// (settings/web/pages/keys.js, voice.js, keys_capture.js). What they do is in Core/SwitchKeys.swift
+// and Core/SwitchKeysLogic.swift; the recording of a key in KeyRecorder.swift.
 
 import SwiftUI
 
-/// `VoiceMode`: the menu beside the voice key (the page gives it: tapped or held).
+/// The switch keys of one page (Windows 1.8.2): the Keys page's four, with a line that says where
+/// the voice key went; or the Voice input page's voice key, with how it is pressed (`voiceMode`,
+/// given by that page). Each page restores only its own boxes.
 struct SwitchKeysCard<VoiceMode: View>: View {
     @EnvironmentObject var model: ConfigModel
     @EnvironmentObject var text: Localizer
+    @EnvironmentObject var router: Router
+    let page: SettingsPage
     @StateObject private var editor: SwitchKeysEditor
     @StateObject private var recorder: KeyRecorder
     private let voiceMode: VoiceMode
 
     /// `editor`, `recorder`: the card's own; alert-tests passes ones it can drive.
-    init(editor: @autoclosure @escaping () -> SwitchKeysEditor = SwitchKeysEditor(),
+    init(page: SettingsPage,
+         editor: @autoclosure @escaping () -> SwitchKeysEditor = SwitchKeysEditor(),
          recorder: @autoclosure @escaping () -> KeyRecorder = KeyRecorder(),
          @ViewBuilder voiceMode: () -> VoiceMode) {
+        self.page = page
         _editor = StateObject(wrappedValue: editor())
         _recorder = StateObject(wrappedValue: recorder())
         self.voiceMode = voiceMode()
     }
 
     var body: some View {
-        Section(text.tr("keys.card")) {
-            ForEach(SwitchSlot.allCases) { slot in
-                SwitchKeyRow(slot: slot, editor: editor, recorder: recorder) {
-                    if slot == .voice { voiceMode }
-                }
-                .searchAnchor(slot.searchAnchor)
+        ForEach(SwitchSlot.allCases.filter { $0.page == page }) { slot in
+            SwitchKeyRow(slot: slot, editor: editor, recorder: recorder) {
+                if slot == .voice { voiceMode }
+            }
+            .searchAnchor(slot.searchAnchor)
+        }
+        if page == .keys {
+            // The voice key is set on the Voice input page.
+            HStack {
+                HintText(text.tr("keys.voice_moved"))
+                Spacer()
+                Button(text.tr("models.go")) { router.show(.voice, anchor: "voice-key") }
             }
             HintText(text.tr("keys.capture_hint"))
-            if editor.notKept {
-                Label(text.tr("mac.keys.not_kept"), systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Button(text.tr("keys.restore")) {
-                recorder.stop()
-                editor.askRestore()
-            }
-            .searchAnchor("keys-restore")
-            .alert(question.title, isPresented: $editor.confirmingRestore) {
-                Button(text.tr("keys.restore"), role: .destructive) { editor.restoreDefaults(in: model) }
-                Button(text.tr("button.cancel"), role: .cancel) {}
-            } message: {
-                Text(question.message)
-            }
+        }
+        if editor.notKept {
+            Label(text.tr("mac.keys.not_kept"), systemImage: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if let note = SwitchKeyText.clearedNote(editor.cleared, restoredOn: page, text.strings) {
+            Label(note, systemImage: "info.circle")
+                .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+        }
+        restoreButton
+        .alert(question.title, isPresented: $editor.confirmingRestore) {
+            Button(text.tr("keys.restore"), role: .destructive) { editor.restoreDefaults(on: page, in: model) }
+            Button(text.tr("button.cancel"), role: .cancel) {}
+        } message: {
+            Text(question.message)
         }
     }
 
+    /// Restore defaults; the Keys page's is a row of the search (keys.js), the Voice input page's not.
+    @ViewBuilder private var restoreButton: some View {
+        let button = Button(text.tr("keys.restore")) {
+            recorder.stop()
+            editor.askRestore()
+        }
+        if page == .keys { button.searchAnchor("keys-restore") } else { button }
+    }
+
     private var question: PromptText {
-        PromptText(SwitchKeyText.restoreQuestion(SwitchKeys(document: model.document), text.strings))
+        PromptText(SwitchKeyText.restoreQuestion(page, text.strings))
     }
 }
 
 extension SwitchKeysCard where VoiceMode == EmptyView {
-    init(editor: @autoclosure @escaping () -> SwitchKeysEditor = SwitchKeysEditor(),
+    init(page: SettingsPage,
+         editor: @autoclosure @escaping () -> SwitchKeysEditor = SwitchKeysEditor(),
          recorder: @autoclosure @escaping () -> KeyRecorder = KeyRecorder()) {
-        self.init(editor: editor(), recorder: recorder(), voiceMode: { EmptyView() })
+        self.init(page: page, editor: editor(), recorder: recorder(), voiceMode: { EmptyView() })
     }
 }
 
@@ -109,7 +131,7 @@ struct SwitchKeyRow<Accessory: View>: View {
                 Text(rejected)
                     .font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             } else if let refused = editor.refused, refused.slot == slot {
-                Text(SwitchKeyText.refusal(refused.reason, text.strings))
+                Text(SwitchKeyText.refusal(refused.reason, for: slot, text.strings))
                     .font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             } else if case let .combo(shortcut) = choice, let advice = SystemShortcutAdvice.textKey(for: shortcut) {
                 Label(text.tr(advice), systemImage: "info.circle")

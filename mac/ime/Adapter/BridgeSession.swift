@@ -51,9 +51,10 @@ enum InputMode: Int, Equatable, Sendable {
     case mixed = 2
 }
 
+/// cxxime::PinyinStyle. Raw value 1 (initials only) was retired in Windows 1.8.3 (#79): the
+/// engine reads it as full pinyin, and so does the conversion of an answer (BridgeBackedSession).
 enum PinyinStyle: Int, Equatable, Sendable {
     case full = 0
-    case initials = 1
     case shuangpin = 2
 }
 
@@ -67,7 +68,7 @@ struct ImeStatus: Equatable, Sendable {
     var englishWords = true
     var inputMode = InputMode.pinyin
     var pinyinStyle = PinyinStyle.full
-    /// 0 Microsoft, 1 Xiaohe, 2 Ziranma, 3 Sogou, 4 Smart ABC, 7 an imported scheme.
+    /// 0 Microsoft, 1 Xiaohe, 2 Ziranma, 3 Sogou, 4 Smart ABC, 5 Shoudao, 7 an imported scheme.
     var shuangpinScheme = 1
     var revision: UInt64 = 0
 
@@ -87,17 +88,24 @@ struct PreeditUnits: Equatable, Sendable {
     var focusedEnd = 0
     /// Aux codes: units at the end of `text` that are the lead key and letters.
     var auxSuffix = 0
+    /// Issue #64: the typed keys the highlighted candidate reads as other letters (a typo it
+    /// corrects), drawn faded; equal (0, 0): none. Kept only when `convertedPrefix <=
+    /// correctedStart < correctedEnd <= text.utf16.count - auxSuffix`.
+    var correctedStart = 0
+    var correctedEnd = 0
 
     init() {}
 
     init(text: String, cursor: Int, convertedPrefix: Int = 0, focusedStart: Int = 0,
-         focusedEnd: Int = 0, auxSuffix: Int = 0) {
+         focusedEnd: Int = 0, auxSuffix: Int = 0, correctedStart: Int = 0, correctedEnd: Int = 0) {
         self.text = text
         self.cursor = cursor
         self.convertedPrefix = convertedPrefix
         self.focusedStart = focusedStart
         self.focusedEnd = focusedEnd
         self.auxSuffix = auxSuffix
+        self.correctedStart = correctedStart
+        self.correctedEnd = correctedEnd
     }
 }
 
@@ -172,6 +180,16 @@ struct KeyOutput: Equatable, Sendable {
     var imeStatus = ImeStatus()
     /// Voice input of the session after this key; idle without voice input.
     var voiceState = VoiceState.idle
+    /// Issue #63: where the caret goes after `commitText` is inserted, in UTF-16 units: -1 back
+    /// between a pair of symbols just committed, 1 over a closing symbol right after the caret
+    /// (with no commit: the key typed that symbol again). Checked by the bridge as the Windows
+    /// text service checks it: 0 while composing, else 1 or `-commitText.utf16.count <=
+    /// caretShift < 0`.
+    var caretShift = 0
+    /// Issue #69: the session's expanded panel after this request (the layout type the window
+    /// draws, mac/candidate/Sources/Layout/ExpandedPanel.swift); nil when the panel is off for the
+    /// session or nothing is composed.
+    var expanded: ExpandedPanelInput?
 
     init() {}
 }
@@ -196,6 +214,27 @@ struct EngineModifiers: OptionSet, Equatable, Sendable {
     static let capsLock = EngineModifiers(rawValue: 0x08)
 }
 
+/// Issue #63: what the shell read of the text around the caret with a key (cxxime::CaretText,
+/// ZYBCaretText). The characters on either side of the caret, or of the marked text while
+/// composing: a UTF-16 unit, or (`beforeOnly`) a whole code point; 0 for the start or the end of
+/// the text. All zero: nothing read.
+struct CaretText: Equatable, Sendable {
+    /// Both neighbours were read and the caret can be moved in this client: the engine may pair a
+    /// symbol (punctuation.auto_pair).
+    var readable = false
+    /// Only `before` is known (engine.auto_space: a space before an English word); never pairs.
+    var beforeOnly = false
+    var before: UInt32 = 0
+    var after: UInt32 = 0
+
+    init(readable: Bool = false, beforeOnly: Bool = false, before: UInt32 = 0, after: UInt32 = 0) {
+        self.readable = readable
+        self.beforeOnly = beforeOnly
+        self.before = before
+        self.after = after
+    }
+}
+
 /// One key as the engine takes it (the arguments of ZYBSession.processKey).
 struct EngineKey: Equatable, Sendable {
     /// A Windows virtual-key code (KeyMap).
@@ -208,6 +247,12 @@ struct EngineKey: Equatable, Sendable {
     var visibleCandidateCount = 0
     /// The adapter has marked text open for this client now.
     var wasComposing = false
+    /// What was read around the caret for this key (key downs only).
+    var caret = CaretText()
+    /// Issue #69: the window draws the expanded panel, so Down may open it. Set on every key down
+    /// when `CandidateWindow.supportsExpandedPanel`; never on a key up (the engine ignores it
+    /// there).
+    var expandSupported = false
 
     init(virtualKey: UInt32, modifiers: EngineModifiers = [], isKeyUp: Bool = false) {
         self.virtualKey = virtualKey
@@ -224,7 +269,7 @@ enum MenuCommand: Int, Equatable, Sendable {
     case about = 7
     case chinese = 8
     case english = 9
-    case pinyinInitials = 10
+    // 10 was initials-only pinyin, retired in Windows 1.8.3 (#79).
     case englishWords = 11
     case chinesePunct = 12
     case fullShape = 13
@@ -250,6 +295,13 @@ protocol BridgeSession: AnyObject {
     func processKey(_ key: EngineKey) -> KeyOutput
     /// A click on candidate `index` (position on the page) of the page with `revision`.
     func selectCandidate(index: Int, revision: UInt64) -> KeyOutput
+    /// Issue #69: a click on a cell of the expanded panel: its global index
+    /// (`ExpandedPanelInput.firstIndex` + its position), `revision` the panel's candidate revision.
+    func selectGlobalCandidate(index: Int, revision: UInt64) -> KeyOutput
+    /// Issue #69: the panel's button or a wheel step on it, with the window's state as for a key.
+    /// `.processFailed` and nothing changes when nothing is composed.
+    func expandedPanel(_ action: ExpandedPanelAction, candidateWindowVisible: Bool,
+                       visibleCandidateCount: Int, expandSupported: Bool) -> KeyOutput
     /// The engine commits what the window highlights (not the raw letters) or drops it; the output
     /// carries the text.
     func commitComposition() -> KeyOutput

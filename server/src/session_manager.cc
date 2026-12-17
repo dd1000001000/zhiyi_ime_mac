@@ -13,6 +13,7 @@
 #include "word_list_service.h"
 
 #include <algorithm>
+#include <cctype>
 #include <array>
 #include <cstdio>
 #include <chrono>
@@ -41,6 +42,8 @@
 #include <cxxime/disabled_system_lexicon.h>
 #include <cxxime/english_learning.h>
 #include <cxxime/experience_log.h>
+#include <cxxime/fuzzy_pinyin.h>
+#include <cxxime/typo_suppressions.h>
 #include <cxxime/dictionary_manifest.h>
 #include <cxxime/glossary.h>
 #include <cxxime/input_limits.h>
@@ -57,6 +60,7 @@
 #include <cxxime/translator.h>
 #include <cxxime/user_data_merge.h>
 #include <cxxime/user_lexicon.h>
+#include <cxxime/word_gap.h>
 #include <cxxime/wubi_translator.h>
 
 namespace {
@@ -99,12 +103,14 @@ void drop_next_words(SessionEntry& entry) {
 
 #ifndef _WIN32
 // macOS: whether `after` shows another input mode or scheme than `before`: Chinese / English (Caps Lock
-// too), pinyin / Wubi, full pinyin / initials / shuangpin, the shuangpin scheme, English word completion.
+// too), pinyin / Wubi, full pinyin / shuangpin, the shuangpin scheme, English word completion, and
+// Chinese / English punctuation (the next words may hold marks of the old width, as toggle_punct says).
 // The next words of a session end then, whoever switched.
 bool mode_or_scheme_differs(const cxxime::ImeStatus& before, const cxxime::ImeStatus& after) {
     return before.chinese_mode() != after.chinese_mode() || before.caps_lock() != after.caps_lock() ||
            before.input_mode != after.input_mode || before.pinyin_style() != after.pinyin_style() ||
-           before.shuangpin_scheme() != after.shuangpin_scheme() || before.english_words() != after.english_words();
+           before.shuangpin_scheme() != after.shuangpin_scheme() || before.english_words() != after.english_words() ||
+           before.chinese_punct() != after.chinese_punct();
 }
 #endif
 
@@ -188,12 +194,15 @@ const LexiconDataFile* find_lexicon_data_file(const std::string& name) {
 }
 
 constexpr char kEnglishLearningFile[] = "learning_english.json";
+constexpr char kFuzzyLearningFile[] = "learning_fuzzy.txt";  // FuzzyPicks of the pinyin dictionary
+constexpr char kTypoLearningFile[] = "learning_typo.txt";    // TypoSuppressions of the pinyin dictionary
 
 #ifndef _WIN32
 [[maybe_unused]]  // nothing calls it (the Windows compiler does not say)
 #endif
 bool known_user_data_file(const std::string& name) {
-    return name == kEnglishLearningFile || find_lexicon_data_file(name) != nullptr;
+    return name == kEnglishLearningFile || name == kFuzzyLearningFile || name == kTypoLearningFile ||
+           find_lexicon_data_file(name) != nullptr;
 }
 
 bool valid_lexicon_data_file_contents(const LexiconDataFile& file,
@@ -214,6 +223,12 @@ bool valid_lexicon_data_file_contents(const LexiconDataFile& file,
 bool valid_user_data_file_contents(const std::string& name, const std::string& contents) {
     if (name == kEnglishLearningFile) {
         return cxxime::EnglishLearning::validate_contents(contents);
+    }
+    if (name == kFuzzyLearningFile) {
+        return cxxime::FuzzyPicks::validate_contents(contents);
+    }
+    if (name == kTypoLearningFile) {
+        return cxxime::TypoSuppressions::validate_contents(contents);
     }
     const LexiconDataFile* file = find_lexicon_data_file(name);
     return file && valid_lexicon_data_file_contents(*file, contents);
@@ -327,6 +342,11 @@ bool same_candidate_page(const cxxime::CandidatePresentationPage& left,
                       same_candidate_item);
 }
 
+// Issue #69: the client sends the panel's clicks and wheel (an older TSF DLL would drop them).
+bool expanded_panel_client(const SessionEntry& entry) {
+    return (entry.client_capabilities & cxxime::kClientCapabilityExpandedPanel) != 0;
+}
+
 bool same_candidate_state(const CandidateStateToken& left, const CandidateStateToken& right) {
     return left.composition_revision == right.composition_revision &&
            same_candidate_page(left.presentation, right.presentation) &&
@@ -357,9 +377,10 @@ bool next_words_settings_differ(const cxxime::Config& before, const cxxime::Conf
            before.page_size != after.page_size;
 }
 
+// Learning mode: a target language; both layouts show the translations (horizontal: under the
+// candidates, since 2026-12-11).
 bool learning_mode_shown(const cxxime::Config& config) {
-    return (!config.chinese_gloss_target.empty() || !config.english_gloss_target.empty()) &&
-           config.layout != "horizontal";
+    return !config.chinese_gloss_target.empty() || !config.english_gloss_target.empty();
 }
 
 // The plugin whose translations count, empty = the offline model's (MachineTranslator::cached).
@@ -427,7 +448,7 @@ std::string shown_gloss(const cxxime::Config& config, const cxxime::Candidate& c
 }
 
 // Learning mode (docs/learning-mode.md): the translation of each candidate on the page, shown
-// by the vertical candidate window.
+// by the candidate window (vertical: on the right; horizontal: under the candidate).
 void add_glosses(const SessionEntry& entry, cxxime::CandidatePresentationPage& page) {
     if (!entry.resources.runtime) return;
     const cxxime::Config& config = entry.resources.runtime->config();
@@ -451,10 +472,51 @@ void add_glosses(const SessionEntry& entry, cxxime::CandidatePresentationPage& p
             missing.push_back({target, candidate.text, cxxime::candidate_reads_as_english(candidate) ? "en" : "zh"});
         }
     }
-    if (!missing.empty() && may_ask_translator(config, entry)) {
+    // Issue #69: the open panel shows the highlighted row's translations only, and asks for
+    // those (add_expanded_glosses): one page for the translator, the one shown.
+    if (!missing.empty() && !entry.engine->expanded_panel_open() && may_ask_translator(config, entry)) {
         MachineTranslator::instance().request(std::move(missing), context, translator_provider(config),
                                               pos_labels(config));
     }
+}
+
+// Issue #69, learning mode: the translations of the expanded panel's highlighted row, whichever
+// row (row 0 too); the other rows have none. The missing ones go to the translator once for
+// each highlight (the panel's revision): they arrive later (UiPresentationController::
+// add_glosses fills the same row) and never hold up the key.
+void add_expanded_glosses(SessionEntry& entry, cxxime::ExpandedCandidateView& view) {
+    if (!view.open || !entry.resources.runtime) return;
+    const cxxime::Config& config = entry.resources.runtime->config();
+    if (!learning_mode_shown(config)) return;
+    const int row = cxxime::expanded_view_highlight_row(view);
+    if (row < 0) return;
+    const std::string context =
+        translator_enabled(config)
+            ? entry.engine->laya_context(translation_context_chars(config))
+            : std::string();
+    std::vector<cxxime::mt::Item> missing;
+    const std::size_t count = (std::min)(view.cells.size(), view.places.size());
+    for (std::size_t i = 0; i < count; ++i) {
+        if (view.places[i].row != row) continue;
+        cxxime::Candidate& candidate = view.cells[i];
+        bool asked = false;
+        candidate.gloss = shown_gloss(config, candidate, context, &asked);
+        const std::string& target = gloss_target(config, candidate);
+        if (candidate.gloss.empty() && !asked &&
+            candidate.source != cxxime::CandidateSource::kSymbol &&
+            candidate.source != cxxime::CandidateSource::kPhrase && translator_enabled(config) &&
+            !target.empty() && cxxime::mt::translatable(candidate.text)) {
+            missing.push_back({target, candidate.text,
+                               cxxime::candidate_reads_as_english(candidate) ? "en" : "zh"});
+        }
+    }
+    if (missing.empty() || entry.expanded_gloss_revision == view.revision ||
+        !may_ask_translator(config, entry)) {
+        return;
+    }
+    entry.expanded_gloss_revision = view.revision;
+    MachineTranslator::instance().request(std::move(missing), context, translator_provider(config),
+                                          pos_labels(config));
 }
 
 // Next words: a word of the page as a candidate (its translation: learning mode's Chinese or
@@ -540,30 +602,6 @@ bool commit_brings_next_words(const std::string& text, cxxime::CommitSource sour
     return false;
 }
 
-// The character a text of one non-ASCII UTF-8 character is; 0 for anything else.
-char32_t single_character(const std::string& text) {
-    const auto byte = [&](std::size_t i) { return static_cast<unsigned char>(text[i]); };
-    std::size_t length = 0;
-    char32_t value = 0;
-    if (text.empty()) return 0;
-    if ((byte(0) & 0xe0) == 0xc0) {
-        length = 2;
-        value = byte(0) & 0x1f;
-    } else if ((byte(0) & 0xf0) == 0xe0) {
-        length = 3;
-        value = byte(0) & 0x0f;
-    } else if ((byte(0) & 0xf8) == 0xf0) {
-        length = 4;
-        value = byte(0) & 0x07;
-    }
-    if (length == 0 || text.size() != length) return 0;
-    for (std::size_t i = 1; i < length; ++i) {
-        if ((byte(i) & 0xc0) != 0x80) return 0;
-        value = (value << 6) | (byte(i) & 0x3f);
-    }
-    return value;
-}
-
 // F1 aux codes (docs/aux-code.md §6.2): in an aux state a candidate of the matching block shows
 // the aux letters as the user typed them; the tail, the literal sentence (是R) and the error state
 // none; with advanced.aux_code_show a single character outside the block shows its usual code.
@@ -572,58 +610,11 @@ char32_t single_character(const std::string& text) {
 // "间:" before it (时间(MR)); a fuzzy pinyin the candidate has comes first in the same parentheses
 // (是(shi · R), cxxime::aux_code_hint_with). Nothing without the table or its scheme.
 void add_aux_code_hints(const SessionEntry& entry, cxxime::CandidatePresentationPage& page) {
-    if (!entry.resources.runtime) return;
-    const cxxime::Config& config = entry.resources.runtime->config();
-    const cxxime::Context& context = entry.engine->context();
-    // Both ways of typing it (Engine::typed_aux_code): the aux state of the lead key, and uppercase
-    // letters right after the code, which leave the composition outside the aux state (the bug of
-    // 2026-12-09: shiR filtered the candidates but showed no codes, the hints looked only at
-    // Context::aux_input()).
-    const std::string typed = entry.engine->typed_aux_code();
-    const bool aux = !typed.empty();
-    // advanced.aux_code is the master switch (F8 §5.1): off, "show the code" does nothing either.
-    const bool show = config.advanced.aux_code && config.advanced.aux_code_show &&
-                      context.composition_scheme() == cxxime::CompositionScheme::kPinyin;
-    if (!aux && !show) return;
-    const std::shared_ptr<const cxxime::AuxCodeTable> table = cxxime::AuxCodeTable::shared();
-    cxxime::AuxScheme scheme = cxxime::AuxScheme::kComponents;
-    cxxime::AuxMatchMode mode = cxxime::AuxMatchMode::kLast;
-    if (!table || !cxxime::parse_aux_scheme(config.advanced.aux_code_scheme, &scheme) ||
-        !table->ready_for(config.advanced.aux_code_scheme)) {
-        return;
-    }
-    cxxime::parse_aux_match_mode(config.advanced.aux_code_match, &mode);
-    std::string lower = typed;
-    for (char& c : lower) {
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-    }
-    const std::vector<cxxime::CandidateEntry>& entries = context.translation().entries;
-    const bool aligned = entries.size() == page.items.size();
-    for (std::size_t i = 0; i < page.items.size(); ++i) {
-        cxxime::CandidatePresentationItem& item = page.items[i];
-        // The literal sentence (是R, 是VQ; also in the error state) is the letters themselves.
-        if (aligned && entries[i].candidate.literal_letters) continue;
-        if (aux) {
-            const cxxime::AuxMatch match = table->match(item.text, lower, scheme, mode);
-            if (match.matched && match.character != 0) {
-                item.hint = cxxime::aux_code_hint_with(item.hint, typed);
-                continue;
-            }
-        }
-        if (!show) continue;
-        const char32_t character = single_character(item.text);
-        if (character == 0) continue;
-        const std::vector<std::string_view> codes = table->codes(character, scheme);
-        if (codes.empty()) continue;
-        std::string code(codes.front());
-        if (item.hint.empty()) {
-            item.hint = std::move(code);
-        } else {
-            // "gc · zhāng"; past the comment's room the code is left out.
-            std::string merged = code + " · " + item.hint;
-            if (merged.size() < cxxime::kCandidateCommentCapacity) item.hint = std::move(merged);
-        }
-    }
+    // Engine::shown_hints (the expanded panel's cells take theirs from there too, issue #69).
+    const std::vector<cxxime::CandidateEntry>& entries = entry.engine->context().translation().entries;
+    if (entries.size() != page.items.size()) return;
+    std::vector<std::string> hints = entry.engine->shown_hints(entries);
+    for (std::size_t i = 0; i < page.items.size(); ++i) page.items[i].hint = std::move(hints[i]);
 }
 
 // F8 §4.4: the shuangpin scheme or the aux-code scheme the configuration names could not be read
@@ -670,12 +661,14 @@ void fill_session_presentation(const SessionEntry& entry, ProcessKeyResult& resu
     std::size_t focused_input_bytes = context.active_input().size();
     std::string preferred_syllables;
     const std::vector<std::size_t>* word_boundaries = nullptr;  // F2: the candidate's own pieces
+    const std::vector<std::size_t>* corrected_keys = nullptr;   // issue #64: keys read as others
     bool has_focused_selection = false;
     const bool supports_segmented_preedit =
         (entry.client_capabilities & cxxime::kClientCapabilitySegmentedPreeditPresentation) != 0;
     bool decorate_pinyin_preedit = supports_segmented_preedit &&
         context.composition_scheme() == cxxime::CompositionScheme::kPinyin;
-    const cxxime::CandidateEntry* highlighted = context.candidate_entry(context.highlighted());
+    // The highlighted candidate: the expanded panel's when it is on a later one (issue #69).
+    const cxxime::CandidateEntry* highlighted = context.highlighted_entry();
     if (highlighted) {
         if (const auto* action =
                 std::get_if<cxxime::TextSelectionAction>(&highlighted->selection)) {
@@ -685,11 +678,7 @@ void fill_session_presentation(const SessionEntry& entry, ProcessKeyResult& resu
                 preferred_syllables = action->variants[action->primary_variant].syllables;
             }
             if (!action->preedit_boundaries.empty()) word_boundaries = &action->preedit_boundaries;
-        }
-        if (supports_segmented_preedit &&
-            context.composition_scheme() == cxxime::CompositionScheme::kMixed) {
-            decorate_pinyin_preedit =
-                highlighted->candidate.source == cxxime::CandidateSource::kPinyin;
+            corrected_keys = &action->corrected_keys;
         }
     }
     const cxxime::PinyinResourceSet* pinyin_resources = entry.engine->active_pinyin_resources();
@@ -698,17 +687,18 @@ void fill_session_presentation(const SessionEntry& entry, ProcessKeyResult& resu
         preferred_syllables,
         pinyin_resources && pinyin_resources->kind() == cxxime::PinyinSchemeKind::kShuangpin,
         !entry.resources.runtime || entry.resources.runtime->pinyin_query_policy().enable_fuzzy,
-        entry.engine->pinyin_initials() && entry.engine->mode() == cxxime::InputMode::PINYIN,
         entry.resources.runtime ? entry.resources.runtime->pinyin_query_policy().fuzzy_groups
                                 : cxxime::kAllFuzzyGroups,
         word_boundaries,
         // F1: uppercase aux letters (shiR) are the aux suffix like `r (user 2026-12-09).
-        entry.engine->typed_aux_input_bytes());
+        entry.engine->typed_aux_input_bytes(), corrected_keys, context.word_spacing().on);
     result.preedit = composition.display_preedit;
     result.preedit_cursor = composition.display_cursor_bytes;
     result.converted_prefix_bytes = composition.display_converted_prefix_bytes;
     result.focused_preedit_start_bytes = composition.focused_preedit_start_bytes;
     result.focused_preedit_end_bytes = composition.focused_preedit_end_bytes;
+    result.corrected_preedit_start_bytes = composition.corrected_start_bytes;
+    result.corrected_preedit_end_bytes = composition.corrected_end_bytes;
     result.preedit_presentation_flags = decorate_pinyin_preedit
             ? cxxime::preedit_presentation_flag(
                 cxxime::PreeditPresentationFlag::SyllableBoundaries)
@@ -747,7 +737,7 @@ void fill_session_presentation(const SessionEntry& entry, ProcessKeyResult& resu
     add_scheme_notice(entry, result.presentation);
 }
 
-// ImeStatus::shuangpin_scheme() of the scheme the runtime loaded: 0-4 built in, 7 imported
+// ImeStatus::shuangpin_scheme() of the scheme the runtime loaded: 0-5 built in, 7 imported
 // (kCustomShuangpinSchemeIndex; its name comes with GET_SCHEME_NAME); the configured one when
 // none is loaded.
 uint32_t loaded_shuangpin_index(const cxxime::EngineRuntimeState* runtime) {
@@ -854,6 +844,14 @@ bool load_dictionary_resources(const std::string& manifest_path, const std::stri
             disabled_system_lexicon_path_for(cxxime::UserDictKind::PINYIN))) {
         CXXIME_LOG(L"SharedResources: disabled pinyin entries load FAILED");
         return false;
+    }
+    // The fuzzy pinyin picks per group (fuzzy_pinyin.h); an unreadable file starts with none.
+    if (!loaded_dict->fuzzy_picks().load(cxxime::user_data_path(kFuzzyLearningFile))) {
+        CXXIME_LOG(L"%s", L"SharedResources: fuzzy pinyin picks unreadable, starting with none");
+    }
+    // The inputs not to correct again (issue #64, typo_suppressions.h); unreadable: none.
+    if (!loaded_dict->typo_suppressions().load(cxxime::user_data_path(kTypoLearningFile))) {
+        CXXIME_LOG(L"%s", L"SharedResources: typo suppressions unreadable, starting with none");
     }
 
     std::shared_ptr<const cxxime::PinyinResourceSet> loaded_pinyin_resources;
@@ -1044,8 +1042,9 @@ bool SharedResources::reload_dictionaries() {
     // macOS: keys are not held back during a reload, and a session goes on with the old dictionaries until it takes
     // the new ones, after the swap below. The old and the new dictionary share one store of learned preferences, so
     // a pick made through either is in both, whenever it is made. (Copying them over through the file lost the picks
-    // made after the last copy: a copy takes a flushed write.) The copy the new dictionaries read from the file is
-    // dropped; the other writers of that file wait for reload_mutex_, which the caller holds.
+    // made after the last copy: a copy takes a flushed write.) The fuzzy pinyin picks and the typo suppressions go
+    // with them (learning_fuzzy.txt, learning_typo.txt). The copy the new dictionaries read from the files is
+    // dropped; the other writers of those files wait for reload_mutex_, which the caller holds.
     if (old_dict) dictionaries.dict->share_candidate_preferences(*old_dict);
     if (old_wubi_dict) dictionaries.wubi_dict->share_candidate_preferences(*old_wubi_dict);
 #endif
@@ -1283,7 +1282,8 @@ uint32_t SessionManager::create_session(uint64_t client_capabilities) {
                                cxxime::kClientCapabilityVoiceKey |
                                cxxime::kClientCapabilityNextWords |
                                cxxime::kClientCapabilityAuxCode |
-                               cxxime::kClientCapabilityLongContext);
+                               cxxime::kClientCapabilityLongContext |
+                               cxxime::kClientCapabilityExpandedPanel);
     entry->engine->set_voice_key_from_client(
         (entry->client_capabilities & cxxime::kClientCapabilityVoiceKey) != 0);
     const bool segmented_selection =
@@ -1333,7 +1333,8 @@ uint32_t SessionManager::create_session(uint64_t client_capabilities) {
                                cxxime::kClientCapabilityVoiceKey |
                                cxxime::kClientCapabilityNextWords |
                                cxxime::kClientCapabilityAuxCode |
-                               cxxime::kClientCapabilityLongContext);
+                               cxxime::kClientCapabilityLongContext |
+                               cxxime::kClientCapabilityExpandedPanel);
     entry->engine->set_voice_key_from_client(
         (entry->client_capabilities & cxxime::kClientCapabilityVoiceKey) != 0);
     const bool segmented_selection =
@@ -1721,6 +1722,14 @@ cxxime::IPCStatus SharedResources::clear_candidate_preferences(cxxime::UserDictK
         // English word mode learning is cleared with it (one switch for all self-learning).
         auto english = cxxime::EnglishLearning::shared();
         if (english && !english->clear_and_save()) {
+            return cxxime::IPCStatus::ERR_UNKNOWN_COMMAND;
+        }
+        // And the fuzzy pinyin picks: every fuzzy group costs the default again.
+        if (!dict->fuzzy_picks().clear_and_save()) {
+            return cxxime::IPCStatus::ERR_UNKNOWN_COMMAND;
+        }
+        // And the inputs not to correct again: every typo is corrected again.
+        if (!dict->typo_suppressions().clear_and_save()) {
             return cxxime::IPCStatus::ERR_UNKNOWN_COMMAND;
         }
     }
@@ -2251,6 +2260,9 @@ std::pair<cxxime::IPCStatus, cxxime::ImeStatus> SessionManager::toggle_punct(uin
     const CandidateStateToken candidate_state_before = candidate_state_token(*entry->engine);
     GlobalVisibleState state = snapshot_global_state();
     state.chinese_punct = !state.chinese_punct;
+    // The next words may hold punctuation marks of the old setting (schedule_next_words), also those still being
+    // computed: none stay.
+    drop_next_words(*entry);
     commit_global_state(state);
     align_session_to_global(*entry);
     advance_candidate_revision(*entry, candidate_state_before);
@@ -2275,11 +2287,7 @@ SessionManager::switch_input_mode(uint32_t id, cxxime::InputMode mode) {
 }
 
 std::pair<cxxime::IPCStatus, cxxime::ImeStatus>
-SessionManager::set_input_style(uint32_t id, bool english_style, bool value) {
-    if (!english_style) {
-        return set_pinyin_style(id, value ? cxxime::PinyinStyle::kInitials
-                                          : cxxime::PinyinStyle::kFull);
-    }
+SessionManager::set_english_style(uint32_t id, bool value) {
     auto entry = lookup_session(id);
     if (!entry) return {cxxime::IPCStatus::ERR_INVALID_SESSION, {}};
     std::lock_guard<std::mutex> lock(entry->mutex);
@@ -2298,6 +2306,8 @@ SessionManager::set_input_style(uint32_t id, bool english_style, bool value) {
 
 std::pair<cxxime::IPCStatus, cxxime::ImeStatus>
 SessionManager::set_pinyin_style(uint32_t id, cxxime::PinyinStyle style) {
+    // Older clients can still send the retired initials flag.
+    if (style == cxxime::PinyinStyle::kInitials) style = cxxime::PinyinStyle::kFull;
     auto entry = lookup_session(id);
     if (!entry) return {cxxime::IPCStatus::ERR_INVALID_SESSION, {}};
     std::lock_guard<std::mutex> lock(entry->mutex);
@@ -2316,9 +2326,8 @@ SessionManager::set_pinyin_style(uint32_t id, cxxime::PinyinStyle style) {
 
 void SessionManager::cycle_input_style(const cxxime::EngineRuntimeState* runtime,
                                        GlobalVisibleState& state) {
-    enum Step { kFull, kInitials, kWubi, kShuangpin, kSteps };
+    enum Step { kFull, kWubi, kShuangpin, kSteps };
     int step = state.input_mode == cxxime::InputMode::WUBI         ? kWubi
-               : state.pinyin_style == cxxime::PinyinStyle::kInitials  ? kInitials
                : state.pinyin_style == cxxime::PinyinStyle::kShuangpin ? kShuangpin
                                                                       : kFull;
     for (int tries = 0; tries < kSteps; ++tries) {
@@ -2332,8 +2341,7 @@ void SessionManager::cycle_input_style(const cxxime::EngineRuntimeState* runtime
         return;
     }
     state.input_mode = cxxime::InputMode::PINYIN;
-    state.pinyin_style = step == kInitials    ? cxxime::PinyinStyle::kInitials
-                         : step == kShuangpin ? cxxime::PinyinStyle::kShuangpin
+    state.pinyin_style = step == kShuangpin ? cxxime::PinyinStyle::kShuangpin
                                               : cxxime::PinyinStyle::kFull;
 }
 
@@ -2415,7 +2423,6 @@ const char* composition_mode(cxxime::CompositionScheme scheme) {
     switch (scheme) {
     case cxxime::CompositionScheme::kPinyin: return "pinyin";
     case cxxime::CompositionScheme::kWubi: return "wubi";
-    case cxxime::CompositionScheme::kMixed: return "mixed";
     case cxxime::CompositionScheme::kSymbol: return "symbol";
     case cxxime::CompositionScheme::kInlineAscii: return "english";
     case cxxime::CompositionScheme::kUvMode: return "uv";
@@ -2529,7 +2536,9 @@ bool SessionManager::set_context(uint32_t id, const std::string& text, uint32_t 
 }
 
 ProcessKeyResult SessionManager::process_key(uint32_t id, const cxxime::KeyEvent& event,
-                                             uint32_t visible_candidate_count) {
+                                             uint32_t visible_candidate_count,
+                                             const cxxime::CaretText& caret,
+                                             bool expand_supported) {
     // Two-phase lock: lookup session and copy shared_ptr, then lock session
     std::shared_ptr<SessionEntry> entry;
     {
@@ -2577,6 +2586,9 @@ ProcessKeyResult SessionManager::process_key(uint32_t id, const cxxime::KeyEvent
     // 2. derive OutputOptions
     auto opts = cxxime::OutputOptions::from(s.ime_status);
     opts.punct_mapping = resources.punct_mapping.get();
+    // Issue #63: symbols typed in pairs, where the client read the text around the caret.
+    opts.auto_pair = resources.runtime && resources.runtime->config().punctuation_auto_pair;
+    opts.caret = caret;
 
     // 3. set trace
     engine.set_trace_session_id(id);
@@ -2619,13 +2631,21 @@ ProcessKeyResult SessionManager::process_key(uint32_t id, const cxxime::KeyEvent
     // 4. call Engine
     const bool was_composing = engine.context().is_composing();
     const auto key_start = std::chrono::steady_clock::now();
+    // A key-up comes without the window's context (expand_supported reads false): it keeps what
+    // the key-down set, or the panel would close right after every key (issue #69).
+    if (!event.is_key_up) engine.set_expand_supported(expand_supported && expanded_panel_client(s));
     auto result = engine.process_key(event, opts, static_cast<int>(visible_candidate_count));
     if (result == cxxime::ProcessResult::COMMIT_TRANSLATION) {
-        // Ctrl+1..9 in learning mode: the first sense of the translation the window shows.
+        // Ctrl+1..9 in learning mode: the first sense of the translation the window shows. The
+        // candidate by its global index: the bar's, or a later one in the expanded panel's
+        // highlighted row (issue #69), whose translation that row shows (add_expanded_glosses).
         std::string translation;
         bool spaced = false;
         const std::optional<int> index = engine.take_translation_request();
-        const cxxime::Candidate* candidate = index ? engine.context().candidate(*index) : nullptr;
+        const std::vector<cxxime::CandidateEntry> read =
+            index && *index >= engine.context().page_offset() ? engine.peek_candidates(*index, 1)
+                                                              : std::vector<cxxime::CandidateEntry>{};
+        const cxxime::Candidate* candidate = read.empty() ? nullptr : &read.front().candidate;
         if (candidate && resources.runtime) {
             const cxxime::Config& config = resources.runtime->config();
             const std::string context =
@@ -2671,6 +2691,9 @@ ProcessKeyResult SessionManager::process_key(uint32_t id, const cxxime::KeyEvent
     ret.status = cxxime::IPCStatus::OK;
     ret.result = result;
     ret.voice_request = engine.take_voice_request();
+    // A pair typed or a closer stepped over: the key is the IME's even with nothing committed.
+    ret.caret_shift = engine.take_caret_shift();
+    if (ret.caret_shift != 0) ret.key_handled = true;
 
     // Handle toggle results and return updated ImeStatus.
     if (result == cxxime::ProcessResult::TOGGLE_SHAPE) {
@@ -2714,7 +2737,10 @@ ProcessKeyResult SessionManager::process_key(uint32_t id, const cxxime::KeyEvent
         ret.commit_text = cxxime::OutputComposer::transform(raw, opts, source);
         ret.composing = engine.context().is_composing();
         const bool chinese = s.ime_status.chinese_mode();
-        if (!ret.composing && commit_brings_next_words(raw, source, chinese)) next_lang = chinese ? "zh" : "en";
+        // No next words with the caret inside a pair just typed (they would follow its closing half).
+        if (!ret.composing && ret.caret_shift == 0 && commit_brings_next_words(raw, source, chinese)) {
+            next_lang = chinese ? "zh" : "en";
+        }
     } else if (result == cxxime::ProcessResult::TOGGLE_PUNCT
             || result == cxxime::ProcessResult::TOGGLE_SHAPE
             || result == cxxime::ProcessResult::TOGGLE_ENGLISH_STYLE
@@ -2874,7 +2900,7 @@ bool SessionManager::record_search_result(const std::string& input,
 }
 
 ProcessKeyResult SessionManager::select_candidate(uint32_t id, int index,
-                                                  uint64_t candidate_revision) {
+                                                  uint64_t candidate_revision, bool global) {
     std::shared_ptr<SessionEntry> entry;
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -2898,7 +2924,7 @@ ProcessKeyResult SessionManager::select_candidate(uint32_t id, int index,
     advance_candidate_revision(s, candidate_state_before_alignment);
     auto opts = cxxime::OutputOptions::from(s.ime_status);
     // A click on a next word types it.
-    if (!s.next_words.empty() && !s.engine->context().is_composing() && index >= 0 &&
+    if (!global && !s.next_words.empty() && !s.engine->context().is_composing() && index >= 0 &&
         static_cast<size_t>(index) < s.next_words.size()) {
         return commit_next_word(id, s, static_cast<size_t>(index), false, opts);
     }
@@ -2927,7 +2953,7 @@ ProcessKeyResult SessionManager::select_candidate(uint32_t id, int index,
     const CandidateStateToken candidate_state_before = candidate_state_token(*s.engine);
     const bool was_composing = s.engine->context().is_composing();
     std::optional<cxxime::CandidatePick> pick;
-    if (s.engine->select_candidate(index)) {
+    if (global ? s.engine->select_global(index) : s.engine->select_candidate(index)) {
         pick = s.engine->take_candidate_pick();
         if (pick) cxxime::ExperienceLog::instance().record_pick(*pick);
         if (s.engine->context().is_composing()) {
@@ -2988,7 +3014,7 @@ void SessionManager::start_background_continuation(RefreshNotifier notifier) {
         [builtin = *next_words_builtin_, plugin = *next_words_plugin_](
             const NextWordsWorker::Request& request) mutable {
             const cxxime::NextWordsAsk ask{request.context, request.lang, request.count,
-                                           &request.runtime->config()};
+                                           &request.runtime->config(), request.chinese_punctuation};
             std::vector<cxxime::NextWordsProvider*> chain;
             if (request.plugin) chain.push_back(&plugin);
             if (request.builtin) chain.push_back(&builtin);
@@ -3001,6 +3027,13 @@ void SessionManager::start_background_continuation(RefreshNotifier notifier) {
 }
 
 void SessionManager::set_next_words_source(NextWordsSource source) {
+    set_next_words_ask_source([source = std::move(source)](const cxxime::NextWordsAsk& ask) {
+        return source(ask.context, ask.lang, ask.count);
+    });
+}
+
+void SessionManager::set_next_words_ask_source(
+    std::function<std::vector<std::string>(const cxxime::NextWordsAsk& ask)> source) {
     std::lock_guard<std::mutex> lock(continuation_mutex_);
     next_words_builtin_->set_source(std::move(source));
 }
@@ -3198,6 +3231,10 @@ void SessionManager::schedule_next_words(uint32_t id, SessionEntry& entry, const
     request.plugin = plugin;
     request.builtin = builtin;
     request.count = static_cast<size_t>((std::max)(1, (std::min)(config.page_size, 10)));
+    // Punctuation marks in the list (user 2026-12-12) as the punctuation keys would type them: full-width with
+    // Chinese punctuation, half-width with English punctuation or in English mode. Switching the punctuation closes
+    // the page (process_key's shared state change, toggle_punct).
+    request.chinese_punctuation = cxxime::OutputOptions::from(entry.ime_status).chinese_punct;
     request.runtime = std::move(runtime);
     std::lock_guard<std::mutex> lock(continuation_mutex_);
     if (next_words_worker_) next_words_worker_->submit(id, std::move(request));
@@ -3261,8 +3298,15 @@ ProcessKeyResult SessionManager::commit_next_word(uint32_t id, SessionEntry& s, 
         text = gloss;
         if (spaced && config->auto_space) text += ' ';
     } else if (s.next_lang == "en") {
-        // As a word committed with Space: the next pick must not run into it ("we" "are").
-        text += ' ';
+        // As a word committed with Space: the next pick must not run into it ("we" "are"). A punctuation mark (no
+        // letter or digit) goes as it is: the model offers there only marks that follow a space ("(", '"'), and
+        // what comes after one is the user's.
+        if (std::any_of(word.begin(), word.end(), [](unsigned char c) { return std::isalnum(c) != 0; })) text += ' ';
+    } else if (const cxxime::WordSpacing& spacing = s.engine->context().word_spacing();
+               spacing.on && cxxime::word_gap(spacing.left, cxxime::first_edge(word, false))) {
+        // engine.auto_space (word_gap.h): the word goes right after the commit that brought the page (any
+        // key closes it), whose last character the engine keeps: python then 写 is " 写", as typing xie.
+        text.insert(0, 1, ' ');
     }
     ret.commit_text = cxxime::OutputComposer::transform(text, opts, cxxime::CommitSource::kCandidate);
     ret.result = cxxime::ProcessResult::COMMITTED;
@@ -3272,6 +3316,47 @@ ProcessKeyResult SessionManager::commit_next_word(uint32_t id, SessionEntry& s, 
     schedule_next_words(id, s, s.next_lang, text);  // the next page follows, after the word or its translation
     fill_next_words_presentation(s, ret);
     return ret;
+}
+
+ProcessKeyResult SessionManager::expanded_panel_action(uint32_t id,
+                                                       cxxime::ExpandedPanelAction action,
+                                                       uint32_t visible_candidate_count,
+                                                       bool expand_supported) {
+    auto entry = lookup_session(id);
+    ProcessKeyResult ret;
+    if (!entry) return ret;  // ERR_INVALID_SESSION
+    std::lock_guard<std::mutex> lock(entry->mutex);
+    if (entry->closing) return ret;
+    auto& s = *entry;
+    ret.ime_status = s.ime_status;
+    // Nothing typed, or an action this server does not know (a newer client): nothing changes.
+    const bool known_action = action >= cxxime::ExpandedPanelAction::kOpen &&
+                              action <= cxxime::ExpandedPanelAction::kStepPrevious;
+    if (!s.engine->context().is_composing() || !known_action) {
+        ret.status = cxxime::IPCStatus::ERR_ENGINE_PROCESS_FAILED;
+        fill_session_presentation(s, ret);
+        return ret;
+    }
+    const CandidateStateToken candidate_state_before = candidate_state_token(*s.engine);
+    s.engine->set_expand_supported(expand_supported && expanded_panel_client(s));
+    s.engine->expanded_panel_action(action, static_cast<int>(visible_candidate_count));
+    advance_candidate_revision(s, candidate_state_before);
+    ret.status = cxxime::IPCStatus::OK;
+    ret.result = cxxime::ProcessResult::ACCEPTED;
+    ret.composing = true;
+    fill_session_presentation(s, ret);
+    return ret;
+}
+
+bool SessionManager::expanded_candidate_view(uint32_t id, cxxime::ExpandedCandidateView* view) {
+    auto entry = lookup_session(id);
+    if (!entry || !view) return false;
+    std::lock_guard<std::mutex> lock(entry->mutex);
+    if (entry->closing) return false;
+    *view = entry->engine->expanded_candidate_view();
+    view->candidate_revision = entry->candidate_revision;
+    add_expanded_glosses(*entry, *view);
+    return true;
 }
 
 ProcessKeyResult SessionManager::refresh_candidates(uint32_t id) {
@@ -3534,15 +3619,21 @@ bool SessionManager::snapshot_user_data(const std::vector<std::string>& file_nam
     for (const std::string& name : file_names) {
         const LexiconDataFile* file = find_lexicon_data_file(name);
         const bool english = name == kEnglishLearningFile;
+        const bool fuzzy = name == kFuzzyLearningFile;
+        const bool typo = name == kTypoLearningFile;
         const auto dict = !resources.runtime
                               ? nullptr
                               : file && file->kind == cxxime::UserDictKind::WUBI
                                     ? resources.runtime->wubi_dict_ptr()
                                     : resources.runtime->pinyin_dict_ptr();
-        bool ready = english || file;
+        bool ready = english || fuzzy || typo || file;
         if (ready && english) {
             const auto learning = cxxime::EnglishLearning::shared();
             ready = !learning || learning->flush();
+        } else if (ready && fuzzy) {
+            ready = dict && dict->fuzzy_picks().save();
+        } else if (ready && typo) {
+            ready = dict && dict->typo_suppressions().save();
         } else if (ready && (!file || !dict)) {
             ready = false;
         } else if (ready) {
@@ -3595,6 +3686,27 @@ void SessionManager::merge_user_data(const std::map<std::string, std::string>& f
             const auto learning = cxxime::EnglishLearning::shared();
             std::size_t count = 0;
             if (learning && learning->merge_contents_and_save(item.second, &count)) {
+                imported += count;
+            } else {
+                ++skipped;
+            }
+            continue;
+        }
+        if (item.first == kFuzzyLearningFile) {
+            // Per group and count the larger is kept; sessions refresh below for the new costs.
+            std::size_t count = 0;
+            if (dict && dict->fuzzy_picks().merge_contents_and_save(item.second, &count)) {
+                imported += count;
+                changed = changed || count != 0;
+            } else {
+                ++skipped;
+            }
+            continue;
+        }
+        if (item.first == kTypoLearningFile) {
+            // The inputs not listed yet are added (importing twice changes nothing).
+            std::size_t count = 0;
+            if (dict && dict->typo_suppressions().merge_contents_and_save(item.second, &count)) {
                 imported += count;
             } else {
                 ++skipped;

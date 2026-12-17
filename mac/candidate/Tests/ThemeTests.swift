@@ -84,17 +84,20 @@ func registerThemeTests() {
         T.expectEqual(theme.background, RGBColor(red: 255, green: 0, blue: 0))
     }
 
-    T.test("scheme: the default active-preedit colour is readable under the focused text") {
-        for (back, hilitedBack, hilitedText) in [(0xffffff, 0xc06700, 0x202020), (0x201818, 0x8b6914, 0xf0f0f0)] {
-            let text = #"{"preset_color_schemes": {"s": {"back_color": \#(back), "hilited_candidate_back_color": \#(hilitedBack), "hilited_text_color": \#(hilitedText)}}}"#
-            let catalog = ThemeCatalog(json: JSONValue.parse(text)!)!
-            var style = CandidateStyle()
-            style.themeName = "s"
-            let theme = Theme(style: style, catalog: catalog)
-            let ratio = ColorMath.contrastRatio(theme.preeditActiveBack.bgr, theme.preeditText.bgr)
-            T.expect(ratio >= 4.5 || theme.preeditActiveBack == theme.background,
-                     "contrast \(ratio) for back \(back)")
+    // Windows 1.8.3 (note 28 §2) has no box around the focused preedit part, so a scheme's
+    // preedit_active_back_color / preedit_active_border_color no longer mean anything (the engine
+    // stopped computing their defaults). A scheme that still has them reads as one without them.
+    T.test("scheme: the old active-preedit colours are accepted and change nothing") {
+        let with = #"{"preset_color_schemes": {"s": {"back_color": 16777215, "hilited_text_color": 2105376, "preedit_active_back_color": 255, "preedit_active_border_color": 65280}}}"#
+        let without = #"{"preset_color_schemes": {"s": {"back_color": 16777215, "hilited_text_color": 2105376}}}"#
+        guard let a = ThemeCatalog(json: JSONValue.parse(with)!), let b = ThemeCatalog(json: JSONValue.parse(without)!) else {
+            T.expect(false, "the schemes do not parse")
+            return
         }
+        T.expectEqual(a.schemes["s"], b.schemes["s"])
+        var style = CandidateStyle()
+        style.themeName = "s"
+        T.expectEqual(Theme(style: style, catalog: a), Theme(style: style, catalog: b))
     }
 
     T.test("catalog: the order of the file is kept and an unknown name falls back to the first") {
@@ -118,8 +121,7 @@ func registerThemeTests() {
         T.expectEqual(theme.background, RGBColor(red: 1, green: 78, blue: 139))
         T.expectEqual(theme.fontSize, 20)
         T.expectEqual(theme.preeditFontSize, 18)
-        T.expectEqual(theme.preeditActiveBack, RGBColor(bgr: ColorMath.blend(
-            theme.background.bgr, theme.hilitedBack.bgr, amount: 0.20)))
+        T.expectEqual(theme.preeditCursor, RGBColor(red: 254, green: 255, blue: 127))
     }
 
     T.test("data/themes.json: both shipped schemes parse and keep their documented colours") {
@@ -204,6 +206,19 @@ func registerThemeTests() {
         T.expectEqual(small.fontSize, 8)
         T.expect(small.orientation == .vertical)  // anything but "horizontal"
         T.expectEqual(small.preeditFontSize, 6)   // two less than the candidate font
+    }
+
+    T.test("style: the expanded panel's narrowest cell and the learning mode's targets") {
+        let text = #"{"layout": {"expanded_cell_min_width": 120}, "learning": {"chinese_target": "en", "english_target": ""}}"#
+        let style = CandidateStyle(config: JSONValue.parse(text)!)
+        T.expectEqual(style.layout.expandedCellMinWidth, 120)
+        T.expect(style.learningMode)
+        let english = CandidateStyle(config: JSONValue.parse(#"{"learning": {"english_target": "zh"}}"#)!)
+        T.expect(english.learningMode)
+        let off = CandidateStyle(config: JSONValue.parse(#"{"learning": {"chinese_target": "", "english_target": 3}}"#)!)
+        T.expect(!off.learningMode)
+        T.expectEqual(off.layout.expandedCellMinWidth, 0)
+        T.expect(!CandidateStyle().learningMode)
     }
 
     T.test("style: the shipped default.json reads without error") {

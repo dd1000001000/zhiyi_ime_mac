@@ -125,7 +125,8 @@ final class ScenarioRig {
     }
 }
 
-/// The style of each UTF-16 unit of a marked text: "." plain, "c" converted, "f" focused, "e" in error, "?" a unit
+/// The style of each UTF-16 unit of a marked text: "." plain, "c" converted, "f" focused, "e" in error,
+/// "x" corrected keys, "?" a unit
 /// no segment covers; "overlap" or "out-of-range" when the segments are wrong (the contract says
 /// they cover the text completely, in order, without gaps or overlaps).
 func styleMap(_ marked: MarkedText) -> String {
@@ -146,6 +147,7 @@ func styleMap(_ marked: MarkedText) -> String {
         case .converted: symbol = "c"
         case .focused: symbol = "f"
         case .error: symbol = "e"
+        case .corrected: symbol = "x"
         }
         for unit in range.location..<(range.location + range.length) {
             map[unit] = symbol

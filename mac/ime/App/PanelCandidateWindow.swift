@@ -33,20 +33,25 @@ final class PanelCandidateWindow: ConfigurableCandidateWindow {
     /// Applies the style and the themes (a settings change redraws a visible window).
     func configure(style: CandidateStyle, catalog: ThemeCatalog) {
         panel.configure(style: style, catalog: catalog)
-        shownCount = panel.layout.rows.count
+        shownCount = panel.layout.row0Count
     }
 
     var isVisible: Bool { panel.isVisible }
 
-    /// What the last `update` put on the window: the rows the layout kept (a horizontal layout
-    /// can drop candidates that do not fit).
+    /// What the last `update` put on the window: the candidates of the page's row the layout kept
+    /// (a horizontal layout can drop candidates that do not fit). With the expanded panel open it
+    /// is still the page's row (row 0): the layout's rows then hold the grid's cells as well.
     var displayedCandidateCount: Int { shownCount }
+
+    /// CandidatePanel draws the expanded panel (issue #69) and reports its cells, button and wheel.
+    var supportsExpandedPanel: Bool { true }
 
     func update(_ content: CandidateWindowContent) {
         panel.update(page: content.page, pageCurrent: content.pageCurrent,
                      pageTotal: content.pageTotal, preedit: content.preedit,
-                     letterLabels: content.letterLabels, auxError: content.auxError)
-        shownCount = panel.layout.rows.count
+                     letterLabels: content.letterLabels, auxError: content.auxError,
+                     expanded: content.expanded)
+        shownCount = panel.layout.row0Count
     }
 
     func show(caretRect: CGRect, clientWindowLevel: Int) {
@@ -74,7 +79,9 @@ final class PanelCandidateWindow: ConfigurableCandidateWindow {
 
     func setHandlers(owner: AnyObject,
                      onCandidateSelected: @escaping @MainActor (Int) -> Void,
-                     onPageRequested: @escaping @MainActor (CandidatePageDirection) -> Void) {
+                     onPageRequested: @escaping @MainActor (CandidatePageDirection) -> Void,
+                     onGlobalCandidateSelected: @escaping @MainActor (Int) -> Void,
+                     onExpandedPanelAction: @escaping @MainActor (ExpandedPanelAction) -> Void) {
         handlerOwner = owner
         // The panel calls its closures on the main thread (AppKit events).
         panel.onCandidateSelected = { index in
@@ -83,6 +90,12 @@ final class PanelCandidateWindow: ConfigurableCandidateWindow {
         panel.onPageRequested = { direction in
             MainActor.assumeIsolated { onPageRequested(direction) }
         }
+        panel.onGlobalCandidateSelected = { index in
+            MainActor.assumeIsolated { onGlobalCandidateSelected(index) }
+        }
+        panel.onExpandedPanelAction = { action in
+            MainActor.assumeIsolated { onExpandedPanelAction(action) }
+        }
     }
 
     func clearHandlers(owner: AnyObject) {
@@ -90,5 +103,7 @@ final class PanelCandidateWindow: ConfigurableCandidateWindow {
         handlerOwner = nil
         panel.onCandidateSelected = nil
         panel.onPageRequested = nil
+        panel.onGlobalCandidateSelected = nil
+        panel.onExpandedPanelAction = nil
     }
 }

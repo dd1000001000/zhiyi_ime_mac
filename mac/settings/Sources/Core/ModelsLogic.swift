@@ -1,9 +1,13 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
 // What the Models page does (settings/web_api_models.cc), without a view: the five rows and what
-// choosing in them does, the consent asked of the input method before a plugin is chosen, a
-// built-in model that is not downloaded yet, and the installed plugins (import, replace or keep
-// both, delete, reload, their status). The rules are ModelRules.swift, the requests
+// choosing in them does, the consent asked of the input method before a plugin is chosen, and the
+// installed plugins (import, replace or keep both, delete, reload, their status). Since Windows
+// 1.8.2 (notes 19) the rows only choose which model serves: they list what can be used, a chosen
+// plugin that is gone stays listed with "Fix" (R2, R6), and the translation and voice switches are on
+// the Learning and Voice input pages, which call `setFeature` here. A download never chooses a model
+// nor turns a switch on (R5); a chosen built-in model that is removed hands over to another
+// downloaded one or turns its feature off (R6). The rules are ModelRules.swift, the requests
 // PluginClient.swift; the downloads are PackController's, with VoiceController and
 // LearningController for the voice and translation models. The views are App/ModelsPage.swift and
 // App/ModelsViews.swift.
@@ -19,7 +23,51 @@ import Foundation
 struct RoleItem: Identifiable, Equatable, Sendable {
     var value: String
     var title: LocalText
+    /// "Not chosen": the chosen built-in model is not downloaded. Shown, never chosen.
+    var placeholder = false
+    /// The chosen plugin, gone or no longer usable: shown, with "Fix" beside the row.
+    var gone = false
     var id: String { value }
+}
+
+/// What a row shows (the rows of view.models in web_api_models.cc).
+struct ModelRowState: Equatable, Sendable {
+    /// The choice (row_value).
+    var value: String
+    var items: [RoleItem]
+    /// The choice's name: the built-in model's short name or the plugin's label.
+    var text: LocalText
+    /// The choice can serve (value_usable).
+    var usable: Bool
+    /// How many entries can be chosen.
+    var usableCount: Int
+    /// The translation and voice rows' switch (feature_on); true for the word rows.
+    var on: Bool
+    /// The chosen plugin is gone or cannot serve (R2): "missing" and "Fix".
+    var gone: Bool
+    /// The chosen built-in model is not downloaded.
+    var notChosen: Bool
+    /// A plugin is chosen (row_plugin), served now or kept while the switch is off.
+    var hasPlugin: Bool
+
+    /// Nothing can serve: no menu, the row says so (R1).
+    var none: Bool { !gone && usableCount == 0 }
+    /// One choice: its name, no menu.
+    var plain: Bool { !none && !gone && !notChosen && usableCount <= 1 }
+}
+
+/// A line under the translation or voice row, or under "Now using" on their pages: what cannot work
+/// now, and where that is fixed.
+struct ModelRowNote: Equatable, Sendable {
+    enum Action: Equatable, Sendable {
+        /// "Fix" (R6).
+        case fix
+        /// "Go" to a page and a row of it.
+        case go(SettingsPage, anchor: String)
+    }
+
+    var text: LocalText
+    var action: Action?
 }
 
 /// A row of "Installed models".
@@ -36,8 +84,6 @@ struct InstalledModelRow: Identifiable, Equatable, Sendable {
 
 struct ModelsQuestion: Identifiable, Equatable, Sendable {
     enum Kind: Equatable, Sendable {
-        /// The row's choice is a model that is not downloaded.
-        case download(ModelRole, String)
         /// An import found the plugin there already.
         case exists(job: Int, id: String)
         case delete(String)
@@ -88,8 +134,10 @@ final class ModelsController: ObservableObject {
     @Published private(set) var details: PluginDetails?
     /// The plugins that have a data folder.
     @Published private(set) var dataFolders: [String: String] = [:]
-    /// The rows whose chosen model is on its way: they show it, the setting stays until it is here.
-    @Published private(set) var pending: [ModelRole: String] = [:]
+    /// What changed by itself or what to do next, for the translation or voice feature: a removed
+    /// model's replacement (R6), a download that is not chosen yet (R5). Shown on its page and row
+    /// until the next one.
+    @Published private(set) var featureNotes: [ModelFeature: ModelRowNote] = [:]
 
     private var listing = 0
     /// The last operation started by a control (the tests wait for it).
@@ -112,6 +160,8 @@ final class ModelsController: ObservableObject {
             self?.shown(role) ?? ModelRules.value(role, in: model?.document ?? .object([:]))
         }
         model.chooseRole = { [weak self] role, value in self?.choose(role, value) }
+        model.switchFeature = { [weak self] feature, on in self?.setFeature(feature, on: on) }
+        model.canSwitchOn = { [weak self] feature in self?.canSwitchOn(feature) ?? true }
         model.modelsBusy = { [weak self] in self?.busy == true }
         let before = packs.events
         packs.events = { [weak self] event in
@@ -122,13 +172,34 @@ final class ModelsController: ObservableObject {
 
     // MARK: The rows
 
-    func shown(_ role: ModelRole) -> String { pending[role] ?? ModelRules.value(role, in: model.document) }
+    func shown(_ role: ModelRole) -> String { ModelRules.value(role, in: model.document) }
 
     private func card(_ subject: PackSubject) -> ModelCard? { packs.card(subject) }
     private func canRun(_ role: ModelRole) -> Bool {
         role == .translate ? hasTranslator : role == .voice ? voice.available : true
     }
-    private func isInstalled(_ subject: PackSubject) -> Bool { packs.ready && card(subject)?.installed != nil }
+
+    /// The built-in model `value` is downloaded (builtin_installed). Until the data folder is read
+    /// nothing is said to be missing.
+    func builtinInstalled(_ value: String) -> Bool {
+        guard let subject = RoleValue.subject(of: value) else { return false }
+        return !packs.ready || card(subject)?.installed != nil
+    }
+
+    /// The plugin `id` can serve `role` (plugin_offers): valid, offering it, on an input method that
+    /// runs plugins. Until the list is read nothing is said to be missing.
+    func pluginOffers(_ role: ModelRole, _ id: String) -> Bool {
+        guard loaded else { return true }
+        return service.available && plugins.contains { $0.id == id && $0.valid && $0.declares.contains(role.rawValue) }
+    }
+
+    /// A usable choice (value_usable, 3.1): a downloaded built-in model this input method can run, or
+    /// a plugin the row can use.
+    func valueUsable(_ role: ModelRole, _ value: String) -> Bool {
+        if let id = RoleValue.plugin(of: value) { return pluginOffers(role, id) }
+        if !role.hasBuiltinModels { return value == RoleValue.builtin }
+        return canRun(role) && builtinInstalled(value)
+    }
 
     /// The name of the plugin `id`; two of one name are told apart by their ids.
     func label(_ id: String) -> LocalText {
@@ -140,63 +211,169 @@ final class ModelsController: ObservableObject {
         return .literal(twins.isEmpty ? name : "\(name) (\(id))")
     }
 
-    private func builtinItem(_ value: String, _ titleKey: String, _ subject: PackSubject) -> RoleItem {
-        var title = LocalText.key(titleKey)
-        if packs.ready, let card = card(subject) {
+    private static func titleKey(of value: String) -> String? {
+        switch value {
+        case RoleValue.translator: return "models.row_translator"
+        case RoleValue.senseVoice: return "models.row_sensevoice"
+        case RoleValue.qwen: return "models.row_qwen"
+        default: return nil
+        }
+    }
+
+    /// What a row says it uses (choice_label): the built-in model's short name or the plugin's label.
+    func choiceLabel(_ role: ModelRole, _ value: String) -> LocalText {
+        if let key = Self.titleKey(of: value) { return .shortName(.key(key)) }
+        if value == RoleValue.builtin && !role.hasBuiltinModels { return .key("models.builtin") }
+        return label(value)
+    }
+
+    private func builtinItem(_ value: String) -> RoleItem {
+        var title = LocalText.key(Self.titleKey(of: value) ?? "models.builtin")
+        if packs.ready, let subject = RoleValue.subject(of: value), let card = card(subject), let installed = card.installed {
             let state: LocalText
-            if let installed = card.installed {
-                if card.hasUpdate, let remote = card.remoteVersion {
-                    state = .key("models.row_update", args: [String(installed.version), String(remote)])
-                } else {
-                    state = .key("models.row_installed", args: [String(installed.version)])
-                }
+            if card.hasUpdate, let remote = card.remoteVersion {
+                state = .key("models.row_update", args: [String(installed.version), String(remote)])
             } else {
-                state = .key("models.row_missing")
+                state = .key("models.row_installed", args: [String(installed.version)])
             }
             title = .joined([title, state], separator: " · ")
         }
         return RoleItem(value: value, title: title)
     }
 
-    /// The menu of a row: the built-in choices, then the plugins that can serve it, then the chosen
-    /// one even when it cannot (it stays shown). None where this input method runs no plugins.
+    /// The menu of a row (row_items, R1): what can be used (the word rows' built-in model, the
+    /// downloaded built-in models this input method runs, the plugins offering the row), then the
+    /// choice when it cannot be used: "Not chosen" for a built-in model that is not downloaded, the
+    /// chosen plugin marked missing.
     func items(_ role: ModelRole) -> [RoleItem] {
         var out: [RoleItem]
         switch role {
         case .rank, .compose, .next:
             out = [RoleItem(value: RoleValue.builtin, title: .key("models.builtin"))]
         case .translate:
-            out = [RoleItem(value: RoleValue.off, title: .key("models.row_off"))]
-            let translator = builtinItem(RoleValue.translator, "models.row_translator", .translator)
-            if canRun(role) || shown(role) == translator.value { out.append(translator) }
+            out = canRun(role) && builtinInstalled(RoleValue.translator) ? [builtinItem(RoleValue.translator)] : []
         case .voice:
-            out = [RoleItem(value: RoleValue.off, title: .key("models.row_off"))]
-            let builtin = [builtinItem(RoleValue.senseVoice, "models.row_sensevoice", .voice(.senseVoice)),
-                           builtinItem(RoleValue.qwen, "models.row_qwen", .voice(.qwen))]
-            out += builtin.filter { canRun(role) || shown(role) == $0.value }
+            out = canRun(role) ? [RoleValue.senseVoice, RoleValue.qwen].filter(builtinInstalled).map(builtinItem) : []
         }
         if service.available {
             out += plugins.filter { $0.valid && $0.declares.contains(role.rawValue) }
                 .map { RoleItem(value: $0.id, title: label($0.id)) }
         }
         let chosen = shown(role)
-        if !out.contains(where: { $0.value == chosen }) { out.append(RoleItem(value: chosen, title: label(chosen))) }
+        if !out.contains(where: { $0.value == chosen }) {
+            if role.hasBuiltinModels && RoleValue.isBuiltinModel(chosen) {
+                out.append(RoleItem(value: chosen, title: .key("models.not_chosen"), placeholder: true))
+            } else {
+                out.append(RoleItem(value: chosen, title: .joined([label(chosen), .key("models.missing_mark")], separator: ""),
+                                    gone: true))
+            }
+        }
         return out
+    }
+
+    /// The row as the page shows it.
+    func row(_ role: ModelRole) -> ModelRowState {
+        let value = shown(role)
+        let items = items(role)
+        let builtin = RoleValue.isBuiltinModel(value)
+        let usable = valueUsable(role, value)
+        return ModelRowState(value: value, items: items, text: choiceLabel(role, value), usable: usable,
+                             usableCount: items.filter { !$0.placeholder && !$0.gone }.count,
+                             on: role.feature.map { ModelRules.featureOn($0, in: model.document) } ?? true,
+                             gone: role.hasBuiltinModels && !builtin && !usable,
+                             notChosen: role.hasBuiltinModels && builtin && !builtinInstalled(value),
+                             hasPlugin: RoleValue.plugin(of: value) != nil)
     }
 
     /// The row's explanation, and what its number does.
     func rowNotes(_ role: ModelRole) -> [LocalText] {
-        var out: [LocalText] = [.key(role.hintKey)]
-        // Why a built-in model is not offered (the model's own part says it while it is shown).
-        if !canRun(role) && !showsModel(role) {
+        var out: [LocalText] = [.key(role == .translate ? "models.translate_choice_hint"
+                                     : role == .voice ? "models.voice_choice_hint" : role.hintKey)]
+        // Why a built-in model is not offered.
+        if !canRun(role) {
             out.append(.key(role == .voice ? "mac.voice.no_recognizer" : "mac.learning.no_translator"))
         }
         if let key = role.contextKey,
            let note = ModelRules.contextNote(role, number: model.value(key).intValue ?? 0,
-                                             hasPlugin: ModelRules.plugin(role, in: model.document) != nil) {
+                                             hasPlugin: RoleValue.plugin(of: shown(role)) != nil) {
             out.append(note)
         }
         return out
+    }
+
+    /// The page and rows a feature's switch and built-in models are on (PLACE of models.js).
+    private static func place(_ feature: ModelFeature) -> (page: SettingsPage, models: String, on: String) {
+        feature == .translate ? (.learning, "translator-builtin", "translator-switch") : (.voice, "voice-models", "voice-enable")
+    }
+
+    /// Under the translation or voice row of the Models page (paintRow): a missing plugin and "Fix",
+    /// nothing usable, the built-in model not downloaded, the switch off; each with where to go.
+    func rowWarnings(_ role: ModelRole) -> [ModelRowNote] {
+        guard let feature = role.feature else { return [] }
+        let row = row(role)
+        let place = Self.place(feature)
+        let name = feature == .translate ? "translate" : "voice"
+        var out: [ModelRowNote] = []
+        if row.gone {
+            out.append(ModelRowNote(text: .key("models.gone_hint"), action: .fix))
+        } else if row.none {
+            out.append(ModelRowNote(text: .key("models.none_usable_" + name), action: .go(place.page, anchor: place.models)))
+        } else if row.notChosen {
+            out.append(ModelRowNote(text: .key("models.builtin_not_downloaded"), action: .go(place.page, anchor: place.models)))
+        }
+        if !row.on && !row.none {
+            out.append(ModelRowNote(text: .key("models.feature_off_" + name), action: .go(place.page, anchor: place.on)))
+        }
+        return out
+    }
+
+    /// "Now using: X" on the Learning, Voice input and General pages (paintUsing), with "(missing)"
+    /// or "(not downloaded)".
+    func usingText(_ role: ModelRole) -> LocalText {
+        let row = row(role)
+        let now = LocalText.filled("models.now_using", [row.text])
+        if row.gone { return .joined([now, .key("models.missing_mark")], separator: "") }
+        if row.notChosen { return .joined([now, .key("models.not_downloaded_mark")], separator: "") }
+        return now
+    }
+
+    /// What the translation or voice choice cannot do, under "Now using" (paintUsing).
+    func usingHints(_ role: ModelRole) -> [ModelRowNote] {
+        let row = row(role)
+        let translate = role == .translate
+        var out: [ModelRowNote] = []
+        if row.gone {
+            out.append(ModelRowNote(text: .key("models.gone_hint"), action: .fix))
+        } else if !row.usable && row.usableCount == 0 {
+            out.append(ModelRowNote(text: .key(translate ? "models.need_download_translate" : "models.need_download_voice")))
+        } else if !row.usable {
+            out.append(ModelRowNote(text: .key("models.builtin_not_downloaded")))
+        }
+        if row.hasPlugin && !row.gone {
+            out.append(ModelRowNote(text: .key(translate ? "models.plugin_private_translate" : "models.plugin_private_voice")))
+        }
+        return out
+    }
+
+    /// The General page's "Now using: word choice X · sentences Y · next words Z", and which of the
+    /// first two a plugin has (general.js update: models.plugin_owns_laya).
+    var usingLaya: LocalText {
+        .filled("models.now_using_laya", [choiceLabel(.rank, shown(.rank)), choiceLabel(.compose, shown(.compose)),
+                                          choiceLabel(.next, shown(.next))])
+    }
+
+    var pluginOwnsLaya: LocalText? {
+        var ids: [String] = []
+        for role in [ModelRole.rank, .compose] {
+            if let id = RoleValue.plugin(of: shown(role)), !ids.contains(id) { ids.append(id) }
+        }
+        guard !ids.isEmpty else { return nil }
+        var names: [LocalText] = []
+        for (index, id) in ids.enumerated() {
+            if index > 0 { names.append(.key("models.name_sep")) }
+            names.append(label(id))
+        }
+        return .filled("models.plugin_owns_laya", [.joined(names, separator: "")])
     }
 
     /// "A row with a plugin does not switch to the built-in model": nil without a plugin.
@@ -213,13 +390,15 @@ final class ModelsController: ObservableObject {
         return .joined(all, separator: "")
     }
 
+    /// The plugin that translates now (the built-in model does not run then).
     var translateProvider: LocalText? {
         ModelRules.plugin(.translate, in: model.document).map { .filled("models.plugin_provides_translate", [label($0)]) }
     }
     /// The plugin, whether it recognizes while the person speaks, and its limit when that is
-    /// shorter than the longest recording (web_api_models.cc voice_view).
+    /// shorter than the longest recording (web_api_models.cc voice_view). The chosen plugin, also
+    /// while voice input is off.
     var voiceProvider: LocalText? {
-        guard let id = ModelRules.plugin(.voice, in: model.document) else { return nil }
+        guard let id = RoleValue.plugin(of: shown(.voice)) else { return nil }
         let row = plugins.first { $0.id == id && $0.valid }
         let mode = LocalText.key(row?.voiceStream == true ? "models.voice_mode_stream" : "models.voice_mode_final")
         let line = LocalText.filled("models.plugin_provides_voice", [label(id), mode])
@@ -228,98 +407,125 @@ final class ModelsController: ObservableObject {
         return .joined([line, .filled("models.voice_plugin_max", [.literal(String(limit))])], separator: " ")
     }
 
-    /// Whether the translation and voice parts are shown under their rows: the row is used, or
-    /// something is being done with the model, or there are files to remove.
-    func showsModel(_ role: ModelRole) -> Bool {
-        if shown(role) != RoleValue.off { return true }
-        let cards: [ModelCard?] = role == .translate ? [packs.translator] : VoiceModelKind.allCases.map { packs.voices[$0] }
-        return cards.contains { $0.map { $0.activity != .idle || $0.canRemove } ?? false }
-            || packs.importing.contains(role == .translate ? .translator : .voice)
-    }
-
     // MARK: Choosing
 
-    /// A row was changed. A built-in model that is here, and "not used", are written at once; one
-    /// that is not downloaded is asked about; a plugin is confirmed by the person first.
+    /// A row was changed. Only what the menu lets choose is taken ("Not chosen" and a missing plugin
+    /// are shown, not chosen again); a built-in model is written at once, a plugin is confirmed by the
+    /// person first. Only the choice changes (R7): the switches stay.
     func choose(_ role: ModelRole, _ value: String) {
-        guard model.loadState == .ready, !busy, question == nil else { return }
-        if RoleValue.subject(of: value) != nil && !canRun(role) { return }
+        guard model.loadState == .ready, !busy, question == nil, value != shown(role),
+              let item = items(role).first(where: { $0.value == value }), !item.placeholder, !item.gone else { return }
         say(nil)
-        if pending[role] != nil {
-            // Something else was chosen while the model is on its way: its arrival changes nothing.
-            dropPending(role)
-            model.recordSwitchOff(role)
-        }
-        guard value != ModelRules.value(role, in: model.document) else { return }
         if let id = RoleValue.plugin(of: value) {
             // Marked busy here, so a second choice does not start before the first has asked.
             busy = true
             work = Task { await self.choosePlugin(role, id) }
-        } else if let subject = RoleValue.subject(of: value), !isInstalled(subject) {
-            guard packs.ready else {
-                failure = packs.problem ?? .key("mac.models.packs_unread")
-                return
-            }
-            let name = items(role).first { $0.value == value }?.title ?? .literal(value)
-            question = ModelsQuestion(kind: .download(role, value), text: .filled("models.download_ask", [name]))
         } else {
-            write(role, value, installed: RoleValue.subject(of: value) != nil)
+            write(role, value)
         }
     }
 
-    private func write(_ role: ModelRole, _ value: String, installed: Bool) {
-        model.writeModelChoice(ModelRules.changes(choosing: value, for: role, in: model.document, installed: installed))
-    }
-
-    private func dropPending(_ role: ModelRole) {
-        pending[role] = nil
-        if role == .voice { voice.pending = nil }
-    }
-
-    /// The answer to "download it now?": no keeps the previous choice.
-    @discardableResult
-    func answerDownload(download: Bool) -> Task<Void, Never>? {
-        guard let asked = takeDownload(), download else { return nil }
-        return fetch(asked.role, asked.value, file: nil)
-    }
-
-    /// The question leaves the screen (a button of its alert must move on before it returns, and
-    /// the file panel of an offline package comes after): what it was about.
-    func takeDownload() -> (role: ModelRole, value: String)? {
-        guard case let .download(role, value)? = question?.kind else { return nil }
-        question = nil
-        return (role, value)
-    }
-
-    /// Brings the model of `value` here, by download or from `file`; the row shows it meanwhile.
-    @discardableResult
-    func fetch(_ role: ModelRole, _ value: String, file: URL?) -> Task<Void, Never>? {
-        guard let subject = RoleValue.subject(of: value) else { return nil }
-        pending[role] = value
-        if case let .voice(kind) = subject { voice.pending = kind }
-        let running: Task<Void, Never>?
-        if let file {
-            running = packs.importPackage(file, from: role == .voice ? .voice : .translator)
+    /// Writes the choice of a row (write_row): a word row's plugin, or the translation and voice
+    /// rows' choice alone (write_choice; the built-in translator chosen while translation is on is
+    /// tried by LearningController, through ConfigModel.edited).
+    private func write(_ role: ModelRole, _ value: String) {
+        if let feature = role.feature {
+            model.writeModelChoice(ModelRules.writingChoice(feature, value, in: model.document,
+                                                            defaultDevice: ConfigSchema.translatorDevices[0]).edits)
         } else {
-            running = packs.press(subject)
+            model.writeModelChoice(ModelRules.wordRowChanges(choosing: value, for: role, in: model.document))
         }
-        let task = Task { [weak self] in
-            await running?.value
-            // Still there: it did not arrive (failed, called off, or another model was imported).
-            if self?.pending[role] == value { self?.dropPending(role) }
-        }
-        work = task
-        return task
     }
 
-    /// The downloaded model arrived: the row that waited for it uses it (choosing something else in
-    /// the row meanwhile took the wait away).
+    /// "Use this" on the Voice input page: only the choice of the voice row.
+    func useVoiceModel(_ kind: VoiceModelKind) { choose(.voice, RoleValue.voice(kind)) }
+
+    /// The translation or voice switch of its page (set_feature_enabled). Turning it on is refused
+    /// while the choice cannot serve (R3: `canSwitchOn`); off keeps a chosen plugin paused.
+    @discardableResult
+    func setFeature(_ feature: ModelFeature, on: Bool) -> Bool {
+        guard model.loadState == .ready, !busy else { return false }
+        if on == ModelRules.featureOn(feature, in: model.document) { return true }
+        if on && !canSwitchOn(feature) { return false }
+        let change = ModelRules.settingFeature(feature, on: on, in: model.document,
+                                               defaultDevice: ConfigSchema.translatorDevices[0])
+        return model.writeModelChoice(change.edits)
+    }
+
+    /// The switch can be turned on: it is on, or the choice can serve (R3).
+    func canSwitchOn(_ feature: ModelFeature) -> Bool {
+        ModelRules.featureOn(feature, in: model.document) || valueUsable(feature.role, shown(feature.role))
+    }
+
+    /// "Fix" beside a chosen plugin that is gone (R2, R6): another downloaded built-in model, or the
+    /// feature off with the built-in model chosen.
+    func fix(_ role: ModelRole) {
+        guard let feature = role.feature, !busy else { return }
+        let value = shown(role)
+        guard !RoleValue.isBuiltinModel(value), !valueUsable(role, value) else { return }
+        fallBack(feature, from: value)
+    }
+
+    /// R6 for the feature whose choice `gone` cannot serve any more (fall_back): its own keys only
+    /// (R8), saved at once. The note says what happened; nothing when nothing changed (the translator
+    /// removed while translation was off).
+    private func fallBack(_ feature: ModelFeature, from gone: String) {
+        let change = ModelRules.fallingBack(feature, in: model.document,
+                                               defaultDevice: ConfigSchema.translatorDevices[0]) { [weak self] value in
+            value != gone && (self.map { $0.canRun(feature.role) && $0.builtinInstalled(value) } ?? false)
+        }
+        guard !change.edits.isEmpty, model.writeModelChoice(change.edits) else { return }
+        let note: LocalText
+        if change.to.isEmpty {
+            note = .key(feature == .translate ? "models.fallback_off_translate" : "models.fallback_off_voice")
+        } else {
+            var text = LocalText.filled("models.switched_to", [choiceLabel(feature.role, change.to)])
+            if change.to == RoleValue.senseVoice { text = .joined([text, .key("models.switched_no_live")], separator: "") }
+            note = text
+        }
+        featureNotes[feature] = ModelRowNote(text: note)
+    }
+
+    /// A built-in model arrived or went (PackEvent). Removed while chosen: R6. Downloaded or
+    /// imported: nothing is chosen and no switch moves (R5); the page says what is left to do.
     private func handle(_ event: PackEvent) {
-        guard case let .installed(subject) = event else { return }
-        for (role, value) in pending where RoleValue.subject(of: value) == subject {
-            dropPending(role)
-            write(role, value, installed: true)
-            if subject == .voice(.senseVoice) { voice.modelArrived() }
+        switch event {
+        case let .removed(subject):
+            guard let value = Self.value(of: subject), let feature = Self.feature(of: subject),
+                  shown(feature.role) == value else { return }
+            fallBack(feature, from: value)
+        case let .installed(subject):
+            guard let value = Self.value(of: subject), let feature = Self.feature(of: subject) else { return }
+            let on = ModelRules.featureOn(feature, in: model.document)
+            let role = feature.role
+            if shown(role) == value {
+                featureNotes[feature] = on ? nil : ModelRowNote(text: .key("models.downloaded_switch_on_only"))
+            } else if !valueUsable(role, shown(role)) {
+                let text = LocalText.key("models.downloaded_choose")
+                featureNotes[feature] = ModelRowNote(text: on ? text : .joined([text, .key("models.downloaded_switch_on")], separator: ""),
+                                                     action: .go(.models, anchor: "model-" + role.rawValue))
+            } else {
+                featureNotes[feature] = nil
+            }
+        }
+    }
+
+    /// Takes the note of `feature` away (its page was left, or it was read).
+    func dismissNote(_ feature: ModelFeature) { featureNotes[feature] = nil }
+
+    private static func value(of subject: PackSubject) -> String? {
+        switch subject {
+        case .translator: return RoleValue.translator
+        case let .voice(kind): return RoleValue.voice(kind)
+        case .glossary: return nil
+        }
+    }
+
+    private static func feature(of subject: PackSubject) -> ModelFeature? {
+        switch subject {
+        case .translator: return .translate
+        case .voice: return .voice
+        case .glossary: return nil
         }
     }
 
@@ -334,14 +540,14 @@ final class ModelsController: ObservableObject {
             }
             // The second question, for the microphone: when voice input is the plugin's (or becomes).
             if job.result.value(at: ["voice_ack_needed"]) == .bool(true),
-               role == .voice || ModelRules.plugin(.voice, in: model.document) == id {
+               role == .voice || RoleValue.plugin(of: shown(.voice)) == id {
                 let voiceJob = try await finish(client.start("confirm_voice", ["id": .string(id)]))
                 if !succeeded(voiceJob, "confirm_voice", id) && role == .voice {
                     await refresh()
                     return
                 }
             }
-            write(role, id, installed: false)
+            write(role, id)
         } catch {
             report(error, "confirm", id)
         }
@@ -427,24 +633,41 @@ final class ModelsController: ObservableObject {
 
     private var selectedPlugin: PluginRow? { plugins.first { $0.id == selected } }
 
-    var installedRows: [InstalledModelRow] {
+    /// The rows the plugin `id` (nil: the built-in models) is chosen for (used_for); a translation
+    /// or voice choice while its switch is off says so ("Translation (off)").
+    private func usedFor(_ id: String?) -> [LocalText] {
         let document = model.document
         let running = model.bool("laya.enable")
-        let builtinUses = ModelRole.allCases.filter { role in
-            let value = ModelRules.value(role, in: document)
-            if role.hasBuiltinModels { return RoleValue.subject(of: value) != nil }
-            return value == RoleValue.builtin && running
+        var out: [LocalText] = []
+        for role in ModelRole.allCases {
+            if id == nil && !role.hasBuiltinModels && !running { continue }
+            let value = shown(role)
+            let uses: Bool
+            if let id {
+                uses = RoleValue.plugin(of: value) == id
+            } else if role.hasBuiltinModels {
+                uses = RoleValue.isBuiltinModel(value) && packs.ready && builtinInstalled(value)
+            } else {
+                uses = value == RoleValue.builtin
+            }
+            guard uses else { continue }
+            let off = role.feature.map { !ModelRules.featureOn($0, in: document) } ?? false
+            out.append(off ? .filled("models.used_off", [.key(role.titleKey)]) : .key(role.titleKey))
         }
+        return out
+    }
+
+    var installedRows: [InstalledModelRow] {
+        let running = model.bool("laya.enable")
         var out = [InstalledModelRow(id: Self.builtinID, name: .key("models.builtin"), version: "", isInvalid: false,
                                      capabilities: ModelRole.allCases.map { .key($0.titleKey) },
-                                     usedFor: builtinUses.map { .key($0.titleKey) },
+                                     usedFor: usedFor(nil),
                                      unused: running ? .literal("—") : .key("models.used_not_running"))]
         for plugin in plugins {
             let capabilities = ModelRole.allCases.filter { plugin.valid && plugin.declares.contains($0.rawValue) }
-            let uses = ModelRole.allCases.filter { ModelRules.plugin($0, in: document) == plugin.id }
             out.append(InstalledModelRow(id: plugin.id, name: label(plugin.id), version: SkinRules.oneLine(plugin.version),
                                          isInvalid: !plugin.valid, capabilities: capabilities.map { .key($0.titleKey) },
-                                         usedFor: uses.map { .key($0.titleKey) }, unused: .literal("—")))
+                                         usedFor: usedFor(plugin.id), unused: .literal("—")))
         }
         return out
     }
@@ -653,7 +876,7 @@ final class ModelsController: ObservableObject {
     }
 
     /// The new files are in place: what used the plugin is asked about them again, and goes back to
-    /// the built-in model without that yes.
+    /// the built-in model without that yes (the plugin leaves every row, the switches stay).
     private func replaced(_ id: String, _ result: JSONValue, wasUsed: Bool) async {
         await refresh()
         select(id)
@@ -669,15 +892,13 @@ final class ModelsController: ObservableObject {
                 && ModelRules.plugin(.voice, in: model.document) == id {
                 let voiceJob = try await finish(client.start("confirm_voice", ["id": .string(id)]))
                 if !succeeded(voiceJob, "confirm_voice", id) {
-                    write(.voice, RoleValue.off, installed: false)
+                    write(.voice, ModelRules.builtinChoice(.voice, in: model.document))
                     say(.filled("models.replaced_declined", [name]), error: true)
                 }
             }
             confirmed = confirmed || job.error?.code != "declined"
             if !confirmed {
-                for role in ModelRole.allCases where ModelRules.plugin(role, in: model.document) == id {
-                    write(role, role.hasBuiltinModels ? RoleValue.off : RoleValue.builtin, installed: false)
-                }
+                model.writeModelChoice(ModelRules.clearing(id, in: model.document))
                 say(.filled("models.replaced_declined", [name]), error: true)
             }
         } catch {

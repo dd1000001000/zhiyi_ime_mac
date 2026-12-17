@@ -11,7 +11,7 @@ func registerMyWordsViewTests() {
     func source(_ name: String) -> String { readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/" + name) }
     func squeezed(_ text: String) -> String { text.filter { !$0.isWhitespace } }
 
-    TestKit.test("views: Add words and Edit are on the page also while My words is empty") {
+    TestKit.test("views: Add words, Edit and Import… are on the page also while My words is empty") {
         let views = source("WordListViews.swift")
         guard let start = views.range(of: "private var mySection"), let end = views.range(of: "private var myWordsBinding") else {
             return TestKit.fail("no My words section")
@@ -20,7 +20,10 @@ func registerMyWordsViewTests() {
         // The row of the words is inside the condition; the buttons and the hint come after it closes.
         let after = #"Button(text.tr("wordlists.remove")){lists.askRemoveMyWords()}}}HStack{"#
             + #"Button(text.tr("wordlists.add_words")){lists.openAddWords()}"#
-            + #"Button(text.tr("wordlists.edit")){lists.openEditWords()}}HintText(text.tr("wordlists.hint_add"))"#
+            + #"Button(text.tr("wordlists.edit")){lists.openEditWords()}"#
+            // Windows 1.8.2: Export… while it has words, Import… always.
+            + #"Spacer()iflists.myWordsHasWords{Button(text.tr("words.export")){chooseMyWordsExportFile()}.disabled(lists.busy)}"#
+            + #"Button(text.tr("words.import")){chooseMyWordsFile()}.disabled(lists.busy)}HintText(text.tr("wordlists.hint_add"))"#
         TestKit.expect(section.contains(squeezed(after)), section)
         TestKit.expect(!views.contains("PendingNote"), "nothing of My words waits any more")
         TestKit.expect(source("WordListsPage.swift").contains(".modifier(MyWordsDialogs())"))

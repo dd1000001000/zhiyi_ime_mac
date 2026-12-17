@@ -105,7 +105,14 @@ struct StartParams {
     std::function<void(const char* step)> exit_step_hook;
     // Tests only: where a deleted or replaced plugin goes instead of the user's Trash.
     std::function<bool(const std::string& path)> trash_for_testing;
+    // Tests only: whether the system appearance is light (skin_light / skin_dark), instead of
+    // system_appearance_is_light. Called on any thread.
+    std::function<bool()> light_mode_for_testing;
 };
+
+// Whether the system appearance is light (the AppleInterfaceStyle preference is not "Dark"): the
+// mode skin_light / skin_dark follow, as Windows' app mode on Windows. Any thread; no AppKit.
+bool system_appearance_is_light();
 
 // Whether this build has the context model (-DZHIYI_LAYA=ON: the bridge is compiled with
 // ZYB_LAYA_MODEL_BUILT=1). Without it, settings that turn laya.enable on are logged at start.
@@ -182,6 +189,10 @@ public:
 
     // Any thread.
     bool enqueue_patch(const std::string& merge_patch_json);
+    // The system appearance changed (light / dark): when the skin was chosen by it (skin_light /
+    // skin_dark) and no longer fits, the settings are built again (an empty patch through the
+    // writer), as the Windows server does on WM_SETTINGCHANGE "ImmersiveColorSet". Any thread.
+    void appearance_changed();
     std::string runtime_json() const;
     std::string ui_language() const;
     // One pass of the periodic save; serialized with the save worker. Any thread but main.
@@ -242,6 +253,8 @@ private:
     std::function<bool()> fail_apply_;
     std::function<void(const char*)> exit_step_hook_;
     std::function<bool(const std::string&)> trash_;
+    // The observer of the system's appearance change (main thread; removed by exit_sequence).
+    id _Nullable appearance_observer_ = nil;
 
     // User model plugins (server/src/plugin_host.h): nothing runs unless one is enabled and chosen.
     // Before mgr_ and voice_, which use it: destroyed after them.
@@ -324,6 +337,17 @@ cxxime::ImeStatus engine_status_from(ZYBImeStatus* status);
 @interface ZYBKeyResult ()
 - (instancetype)initWithOutput:(const zhiyi::mac::KeyDispatchOutput&)output;
 @end
+@interface ZYBCandidate ()
+// A cell of the expanded panel (cxxime::Candidate: `comment` is the hint the bar shows).
+- (instancetype)initWithCandidate:(const cxxime::Candidate&)candidate;
+@end
+@interface ZYBExpandedCell ()
+- (instancetype)initWithCandidate:(const cxxime::Candidate&)candidate
+                            place:(const cxxime::ExpandedCellPlace&)place;
+@end
+@interface ZYBExpandedPanel ()
+- (instancetype)initWithView:(const cxxime::ExpandedCandidateView&)view;
+@end
 @interface ZYBStatusResult ()
 - (instancetype)initWithOutput:(const zhiyi::mac::StatusOutput&)output;
 @end
@@ -348,6 +372,8 @@ cxxime::ImeStatus engine_status_from(ZYBImeStatus* status);
 @property (nonatomic, copy, nullable) void (^exitStepHookForTesting)(const char* step);
 // StartParams::trash_for_testing.
 @property (nonatomic, copy, nullable) BOOL (^trashForTesting)(NSString* path);
+// StartParams::light_mode_for_testing.
+@property (nonatomic, copy, nullable) BOOL (^lightModeForTesting)(void);
 @end
 
 @interface ZYBVoiceDevices ()

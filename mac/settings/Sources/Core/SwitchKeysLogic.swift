@@ -84,9 +84,15 @@ enum SwitchKeyText {
         return label
     }
 
-    static func refusal(_ refusal: SwitchKeys.Refusal, _ strings: UIStrings) -> String {
+    /// Why `slot` did not get the key: another box has it, named with its page when that is another
+    /// page (keys.taken_on_page).
+    static func refusal(_ refusal: SwitchKeys.Refusal, for slot: SwitchSlot? = nil, _ strings: UIStrings) -> String {
         switch refusal {
-        case let .takenBy(other): return strings.format("keys.taken", [slot(other, strings)])
+        case let .takenBy(other):
+            if let slot, other.page != slot.page {
+                return strings.format("keys.taken_on_page", [self.slot(other, strings), strings(PageRegistry.info(for: other.page).titleKey)])
+            }
+            return strings.format("keys.taken", [self.slot(other, strings)])
         case .activateShortcut: return strings("keys.conflict")
         case .notASwitchKey: return strings("keys.invalid")
         }
@@ -99,10 +105,20 @@ enum SwitchKeyText {
         return "mac.keys.voice_hold_combo"
     }
 
-    /// The question of Restore defaults.
-    static func restoreQuestion(_ keys: SwitchKeys, _ strings: UIStrings) -> String {
-        let question = strings("keys.restore_confirm")
-        return keys.restoringClearsVoice ? question + "\n\n" + strings("mac.keys.restore_clears_voice") : question
+    /// The question of Restore defaults: the Keys page's four boxes, or the Voice input page's voice
+    /// key and how it is pressed.
+    static func restoreQuestion(_ page: SettingsPage, _ strings: UIStrings) -> String {
+        strings(page == .voice ? "voice.key_restore_confirm" : "keys.restore_confirm")
+    }
+
+    /// What a restore cleared on the other page (keys.voice_cleared on the Keys page,
+    /// keys.other_cleared on the Voice input page); nil when nothing was.
+    static func clearedNote(_ cleared: [SwitchSlot], restoredOn page: SettingsPage, _ strings: UIStrings) -> String? {
+        guard !cleared.isEmpty else { return nil }
+        if page == .keys && cleared == [.voice] { return strings("keys.voice_cleared") }
+        return cleared.map {
+            strings.format("keys.other_cleared", [slot($0, strings), strings(PageRegistry.info(for: $0.page).titleKey)])
+        }.joined(separator: "\n")
     }
 }
 
@@ -118,6 +134,8 @@ final class SwitchKeysEditor: ObservableObject {
     @Published private(set) var refused: Refused?
     /// The question of Restore defaults is on the window.
     @Published var confirmingRestore = false
+    /// What the last restore cleared on the other page (SwitchKeyText.clearedNote), until the next change.
+    @Published private(set) var cleared: [SwitchSlot] = []
     /// The input method saved, but reports other keys than the ones chosen.
     @Published private(set) var notKept = false
     private var generation = 0
@@ -129,6 +147,7 @@ final class SwitchKeysEditor: ObservableObject {
     func choose(_ slot: SwitchSlot, _ choice: KeyChoice, in model: ConfigModel) -> Bool {
         let keys = SwitchKeys(document: model.document)
         refused = nil
+        cleared = []
         if let reason = keys.refusal(slot, choice) {
             refused = Refused(slot: slot, reason: reason)
             return false
@@ -142,12 +161,17 @@ final class SwitchKeysEditor: ObservableObject {
         confirmingRestore = true
     }
 
-    /// What the question's button does.
+    /// What the question's button does: the boxes of `page` at their defaults (the Voice input page
+    /// also voice.key_mode), a box of the other page with the same key cleared (`cleared`).
     @discardableResult
-    func restoreDefaults(in model: ConfigModel) -> Bool {
+    func restoreDefaults(on page: SettingsPage, in model: ConfigModel) -> Bool {
         let keys = SwitchKeys(document: model.document)
         refused = nil
-        return write(keys.restoringDefaults(), over: keys, in: model)
+        let restored = keys.restoringDefaults(slots: page == .voice ? [.voice] : SwitchSlot.keysPage)
+        guard write(restored.keys, over: keys, in: model) else { return false }
+        cleared = restored.cleared
+        if page == .voice { model.reset(VoiceKeys.keyMode) }
+        return true
     }
 
     func dismissRefusal() { refused = nil }

@@ -1,8 +1,9 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
-// The parts of the Models page that are not one control: what custom models receive, each row's
-// context number and explanation, the installed plugins with their buttons and status, and the
-// page's questions. What they show and do is Core/ModelsLogic.swift (ModelsController). Every
+// The parts of the Models page that are not one control: what custom models receive, each row with
+// its context number, explanation and what cannot work now ("Fix", "Go"), the "Now using" line of the
+// Learning and Voice input pages, the installed plugins with their buttons and status, and the page's
+// questions. What they show and do is Core/ModelsLogic.swift (ModelsController). Every
 // question is an `.alert(` whose `isPresented:` follows the controller and whose buttons each move
 // it on. There is no button here that allows a plugin: the input method asks in its own window.
 
@@ -53,7 +54,104 @@ struct ModelsWarning: View {
     }
 }
 
-/// Under a row's menu: what the row is, and how much text before the caret its model gets.
+/// A row of "Which model to use" (paintRow of models.js): its menu, or the one choice's name when
+/// there is nothing to choose between, or "No usable model" (R1).
+struct ModelRoleRow: View {
+    let role: ModelRole
+    @EnvironmentObject var model: ConfigModel
+    @EnvironmentObject var text: Localizer
+    @EnvironmentObject var models: ModelsController
+
+    var body: some View {
+        let row = models.row(role)
+        if row.none || row.plain {
+            LabeledContent(text.tr(role.titleKey)) {
+                Text(row.none ? text.tr("models.none_usable")
+                              : (row.items.first { $0.value == row.value }?.title ?? row.text).resolve(text.strings))
+                    .foregroundStyle(row.none ? .secondary : .primary)
+            }
+        } else {
+            Picker(text.tr(role.titleKey), selection: model.roleBinding(role.pluginKey.description)) {
+                ForEach(row.items) { Text($0.title.resolve(text.strings)).tag($0.value) }
+            }
+            .disabled(!model.isEnabled(role.pluginKey.description))
+        }
+    }
+}
+
+/// Lines that say what cannot work now, each with "Fix" or "Go" (ModelRowNote).
+struct ModelRowNotes: View {
+    let role: ModelRole
+    let notes: [ModelRowNote]
+    @EnvironmentObject var text: Localizer
+    @EnvironmentObject var router: Router
+    @EnvironmentObject var models: ModelsController
+
+    var body: some View {
+        ForEach(Array(notes.enumerated()), id: \.offset) { _, note in
+            HStack(alignment: .firstTextBaseline) {
+                Label(note.text.resolve(text.strings), systemImage: "info.circle")
+                    .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                switch note.action {
+                case .fix?:
+                    Button(text.tr("models.fix_choice")) { models.fix(role) }
+                        .disabled(models.busy)
+                case let .go(page, anchor)?:
+                    Button(text.tr("models.go")) { router.show(page, anchor: anchor) }
+                case nil:
+                    EmptyView()
+                }
+            }
+        }
+    }
+}
+
+/// "Now using: X [Change model]" on the Learning and Voice input pages (paintUsing of
+/// model_cards.js), what the choice cannot do, and what last changed by itself (a fallback, a
+/// download that is not chosen yet).
+struct ModelUsingLine: View {
+    let role: ModelRole
+    @EnvironmentObject var model: ConfigModel
+    @EnvironmentObject var text: Localizer
+    @EnvironmentObject var router: Router
+    @EnvironmentObject var models: ModelsController
+
+    var body: some View {
+        HStack {
+            Text(models.usingText(role).resolve(text.strings)).fixedSize(horizontal: false, vertical: true)
+            Spacer()
+            Button(text.tr("models.change_model")) { router.show(.models, anchor: "model-" + role.rawValue) }
+        }
+        ModelRowNotes(role: role, notes: models.usingHints(role))
+        if let feature = role.feature, let note = models.featureNotes[feature] {
+            ModelRowNotes(role: role, notes: [note])
+        }
+    }
+}
+
+/// The General page's line under the suggestion switches (general.js, Windows 1.8.2): which model
+/// ranks, composes and suggests next words, and a plugin that ranks or composes, which the switches
+/// above do not cover. "Change model" opens the Models page at its first row.
+struct LayaUsingLine: View {
+    @EnvironmentObject var text: Localizer
+    @EnvironmentObject var router: Router
+    @EnvironmentObject var models: ModelsController
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(models.usingLaya.resolve(text.strings)).fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button(text.tr("models.change_model")) { router.show(.models, anchor: "model-rank") }
+            }
+            if let note = models.pluginOwnsLaya { HintText(note.resolve(text.strings)) }
+        }
+    }
+}
+
+/// Under a row's menu: what the row is, how much text before the caret its model gets, and for
+/// translation and voice what cannot work now and where that is fixed.
 struct RoleDetails: View {
     let role: ModelRole
     @EnvironmentObject var model: ConfigModel
@@ -64,15 +162,19 @@ struct RoleDetails: View {
         VStack(alignment: .leading, spacing: 4) {
             if let key = role.contextKey {
                 ContextField(key: key, title: text.tr(role.titleKey))
+                    .disabled(models.row(role).none)
             }
             ForEach(Array(models.rowNotes(role).enumerated()), id: \.offset) { _, note in
                 HintText(note.resolve(text.strings))
+            }
+            ModelRowNotes(role: role, notes: models.rowWarnings(role))
+            if let feature = role.feature, let note = models.featureNotes[feature] {
+                ModelRowNotes(role: role, notes: [note])
             }
         }
         .padding(.leading, 16)
     }
 }
-
 /// context.<role>: typed digits are taken when the box is left or Return is pressed.
 struct ContextField: View {
     let key: ConfigKey
@@ -294,7 +396,7 @@ struct PluginDetailsView: View {
 
 // MARK: Questions
 
-/// Download the chosen model, replace or keep both, delete, and what did not work.
+/// Replace or keep both, delete, and what did not work.
 struct ModelsDialogs: ViewModifier {
     @EnvironmentObject var text: Localizer
     @EnvironmentObject var packs: PackController
@@ -302,11 +404,6 @@ struct ModelsDialogs: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .alert(question.title, isPresented: asksDownload, actions: {
-                Button(text.tr("learning.download")) { models.answerDownload(download: true) }
-                Button(text.tr("offline.import")) { chooseOfflineModel() }
-                Button(text.tr("button.cancel"), role: .cancel) { models.answerDownload(download: false) }
-            }, message: { Text(question.message) })
             .alert(question.title, isPresented: asksExists, actions: {
                 Button(text.tr("web.replace"), role: .destructive) { models.answerExists("replace") }
                 Button(text.tr("web.keep_both")) { models.answerExists("keep_both") }
@@ -321,24 +418,6 @@ struct ModelsDialogs: ViewModifier {
             }, message: { Text(failure.message) })
     }
 
-    /// The file panel comes after the alert has gone (as BackupViews.swift does).
-    private func chooseOfflineModel() {
-        guard let asked = models.takeDownload() else { return }
-        DispatchQueue.main.async {
-            MainActor.assumeIsolated {
-                let panel = NSOpenPanel()
-                panel.message = text.tr("offline.pick_title")
-                panel.canChooseFiles = true
-                panel.canChooseDirectories = false
-                panel.allowsMultipleSelection = false
-                panel.allowedContentTypes = [.zip, .json]
-                if panel.runModal() == .OK, let url = panel.url {
-                    models.fetch(asked.role, asked.value, file: url)
-                }
-            }
-        }
-    }
-
     private var question: PromptText {
         guard let question = models.question else { return PromptText("") }
         if let title = question.title {
@@ -348,13 +427,6 @@ struct ModelsDialogs: ViewModifier {
     }
 
     private var failure: PromptText { PromptText(models.failure?.resolve(text.strings) ?? "") }
-
-    private var asksDownload: Binding<Bool> {
-        Binding(get: { MainActor.assumeIsolated {
-            if case .download? = models.question?.kind { return true }
-            return false
-        } }, set: { _ in })
-    }
 
     private var asksExists: Binding<Bool> {
         Binding(get: { MainActor.assumeIsolated {

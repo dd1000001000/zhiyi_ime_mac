@@ -116,6 +116,7 @@ func registerUserFilesViewTests() {
             "confirmImport": [("mac.wordlists.import_button", "lists.confirmImport()"), ("button.cancel", "lists.cancelImport()")],
             "confirmRemove": [("wordlists.remove", "removeAsked()"), ("button.cancel", "lists.prompt = nil")],
             "confirmRemoveMyWords": [("wordlists.remove", "lists.removeMyWords()"), ("button.cancel", "lists.prompt = nil")],
+            "confirmMyWordsImport": [("words.import_do", "lists.confirmMyWordsImport()"), ("button.cancel", "lists.cancelMyWordsImport()")],
             "readings": [("button.ok", "lists.prompt = nil")],
             "notice": [("button.ok", "lists.prompt = nil")],
             "failed": [("button.ok", "lists.prompt = nil")],
@@ -125,6 +126,11 @@ func registerUserFilesViewTests() {
         TestKit.expect(firstMatch(#"func removeAsked\(\).*?case let \.confirmRemove\(id, _\)\? = lists\.prompt.*?lists\.remove\(id\)"#,
                                   in: text) != nil, "Remove removes the id of the question")
         TestKit.expect(firstMatch(#"func chooseFileToImport\(\).*?lists\.beginImport\(from: url\)"#, in: text) != nil)
+        // My words to a file and back (Windows 1.8.2): Export only while it has words.
+        TestKit.expect(firstMatch(#"func chooseMyWordsExportFile\(\).*?words\.export_file_name.*?text\.tr\("words\.export_header"\).*?lists\.exportMyWords\(to: url, header: header\)"#,
+                                  in: text) != nil)
+        TestKit.expect(firstMatch(#"func chooseMyWordsFile\(\).*?lists\.beginMyWordsImport\(from: url\)"#, in: text) != nil)
+        TestKit.expect(firstMatch(#"if lists\.myWordsHasWords \{\s*Button\(text\.tr\("words\.export"\)\)"#, in: text) != nil)
         // A list's switch and buttons act on that list.
         TestKit.expect(firstMatch(#"let id = list\.id.*?lists\.setEnabled\(id, on\)"#, in: text) != nil)
         TestKit.expect(text.contains("lists.showReadings(list.id)") && text.contains("lists.askRemove(list.id)"))

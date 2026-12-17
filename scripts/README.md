@@ -7,11 +7,11 @@
 
 | 脚本 | 职责 |
 |------|------|
-| `fetch_model.py` | 从 [zhiyi_models](https://github.com/dd1000001000/zhiyi_models) 的 Release 下载 Laya 模型到 `models/laya/` |
+| `fetch_model.py` | 从 Hugging Face 下载 Laya 模型（zhen-feather-1212）到 `models/laya/`，从 [zhiyi_models](https://github.com/dd1000001000/zhiyi_models) 的 Release 下载词语 n-gram 到 `models/ngram/`，都按固定的 SHA-256 核对 |
 | `dictionary_bundle_layout.py` | 运行时词典文件与 manifest 角色的共享清单 |
 | `prepare_dictionary_bundle.py` | 并行准备拼音、五笔运行时词典并生成 manifest |
 | `build_pinyin_topn.py` | 生成供 `topn_builder` 使用的拼音 Top-N 中间索引 |
-| `verify_dictionary_bundle.py` | 校验运行时词典、索引及 manifest 的一致性 |
+| `verify_dictionary_bundle.py`、`package_checks/` | 校验运行时词典、索引、反向索引、manifest，以及内置的双拼方案包和辅助码方案包；`mac/package/build_app.sh` 每次构建 app 时对包里的数据目录运行它 |
 
 ## 生成词典
 
@@ -33,5 +33,6 @@
 ```sh
 python3 scripts/prepare_dictionary_bundle.py \
     --data-dir data --output-dir dist/data \
-    --topn-builder build/tools/topn_index/topn_builder
+    --topn-builder build/tools/topn_index/topn_builder \
+    --scheme-tool build/tools/zhiyi_scheme/zhiyi-scheme
 ```

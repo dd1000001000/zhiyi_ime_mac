@@ -44,6 +44,8 @@ public:
     void set_skin_image_check(SkinLoader::ImageCheck check) {
         skin_loader_.set_image_check(std::move(check));
     }
+    // Windows' app mode for skin_light / skin_dark (skin_loader.h); set before initialize.
+    void set_skin_light_mode(SkinLoader::LightMode light) { skin_loader_.set_light_mode(std::move(light)); }
 
     bool initialize(const std::string& base_config_path, const std::string& user_config_path,
                     const std::string& themes_path, std::shared_ptr<const cxxime::Config>* config,
@@ -54,6 +56,8 @@ public:
                         unsigned long* error_code);
     bool commit_update(const PreparedConfigUpdate& update, unsigned long* error_code);
     const std::string& user_config_json() const { return user_config_json_; }
+    // The skin was chosen by Windows' app mode, which has changed since (SkinLoader).
+    bool skin_mode_outdated() const { return skin_loader_.mode_outdated(); }
 
 #ifndef _WIN32
     // The user's settings as the engine reads them (macOS): the settings program writes only what

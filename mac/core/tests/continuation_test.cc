@@ -773,8 +773,6 @@ void test_next_words_end_at_every_switch() {
              dispatch_switch_input_mode(w.mgr(), id, cxxime::InputMode::WUBI);
          },
          true},
-        {"pinyin style: initials",
-         [](World& w, std::uint32_t id) { dispatch_set_input_style(w.mgr(), id, 2u); }, true},
         {"pinyin style: shuangpin",
          [](World& w, std::uint32_t id) { dispatch_set_input_style(w.mgr(), id, 4u); }, true},
         {"English word completion",
@@ -799,6 +797,17 @@ void test_next_words_end_at_every_switch() {
          [](World& w, std::uint32_t) {
              Typist other(w.mgr(), kNextWordsCapabilities);
              dispatch_toggle_chinese(w.mgr(), other.id());
+             other.end();
+         },
+         false},
+        {"punctuation toggle",
+         [](World& w, std::uint32_t id) { dispatch_toggle_punct(w.mgr(), id); }, true},
+        // Windows 1.8.2: a punctuation change from another program counts as a switch too (the
+        // words were asked with the other punctuation's marks; NextWordsAsk::chinese_punctuation).
+        {"another program's punctuation toggle",
+         [](World& w, std::uint32_t) {
+             Typist other(w.mgr(), kNextWordsCapabilities);
+             dispatch_toggle_punct(w.mgr(), other.id());
              other.end();
          },
          false},

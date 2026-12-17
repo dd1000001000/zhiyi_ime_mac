@@ -285,8 +285,6 @@ extension Theme {
         if let color = c["background"] { result.background = color }
         if let color = c["border"] { result.border = color }
         if let color = c["highlight_background"] { result.hilitedBack = color }
-        if let color = c["preedit_active_background"] { result.preeditActiveBack = color }
-        if let color = c["preedit_active_border"] { result.preeditActiveBorder = color }
         return result
     }
 }

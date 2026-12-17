@@ -6,8 +6,8 @@
 > candidates by the text before the caret
 
 Zhiyi (知意) is a Chinese/English input method. This repository is its **macOS version**, for Macs with
-**macOS 14 or later and Apple silicon (arm64)**; Intel Macs are not supported. The current version is **1.8.1**
-([release notes](docs/release-notes/1.8.1.en-US.md)), a fix release of 1.8.0, the first macOS release that is not a beta.
+**macOS 14 or later and Apple silicon (arm64)**; Intel Macs are not supported. The current version is **1.8.3**
+([release notes](docs/release-notes/1.8.3.en-US.md)), matching Windows 1.8.3; 1.8.0 was the first macOS release that is not a beta.
 
 ## Status
 
@@ -28,8 +28,16 @@ Zhiyi (知意) is a Chinese/English input method. This repository is its **macOS
 What a package holds depends on the files given to the build; a feature that was left out is greyed out
 or empty in Settings. See [Zhiyi IME for macOS](docs/macos/README.en.md).
 
-- **Input styles**: full pinyin, initials, Wubi, shuangpin and English input, fuzzy pinyin, English words typed
-  straight into a pinyin sentence; words you use move up (self-learning)
+- **Input styles**: full pinyin (initials and mixed input work too: `zgr` → 中国人, `wsyige` → 我是一个), Wubi,
+  shuangpin (the Microsoft, Xiaohe, Ziranma, Sogou, Smart ABC and Shoudao schemes) and English input, fuzzy pinyin,
+  English words typed straight into a pinyin sentence; words you use move up (self-learning). While typing, the
+  input style key cycles through full pinyin, Wubi and shuangpin
+- **Typo correction and letter words**: when one key of full pinyin is wrong, the corrected reading is offered
+  among the candidates (`yinweo` → 因为), next to all the usual ones; words with Latin letters such as U盘
+  (`upan`) and B站 (`bzhan`) are typed as pinyin ([candidate order](docs/candidate-ordering.md), Chinese)
+- **Spaces around English words, the slash key**: with "auto space" on, an English word in Chinese text gets one
+  space next to Chinese characters (`我用 python 写代码`); `/` outside a composition opens the symbol menu, or can be
+  set to type a slash (`engine.slash_symbols`; [Settings guide](docs/settings-guide.md), Chinese)
 - **Auxiliary codes and scheme packs**: after the pinyin, a lead key and a few letters of the character's shape
   (parts, Wubi or strokes) pick it out (off by default); shuangpin and aux code schemes of your own can be
   imported ([auxiliary codes](docs/aux-code.en.md), [scheme packs](docs/schemes.md), the latter in Chinese)

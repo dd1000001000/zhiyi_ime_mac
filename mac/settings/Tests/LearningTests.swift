@@ -171,36 +171,27 @@ func registerLearningTests() {
         }
     }
 
-    TestKit.test("learning: choosing a language makes the window vertical, and says so even when it already looked so") {
-        var initial = ConfigSchema.defaultDocument().setting(["style", "layout"], to: .string("horizontal"))
+    // Windows 1.8.2 dropped "a language makes the window vertical" (config.cc load, learning.js):
+    // the horizontal window shows the translations under the candidates now, so the layout stays.
+    TestKit.test("learning: the horizontal preview keeps a part of speech and ' · ' with their words") {
+        let nbsp = "\u{00A0}"
+        TestKit.expectEqual(GlossPreview.keptTogether("n. time · v. to time"),
+                            "n.\(nbsp)time\(nbsp)· v.\(nbsp)to time")
+        TestKit.expectEqual(GlossPreview.keptTogether("time"), "time")
+        TestKit.expectEqual(GlossPreview.keptTogether("时间 · 时候"), "时间\(nbsp)· 时候")
+    }
+
+    TestKit.test("learning: choosing a language leaves the layout as it is") {
+        let initial = ConfigSchema.defaultDocument().setting(["style", "layout"], to: .string("horizontal"))
         let page = await Page.make(initial: initial)
         page.model.set("learning.chinese_target", .string("en"))
-        TestKit.expectEqual(page.string("style.layout"), "vertical")
-        TestKit.expectEqual(await page.sent(), [#"{"learning":{"chinese_target":"en"},"style":{"layout":"vertical"}}"#])
-        // The layout chosen afterwards stays; choosing what is chosen changes nothing.
-        page.model.set("style.layout", .string("horizontal"))
-        page.model.set("learning.chinese_target", .string("en"))
         TestKit.expectEqual(page.string("style.layout"), "horizontal")
-        TestKit.expect(page.learning.layoutHidesTranslations)
-        // Another language is a choice again.
-        page.model.set("learning.english_target", .string("zh"))
-        TestKit.expectEqual(page.string("style.layout"), "vertical")
-        TestKit.expect(!page.learning.layoutHidesTranslations)
-        _ = await page.sent()
-
-        // The window shows vertical already: the patch states it all the same, because a reader of
-        // the file that does not add a "learning" section (Windows, the Mac up to 1.8.0) ignores
-        // the layout of a settings file without one.
-        initial = ConfigSchema.defaultDocument()
-        let vertical = await Page.make(initial: initial)
-        vertical.model.set("learning.english_target", .string("zh"))
-        TestKit.expectEqual(await vertical.sent(), [#"{"learning":{"english_target":"zh"},"style":{"layout":"vertical"}}"#])
-        // Off says nothing about the layout.
-        vertical.model.set("learning.english_target", .string(""))
-        TestKit.expectEqual(await vertical.sent().last, #"{"learning":{"english_target":""}}"#)
-        // The engine's rule the completion is for.
+        TestKit.expectEqual(await page.sent(), [#"{"learning":{"chinese_target":"en"}}"#])
+        page.model.set("learning.chinese_target", .string(""))
+        TestKit.expectEqual(await page.sent().last, #"{"learning":{"chinese_target":""}}"#)
+        // The engine no longer makes the layout vertical when it reads a language (config.cc).
         let loader = readText(TestKit.repositoryRoot + "/engine/src/config.cc")
-        TestKit.expect(loader.contains(#""learning""#) && loader.contains("\"layout\""), "config.cc")
+        TestKit.expect(!loader.isEmpty && !loader.contains(#"config.layout = "vertical""#), "config.cc")
     }
 
     TestKit.test("learning: the digits option goes off when neither language is translated, and only then") {
@@ -250,7 +241,7 @@ func registerLearningTests() {
             page.model.set("learning.translator", .bool(true))
             TestKit.expectEqual(page.model.isEnabled("learning.translator_device"), usable, "\(hasTranslator) \(installed)")
             TestKit.expectEqual(page.learning.translatorNote, hasTranslator ? nil : .key("mac.learning.no_translator"))
-            TestKit.expectEqual(page.learning.canImportTranslator, hasTranslator)
+            TestKit.expect(page.learning.canImport, "a language pack can come without the program")
             TestKit.expectEqual(page.learning.canPressTranslator, hasTranslator, "download or check")
             TestKit.expectEqual(page.learning.canRemoveTranslator, installed, "what was downloaded can always go")
         }
@@ -293,27 +284,24 @@ func registerLearningTests() {
         let views = readText(app + "LearningViews.swift")
         for (what, rule) in [("download and check", ".disabled(!learning.canPressTranslator)"),
                              ("remove", ".disabled(!learning.canRemoveTranslator)"),
-                             ("import of the model", ".disabled(!packs.ready || !learning.canImportTranslator)"),
-                             ("import of packs", ".disabled(!packs.ready || !packs.canImport(.glossary))"),
+                             ("the one import of the page", ".disabled(!packs.ready || !learning.canImport)"),
                              ("check all", ".disabled(!packs.ready || !packs.canCheckAll)"),
                              ("a row that is checking or waits for a package", ".disabled(!packs.canPress(row))")] {
             TestKit.expectEqual(views.components(separatedBy: rule).count, 2, what)
         }
         for call in ["packs.press(.glossary(row.id))", "packs.askRemove(.glossary(row.id))", "packs.press(.translator)",
-                     "packs.askRemove(.translator)", "packs.checkAllPacks()", "chooseOfflinePackage(.glossary,",
-                     "chooseOfflinePackage(.translator,"] {
+                     "packs.askRemove(.translator)", "packs.checkAllPacks()", "chooseOfflinePackage(.learning,"] {
             TestKit.expectEqual(views.components(separatedBy: call).count, 2, call)
         }
         let page = readText(app + "LearningPage.swift")
-        for part in ["LanguagePackSection()", "GlossPreviewView()", "LearningNotes()",
-                     ".modifier(LearningAlerts())", ".task { await packs.load() }"] {
+        // The built-in translator's card is on the Learning page since Windows 1.8.2 (learning.js), with
+        // the translation switch, which goes through the Models page's rules (R3, R7).
+        for part in ["LanguagePackSection()", "GlossPreviewView()", "LearningNotes()", "TranslatorModelRows()",
+                     "model.featureBinding(\"learning.translator\")", ".disabled(!model.isEnabled(\"learning.translator\"))",
+                     "ModelUsingLine(role: .translate)", ".modifier(LearningAlerts())", ".task { await packs.load() }"] {
             TestKit.expect(page.contains(part), part)
         }
-        // The translation model is on the Models page, as on Windows.
-        let models = readText(app + "ModelsPage.swift")
-        for part in ["TranslatorModelRows()", ".modifier(LearningAlerts())", "await packs.load()"] {
-            TestKit.expect(models.contains(part), part)
-        }
+        TestKit.expect(!readText(app + "ModelsPage.swift").contains("TranslatorModelRows()"), "not on the Models page any more")
         // The data folder is not moved while something is being fetched into it.
         TestKit.expectEqual(readText(app + "DataFolderCard.swift").components(separatedBy: ".disabled(!flow.canChange || packs.isBusy)").count, 2)
         let window = readText(app + "SettingsApp.swift")
@@ -353,7 +341,7 @@ func registerLearningTests() {
         page.model.set("learning.chinese_target", .string("ja"))
         page.model.set("learning.english_target", .string("zh"))
         for event in [PackEvent.installed(.glossary("zh-en")), .removed(.glossary("zh-en")), .removed(.glossary("en-ja")),
-                      .removed(.voice(.senseVoice)), .installed(.voice(.qwen)), .voicePackageChosen(.qwen)] {
+                      .removed(.voice(.senseVoice)), .installed(.voice(.qwen))] {
             page.learning.handle(event)
         }
         TestKit.expectEqual(page.string("learning.chinese_target"), "ja")
@@ -365,18 +353,14 @@ func registerLearningTests() {
         page.learning.handle(.removed(.glossary("en-zh")))
         TestKit.expectEqual(page.string("learning.english_target"), "")
 
+        // Windows 1.8.2 (R5): a download turns nothing on and chooses nothing; a removed model is the
+        // Models page's rule (R6, ModelsTests).
+        let before = await page.sent()
         page.learning.handle(.installed(.translator))
-        TestKit.expect(page.bool("learning.translator"))
-        TestKit.expectEqual(page.string("learning.translator_device"), "metal")
-        page.model.set("learning.translator_device", .string("cpu"))
-        page.learning.handle(.installed(.translator))
-        TestKit.expectEqual(page.string("learning.translator_device"), "cpu", "an update keeps the device")
-        // On already, with no device (a file edited by hand): the download names one.
-        page.model.set("learning.translator_device", .string(""))
-        page.learning.handle(.installed(.translator))
-        TestKit.expectEqual(page.string("learning.translator_device"), "metal")
         page.learning.handle(.removed(.translator))
         TestKit.expect(!page.bool("learning.translator"))
+        TestKit.expectEqual(page.string("learning.translator_device"), "")
+        TestKit.expectEqual(await page.sent(), before)
 
         let without = await Page.make(hasTranslator: false)
         without.learning.handle(.installed(.translator))
@@ -384,7 +368,9 @@ func registerLearningTests() {
         TestKit.expectEqual(await without.sent(), [])
     }
 
-    TestKit.test("learning events: the translator switched off while its model is on the way stays off") {
+    // Windows 1.8.2 (R5, web_api_models.cc): a downloaded or imported model is not turned on; the
+    // switch stays as it was (the 1.8.0 rule "downloaded to be used" and its switch-off memory are gone).
+    TestKit.test("learning events: a downloaded or imported model leaves the switch as it was") {
         let release = TestRelease()
         defer { release.server.stop() }
         let bytes = testBytes(4000)
@@ -397,43 +383,26 @@ func registerLearningTests() {
             release.package(translatorManifest(version: version, model: packFile("m\(version).gguf", bytes)),
                             name: "translator.json", files: [("m\(version).gguf", bytes)])
         }
-        var on = ConfigSchema.defaultDocument()
-        on = on.setting(["learning", "translator"], to: .bool(true))
         for imported in [false, true] {
-            let fixture = await Fixture.make(initial: on)
+            let fixture = await Fixture.make()
             let data = PackFolder()
             let packs = PackController(folder: data, application: PackApplication(), appVersion: "1.7.4", trust: release.trust)
             let learning = LearningController(model: fixture.model, packs: packs, hasTranslator: true)
             await packs.load()
             let what = imported ? "import" : "download"
-            /// The model arrives; `meanwhile` is part of what is asked just before it is put in place.
-            @MainActor func arrive(_ version: Int, meanwhile: (@MainActor @Sendable () -> Void)?) async {
-                if let meanwhile { data.during(query: imported ? 3 : 2) { await meanwhile() } }
+            for version in [1, 2] {
                 if imported {
-                    await packs.importPackage(package(version), from: .translator)?.value
+                    await packs.importPackage(package(version), from: .learning)?.value
                 } else {
                     publish(version)
-                    // An installed model is checked first, then updated.
                     if packs.translator.installed != nil { await packs.press(.translator)?.value }
                     await packs.press(.translator)?.value
                 }
                 TestKit.expectEqual(packs.translator.installed?.version, UInt32(version), what)
+                TestKit.expect(!fixture.model.bool("learning.translator"), "\(what) \(version): nothing turned on")
             }
-            await arrive(1) {
-                // Turned off elsewhere: a restored backup, another window.
-                fixture.model.receive(external: fixture.model.document.setting(["learning", "translator"], to: .bool(false)))
-            }
-            TestKit.expect(!fixture.model.bool("learning.translator"), "\(what): the switch-off stays")
-            TestKit.expectEqual(fixture.model.translatorSwitchOffs, 1, what)
             await fixture.settle()
-            let patches = await fixture.patches()
-            TestKit.expectEqual(patches, [], "\(what): and nothing turns it on")
-            // It holds for that transfer only: the next one is downloaded to be used.
-            await arrive(2, meanwhile: nil)
-            TestKit.expect(fixture.model.bool("learning.translator"), "\(what): the next one turns it on")
-            // By an edit of this window.
-            await arrive(3) { fixture.model.set("learning.translator", .bool(false)) }
-            TestKit.expect(!fixture.model.bool("learning.translator"), "\(what): switched off here")
+            TestKit.expectEqual(await fixture.patches(), [], what)
             _ = learning
             try? FileManager.default.removeItem(at: data.current.appendingPathComponent("translator"))
         }
@@ -460,6 +429,12 @@ func registerLearningTests() {
         TestKit.expect(page.packs.canPress(busy), "Cancel")
         await packs?.value
         TestKit.expect(page.packs.canPress(page.packs.row("zh-en")!) && page.packs.canCheckAll)
+        // The page's one import may bring either: both wait (offline.import_auto).
+        let either = page.packs.importPackage(nothing, from: .learning)
+        TestKit.expect(!page.learning.canPressTranslator && !page.packs.canCheckAll && !page.learning.canImport)
+        TestKit.expect(!page.packs.canPress(page.packs.row("zh-en")!))
+        await either?.value
+        TestKit.expect(page.learning.canPressTranslator && page.packs.canCheckAll && page.learning.canImport)
     }
 
     TestKit.test("learning events: removing a pack and the model through the controller reaches the settings") {
@@ -477,8 +452,8 @@ func registerLearningTests() {
         TestKit.expectEqual(page.string("learning.english_target"), "zh")
         page.packs.askRemove(.translator)
         await page.packs.answer(true)?.value
-        TestKit.expect(!page.bool("learning.translator"))
         TestKit.expect(!page.model.translatorCheck(), "no model any more")
+        // What the switch does then is the Models page's fallback (R6, ModelsTests).
     }
 
     TestKit.test("learning: the question of an older model's import waits until an open question is answered") {

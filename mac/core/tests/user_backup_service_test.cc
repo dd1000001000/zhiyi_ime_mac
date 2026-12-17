@@ -53,7 +53,10 @@
 
 #include <cxxime/config.h>
 #include <cxxime/data_path.h>
+#include <cxxime/dict.h>
+#include <cxxime/fuzzy_pinyin.h>
 #include <cxxime/lexicon_control.h>
+#include <cxxime/typo_suppressions.h>
 #include <cxxime/user_backup.h>
 #include <cxxime/user_backup_control.h>
 #include <cxxime/word_list_control.h>
@@ -789,6 +792,108 @@ void test_round_trip_into_another_world() {
     CHECK(again.result.skipped_count == 1);  // the word list
     CHECK(again.result.summary.created_at_utc == inspected.result.summary.created_at_utc);
     CHECK(holdings(rig.world) == before_again);
+}
+
+// Windows 1.8.3: the fuzzy pinyin picks (learning_fuzzy.txt) and the inputs not to correct again
+// (learning_typo.txt, issue #64) go into the learning part of a backup, from memory (saved first),
+// and an import merges them into the dictionary in use.
+void test_fuzzy_and_typo_learning_round_trip() {
+    const std::string path = temp_name("learning") + ".zip";
+    cxxime::FuzzyGroupUnits units{};
+    {
+        Rig rig;
+        const auto dict = rig.world.mgr().dictionary(UserDictKind::PINYIN);
+        CHECK(dict != nullptr);
+        if (!dict) return;
+        for (int i = 0; i < 6; ++i) dict->fuzzy_picks().add(1, 0);  // the first group, picked fuzzy
+        dict->fuzzy_picks().add(0, 2);
+        CHECK(dict->typo_suppressions().add("wsihn"));
+        units = dict->fuzzy_picks().units();
+        const Out done = export_to(rig.service, path, kAll);
+        CHECK(done.result.succeeded);
+    }
+    std::map<std::string, std::string> parts;
+    for (const ZipEntry& part : parse_zip(read_file(path))) parts[part.name] = part.data;
+    CHECK(parts.count("learning/learning_fuzzy.txt") == 1);
+    CHECK(parts.count("learning/learning_typo.txt") == 1);
+    CHECK(parts["learning/learning_typo.txt"].find("wsihn") != std::string::npos);
+
+    Rig rig;
+    const auto dict = rig.world.mgr().dictionary(UserDictKind::PINYIN);
+    CHECK(dict && !dict->typo_suppressions().contains("wsihn"));
+    CHECK(dict && dict->fuzzy_picks().units() != units);
+    const Out imported = import_from(rig.service, path);
+    CHECK(imported.result.succeeded);
+    CHECK(dict && dict->typo_suppressions().contains("wsihn"));
+    CHECK(dict && dict->fuzzy_picks().units() == units);
+    // On disk for the next start.
+    CHECK(read_file(rig.world.user_dir() + "/learning_typo.txt").find("wsihn") != std::string::npos);
+    CHECK(!read_file(rig.world.user_dir() + "/learning_fuzzy.txt").empty());
+    // Clearing the learned data clears them too (SessionManager::clear_candidate_preferences).
+    CHECK(rig.world.mgr().clear_candidate_preferences(UserDictKind::PINYIN) == cxxime::IPCStatus::OK);
+    CHECK(dict && !dict->typo_suppressions().contains("wsihn"));
+    CHECK(dict && dict->fuzzy_picks().units() != units);
+    CHECK(read_file(rig.world.user_dir() + "/learning_typo.txt").empty());
+    CHECK(read_file(rig.world.user_dir() + "/learning_fuzzy.txt").empty());
+}
+
+// learning_fuzzy.txt and learning_typo.txt are optional parts of the learning
+// (user_backup_service.cc, kUserDataMappings): an export leaves an empty one out, so that older
+// versions still read the backup, and a backup without them (from an older version) still
+// imports the learning it has.
+void test_optional_fuzzy_and_typo_learning_files() {
+    constexpr std::uint32_t kLearningPart = user_backup_component_flag(UserBackupComponent::kLearning);
+    // Nothing learned: neither file is in the backup; the required learning files are.
+    {
+        const Exported exported = make_export();
+        std::set<std::string> names;
+        for (const ZipEntry& part : parse_zip(exported.bytes)) names.insert(part.name);
+        CHECK(names.count("learning/learning_fuzzy.txt") == 0);
+        CHECK(names.count("learning/learning_typo.txt") == 0);
+        CHECK(names.count("learning/learning_pinyin.tsv") == 1);
+        CHECK(names.count("learning/learning_english.json") == 1);
+    }
+    // Only a typo suppression learned: the empty fuzzy file stays out, the typo file goes in.
+    const std::string path = temp_name("typo_only") + ".zip";
+    {
+        Rig rig;
+        const auto dict = rig.world.mgr().dictionary(UserDictKind::PINYIN);
+        CHECK(dict != nullptr);
+        if (!dict) return;
+        CHECK(dict->typo_suppressions().add("wsihn"));
+        CHECK(export_to(rig.service, path, kLearningPart).result.succeeded);
+    }
+    std::vector<ZipEntry> files;
+    std::set<std::string> names;
+    for (const ZipEntry& part : parse_zip(read_file(path))) {
+        names.insert(part.name);
+        // An older version's backup of the same learning: no fuzzy or typo file.
+        if (part.name != "manifest.json" && part.name != "learning/learning_fuzzy.txt" &&
+            part.name != "learning/learning_typo.txt") {
+            files.push_back(part);
+        }
+    }
+    CHECK(names.count("learning/learning_fuzzy.txt") == 0);
+    CHECK(names.count("learning/learning_typo.txt") == 1);
+    CHECK(!files.empty());
+
+    const std::string old_path = temp_name("old_learning") + ".zip";
+    CHECK(write_file(old_path, forge(files)));
+    Rig rig;
+    const auto dict = rig.world.mgr().dictionary(UserDictKind::PINYIN);
+    CHECK(dict && dict->typo_suppressions().add("keepme"));
+    // The target has fuzzy picks of its own, so that a reset by the import would be seen.
+    const cxxime::FuzzyGroupUnits fresh = dict ? dict->fuzzy_picks().units() : cxxime::FuzzyGroupUnits{};
+    for (int i = 0; dict && i < 6; ++i) dict->fuzzy_picks().add(1, 0);
+    const cxxime::FuzzyGroupUnits units = dict ? dict->fuzzy_picks().units() : cxxime::FuzzyGroupUnits{};
+    CHECK(!(units == fresh));
+    const Out imported = import_from(rig.service, old_path, kLearningPart);
+    CHECK(imported.result.succeeded);
+    CHECK(imported.result.summary.components == kLearningPart);
+    // What the backup does not have is left as it was.
+    CHECK(dict && dict->typo_suppressions().contains("keepme"));
+    CHECK(dict && !dict->typo_suppressions().contains("wsihn"));
+    CHECK(dict && dict->fuzzy_picks().units() == units);
 }
 
 void test_import_merges_with_what_the_world_has() {
@@ -2082,6 +2187,8 @@ int main() {
     if (init_world_tests("zhiyi-backup-test") != 0) return 77;
     const std::vector<std::pair<const char*, std::function<void()>>> tests = {
         {"round trip into another world", test_round_trip_into_another_world},
+        {"fuzzy and typo learning round trip", test_fuzzy_and_typo_learning_round_trip},
+        {"optional fuzzy and typo learning files", test_optional_fuzzy_and_typo_learning_files},
         {"import merges", test_import_merges_with_what_the_world_has},
         {"selected components", test_selected_components},
         {"settings and device settings apart", test_settings_and_device_settings_are_taken_apart},

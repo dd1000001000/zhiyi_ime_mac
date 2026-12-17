@@ -12,6 +12,7 @@ enum WiringCheck {
     private final class Window: ConfigurableCandidateWindow {
         var isVisible: Bool { false }
         var displayedCandidateCount: Int { 0 }
+        var supportsExpandedPanel: Bool { false }
         func configure(style: CandidateStyle, catalog: ThemeCatalog) {}
         func update(_ content: CandidateWindowContent) {}
         func show(caretRect: CGRect, clientWindowLevel: Int) {}
@@ -19,7 +20,9 @@ enum WiringCheck {
         func hide() {}
         func resetPlacement() {}
         func setHandlers(owner: AnyObject, onCandidateSelected: @escaping @MainActor (Int) -> Void,
-                         onPageRequested: @escaping @MainActor (CandidatePageDirection) -> Void) {}
+                         onPageRequested: @escaping @MainActor (CandidatePageDirection) -> Void,
+                         onGlobalCandidateSelected: @escaping @MainActor (Int) -> Void,
+                         onExpandedPanelAction: @escaping @MainActor (ExpandedPanelAction) -> Void) {}
         func clearHandlers(owner: AnyObject) {}
     }
 
@@ -38,6 +41,8 @@ enum WiringCheck {
         func markedRange() -> NSRange { NSRange(location: NSNotFound, length: 0) }
         func text(in range: NSRange) -> String? { range.length == 0 ? "" : nil }
         func lineRect(forCharacterIndex index: Int) -> CGRect? { CGRect(x: 100, y: 400, width: 1, height: 18) }
+        var documentLength: Int? { 0 }
+        func moveCaret(to location: Int) -> Bool { location == 0 }
         func insertText(_ text: String, replacementRange: NSRange) {}
         func setMarkedText(_ text: MarkedText, replacementRange: NSRange) {}
         func clearMarkedText() {}

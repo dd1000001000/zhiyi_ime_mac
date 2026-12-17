@@ -1,5 +1,7 @@
 # Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
-# initials style (schema initials): one letter per character
+# abbreviations in full pinyin (schema full): one letter per character. Until 1.8.3 this file was
+# typed in the initials style, which Windows 1.8.3 removed (#79); full pinyin reads the same
+# abbreviations, so the cases stay.
 nh
 nh{space}
 nh{enter}

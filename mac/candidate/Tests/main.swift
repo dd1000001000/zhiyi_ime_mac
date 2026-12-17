@@ -8,6 +8,7 @@ if CommandLine.arguments.count > 1 {
 registerThemeTests()
 registerGlassTests()
 registerLayoutTests()
+registerExpandedTests()
 registerPreeditTests()
 registerPlacementTests()
 registerScrollTests()

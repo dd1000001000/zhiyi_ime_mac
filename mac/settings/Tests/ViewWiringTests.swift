@@ -147,7 +147,7 @@ func scanControls(_ source: String) -> [ScannedControl] {
             let args = reader.text((open + 1)..<(end - 1))
             let title = firstMatch(#"^\s*(?:title:\s*)?text\.tr\("([^"]+)"\)"#, in: args)?[1]
                 ?? args.prefix { $0 != "(" && $0 != "," }.trimmingCharacters(in: .whitespacesAndNewlines)
-            let bindings = allMatches(#"(?:bool|choice|int|member|fontSize|boxLook|settingsTheme|role)Binding\("([^"]+)""#, in: args)
+            let bindings = allMatches(#"(?:bool|choice|inputStyle|fuzzyRegion|int|member|fontSize|settingsTheme|role|feature)Binding\("([^"]+)""#, in: args)
             let after = reader.modifiers(after: end)
             controls.append(ScannedControl(title: title, key: bindings.count == 1 ? bindings[0][1] : nil, bindingText: args,
                                            disabled: after.modifiers.filter { $0.name == "disabled" }.map(\.args)))
@@ -195,6 +195,36 @@ func pageBodies() -> [String: String] {
     return bodies
 }
 
+/// The section views a page shows that hold controls of the page's own keys, by page: file and
+/// struct (the punctuation card is PunctuationViews.swift's, with the table it opens; the fuzzy
+/// regions and presets are FuzzyViews.swift's, with their buttons and the name row; the built-in
+/// translator's card, with its device, is LearningViews.swift's).
+let pageSections: [String: [(file: String, name: String)]] = [
+    "AdvancedPage": [("PunctuationViews.swift", "PunctuationSection")],
+    "FuzzyPage": [("FuzzyViews.swift", "FuzzyPresetSection")],
+    "LearningPage": [("LearningViews.swift", "TranslatorModelRows")],
+]
+
+/// The struct `name` of App/`file`, up to the next struct.
+@MainActor
+func sectionBody(_ file: String, _ name: String) -> String {
+    let source = readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/" + file)
+    guard let start = source.range(of: "\nstruct \(name)") else { return "" }
+    let rest = source[start.upperBound...]
+    let end = rest.range(of: "\nstruct ")?.lowerBound ?? rest.endIndex
+    return String(rest[..<end])
+}
+
+/// A page's struct and the section views of its own keys (pageSections).
+@MainActor
+func pageControlBodies() -> [String: String] {
+    var bodies = pageBodies()
+    for (page, sections) in pageSections {
+        bodies[page, default: ""] += sections.map { "\n" + sectionBody($0.file, $0.name) }.joined()
+    }
+    return bodies
+}
+
 /// All page files, one after the other.
 @MainActor
 func allPageSources() -> String {
@@ -211,29 +241,34 @@ func registerViewWiringTests() {
                         "general.english_mixed": "english.mixed_in_sentence",
                         "general.english_input": "english.word_mode", "general.english_correction": "english.correction",
                         "general.auto_space": "engine.auto_space", "general.emoji_candidates": "engine.emoji_candidates",
+                        "general.slash_symbols": "engine.slash_symbols",
                         "general.settings_theme": "ui.settings_theme", "general.language": "ui.language",
                         "general.laya_enable": "laya.enable", "general.exact_pinyin": "laya.exact_pinyin_first",
                         "general.next_words": "laya.next_words"],
-        "SkinPage": ["skin.box_theme": "theme", "general.font_size": "style.font_point", "general.layout": "style.layout",
+        "SkinPage": ["general.font_size": "style.font_point", "general.layout": "style.layout",
+                     "skin.pinyin_in_box": "style.pinyin_in_candidates", "skin.expand_on_down": "style.expand_on_down",
                      "mac.general.page_size": "engine.page_size"],
-        "FuzzyPage": ["fuzzy.enable": "engine.fuzzy_pinyin", "FuzzyLayout.label": "engine.fuzzy_groups"],
-        "KeysPage": ["keys.voice": "voice.key_mode", "keys.page_up": "shortcuts.page_up",
-                     "keys.page_down": "shortcuts.page_down"],
+        "FuzzyPage": ["fuzzy.enable": "engine.fuzzy_pinyin", "FuzzyLayout.label": "engine.fuzzy_groups",
+                      "fuzzy.region": "engine.fuzzy_groups"],
+        // The voice key and how it is pressed moved to the Voice input page (Windows 1.8.2).
+        "KeysPage": ["keys.page_up": "shortcuts.page_up", "keys.page_down": "shortcuts.page_down"],
+        "VoicePage": ["voice.enable": "voice.enable", "keys.voice": "voice.key_mode", "voice.language": "voice.language",
+                      "voice.itn": "voice.itn"],
         "DictionaryPage": ["dictionary.learning": "engine.candidate_learning"],
         "WordListsPage": [:],
         "PhrasesPage": ["phrases.enable": "phrases.enable", "phrases.builtin_date": "phrases.builtin_date",
                         "phrases.builtin_time": "phrases.builtin_time", "phrases.builtin_week": "phrases.builtin_week"],
         "AdvancedPage": ["advanced.u_mode": "advanced.u_mode", "advanced.v_mode": "advanced.v_mode",
                          "advanced.aux_code_key": "advanced.aux_code_key", "advanced.aux_code_match": "advanced.aux_code_match",
-                         "advanced.aux_code_show": "advanced.aux_code_show"],
+                         "advanced.aux_code_show": "advanced.aux_code_show", "punct.auto_pair": "punctuation.auto_pair"],
         "PrivacyPage": ["privacy.experience": "privacy.experience_program", "privacy.collect_input": "privacy.collect_input"],
         "AboutPage": [:],
         "LearningPage": ["learning.chinese": "learning.chinese_target", "learning.english": "learning.english_target",
-                         "learning.digits_translation": "learning.digits_type_translation"],
-        "ModelsPage": ["models.rank": "plugins.rank", "models.compose": "plugins.compose", "models.next": "plugins.next",
-                       "models.translate": "plugins.translate", "models.voice": "plugins.voice",
-                       "learning.translator_device": "learning.translator_device", "voice.language": "voice.language",
-                       "voice.itn": "voice.itn"],
+                         "learning.digits_translation": "learning.digits_type_translation",
+                         "learning.translator_switch": "learning.translator", "learning.translator_device": "learning.translator_device"],
+        // Windows 1.8.2 (models.js paintRow): a row is a menu, the one choice's name, or "No usable
+        // model", so the five rows are one view of their own (ModelRoleRow, checked below).
+        "ModelsPage": [:],
         "UpdatePage": ["update.notify": "update.notify"],
         // The guide's privacy switches are in GuideViews.swift (GuideTests): the keys stay the
         // Privacy page's.
@@ -286,7 +321,13 @@ func registerViewWiringTests() {
     }
 
     TestKit.test("views: every control's title goes with its own key, and each binds the key literally") {
-        let bodies = pageBodies()
+        let bodies = pageControlBodies()
+        for (page, sections) in pageSections {
+            for section in sections {
+                TestKit.expect(!sectionBody(section.file, section.name).isEmpty, "\(section.file) has \(section.name)")
+                TestKit.expect(pageBodies()[page]?.contains("\(section.name)(") == true, "\(page) shows \(section.name)")
+            }
+        }
         for (name, pairs) in expected {
             guard let body = bodies[name] else {
                 TestKit.fail("no struct \(name) in \(name).swift")
@@ -310,10 +351,17 @@ func registerViewWiringTests() {
             }
         }
         TestKit.expectEqual(expected.count, PageRegistry.sidebar.count, "every sidebar page is checked")
-        // Not a control of its own: what a row of the Models page writes with its choice
-        // (ModelRules.changes, ModelsTests), and the number box of each row (ContextField).
-        let byRows = ["ModelsPage": ["plugins.enable", "learning.translator", "voice.enable", "voice.model"]
-            + ModelRole.allCases.compactMap { $0.contextKey?.description }]
+        // Not a control of its own: the rows of the Models page (ModelRoleRow over each role's
+        // plugins.<role> key, and what a choice writes with it: plugins.enable and the paused keys,
+        // ModelsTests), the number box of each row (ContextField); "Use this" of a voice model
+        // (voice.model, ModelsController.useVoiceModel). The skin list writes `theme` with a
+        // built-in look (SkinLogic.swift, Windows 1.8.3 has no control for it).
+        let byRows = ["ModelsPage": ["plugins.enable", "plugins.translate_paused", "plugins.voice_paused"]
+            + ModelRole.allCases.map(\.pluginKey.description) + ModelRole.allCases.compactMap { $0.contextKey?.description },
+                      "VoicePage": ["voice.model"],
+                      "SkinPage": ["theme"],
+                      // "Save as preset" / "Delete preset" (FuzzyViews.swift), buttons.
+                      "FuzzyPage": ["engine.fuzzy_presets"]]
         // The table covers every key a page edits, on its page.
         for info in PageRegistry.sidebar {
             let name = expected.keys.first { $0.lowercased().hasPrefix(info.page.rawValue) } ?? "?"
@@ -325,7 +373,20 @@ func registerViewWiringTests() {
 
     TestKit.test("views: a control is greyed out exactly by the rule of its key") {
         let source = allPageSources()
+        // The section views' controls follow the same rule; their other buttons are not checked here.
+        let sections = pageSections.values.flatMap { $0 }.map { "\n" + sectionBody($0.file, $0.name) }.joined()
         var guardedControls = 0
+        var guardedInSections = 0
+        for control in scanControls(sections) {
+            guard let key = control.key else { continue }
+            if ControlRules.canBeGreyed(ConfigKey(key)) {
+                guardedInSections += 1
+                TestKit.expectEqual(control.disabled, [#"!model.isEnabled("\#(key)")"#], "\(control.title) (\(key))")
+            } else {
+                TestKit.expectEqual(control.disabled, [], "\(control.title) (\(key)) is never greyed out")
+            }
+        }
+        TestKit.expectEqual(guardedInSections, 2, "the fuzzy region list (with the pairs), the translator's device; the auto-pair switch is never greyed")
         for control in scanControls(source) {
             guard let key = control.key else { continue }
             if ControlRules.canBeGreyed(ConfigKey(key)) {
@@ -335,10 +396,15 @@ func registerViewWiringTests() {
                 TestKit.expectEqual(control.disabled, [], "\(control.title) (\(key)) is never greyed out")
             }
         }
-        TestKit.expectEqual(guardedControls, 20,
-                            "shuangpin scheme, the box colors (a skin brings its own), correction, the pair toggle, three phrases, three recommendation switches, "
-                            + "digits type the translation, the translator's device, the language and digits of voice input, the five model rows, "
+        TestKit.expectEqual(guardedControls, 16,
+                            "shuangpin scheme, Down expands (horizontal only), correction, the pair toggle, three phrases, three recommendation switches, "
+                            + "digits type the translation, the translation and voice switches (R3), the language and digits of voice input, "
                             + "show code (aux codes)")
+        // The model rows: each binds its own key and is greyed by its rule (ControlRules.isModelRow).
+        let row = sectionBody("ModelsViews.swift", "ModelRoleRow")
+        TestKit.expect(row.contains("Picker(text.tr(role.titleKey), selection: model.roleBinding(role.pluginKey.description))"), row)
+        TestKit.expect(row.contains(".disabled(!model.isEnabled(role.pluginKey.description))"))
+        TestKit.expect(ModelRole.allCases.allSatisfy { ControlRules.canBeGreyed($0.pluginKey) })
         // No other `.disabled` (a container greyed out by hand) and no direct reads of a guard key for it.
         TestKit.expectEqual(SourceReader(source).calls("disabled", prefix: ".").count, guardedControls, "every .disabled is a control's")
     }
@@ -382,8 +448,10 @@ func registerViewWiringTests() {
     }
 
     TestKit.test("views: the import dialogs choose files only, as on Windows") {
+        // The models' packages are imported on the Learning and Voice input pages (one dialog,
+        // LearningViews.swift); the Models page imports plugins.
         for (file, types) in [("SkinViews.swift", "[.zip]"), ("LearningViews.swift", "[.zip, .json]"),
-                              ("ModelsViews.swift", "[.zip, .json]")] {
+                              ("ModelsViews.swift", "[.zip]")] {
             let source = readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/" + file)
             let panels = source.components(separatedBy: "NSOpenPanel()").dropFirst()
                 .map { $0.components(separatedBy: "runModal()")[0] }
@@ -398,7 +466,7 @@ func registerViewWiringTests() {
         for (page, name) in [("general", "GeneralPage"), ("skin", "SkinPage"), ("fuzzy", "FuzzyPage"), ("keys", "KeysPage"),
                              ("dictionary", "DictionaryPage"), ("wordlists", "WordListsPage"), ("phrases", "PhrasesPage"),
                              ("advanced", "AdvancedPage"), ("privacy", "PrivacyPage"), ("about", "AboutPage"),
-                             ("learning", "LearningPage"), ("models", "ModelsPage"), ("update", "UpdatePage"),
+                             ("learning", "LearningPage"), ("models", "ModelsPage"), ("voice", "VoicePage"), ("update", "UpdatePage"),
                              ("guide", "GuidePage")] {
             TestKit.expect(root.contains("case .\(page): \(name)()"), "RootView shows \(name) for .\(page)")
         }

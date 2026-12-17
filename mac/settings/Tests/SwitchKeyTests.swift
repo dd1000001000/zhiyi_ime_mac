@@ -224,24 +224,49 @@ func registerSwitchKeyTests() {
         TestKit.expect(rule.contains("the combination is never held"))
     }
 
-    TestKit.test("switch keys: restore defaults clears the voice key, and the question says so when there is one") {
+    // Windows 1.8.2 (restore_defaults of basic_view_model.cc): each page restores its own boxes. The
+    // Keys page's four take their defaults and the voice key stays, unless it has a key one of them
+    // now has (keys.voice_cleared); the Voice input page's restore empties the voice key.
+    TestKit.test("switch keys: each page restores its own boxes, and a clash on the other page is cleared") {
         let changed = keys(shortcuts: ["ascii_toggle": "Ctrl+E", "english_style": "Ctrl+Space", "punct_toggle": "disabled",
                                        "shape_toggle": "F8", "voice_input": "F9"],
                            taps: ["Shift_L": "noop", "Shift_R": "noop", "Control_L": "toggle_punct", "Alt_R": "toggle_voice"])
-        TestKit.expect(changed.restoringClearsVoice)
-        let restored = changed.restoringDefaults()
-        TestKit.expectEqual(restored.choices, defaultChoices)
-        TestKit.expectEqual(restored.shortcuts[.voice], "disabled")
-        TestKit.expectEqual(restored.tapActions["Alt_R"], "noop")
-        TestKit.expectEqual(restored.tapActions["Control_L"], "noop")
-        let onShift = keys(taps: ["Shift_R": "toggle_voice"])
-        TestKit.expect(onShift.restoringClearsVoice)
-        TestKit.expectEqual(onShift.restoringDefaults().choices, defaultChoices)
-        TestKit.expect(keys(taps: ["Alt_L": "toggle_voice"]).restoringClearsVoice)
-        TestKit.expect(keys(shortcuts: ["voice_input": "Win+H"]).restoringClearsVoice, "a key the page cannot read")
-        TestKit.expect(!keys().restoringClearsVoice)
-        TestKit.expect(SwitchKeyText.restoreQuestion(onShift, strings("en-US")).hasSuffix(strings("en-US")("mac.keys.restore_clears_voice")))
-        TestKit.expectEqual(SwitchKeyText.restoreQuestion(keys(), strings("en-US")), strings("en-US")("keys.restore_confirm"))
+        let keysPage = changed.restoringDefaults(slots: SwitchSlot.keysPage)
+        TestKit.expectEqual(Array(keysPage.keys.choices.prefix(4)), Array(defaultChoices.prefix(4)))
+        TestKit.expectEqual(keysPage.keys.choice(.voice), combo("F9"), "the voice key is the Voice input page's")
+        TestKit.expectEqual(keysPage.keys.tapActions["Alt_R"], "toggle_voice")
+        TestKit.expectEqual(keysPage.keys.tapActions["Control_L"], "noop")
+        TestKit.expectEqual(keysPage.cleared, [])
+        // The whole set at its defaults is still what the engine's reset is (SwitchKeyOracleTests).
+        TestKit.expectEqual(changed.restoringDefaults().choices, defaultChoices)
+        // A voice key on a key a restored box takes: cleared, and said.
+        for clash in [keys(shortcuts: ["shape_toggle": "F8", "voice_input": "Shift+Space"]),
+                      keys(taps: ["Shift_L": "noop", "Shift_R": "toggle_voice"])] {
+            let restored = clash.restoringDefaults(slots: SwitchSlot.keysPage)
+            TestKit.expectEqual(restored.cleared, [.voice])
+            TestKit.expectEqual(restored.keys.choice(.voice), .none)
+            TestKit.expectEqual(Array(restored.keys.choices.prefix(4)), Array(defaultChoices.prefix(4)))
+        }
+        TestKit.expectEqual(SwitchKeyText.clearedNote([.voice], restoredOn: .keys, strings("en-US")), strings("en-US")("keys.voice_cleared"))
+        TestKit.expectEqual(SwitchKeyText.clearedNote([], restoredOn: .keys, strings("en-US")), nil)
+        // The Voice input page: the voice key goes (its default is none), the others stay.
+        for voiceKey in [keys(shortcuts: ["shape_toggle": "F8", "voice_input": "F9"]), keys(shortcuts: ["voice_input": "Win+H"]),
+                         keys(taps: ["Alt_L": "toggle_voice"])] {
+            let restored = voiceKey.restoringDefaults(slots: [.voice])
+            TestKit.expectEqual(restored.keys.choice(.voice), .none)
+            TestKit.expectEqual(Array(restored.keys.choices.prefix(4)), Array(voiceKey.choices.prefix(4)))
+            TestKit.expectEqual(restored.cleared, [])
+        }
+        let english = strings("en-US")
+        TestKit.expectEqual(SwitchKeyText.clearedNote([.width], restoredOn: .voice, english),
+                            english.format("keys.other_cleared", [SwitchKeyText.slot(.width, english), english("nav.keys")]))
+        TestKit.expectEqual(SwitchKeyText.restoreQuestion(.keys, english), english("keys.restore_confirm"))
+        TestKit.expectEqual(SwitchKeyText.restoreQuestion(.voice, english), english("voice.key_restore_confirm"))
+        // A key taken by a box of the other page names that page (keys.taken_on_page).
+        TestKit.expectEqual(SwitchKeyText.refusal(.takenBy(.width), for: .voice, english),
+                            english.format("keys.taken_on_page", [SwitchKeyText.slot(.width, english), english("nav.keys")]))
+        TestKit.expectEqual(SwitchKeyText.refusal(.takenBy(.width), for: .punctuation, english),
+                            english.format("keys.taken", [SwitchKeyText.slot(.width, english)]))
         for language in ["zh-CN", "en-US"] {
             TestKit.expect(strings(language)("keys.restore_confirm").contains("Control + ;"), "the question names the Mac default")
         }
@@ -450,12 +475,23 @@ func registerSwitchKeyTests() {
         await model.flush()
         let after = await backend.receivedPatches.count
         TestKit.expectEqual(after, 1)
-        // Restore defaults.
-        TestKit.expect(editor.restoreDefaults(in: model))
+        // Restore defaults of the Keys page.
+        TestKit.expect(editor.restoreDefaults(on: .keys, in: model))
         await editor.checking?.value
         let restored = await backend.config
         TestKit.expectEqual(SwitchKeys(document: restored).choices, defaultChoices)
         TestKit.expectEqual(restored.value(at: ["ascii_composer", "switch_key", "Caps_Lock"]), .string("clear"), "kept")
+        // The Voice input page's: the voice key and how it is pressed.
+        TestKit.expect(editor.choose(.voice, combo("F9"), in: model))
+        model.set("voice.key_mode", .string("hold"))
+        await editor.checking?.value
+        TestKit.expect(editor.restoreDefaults(on: .voice, in: model))
+        await editor.checking?.value
+        await model.flush()
+        let voice = await backend.config
+        TestKit.expectEqual(SwitchKeys(document: voice).choice(.voice), .none)
+        TestKit.expectEqual(model.string("voice.key_mode"), "tap")
+        TestKit.expectEqual(editor.cleared, [])
     }
 
     TestKit.test("switch keys: keys the input method did not keep are said, a failed save has its own message") {
@@ -487,11 +523,17 @@ func registerSwitchKeyTests() {
         TestKit.expectEqual(model.document, .object([:]))
     }
 
-    TestKit.test("switch keys: the card is on the Keys page and its controls call the editor") {
+    // Windows 1.8.2: four boxes on the Keys page, the voice key's on the Voice input page; each page
+    // restores its own.
+    TestKit.test("switch keys: the cards are on the Keys and Voice input pages and their controls call the editor") {
         let page = readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/KeysPage.swift")
-        TestKit.expect(page.contains("SwitchKeysCard {"))
+        TestKit.expect(page.contains("SwitchKeysCard(page: .keys)"))
+        TestKit.expect(readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/VoicePage.swift").contains("SwitchKeysCard(page: .voice)"))
+        TestKit.expectEqual(SwitchSlot.allCases.filter { $0.page == .keys }, SwitchSlot.keysPage)
+        TestKit.expectEqual(SwitchSlot.allCases.filter { $0.page == .voice }, [.voice])
         let views = readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/SwitchKeyViews.swift")
-        TestKit.expect(views.contains("ForEach(SwitchSlot.allCases)"), "all five boxes")
+        TestKit.expect(views.contains("ForEach(SwitchSlot.allCases.filter { $0.page == page })"), "the page's boxes")
+        TestKit.expect(views.contains("router.show(.voice, anchor: \"voice-key\")"), "the way to the voice key")
         TestKit.expect(views.contains("recorder.record(slot, into: editor, in: model)"), "the box")
         let recorder = readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/KeyRecorder.swift")
         TestKit.expect(recorder.contains("start(slot) { slot, pressed in editor.choose(slot, pressed, in: model) }"))
@@ -499,6 +541,7 @@ func registerSwitchKeyTests() {
         TestKit.expect(views.contains("editor.choose(slot, .none, in: model)"), "clear")
         TestKit.expect(views.contains("editor.choose(slot, .tap(family, picked), in: model)"), "the side menu")
         TestKit.expectEqual(SourceReader(views).calls("restoreDefaults", prefix: "editor.").count, 1)
+        TestKit.expect(views.contains("editor.restoreDefaults(on: page, in: model)"))
         TestKit.expect(views.contains(".onDisappear { if recorder.slot == slot { recorder.stop() } }"))
     }
 }

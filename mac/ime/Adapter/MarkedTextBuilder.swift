@@ -42,7 +42,10 @@ struct Presentation: Equatable {
 enum MarkedTextBuilder {
     /// The preedit with its offsets clamped and ordered as `normalize_preedit_text` does: cursor
     /// inside the text, converted prefix before the cursor, and the focused part (0, 0 means "not
-    /// given": everything after the converted prefix) after the converted prefix.
+    /// given": everything after the converted prefix) after the converted prefix. The corrected
+    /// keys (issue #64) are not clamped: a range that is not on character boundaries, not after
+    /// the converted prefix, empty, or reaching into the aux suffix is dropped (0, 0), as the
+    /// Windows text service drops it (engine_response.cpp).
     static func normalized(_ preedit: PreeditUnits) -> PreeditUnits {
         let text = preedit.text
         let count = text.utf16.count
@@ -61,22 +64,45 @@ enum MarkedTextBuilder {
         result.focusedStart = start
         result.focusedEnd = end
         result.auxSuffix = max(0, min(preedit.auxSuffix, count - result.convertedPrefix))
+        let correctedStart = preedit.correctedStart
+        let correctedEnd = preedit.correctedEnd
+        if result.convertedPrefix <= correctedStart, correctedStart < correctedEnd,
+           correctedEnd <= count - result.auxSuffix,
+           Utf16Offsets.boundary(correctedStart, in: text) == correctedStart,
+           Utf16Offsets.boundary(correctedEnd, in: text) == correctedEnd {
+            result.correctedStart = correctedStart
+            result.correctedEnd = correctedEnd
+        } else {
+            result.correctedStart = 0
+            result.correctedEnd = 0
+        }
         return result
     }
 
     /// `text` as one marked text; the placeholder when `text` is empty.
     /// `auxError`: the aux suffix matches nothing, and is marked as the part in error (Windows
-    /// underlines it in the application the same way).
+    /// underlines it in the application the same way). The corrected keys (issue #64) are a part
+    /// of their own, `.corrected`, wherever they fall in the text after the converted prefix
+    /// (Windows: apply_composition_display_attributes, the grey text inside the focus).
     private static func marked(from preedit: PreeditUnits, auxError: Bool = false) -> MarkedText {
         let normal = normalized(preedit)
         let count = normal.text.utf16.count
         guard count > 0 else { return placeholder() }
         var segments: [MarkedText.Segment] = []
         func add(_ from: Int, _ to: Int, _ style: MarkedText.Style) {
-            if to > from {
-                segments.append(MarkedText.Segment(range: NSRange(location: from, length: to - from),
-                                                   style: style))
+            guard to > from else { return }
+            // The corrected keys cut the part they fall in.
+            let lower = max(from, normal.correctedStart)
+            let upper = min(to, normal.correctedEnd)
+            if style != .converted, style != .error, lower < upper {
+                add(from, lower, style)
+                segments.append(MarkedText.Segment(range: NSRange(location: lower, length: upper - lower),
+                                                   style: .corrected))
+                add(upper, to, style)
+                return
             }
+            segments.append(MarkedText.Segment(range: NSRange(location: from, length: to - from),
+                                               style: style))
         }
         // The parts before the one in error end where it begins.
         let end = auxError ? count - normal.auxSuffix : count
@@ -106,18 +132,26 @@ enum MarkedTextBuilder {
         // The aux suffix is a number of UTF-16 units at the end of the text.
         let count = text.utf16.count
         let suffix = max(0, min(display.auxSuffix, count))
+        // The corrected keys (issue #64), when the units check keeps them; none is (0, 0).
+        let corrected = normalized(display)
+        let hasCorrected = corrected.correctedStart < corrected.correctedEnd
         return PreeditInput(text: text, cursor: bytes(display.cursor),
                             convertedPrefix: bytes(display.convertedPrefix),
                             focusedStart: bytes(display.focusedStart),
                             focusedEnd: bytes(display.focusedEnd),
                             hasSyllableBoundaries: hasSyllableBoundaries,
-                            auxSuffixBytes: suffix == 0 ? 0 : text.utf8.count - bytes(count - suffix))
+                            auxSuffixBytes: suffix == 0 ? 0 : text.utf8.count - bytes(count - suffix),
+                            correctedStart: hasCorrected ? bytes(corrected.correctedStart) : 0,
+                            correctedEnd: hasCorrected ? bytes(corrected.correctedEnd) : 0)
     }
 
     /// The marked text and the window content of a composing answer. `preeditType` is
     /// style.preedit_type: "preview" shows the converted prefix and the highlighted candidate in
     /// the application and the preedit line in the window; anything else is "composition".
-    static func present(_ output: KeyOutput, preeditType: String) -> Presentation {
+    /// `pinyinInCandidates` is style.pinyin_in_candidates: the window shows the preedit line above
+    /// the candidates in Chinese mode too (the marked text is the same; Windows popup_shows_preedit).
+    static func present(_ output: KeyOutput, preeditType: String,
+                        pinyinInCandidates: Bool = false) -> Presentation {
         let items = output.page.input.items
         let preview = preeditType == "preview"
 
@@ -151,7 +185,7 @@ enum MarkedTextBuilder {
 
         // Without candidates the window still shows what is being typed (English typed inline,
         // a code nothing matches), so typing always has the input method's window.
-        let preedit = (preview || items.isEmpty)
+        let preedit = (preview || items.isEmpty || (pinyinInCandidates && output.imeStatus.chineseMode))
             ? popupPreedit(output.displayPreedit, hasSyllableBoundaries: output.hasSyllableBoundaries)
             : nil
         let window: CandidateWindowContent?
@@ -161,14 +195,22 @@ enum MarkedTextBuilder {
                                             pageTotal: output.page.pageTotal,
                                             preedit: preedit,
                                             letterLabels: output.page.letterLabels,
-                                            auxError: output.auxError)
+                                            auxError: output.auxError,
+                                            expanded: panel(of: output))
         } else {
             window = nil
         }
         return Presentation(marked: markedText, window: window)
     }
 
-    /// The window content of next words (a page with no composition).
+    /// The expanded panel the window gets: the engine's view when the panel is on for the session
+    /// (its closed bar keeps the button's room) or open (server_app.cc set_expanded_view).
+    private static func panel(of output: KeyOutput) -> ExpandedPanelInput? {
+        guard let view = output.expanded, view.allowed || view.open else { return nil }
+        return view
+    }
+
+    /// The window content of next words (a page with no composition): never an expanded panel.
     static func presentNextWords(_ output: KeyOutput) -> CandidateWindowContent? {
         guard !output.page.input.items.isEmpty else { return nil }
         return CandidateWindowContent(page: output.page.input,

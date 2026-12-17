@@ -8,10 +8,11 @@ func registerPageTests() {
         UIStrings.load(language: language, from: URL(fileURLWithPath: TestKit.stagedStringsDirectory))
     }
 
-    TestKit.test("pages: the sidebar has the thirteen pages in the order of the Windows window, and the setup guide before About") {
+    // Windows 1.8.2 added the Voice input page between Phrases and Learning (kWebPageIds).
+    TestKit.test("pages: the sidebar has the fourteen pages in the order of the Windows window, and the setup guide before About") {
         TestKit.expectEqual(PageRegistry.sidebar.map(\.page),
-                            [.general, .skin, .fuzzy, .keys, .dictionary, .wordlists, .phrases, .learning, .models, .advanced, .privacy,
-                             .update, .guide, .about])
+                            [.general, .skin, .fuzzy, .keys, .dictionary, .wordlists, .phrases, .voice, .learning, .models, .advanced,
+                             .privacy, .update, .guide, .about])
         TestKit.expectEqual(PageRegistry.all.filter { !$0.isShown }.map(\.page), [])
         TestKit.expectEqual(PageRegistry.all.count, SettingsPage.allCases.count, "every page has an entry")
         TestKit.expectEqual(Set(PageRegistry.all.map(\.page)).count, PageRegistry.all.count, "no page twice")
@@ -55,10 +56,11 @@ func registerPageTests() {
                                                .phrases: "PhrasesPage", .advanced: "AdvancedPage",
                                                .privacy: "PrivacyPage", .about: "AboutPage", .learning: "LearningPage",
                                                .skin: "SkinPage", .models: "ModelsPage", .update: "UpdatePage",
-                                               .guide: "GuidePage"]
-        let bodies = pageBodies()
+                                               .guide: "GuidePage", .voice: "VoicePage"]
+        // With the section views of its own keys (ViewWiringTests pageSections).
+        let bodies = pageControlBodies()
         // A page writes a key through a binding or `model.set`; it may also read others to enable controls.
-        let writes = try! NSRegularExpression(pattern: #"(?:boolBinding|choiceBinding|intBinding|memberBinding|fontSizeBinding|boxLookBinding|settingsThemeBinding|roleBinding|model\.set)\("([A-Za-z_.]+)""#)
+        let writes = try! NSRegularExpression(pattern: #"(?:boolBinding|choiceBinding|inputStyleBinding|fuzzyRegionBinding|intBinding|memberBinding|fontSizeBinding|settingsThemeBinding|roleBinding|featureBinding|model\.set)\("([A-Za-z_.]+)""#)
         let reads = try! NSRegularExpression(pattern: #"model\.(?:bool|string|int|stringList)\("([A-Za-z_.]+)""#)
         func keys(_ expression: NSRegularExpression, in body: String) -> Set<String> {
             Set(expression.matches(in: body, range: NSRange(body.startIndex..., in: body)).map {
@@ -71,10 +73,14 @@ func registerPageTests() {
                 continue
             }
             let owned = Set(PageRegistry.info(for: page).configKeys.map(\.description))
-            // A row of the Models page writes more than its menu's key (ModelRules.changes), and its
-            // number box is a view of its own.
-            let byRows = page != .models ? [] : Set(["plugins.enable", "learning.translator", "voice.enable", "voice.model"]
-                + ModelRole.allCases.compactMap { $0.contextKey?.description })
+            // The rows of the Models page are a view of their own (ModelRoleRow, over plugins.<role>)
+            // and write more than their key (plugins.enable, the paused keys); the number box is a
+            // view of its own. "Use this" of a voice model writes voice.model. The skin list writes
+            // `theme` when a built-in look is chosen (SkinLogic.swift); Windows 1.8.3 has no control
+            // of its own for it any more.
+            let byRows: Set<String> = page == .skin ? ["theme"] : page == .voice ? ["voice.model"] : page != .models ? [] :
+                Set(["plugins.enable", "plugins.translate_paused", "plugins.voice_paused"]
+                    + ModelRole.allCases.map(\.pluginKey.description) + ModelRole.allCases.compactMap { $0.contextKey?.description })
             TestKit.expectEqual(keys(writes, in: body).union(byRows), owned, "configuration keys written by \(name)")
             TestKit.expect(keys(reads, in: body).isSubset(of: owned), "\(name) reads a key of another page: \(keys(reads, in: body).subtracting(owned))")
         }
@@ -94,8 +100,10 @@ func registerPageTests() {
             keys += FontSizeChoice.allCases.map(\.titleKey)
             for key in keys { TestKit.expect(strings.resolution(of: key).layer != nil, "\(key) in \(language)") }
         }
-        TestKit.expectEqual(Set(ConfigSchema.inputStyles.map(InputStyleChoice.titleKey)).count, 4, "four styles, four texts")
-        TestKit.expectEqual(Set(ConfigSchema.shuangpinSchemes.map(ShuangpinChoice.titleKey)).count, 5)
+        // Windows 1.8.3 retired the initials style (it is full pinyin now) and added the Shoudao scheme
+        // (settings_view_model.cc fields, scheme_choices.cc kShuangpinLabels).
+        TestKit.expectEqual(Set(ConfigSchema.inputStyles.map(InputStyleChoice.titleKey)).count, 3, "three styles, three texts")
+        TestKit.expectEqual(Set(ConfigSchema.shuangpinSchemes.map(ShuangpinChoice.titleKey)).count, 6)
         TestKit.expectEqual(Set(ConfigSchema.pageUpKeys.map(PageKeyChoice.titleKey)).count, 4)
         TestKit.expectEqual(Set(ConfigSchema.pageDownKeys.map(PageKeyChoice.titleKey)).count, 4)
     }

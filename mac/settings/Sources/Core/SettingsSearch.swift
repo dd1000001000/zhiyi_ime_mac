@@ -32,9 +32,7 @@ enum SettingsSearch {
     static let mostResults = 12
 
     /// Rows that are only there in some settings, and the row that brings each.
-    static let standIn = ["aux-scheme": "aux-code", "translator-device": "model-translate",
-                          "translator-offline": "model-translate", "voice-language": "model-voice",
-                          "voice-itn": "model-voice", "voice-key": "model-voice"]
+    static let standIn = ["aux-scheme": "aux-code"]
 
     private static func row(_ page: SettingsPage, _ anchor: String, _ title: String, desc: String? = nil,
                             options: [String] = [], path: String? = nil, _ keywords: String = "") -> SearchEntry {
@@ -46,12 +44,12 @@ enum SettingsSearch {
     /// The rows of the pages (upstream's lists, for the rows the macOS pages have).
     static let rows: [SearchEntry] = [
         row(.general, "input-style", "general.chinese_input", desc: "general.input_style_hint",
-            options: ["general.full_pinyin", "general.initials", "general.wubi", "general.shuangpin"],
+            options: ["general.full_pinyin", "general.wubi", "general.shuangpin"],
             path: "engine.input_style", "拼音 简拼 输入方式 pinyin input method"),
         row(.general, "shuangpin-scheme", "general.shuangpin_scheme",
             options: ["general.shuangpin_microsoft", "general.shuangpin_xiaohe", "general.shuangpin_ziranma",
-                      "general.shuangpin_sogou", "general.shuangpin_abc"] + schemeButtons,
-            path: "engine.shuangpin_scheme", "方案 导入 管理 double pinyin scheme layout"),
+                      "general.shuangpin_sogou", "general.shuangpin_abc", "general.shuangpin_shoudao"] + schemeButtons,
+            path: "engine.shuangpin_scheme", "方案 导入 管理 键盘 键位 键位图 double pinyin scheme layout keyboard key map"),
         row(.general, "aux-code", "general.aux_code", desc: "general.aux_code_hint", path: "advanced.aux_code",
             "形码 选字 aux code shape code auxiliary code"),
         row(.general, "aux-scheme", "advanced.aux_code_scheme",
@@ -68,6 +66,8 @@ enum SettingsSearch {
             path: "english.mixed_in_sentence", "中英混输 混合 mixed english chinese"),
         row(.general, "emoji", "general.emoji_candidates", desc: "general.emoji_hint", path: "engine.emoji_candidates",
             "表情 符号 emoji symbol"),
+        row(.general, "slash", "general.slash_symbols", desc: "general.slash_symbols_hint", path: "engine.slash_symbols",
+            "斜杠 符号 表情 菜单 slash symbol emoji menu"),
         row(.general, "laya", "general.laya_enable", desc: "general.laya_hint", path: "laya.enable",
             "上文 推荐 模型 组句 整句 智能 model context ai"),
         row(.general, "exact-pinyin", "general.exact_pinyin", desc: "general.exact_pinyin_hint",
@@ -82,22 +82,29 @@ enum SettingsSearch {
         row(.general, "data-location", "general.data_location", desc: "general.data_hint",
             options: ["general.data_change", "general.data_default"], "数据位置 文件夹 目录 移动数据 data folder location"),
 
-        row(.skin, "skin-list", "skin.card", desc: "skin.hint",
-            options: ["skin.builtin_light", "skin.builtin_dark", "skin.use", "skin.import", "skin.rename",
-                      "skin.delete", "skin.refresh", "skin.open_folder"],
+        row(.skin, "skin-list", "skin.card", desc: "skin.card_hint",
+            options: ["skin.builtin_light", "skin.builtin_dark", "skin.use", "skin.use_light", "skin.use_dark",
+                      "skin.import", "skin.rename", "skin.delete", "skin.refresh", "skin.open_folder"],
             "皮肤 外观 主题 配色 候选框颜色 skin theme color"),
-        row(.skin, "box-theme", "skin.box_theme", desc: "skin.box_theme_hint",
-            options: ["general.follow_system", "general.light", "general.dark"], path: "theme",
-            "浅色 深色 暗色 跟随系统 候选框 dark light"),
+        row(.skin, "skin-follow", "skin.follow", desc: "skin.follow_hint",
+            "浅色 深色 暗色 夜间 跟随系统 外观 自动切换 候选框颜色 dark light mode appearance follow system"),
         row(.skin, "font-size", "general.font_size", options: ["general.small", "general.medium", "general.large"],
             path: "style.font_point", "字号 字体大小 文字大小 font size"),
         row(.skin, "layout", "general.layout", desc: "general.layout_hint",
             options: ["general.vertical", "general.horizontal"], path: "style.layout",
             "竖排 横排 排列 方向 layout vertical horizontal"),
+        row(.skin, "pinyin-in-box", "skin.pinyin_in_box", desc: "skin.pinyin_in_box_hint", path: "style.pinyin_in_candidates",
+            "拼音 输入码 编码 候选框 显示拼音 上方 预编辑 pinyin preedit composition input code"),
+        row(.skin, "expand-on-down", "skin.expand_on_down", desc: "skin.expand_on_down_hint", path: "style.expand_on_down",
+            "展开 更多候选 下箭头 方向键 候选面板 多行 翻页 微信 expand more candidates down arrow panel grid"),
         row(.skin, "page-size", "mac.general.page_size", path: "engine.page_size", "候选个数 每页 数量 candidates per page"),
 
         row(.fuzzy, "fuzzy-enable", "fuzzy.enable", desc: "fuzzy.hint", path: "engine.fuzzy_pinyin",
             "模糊 前后鼻音 平翘舌 fuzzy"),
+        row(.fuzzy, "fuzzy-region", "fuzzy.region",
+            options: ["fuzzy.region_custom", "fuzzy.region_southwest", "fuzzy.region_huguang", "fuzzy.region_east",
+                      "fuzzy.region_mintai", "fuzzy.region_guangdong", "fuzzy.save_preset", "fuzzy.delete_preset"],
+            path: "engine.fuzzy_groups", "川渝 两湖 江浙沪 闽台 广东 地区 口音 保存 方案 region preset save"),
         row(.fuzzy, "fuzzy-initials", "fuzzy.initials", path: "engine.fuzzy_groups",
             "z=zh c=ch s=sh n=l l=r f=h 平舌 翘舌"),
         row(.fuzzy, "fuzzy-finals", "fuzzy.finals", path: "engine.fuzzy_groups",
@@ -109,9 +116,6 @@ enum SettingsSearch {
             "输入方式 切换 快捷键 hotkey"),
         row(.keys, "switch-punct", "keys.punct", path: "shortcuts.punct_toggle", "标点 中英文标点 快捷键 punctuation hotkey"),
         row(.keys, "switch-shape", "keys.shape", path: "shortcuts.shape_toggle", "全角 半角 快捷键 full width hotkey"),
-        row(.keys, "switch-voice", "keys.voice", desc: "keys.voice_hint",
-            options: ["keys.voice_tap", "keys.voice_hold"], path: "voice.key_mode",
-            "语音输入 快捷键 按住说话 voice hotkey shortcuts.voice_input"),
         row(.keys, "keys-restore", "keys.restore", desc: "keys.capture_hint", "恢复默认 重置 快捷键 reset default"),
         row(.keys, "page-up", "keys.page_up", desc: "keys.page_hint",
             options: ["keys.page_minus", "keys.page_comma", "keys.page_left_bracket", "keys.page_none"],
@@ -130,8 +134,8 @@ enum SettingsSearch {
             options: ["wordlists.import", "wordlists.view", "wordlists.remove", "wordlists.format_scel",
                       "wordlists.format_rime", "wordlists.format_pinyin_text", "wordlists.format_english_text"],
             "导入词库 细胞词库 词表 词库 scel rime dict.yaml import dictionary word lists"),
-        row(.wordlists, "my-words", "wordlists.mine", options: ["wordlists.add_words", "wordlists.edit"],
-            "我的词表 自造词 添加词语 用户词库 my words user dictionary"),
+        row(.wordlists, "my-words", "wordlists.mine", options: ["wordlists.add_words", "wordlists.edit", "words.export", "words.import"],
+            "我的词表 自造词 添加词语 用户词库 个人词库 导出 导入 备份 my words user dictionary personal export import backup"),
 
         row(.phrases, "phrases-enable", "phrases.enable", path: "phrases.enable",
             "快捷短语 自定义短语 phrase quick phrases custom phrases"),
@@ -141,12 +145,35 @@ enum SettingsSearch {
             options: ["phrases.add", "phrases.import", "phrases.export", "phrases.clear", "phrases.edit"],
             "短语 列表 快捷短语 phrases.ini 搜狗 sogou quick phrases"),
 
+        // Windows 1.8.2 (voice.js): the voice key and the built-in models moved here.
+        row(.voice, "voice-enable", "voice.enable", desc: "voice.enable_desc", path: "voice.enable",
+            "语音输入 开关 打开 关闭 麦克风 voice input on off microphone"),
+        row(.voice, "voice-key", "voice.key", desc: "voice.usage", options: ["keys.voice_tap", "keys.voice_hold"],
+            path: "voice.key_mode", "语音键 语音 快捷键 按键 说话 按住说话 voice key hotkey shortcut shortcuts.voice_input"),
+        row(.voice, "voice-models", "voice.card_builtin", desc: "voice.card_builtin_hint",
+            options: ["models.row_sensevoice", "models.row_qwen", "learning.download", "voice.use_this"],
+            "语音模型 下载 识别 SenseVoice Qwen ASR voice model download"),
+        row(.voice, "voice-offline", "offline.link", options: ["offline.import"], "离线包 离线 导入 语音 offline package import"),
+        row(.voice, "voice-language", "voice.language", desc: "voice.language_hint",
+            options: ["voice.lang_auto", "voice.lang_zh", "voice.lang_en", "voice.lang_yue"], path: "voice.language",
+            "语音 粤语 普通话 英语 cantonese language"),
+        row(.voice, "voice-itn", "voice.itn", desc: "voice.itn_hint", path: "voice.itn", "语音 数字 阿拉伯数字 日期 numbers"),
+        row(.voice, "microphone", "mac.voice.microphone", options: ["mac.voice.microphone_open"], "麦克风 权限 microphone permission"),
+
         row(.learning, "chinese-target", "learning.chinese", desc: "learning.hint", path: "learning.chinese_target",
             "学习模式 翻译 外语 释义 预览 translation learning mode preview"),
         row(.learning, "english-target", "learning.english", path: "learning.english_target",
             "学习模式 翻译 释义 translation"),
         row(.learning, "digits-translation", "learning.digits_translation", desc: "learning.keys_hint",
             path: "learning.digits_type_translation", "数字键 翻译 上屏 control"),
+        row(.learning, "translator-switch", "learning.translator_switch", desc: "learning.translator_switch_desc",
+            path: "learning.translator", "翻译 翻译模型 开关 打开 关闭 释义 translator translation on off"),
+        row(.learning, "translator-builtin", "learning.card_translator_builtin", desc: "learning.card_translator_builtin_hint",
+            options: ["learning.download", "learning.check", "learning.remove"], "翻译模型 离线翻译 下载 卸载 V5 translator download"),
+        row(.learning, "translator-device", "learning.translator_device", desc: "learning.translator_hint",
+            path: "learning.translator_device", "显卡 GPU CPU 设备 翻译 device"),
+        row(.learning, "translator-offline", "offline.link", options: ["offline.import"],
+            "离线包 离线 导入 下载 魔搭 翻译模型 offline package import modelscope"),
         row(.learning, "packs", "learning.card_packs",
             options: ["learning.tab_chinese", "learning.tab_english", "learning.check_all", "learning.download",
                       "offline.link", "offline.import"],
@@ -160,23 +187,11 @@ enum SettingsSearch {
         row(.models, "model-next", "models.next", desc: "models.next_hint", path: "plugins.next", "联想 续写 next word"),
         row(.models, "model-context", "models.context", desc: "models.context_hint", path: "context.rank",
             "上文 字数 长度 context length"),
-        row(.models, "model-translate", "models.translate", desc: "models.translate_hint",
-            options: ["models.row_translator", "models.row_off"], path: "plugins.translate",
-            "翻译 离线翻译 翻译模型 下载 translator V5 learning.translator"),
-        row(.models, "translator-device", "learning.translator_device", desc: "learning.translator_hint",
-            path: "learning.translator_device", "显卡 GPU CPU 设备 翻译 device"),
-        row(.models, "translator-offline", "offline.link", options: ["offline.import"],
-            "离线包 离线 导入 下载 魔搭 offline package import modelscope"),
-        row(.models, "model-voice", "models.voice", desc: "models.voice_hint",
-            options: ["models.row_sensevoice", "models.row_qwen", "models.row_off", "offline.import"], path: "plugins.voice",
-            "语音输入 语音识别 麦克风 下载 voice speech recognition voice.model"),
-        row(.models, "voice-language", "voice.language",
-            options: ["voice.lang_auto", "voice.lang_zh", "voice.lang_en", "voice.lang_yue"], path: "voice.language",
-            "语音 粤语 普通话 英语 cantonese"),
-        row(.models, "voice-itn", "voice.itn", path: "voice.itn", "语音 数字 阿拉伯数字 日期 numbers"),
-        row(.models, "voice-key", "voice.key", desc: "voice.usage", options: ["voice.key_set"],
-            "语音键 语音 快捷键 按键 说话 voice key hotkey shortcut"),
-        row(.models, "microphone", "mac.voice.microphone", options: ["mac.voice.microphone_open"], "麦克风 权限 microphone permission"),
+        row(.models, "model-translate", "models.translate", desc: "models.translate_choice_hint",
+            options: ["models.row_translator"], path: "plugins.translate", "翻译 翻译模型 插件 translator V5 plugin"),
+        row(.models, "model-voice", "models.voice", desc: "models.voice_choice_hint",
+            options: ["models.row_sensevoice", "models.row_qwen"], path: "plugins.voice",
+            "语音识别 语音模型 插件 voice speech recognition plugin voice.model"),
         row(.models, "installed-models", "models.card_installed", desc: "models.installed_hint",
             options: ["models.import", "models.delete", "plugins.reload", "plugins.open_folder", "plugins.open_data_folder"],
             "插件 导入 已安装 删除 plugin install"),
@@ -197,6 +212,8 @@ enum SettingsSearch {
             "辅助码 我的码表 码表 aux_user.tsv auxiliary code"),
         row(.advanced, "punctuation", "punct.card", desc: "punct.hint", options: ["punct.open", "punct.reset_all"],
             path: "punctuation.keys", "标点 符号 全角 半角 自定义标点 punctuation"),
+        row(.advanced, "auto-pair", "punct.auto_pair", desc: "punct.auto_pair_hint", path: "punctuation.auto_pair",
+            "成对 括号 引号 书名号 自动补全 配对 光标 pair bracket quote"),
 
         row(.privacy, "experience", "privacy.experience", desc: "privacy.what", path: "privacy.experience_program",
             "体验改进 统计 隐私 telemetry"),
@@ -223,14 +240,14 @@ enum SettingsSearch {
 }
 
 extension SwitchSlot {
-    /// The switch's row on the Keys page.
+    /// The switch's row: on the Keys page, the voice key's on the Voice input page (keys.js, voice.js).
     var searchAnchor: String {
         switch self {
         case .chineseEnglish: return "switch-ascii"
         case .inputStyle: return "switch-style"
         case .punctuation: return "switch-punct"
         case .width: return "switch-shape"
-        case .voice: return "switch-voice"
+        case .voice: return "voice-key"
         }
     }
 }

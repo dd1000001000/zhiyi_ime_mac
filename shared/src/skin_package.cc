@@ -571,7 +571,7 @@ SkinPoint outer_pivot(SkinPoint anchor) {
 // The colors that paint text or a background: a fully transparent one of these is never right.
 bool visible_color_key(const std::string& key) {
     static const char* const kKeys[] = {
-        "background", "text", "label", "comment", "preedit_text", "preedit_active_background",
+        "background", "text", "label", "comment", "preedit_text",
         "highlight_background", "highlight_text", "highlight_label", "highlight_comment",
         "hover_background", "placeholder_text"};
     return std::find(std::begin(kKeys), std::end(kKeys), key) != std::end(kKeys);
@@ -1244,6 +1244,11 @@ void Parser::candidate(const json& merged, const Origins& origins, bool vertical
         }
     }
 
+    if (merged.contains("expanded") && object_at(merged["expanded"], source.at("/expanded"))) {
+        unknown_keys(merged["expanded"], "expanded", "/expanded", source);
+        geometry_int(merged["expanded"], "cell_min_width", 400, "/expanded", source,
+                     &result->expanded_cell_min_width);
+    }
     if (merged.contains("shadow")) shadow(merged["shadow"], source, result);
     if (merged.contains("decorations")) {
         decorations(merged["decorations"], source, vertical, result);
@@ -1605,8 +1610,9 @@ const std::map<std::string, std::vector<std::string>>& skin_key_table() {
               "license", "base", "glass", "candidate"}},
             {"candidate",
              {"font", "colors", "geometry", "background_image", "highlight_image", "preedit_icon",
-              "shadow", "decorations", "layouts"}},
+              "shadow", "decorations", "expanded", "layouts"}},
             {"layouts", {"horizontal", "vertical"}},
+            {"expanded", {"cell_min_width"}},
             {"font", {"family", "fallback"}},
             {"xy", {"x", "y"}},
             {"background_image", {"src", "scale", "slice", "opacity"}},

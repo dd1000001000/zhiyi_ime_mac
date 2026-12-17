@@ -88,4 +88,11 @@ func registerScrollTests() {
         let empty = layout(current: 2, total: 3, rows: 0)
         T.expect(!empty.canPage(.previous) && !empty.canPage(.next))
     }
+
+    T.test("scroll: with the expanded panel open a step is one candidate, down the next one") {
+        T.expectEqual(ExpandedPanelAction.step(.next), .stepNext)
+        T.expectEqual(ExpandedPanelAction.step(.previous), .stepPrevious)
+        var acc = PageScrollAccumulator()
+        T.expectEqual(acc.add(deltaY: -1, precise: false, momentum: false).map(ExpandedPanelAction.step), .stepNext)
+    }
 }

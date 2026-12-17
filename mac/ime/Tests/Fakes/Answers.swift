@@ -97,7 +97,7 @@ enum Out {
 }
 
 /// The style of every UTF-16 unit of a marked text, as a string of "c" (converted), "f" (focused),
-/// "p" (plain) and "e" (in error); nil when the segments do not cover the text exactly once, in order.
+/// "p" (plain), "e" (in error) and "x" (corrected keys); nil when the segments do not cover the text exactly once, in order.
 func styleString(_ marked: MarkedText) -> String? {
     let length = marked.text.utf16.count
     var result = ""
@@ -110,6 +110,7 @@ func styleString(_ marked: MarkedText) -> String? {
         case .converted: letter = "c"
         case .focused: letter = "f"
         case .error: letter = "e"
+        case .corrected: letter = "x"
         }
         result += String(repeating: letter, count: segment.range.length)
         position += segment.range.length

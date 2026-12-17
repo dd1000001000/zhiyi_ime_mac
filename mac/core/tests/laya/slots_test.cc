@@ -128,7 +128,7 @@ void erhua_mask_width() {
         std::uint32_t mask = 7;
         const std::vector<Unit> units = laya::slot_units(syllables, code, &mask);
         CHECK(units.size() == before + 1);
-        CHECK(!units.empty() && units.back() == (Unit{'f', "er"}));
+        CHECK(!units.empty() && units.back() == (Unit{'f', "er", {}}));
         CHECK(mask == (before < 32 ? 1u << before : 0u));
     }
 }
@@ -149,9 +149,9 @@ void letters_and_reading_splits() {
     CHECK(laya::split_syllables("").empty());
     CHECK(laya::split_syllables(":'").empty());
 
-    CHECK((Unit{'f', "ma"}) == (Unit{'f', "ma"}));
-    CHECK(!((Unit{'f', "ma"}) == (Unit{'p', "ma"})));
-    CHECK(!((Unit{'f', "ma"}) == (Unit{'f', "mo"})));
+    CHECK((Unit{'f', "ma", {}}) == (Unit{'f', "ma", {}}));
+    CHECK(!((Unit{'f', "ma", {}}) == (Unit{'p', "ma", {}})));
+    CHECK(!((Unit{'f', "ma", {}}) == (Unit{'f', "mo", {}})));
 }
 
 // Rows 0..6 are the syllable units; the letters follow from row 7. 她 has no reading, 乐 has two.
@@ -185,18 +185,18 @@ void vocabulary_units_and_characters(const laya_test::TempDir& temp) {
     CHECK(laya_test::write_file(path, kVocabulary));
     const UnifiedVocab vocab(path);
 
-    CHECK(vocab.unit_id({'f', "ma"}) == 1);
-    CHECK(vocab.unit_id({'p', "m"}) == 2);
-    CHECK(vocab.unit_id({'p', "sh"}) == 6);
-    CHECK(vocab.unit_id({'f', "m"}) == 0);    // there, but only as a prefix
-    CHECK(vocab.unit_id({'p', "man"}) == 0);  // there, but only in full
-    CHECK(vocab.unit_id({'f', "zou"}) == 0);
-    CHECK(vocab.unit_id({'l', "x"}) == 7);
-    CHECK(vocab.unit_id({'l', "q"}) == 8);
-    CHECK(vocab.unit_id({'l', "e"}) == 9);
-    CHECK(vocab.unit_id({'l', "m"}) == 0);
-    CHECK(vocab.unit_id({'l', "xq"}) == 0);
-    CHECK(vocab.unit_id({'l', ""}) == 0);
+    CHECK(vocab.unit_id({'f', "ma", {}}) == 1);
+    CHECK(vocab.unit_id({'p', "m", {}}) == 2);
+    CHECK(vocab.unit_id({'p', "sh", {}}) == 6);
+    CHECK(vocab.unit_id({'f', "m", {}}) == 0);    // there, but only as a prefix
+    CHECK(vocab.unit_id({'p', "man", {}}) == 0);  // there, but only in full
+    CHECK(vocab.unit_id({'f', "zou", {}}) == 0);
+    CHECK(vocab.unit_id({'l', "x", {}}) == 7);
+    CHECK(vocab.unit_id({'l', "q", {}}) == 8);
+    CHECK(vocab.unit_id({'l', "e", {}}) == 9);
+    CHECK(vocab.unit_id({'l', "m", {}}) == 0);
+    CHECK(vocab.unit_id({'l', "xq", {}}) == 0);
+    CHECK(vocab.unit_id({'l', "", {}}) == 0);
 
     CHECK(vocab.char_count() == 8);
     CHECK(vocab.chars().size() == 8 && vocab.chars()[3] == "乐");
@@ -243,7 +243,7 @@ void vocabulary_settings(const laya_test::TempDir& temp) {
     CHECK(laya_test::write_file(bare, R"({"units":["none"],"chars":[],"readings":{}})"));
     const UnifiedVocab defaults(bare);
     CHECK(defaults.char_count() == 0);
-    CHECK(defaults.unit_id({'l', "a"}) == 0);  // no "letters": none known
+    CHECK(defaults.unit_id({'l', "a", {}}) == 0);  // no "letters": none known
     CHECK(defaults.max_slots() == 24);
     CHECK(defaults.max_context_tokens() == 160);
     CHECK(defaults.context_prefix() == "已输入的上文: ");

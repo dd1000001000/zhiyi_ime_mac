@@ -437,6 +437,44 @@ func registerVoiceTests() {
         }
     }
 
+    // Issue #64 (Windows `_voiceUndoKey`): a held key that deleted the shown text must not go on
+    // to delete what is before it.
+    T.test("voice: a held Backspace or Esc that deleted shown text deletes nothing more") {
+        for code in [KC.delete, KC.escape] {
+            let v = VoiceRig(text: "ab")
+            v.show("你好")
+            T.expect(v.rig.key(code), "\(code)")
+            for _ in 0..<3 { T.expect(v.rig.key(code, repeat: true), "\(code) repeat") }
+            T.expectEqual(v.client.string, "ab", "\(code)")
+            T.expectEqual(v.session.realKeys.count, 0, "no key reached the engine: \(code)")
+            // A new press is the application's (the engine answers nothing).
+            T.expect(!v.rig.key(code), "\(code) new press")
+            T.expectEqual(v.session.keyDowns.count, 1, "\(code)")
+        }
+    }
+
+    T.test("voice: another key between ends the held key's swallowing") {
+        let v = VoiceRig(text: "ab")
+        v.show("你好")
+        T.expect(v.rig.key(KC.delete))
+        v.rig.key(KC.left)
+        let before = v.session.keyDowns.count
+        // An auto-repeat of Backspace after another key goes on as usual.
+        T.expect(!v.rig.key(KC.delete, repeat: true))
+        T.expectEqual(v.session.keyDowns.count, before + 1)
+    }
+
+    T.test("voice: the swallowing is forgotten in another input box and on deactivation") {
+        let v = VoiceRig(text: "ab")
+        v.show("你好")
+        T.expect(v.rig.key(KC.delete))
+        v.rig.deactivate()
+        v.rig.activate()
+        let before = v.session.keyDowns.count
+        T.expect(!v.rig.key(KC.delete, repeat: true))
+        T.expectEqual(v.session.keyDowns.count, before + 1)
+    }
+
     T.test("voice: Return keeps shown text and goes no further") {
         let v = VoiceRig(text: "ab")
         v.show("你好")

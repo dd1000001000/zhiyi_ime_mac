@@ -16,5 +16,8 @@ extension ConfigSchema {
         .init("advanced.aux_code_key", .choice(auxCodeKeys), default: .string("`"), from: .defaultsFile),
         .init("advanced.aux_code_match", .choice(auxCodeMatches), default: .string("last"), from: .defaultsFile),
         .init("advanced.aux_code_show", .bool, default: .bool(false), from: .defaultsFile),
+        // Paired symbols typed together (issue #63, settings/basic_view_model.cc paths).
+        .init("punctuation.auto_pair", .bool, default: .bool(false),
+              from: .engineCode(structName: nil, member: "punctuation_auto_pair")),
     ]
 }

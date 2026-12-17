@@ -24,6 +24,10 @@ struct PunctuationSection: View {
                 Text(PunctuationController.status(of: model.document).resolve(text.strings))
                     .foregroundStyle(.secondary)
             }
+            // Issue #63: the input method pairs only where it can read the text around the caret.
+            HintedToggle(title: text.tr("punct.auto_pair"), hint: text.tr("punct.auto_pair_hint"),
+                         isOn: model.boolBinding("punctuation.auto_pair"))
+                .searchAnchor("auto-pair")
         }
     }
 }

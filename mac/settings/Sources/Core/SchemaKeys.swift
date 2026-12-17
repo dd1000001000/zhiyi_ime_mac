@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
-// The Keys page's keys and the names of the page keys. The switch keys are SwitchKeys.swift;
-// voice.key_mode is the menu beside the voice key (SchemaVoice.swift). See ConfigSchema.swift.
+// The Keys page's keys and the names of the page keys. The switch keys are SwitchKeys.swift; the
+// voice key and voice.key_mode are on the Voice input page (SchemaVoice.swift). See ConfigSchema.swift.
 
 import Foundation
 
@@ -13,7 +13,6 @@ extension ConfigSchema {
     static let keysSpecs: [ConfigKeySpec] = [
         .init("shortcuts.page_up", .choice(pageUpKeys), default: .string("-"), from: .defaultsFile),
         .init("shortcuts.page_down", .choice(pageDownKeys), default: .string("="), from: .defaultsFile),
-        .init("voice.key_mode", .choice(voiceKeyModes), default: .string("tap"), from: .defaultsFile),
     ]
 }
 

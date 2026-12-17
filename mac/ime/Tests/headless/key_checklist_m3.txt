@@ -319,13 +319,14 @@ riq
 riq2
 rqi
 rqi2
-# 18c. In English mode, in wubi, in initials and in the / menu (not shuangpin: see the notes in mac/ime/README.md, group 18).
+# 18c. In English mode, in wubi, back in full pinyin and in the / menu (not shuangpin: see the notes in mac/ime/README.md, group 18).
+# (Windows 1.8.3 retired the initials-only style, #79: an abbreviation is typed in full pinyin.)
 {menu:english}rq
 {menu:english}rq2
 {menu:wubi}rq
 {menu:wubi}rq2
-{menu:initials}rq
-{menu:initials}rq2
+{menu:shuangpin}{menu:pinyin}rq
+{menu:shuangpin}{menu:pinyin}rq2
 /rq
 /rq{space}
 /sj
@@ -647,8 +648,8 @@ nihao{shift}
 {menu:shuangpin}nihk
 {menu:shuangpin}nihk{down}
 {menu:shuangpin}nihk{space}
-{menu:initials}nh
-{menu:initials}nh{space}
+nh
+nh{space}
 {menu:english}hello
 {menu:englishwords}hel
 @config {"style":{"preedit_type":"composition"}}
@@ -913,7 +914,7 @@ xi'an{home}{del}{del}
 xi'an{left}'
 xi'an{left}'{left}{bs}
 nihao'ma{left}{left}{left}x
-{menu:initials}x'a
+x'a
 {menu:shuangpin}xi'
 @config {"style":{"preedit_type":"preview"}}
 xi'an

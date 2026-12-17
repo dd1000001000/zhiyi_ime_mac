@@ -40,10 +40,13 @@
 #include <cxxime/dict.h>
 #include <cxxime/engine.h>
 #include <cxxime/engine_runtime.h>
+#include <cxxime/english_learning.h>
+#include <cxxime/fuzzy_pinyin.h>
 #include <cxxime/key_event.h>
 #include <cxxime/model_provider.h>
 #include <cxxime/pinyin_resource.h>
 #include <cxxime/pinyin_scheme.h>
+#include <cxxime/typo_suppressions.h>
 
 #include <cxxime/extension_lexicon.h>
 #include <cxxime/lexicon_control.h>
@@ -207,6 +210,31 @@ public:
         return out;
     }
 
+    // Issue #69: a click on a cell of the expanded panel, by its global index.
+    KeyDispatchOutput click_global(int global_index) {
+        const KeyDispatchOutput out =
+            dispatch_select_global_candidate(mgr_, id_, global_index, last_.candidate_revision);
+        committed_ += out.commit_text;
+        last_ = out;
+        return out;
+    }
+
+    // Issue #69: the panel's button or a wheel step, the window showing the page.
+    KeyDispatchOutput panel(cxxime::ExpandedPanelAction action) {
+        const auto& items = last_.presentation.candidates.items;
+        const KeyDispatchOutput out = dispatch_expanded_panel(
+            mgr_, id_, action, last_.composing && !items.empty(),
+            static_cast<std::uint32_t>(items.size()), expand_supported);
+        committed_ += out.commit_text;
+        last_ = out;
+        return out;
+    }
+
+    // What the shell read around the caret, sent with the next key down only (issue #63).
+    cxxime::CaretText next_caret;
+    // The shell's window draws the expanded panel: sent with every key down (issue #69).
+    bool expand_supported = false;
+
     KeyDispatchOutput send(std::uint32_t vk, std::uint32_t modifiers, bool key_up) {
         KeyDispatchInput input;
         input.session_id = id_;
@@ -217,6 +245,11 @@ public:
         const auto& items = last_.presentation.candidates.items;
         input.candidate_panel_visible = (last_.composing || last_.predicting) && !items.empty();
         input.shell_visible_count = static_cast<std::uint32_t>(items.size());
+        if (!key_up) {
+            input.caret = next_caret;
+            input.expand_supported = expand_supported;
+            next_caret = cxxime::CaretText();
+        }
         const KeyDispatchOutput out = dispatch_process_key(mgr_, input);
         committed_ += out.commit_text;
         // The answer to a key up repeats the composition (the engine rejects the key itself, and
@@ -440,8 +473,13 @@ void test_status_requests() {
     const bool punct = dispatch_get_status(world.mgr(), id).ime_status.chinese_punct();
     status = dispatch_toggle_punct(world.mgr(), id);
     CHECK(status.ime_status.chinese_punct() == !punct);
-    status = dispatch_set_input_style(world.mgr(), id, 2);   // initials
-    CHECK(status.status == cxxime::IPCStatus::OK);
+    // Bit 1 alone was the initials style, which Windows 1.8.3 removed (#79): full pinyin now.
+    status = dispatch_set_input_style(world.mgr(), id, 4);   // shuangpin
+    CHECK(status.status == cxxime::IPCStatus::OK &&
+          status.ime_status.pinyin_style() == cxxime::PinyinStyle::kShuangpin);
+    status = dispatch_set_input_style(world.mgr(), id, 2);   // the old initials bits
+    CHECK(status.status == cxxime::IPCStatus::OK &&
+          status.ime_status.pinyin_style() == cxxime::PinyinStyle::kFull);
     status = dispatch_set_input_style(world.mgr(), id, 0);   // full pinyin
     CHECK(status.status == cxxime::IPCStatus::OK);
     status = dispatch_sync_caps_lock(world.mgr(), id, true);
@@ -657,13 +695,16 @@ void test_config_apply_while_composing() {
     CHECK(wait_for([&] { return typed.load() > 3; }, 5000));  // it types before the change
     changing = true;
     const bool ok = writer.submit(cxxime::UserConfigMutationKind::kMergePatch,
-                                  "{\"engine\":{\"page_size\":9,\"input_style\":\"initials\"}}",
+                                  "{\"engine\":{\"page_size\":9,\"input_style\":\"shuangpin\"}}",
                                   &result_json, &result_error);
     typing = false;
     typer.join();
     CHECK(ok && result_error == 0);
     CHECK(typer_wrong.load() == 0);
     CHECK(applied.load() == 2);
+    // (Until 1.8.3 the change was to the initials style, which Windows removed (#79): "initials"
+    // now reads as full pinyin and would change no scheme. Shuangpin does: Xiaohe "bjdx" is ban die.)
+    CHECK(dispatch_get_status(mgr, t.id()).ime_status.pinyin_style() == cxxime::PinyinStyle::kShuangpin);
     t.key(VK_ESCAPE);
     t.text("bjdx");
     CHECK(t.last().composing && !t.last().presentation.candidates.items.empty());
@@ -758,17 +799,18 @@ void test_config_change_keeps_or_ends_composition() {
               cxxime::PinyinStyle::kShuangpin);
         end_session(mgr, t.id());
     }
-    {   // Ended: full pinyin to initials (the same spelling table, read another way: "nh" is not
-        // "nihao"). Settings that name another style are a change of the style.
+    {   // Kept: initials, a style Windows 1.8.3 removed (#79), reads as full pinyin, so settings
+        // that name it are no change of the style.
         Typist t(mgr);
         CHECK(dispatch_set_input_style(mgr, t.id(), 0).status == cxxime::IPCStatus::OK);
         t.text("nihao");
         CHECK(t.last().composing && !t.last().presentation.candidates.items.empty());
         changed([](cxxime::Config& config) { config.pinyin_style = cxxime::PinyinStyle::kInitials; });
-        CHECK(dispatch_refresh_candidates(mgr, t.id()).status ==
-              cxxime::IPCStatus::ERR_ENGINE_PROCESS_FAILED);
+        CHECK(dispatch_refresh_candidates(mgr, t.id()).status == cxxime::IPCStatus::OK);
+        // The status still names the old value, as on Windows (the server keeps the configuration's
+        // style); the input method shows it as full pinyin.
+        CHECK(t.last().composing);
         t.key(VK_ESCAPE);
-        CHECK(dispatch_set_input_style(mgr, t.id(), 0).status == cxxime::IPCStatus::OK);
         end_session(mgr, t.id());
     }
     {   // Ended: the input mode is Wubi now.
@@ -1650,12 +1692,14 @@ void test_style_ahead_of_settings() {
         CHECK(t.key(VK_END).preedit == shown.preedit);
         CHECK(style_of(t) == cxxime::PinyinStyle::kShuangpin);
     }
-    {   // The settings change the style (initials, while the session reads shuangpin): the letters
-        // would mean something else, the composition ends, and the session reads initials now.
-        changed([](cxxime::Config& config) { config.pinyin_style = cxxime::PinyinStyle::kInitials; });
+    {   // The settings change the style (full pinyin, while the session reads shuangpin): the
+        // letters would mean something else, the composition ends, and the session reads full
+        // pinyin now. (Until 1.8.3 this went to the initials style, which Windows removed (#79);
+        // "bjdx" is now an abbreviation of full pinyin.)
+        changed([](cxxime::Config& config) { config.pinyin_style = cxxime::PinyinStyle::kFull; });
         CHECK(dispatch_refresh_candidates(mgr, t.id()).status ==
               cxxime::IPCStatus::ERR_ENGINE_PROCESS_FAILED);
-        CHECK(style_of(t) == cxxime::PinyinStyle::kInitials);
+        CHECK(style_of(t) == cxxime::PinyinStyle::kFull);
         t.key(VK_ESCAPE);
         t.text("bjdx");
         CHECK(t.last().composing && !t.last().presentation.candidates.items.empty());
@@ -1889,14 +1933,30 @@ void test_reload_keeps_learning() {
     CHECK(retired && retired->record_candidate_preference(late, "wandao"));
     CHECK(preferences() == after + 1);
     CHECK(mgr.dictionary(cxxime::UserDictKind::PINYIN)->has_candidate_preference(late.text, "wandao"));
+    // The fuzzy pinyin picks and the typo suppressions kept with the preferences are shared the
+    // same way (Dict::share_candidate_preferences): learned through the old dictionary, they are in
+    // the new one and in its files.
+    const auto current = mgr.dictionary(cxxime::UserDictKind::PINYIN);
+    const std::uint64_t fuzzy_version = current->fuzzy_picks().version();
+    retired->fuzzy_picks().add(1, 0);
+    CHECK(current->fuzzy_picks().version() != fuzzy_version);
+    CHECK(current->fuzzy_picks().units() == retired->fuzzy_picks().units());
+    CHECK(retired->typo_suppressions().add("wsihn"));
+    CHECK(current->typo_suppressions().contains("wsihn"));
     // And on disk, for the next start.
     CHECK(mgr.save_candidate_preferences(true));
+    CHECK(!read_file(world.user_dir() + "/learning_fuzzy.txt").empty());
+    CHECK(read_file(world.user_dir() + "/learning_typo.txt").find("wsihn") != std::string::npos);
+    // The old dictionary's last save writes the same store, not an older copy.
+    CHECK(retired->save_candidate_preferences());
+    CHECK(read_file(world.user_dir() + "/learning_typo.txt").find("wsihn") != std::string::npos);
     end_session(mgr, t.id());
     world.restart();
     SessionManager& again = world.mgr();
     const auto restored = again.query_lexicon_entries(cxxime::LexiconResource::kCandidatePreference, "",
                                                       cxxime::UserDictKind::PINYIN, 0, 1, false);
     CHECK(restored.resource_total == after + 1);
+    CHECK(again.dictionary(cxxime::UserDictKind::PINYIN)->typo_suppressions().contains("wsihn"));
 }
 
 // A word list import resolves the list for a long time with the store unlocked. A reload that
@@ -2326,7 +2386,8 @@ void test_style_keys_are_not_echoed_back() {
     });
     for (const int gap_ms : {0, 10, 18, 22, 26, 30, 36, 44, 60}) {
         if (second_pressed.load() % 2 == 1) ++second_pressed;  // even: no second key yet
-        mgr.set_pinyin_style(t.id(), cxxime::PinyinStyle::kInitials);
+        // (The other style was initials until Windows 1.8.3 removed it (#79): it is full pinyin now.)
+        mgr.set_pinyin_style(t.id(), cxxime::PinyinStyle::kShuangpin);
         if (gap_ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(gap_ms));
         mgr.set_pinyin_style(t.id(), cxxime::PinyinStyle::kFull);
         ++second_pressed;  // odd
@@ -2354,9 +2415,9 @@ void test_style_keys_are_not_echoed_back() {
     });
     for (const int gap_ms : {0, 22, 30, 44}) {
         if (words_second.load() % 2 == 1) ++words_second;
-        mgr.set_input_style(t.id(), true, !words_before);
+        mgr.set_english_style(t.id(), !words_before);
         if (gap_ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(gap_ms));
-        mgr.set_input_style(t.id(), true, words_before);
+        mgr.set_english_style(t.id(), words_before);
         ++words_second;
         settled();
         CHECK(words() == words_before);
@@ -2370,16 +2431,16 @@ void test_style_keys_are_not_echoed_back() {
     std::this_thread::sleep_for(std::chrono::milliseconds(2200));
     std::string json;
     CHECK(writer.submit(cxxime::UserConfigMutationKind::kMergePatch,
-                        "{\"engine\":{\"input_style\":\"initials\"}}", &json, &error));
-    CHECK(style() == cxxime::PinyinStyle::kInitials);
+                        "{\"engine\":{\"input_style\":\"shuangpin\"}}", &json, &error));
+    CHECK(style() == cxxime::PinyinStyle::kShuangpin);
     CHECK(writer.submit(cxxime::UserConfigMutationKind::kMergePatch,
                         "{\"engine\":{\"input_style\":\"full\"}}", &json, &error));
     CHECK(style() == cxxime::PinyinStyle::kFull);
     // And a key afterwards still goes through.
-    mgr.set_pinyin_style(t.id(), cxxime::PinyinStyle::kInitials);
+    mgr.set_pinyin_style(t.id(), cxxime::PinyinStyle::kShuangpin);
     settled();
-    CHECK(style() == cxxime::PinyinStyle::kInitials);
-    CHECK(read_file(cxxime::user_data_path("default.json")).find("initials") != std::string::npos);
+    CHECK(style() == cxxime::PinyinStyle::kShuangpin);
+    CHECK(read_file(cxxime::user_data_path("default.json")).find("shuangpin") != std::string::npos);
     writer.stop();
     mgr.set_config_patch_handler({});
     end_session(mgr, t.id());
@@ -2596,8 +2657,10 @@ void test_apostrophe_separates_syllables() {
     CHECK(quote.status == cxxime::IPCStatus::OK && !quote.composing);
     CHECK(quote.commit_text == "\xE2\x80\x98");  // ‘
 
-    // Initials only: the same presentation code.
-    CHECK(dispatch_set_input_style(world.mgr(), t.id(), 2).status == cxxime::IPCStatus::OK);
+    // The old initials bits (Windows 1.8.3 removed the style, #79) type full pinyin: an
+    // abbreviation with an apostrophe keeps it.
+    CHECK(dispatch_set_input_style(world.mgr(), t.id(), 2).ime_status.pinyin_style() ==
+          cxxime::PinyinStyle::kFull);
     t.clear_committed();
     CHECK(type_whole(t, "x'a"));
     CHECK(t.last().preedit == "x'a" && t.last().preedit_cursor_bytes == 3);
@@ -2619,6 +2682,267 @@ void test_apostrophe_separates_syllables() {
     CHECK(plain.last().preedit_cursor_bytes == 5 && !plain.last().presentation.has_syllable_boundaries);
     end_session(world.mgr(), plain.id());
     end_session(world.mgr(), t.id());
+}
+
+// Issue #69 (Windows 1.8.2): the expanded candidate panel, as the shell drives it. Only a session
+// whose shell declared the capability and whose window draws the panel (expand_supported, with
+// every key) opens it; the view of the session goes with every answer.
+void test_expanded_panel() {
+    World world;
+    SessionManager& mgr = world.mgr();
+    auto next = std::make_shared<cxxime::Config>(*world.config());
+    next->layout = "horizontal";
+    next->expand_on_down = true;
+    CHECK(mgr.apply_config(next));
+    constexpr std::uint64_t kExpanding = kMacCapabilities | cxxime::kClientCapabilityExpandedPanel;
+
+    // The capability is kept (start_session) and the view comes with the keys.
+    Typist t(mgr, kExpanding);
+    CHECK(mgr.client_capabilities(t.id()) == kExpanding);
+    t.expand_supported = true;
+    t.text("shi");
+    CHECK(t.last().composing && t.last().presentation.candidates.items.size() >= 2);
+    CHECK(t.last().expanded && t.last().expanded->allowed && !t.last().expanded->open);
+    const std::string first_page = t.first_candidate();
+
+    // Down opens it; the key up does not close it.
+    const KeyDispatchOutput down = t.key(VK_DOWN);
+    CHECK(down.status == cxxime::IPCStatus::OK && down.composing);
+    CHECK(down.expanded && down.expanded->open);
+    CHECK(down.expanded && down.expanded->cells.size() > t.last().presentation.candidates.items.size());
+    CHECK(down.expanded && down.expanded->cells.size() <= cxxime::kExpandedCandidateCapacity);
+    CHECK(t.last().expanded && t.last().expanded->open);
+    KeyDispatchOutput status = dispatch_refresh_candidates(mgr, t.id());
+    CHECK(status.expanded && status.expanded->open);
+    // The Caps Lock key up never reaches the engine, but its answer still carries the open panel.
+    const KeyDispatchOutput caps_up = t.send(VK_CAPITAL, 0, true);
+    CHECK(caps_up.eaten && caps_up.key_up_handled);
+    CHECK(caps_up.expanded && caps_up.expanded->open);
+
+    // The button and the wheel: close, open, a step.
+    CHECK(t.panel(cxxime::ExpandedPanelAction::kClose).expanded &&
+          !t.last().expanded->open);
+    CHECK(t.panel(cxxime::ExpandedPanelAction::kOpen).expanded && t.last().expanded->open);
+    const int highlighted = t.last().expanded->highlighted;
+    const KeyDispatchOutput step = t.panel(cxxime::ExpandedPanelAction::kStepNext);
+    CHECK(step.status == cxxime::IPCStatus::OK && step.composing && step.expanded && step.expanded->open);
+    CHECK(step.expanded && step.expanded->highlighted != highlighted);
+
+    // A click on a cell commits it.
+    const cxxime::ExpandedCandidateView view = *t.last().expanded;
+    const std::size_t pick = view.cells.size() - 1;
+    const int global_index = view.first_index + static_cast<int>(pick);
+    t.clear_committed();
+    const KeyDispatchOutput clicked = t.click_global(global_index);
+    CHECK(clicked.status == cxxime::IPCStatus::OK && !clicked.composing);
+    CHECK(clicked.commit_text == view.cells[pick].text);
+    CHECK(!clicked.expanded || !clicked.expanded->open);
+    // Nothing typed: no panel to act on.
+    CHECK(t.panel(cxxime::ExpandedPanelAction::kOpen).status ==
+          cxxime::IPCStatus::ERR_ENGINE_PROCESS_FAILED);
+
+    // A window that cannot draw it (the shell says so with the key): Down moves as before.
+    t.expand_supported = false;
+    t.text("shi");
+    CHECK(t.first_candidate() == first_page);
+    CHECK(!t.last().expanded);
+    t.key(VK_DOWN);
+    CHECK(!t.last().expanded || !t.last().expanded->open);
+    t.key(VK_ESCAPE);
+    end_session(mgr, t.id());
+
+    // A shell that did not declare it: never, whatever the key says.
+    Typist plain(mgr);
+    plain.expand_supported = true;
+    plain.text("shi");
+    plain.key(VK_DOWN);
+    CHECK(plain.last().composing && !plain.last().expanded);
+    end_session(mgr, plain.id());
+}
+
+// Issue #63 (Windows 1.8.2): punctuation.auto_pair, where the shell read the text around the caret.
+void test_auto_pair() {
+    World world;
+    SessionManager& mgr = world.mgr();
+    auto next = std::make_shared<cxxime::Config>(*world.config());
+    next->punctuation_auto_pair = true;
+    CHECK(mgr.apply_config(next));
+    Typist t(mgr);
+    const auto read = [](std::uint32_t before, std::uint32_t after) {
+        cxxime::CaretText caret;
+        caret.readable = true;
+        caret.before = before;
+        caret.after = after;
+        return caret;
+    };
+
+    // ( at the end of the text: the pair, the caret between them.
+    t.next_caret = read(0, 0);
+    KeyDispatchOutput out = t.key('9', cxxime::kKeyModifierShift);
+    CHECK(out.status == cxxime::IPCStatus::OK && !out.composing);
+    CHECK(out.commit_text == "\xEF\xBC\x88\xEF\xBC\x89");  // （）
+    CHECK(out.caret_shift == -1);
+    // ) right before the ） typed with it: steps over it, nothing typed.
+    t.next_caret = read(0xFF08, 0xFF09);
+    out = t.key('0', cxxime::kKeyModifierShift);
+    CHECK(out.status == cxxime::IPCStatus::OK && out.eaten);
+    CHECK(out.commit_text.empty() && out.caret_shift == 1);
+    // Not read (a client whose caret move is not verified): as before.
+    out = t.key('9', cxxime::kKeyModifierShift);
+    CHECK(out.commit_text == "\xEF\xBC\x88" && out.caret_shift == 0);
+    // Only the character before known: no pair either.
+    cxxime::CaretText before_only;
+    before_only.before_only = true;
+    t.next_caret = before_only;
+    out = t.key('9', cxxime::kKeyModifierShift);
+    CHECK(out.commit_text == "\xEF\xBC\x88" && out.caret_shift == 0);
+    // A pair after a composition: the composition and the pair, the caret between the symbols.
+    t.text("ni");
+    t.next_caret = read(0, 0);
+    out = t.key('9', cxxime::kKeyModifierShift);
+    CHECK(out.status == cxxime::IPCStatus::OK && !out.composing);
+    CHECK(out.commit_text.size() > 6 &&
+          out.commit_text.compare(out.commit_text.size() - 6, 6, "\xEF\xBC\x88\xEF\xBC\x89") == 0);
+    CHECK(out.caret_shift == -1);
+    end_session(mgr, t.id());
+}
+
+// engine.auto_space (Windows 1.8.2): the shell reads the character before the caret only
+// (caretBeforeWanted); a word after an English letter is spaced from it.
+void test_auto_space_before_caret() {
+    World world;
+    SessionManager& mgr = world.mgr();
+    CHECK(world.config()->english_spaced());
+    Typist t(mgr);
+    cxxime::CaretText caret;
+    caret.before_only = true;
+    caret.before = 'a';
+    t.next_caret = caret;
+    t.text("xie");
+    t.clear_committed();
+    t.key(VK_SPACE);
+    CHECK(t.committed().size() > 1 && t.committed()[0] == ' ');
+    // Nothing read before the caret: no space is guessed.
+    t.text("xie");
+    t.clear_committed();
+    t.key(VK_SPACE);
+    CHECK(!t.committed().empty() && t.committed()[0] != ' ');
+    // A Chinese character before the caret: none either.
+    caret.before = 0x4F60;  // 你
+    t.next_caret = caret;
+    t.text("xie");
+    t.clear_committed();
+    t.key(VK_SPACE);
+    CHECK(!t.committed().empty() && t.committed()[0] != ' ');
+    end_session(mgr, t.id());
+}
+
+// Windows 1.8.3: nothing typed in a password or private box is learned (the engine's
+// private_input_): neither a candidate picked nor English letters committed with Enter. Elsewhere
+// letters committed with Enter in Chinese input become an English word of the user's.
+void test_private_box_learns_nothing() {
+    World world;
+    SessionManager& mgr = world.mgr();
+    const auto preferences = [&] {
+        return mgr.query_lexicon_entries(cxxime::LexiconResource::kCandidatePreference, "",
+                                         cxxime::UserDictKind::PINYIN, 0, 1, false)
+            .resource_total;
+    };
+    const auto english_word = [](const std::string& typed) {
+        const auto english = cxxime::EnglishLearning::shared();
+        return english && english->is_user_word(typed);
+    };
+    Typist t(mgr);
+    CHECK(dispatch_set_context(mgr, t.id(), "", cxxime::kContextPrivate) == cxxime::IPCStatus::OK);
+    const std::size_t before = preferences();
+    t.text("shi");
+    CHECK(t.last().presentation.candidates.items.size() >= 2);
+    t.click(1);
+    CHECK(preferences() == before);
+    for (int i = 0; i < 3; ++i) {
+        t.text("zyqtest");
+        t.clear_committed();
+        t.key(VK_RETURN);
+        CHECK(t.committed() == "zyqtest");
+    }
+    CHECK(!english_word("zyqtest"));
+    end_session(mgr, t.id());
+
+    // The same in a box that is not private.
+    Typist open(mgr);
+    CHECK(dispatch_set_context(mgr, open.id(), "", cxxime::kContextTextRead) == cxxime::IPCStatus::OK);
+    open.text("shi");
+    open.click(1);
+    CHECK(preferences() == before + 1);
+    for (int i = 0; i < 3; ++i) {
+        open.text("zyqtest");
+        open.clear_committed();
+        open.key(VK_RETURN);
+        CHECK(open.committed() == "zyqtest");
+    }
+    CHECK(english_word("zyqtest"));
+    end_session(mgr, open.id());
+}
+
+// Issue #64 (Windows 1.8.3): a typo the engine reads as other letters is marked in the preedit
+// (the corrected range, display and logical) while a candidate that corrects it is highlighted;
+// Enter commits the letters as typed.
+void test_corrected_range_and_enter() {
+    World world;
+    Typist t(world.mgr());
+    // "yinweo" does not read as pinyin: the candidates of "yinwei" come after the list as typed.
+    t.text("yinweo");
+    CHECK(t.last().composing && !t.last().presentation.candidates.items.empty());
+    bool marked = false;
+    for (int i = 0; i < 9 && !marked; ++i) {
+        const KeyDispatchOutput& shown = t.last();
+        const PreeditText& display = shown.presentation.display_preedit;
+        const PreeditText& logical = shown.presentation.logical_preedit;
+        if (display.corrected_start < display.corrected_end) {
+            marked = true;
+            std::printf("corrected: preedit %s, range %u..%u (logical %u..%u), highlighted %d\n",
+                        shown.preedit.c_str(), static_cast<unsigned>(display.corrected_start),
+                        static_cast<unsigned>(display.corrected_end),
+                        static_cast<unsigned>(logical.corrected_start),
+                        static_cast<unsigned>(logical.corrected_end),
+                        shown.presentation.candidates.highlighted);
+            CHECK(display.corrected_end <= display.text.size());
+            CHECK(logical.corrected_start < logical.corrected_end &&
+                  logical.corrected_end <= logical.text.size());
+            CHECK(shown.presentation.corrected_end_bytes > shown.presentation.corrected_start_bytes);
+            break;
+        }
+        t.key(VK_DOWN);
+    }
+    CHECK(marked);
+    t.clear_committed();
+    const KeyDispatchOutput enter = t.key(VK_RETURN);
+    CHECK(enter.status == cxxime::IPCStatus::OK && !enter.composing);
+    CHECK(t.committed() == "yinweo");
+    // As typed, without a typo: no range.
+    t.text("nihao");
+    CHECK(t.last().presentation.display_preedit.corrected_start ==
+          t.last().presentation.display_preedit.corrected_end);
+    t.key(VK_ESCAPE);
+    end_session(world.mgr(), t.id());
+}
+
+// Windows 1.8.2: the Shoudao shuangpin scheme (5 in the status).
+void test_shoudao_status() {
+    World world;
+    SessionManager& mgr = world.mgr();
+    auto next = std::make_shared<cxxime::Config>(*world.config());
+    next->pinyin_style = cxxime::PinyinStyle::kShuangpin;
+    next->shuangpin_scheme = "shoudao_shuangpin";
+    CHECK(mgr.apply_config(next));
+    Typist t(mgr);
+    const cxxime::ImeStatus status = dispatch_get_status(mgr, t.id()).ime_status;
+    CHECK(status.pinyin_style() == cxxime::PinyinStyle::kShuangpin);
+    CHECK(status.shuangpin_scheme() == 5);
+    t.text("nihd");  // the scheme's sample: ni hao
+    CHECK(t.last().composing && t.first_candidate() == "\xE4\xBD\xA0\xE5\xA5\xBD");  // 你好
+    t.key(VK_ESCAPE);
+    end_session(mgr, t.id());
 }
 
 void test_apostrophe_cursor_focus_and_editing() {
@@ -2789,6 +3113,12 @@ int main() {
         {"default shortcuts on macOS", test_default_shortcuts_on_macos},
         {"apostrophe separates syllables", test_apostrophe_separates_syllables},
         {"apostrophe: cursor, focus, editing", test_apostrophe_cursor_focus_and_editing},
+        {"expanded panel", test_expanded_panel},
+        {"private box learns nothing", test_private_box_learns_nothing},
+        {"corrected range and Enter", test_corrected_range_and_enter},
+        {"Shoudao status", test_shoudao_status},
+        {"auto pair", test_auto_pair},
+        {"auto space before the caret", test_auto_space_before_caret},
     };
     // ZHIYI_TEST_ONLY=text: only the tests whose name has it (while working on one).
     const char* only = std::getenv("ZHIYI_TEST_ONLY");

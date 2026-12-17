@@ -409,7 +409,8 @@ func registerPackLogicTests() {
         await bench.press(.voice(.senseVoice))
         TestKit.expectEqual(keys(bench.controller.voices[.senseVoice]?.note), ["voice.failed_disk"])
         bench.controller.askRemove(.voice(.qwen))
-        TestKit.expectEqual(keys(bench.controller.question?.text), ["voice.remove_confirm"])
+        // Which model, and what happens when it is the chosen one (voice.remove_model_confirm, 1.8.2).
+        TestKit.expectEqual(bench.controller.question?.text, .filled("voice.remove_model_confirm", [.shortName(.key("models.row_qwen"))]))
         await bench.answer(true)
         TestKit.expect(bench.controller.voices[.qwen]?.installed == nil)
         TestKit.expectEqual(bench.events, [.installed(.voice(.qwen)), .removed(.voice(.qwen))])
@@ -466,10 +467,10 @@ func registerPackLogicTests() {
         await bench.answer(true)
         TestKit.expectEqual(bench.controller.translator.installed?.version, 3)
         TestKit.expect(!bench.controller.isBusy)
-        // A voice package says which model it is, and is installed.
+        // A voice package is installed; it chooses nothing (Windows 1.8.2, R5: no event before it).
         bench.events = []
         await bench.controller.importPackage(bench.voicePackage(.qwen, version: 2), from: .voice)?.value
-        TestKit.expectEqual(bench.events, [.voicePackageChosen(.qwen), .installed(.voice(.qwen))])
+        TestKit.expectEqual(bench.events, [.installed(.voice(.qwen))])
         TestKit.expectEqual(bench.controller.voices[.qwen]?.installed?.version, 2)
         TestKit.expectEqual(bench.release.server.requests.count, 0)
     }
@@ -479,9 +480,12 @@ func registerPackLogicTests() {
         await bench.controller.load()
         let voice = bench.voicePackage(.senseVoice, version: 1)
         await bench.controller.importPackage(voice, from: .translator)?.value
-        TestKit.expectEqual(keys(bench.notice), ["offline.wrong_kind", "offline.kind_voice", "offline.place_voice"])
+        // Where it belongs is the built-in model's card on its page (offline.place_*_web, Windows 1.8.2).
+        TestKit.expectEqual(keys(bench.notice), ["offline.wrong_kind", "offline.kind_voice", "offline.place_voice_web", "nav.voice"])
         await bench.controller.importPackage(bench.translatorPackage(version: 2), from: .glossary)?.value
-        TestKit.expectEqual(keys(bench.notice), ["offline.wrong_kind", "offline.kind_translator", "offline.place_translator"])
+        TestKit.expectEqual(keys(bench.notice), ["offline.wrong_kind", "offline.kind_translator", "offline.place_translator_web", "nav.learning"])
+        await bench.controller.importPackage(voice, from: .learning)?.value
+        TestKit.expectEqual(keys(bench.notice), ["offline.wrong_kind", "offline.kind_voice", "offline.place_voice_web", "nav.voice"])
         await bench.controller.importPackage(bench.packPackage([("zh", "en", 1, testGlossary("zh", "en", version: 1))]), from: .voice)?.value
         TestKit.expectEqual(keys(bench.notice), ["offline.wrong_kind", "offline.kind_glossary", "offline.place_glossary"])
         writeData(Data("x".utf8), to: voice.appendingPathComponent("voice.json.sig"))
@@ -494,8 +498,8 @@ func registerPackLogicTests() {
         TestKit.expectEqual(keys(bench.notice), ["mac.packs.pick_manifest"])
         await bench.controller.importPackage(bench.translatorPackage(version: 2, minApp: "8.0.0"), from: .translator)?.value
         TestKit.expectEqual(bench.notice, .key("learning.translator_needs_app", args: ["8.0.0"]))
-        await bench.controller.importPackage(bench.translatorPackage(version: 2, prompt: "other"), from: .translator)?.value
-        TestKit.expectEqual(keys(bench.notice), ["mac.packs.unsupported_model"])
+        await bench.controller.importPackage(bench.translatorPackage(version: 2, prompt: "other"), from: .learning)?.value
+        TestKit.expectEqual(keys(bench.notice), ["mac.packs.unsupported_model"], "the Learning page's import takes the model too")
         TestKit.expectEqual(packTree(bench.data.current), ["glossary/"])
         TestKit.expectEqual(bench.events, [])
     }
@@ -556,25 +560,11 @@ func registerPackLogicTests() {
         TestKit.expectEqual(bench.controller.problem, nil, "repaired")
     }
 
-    TestKit.test("packs page: only the selected voice model turns voice input on or off") {
-        for selected in VoiceModelKind.allCases {
-            let other: VoiceModelKind = selected == .qwen ? .senseVoice : .qwen
-            TestKit.expectEqual(PackEvent.installed(.voice(selected)).voiceEnable(selected: selected), true)
-            TestKit.expectEqual(PackEvent.removed(.voice(selected)).voiceEnable(selected: selected), false)
-            TestKit.expectEqual(PackEvent.installed(.voice(other)).voiceEnable(selected: selected), nil, "another model came")
-            TestKit.expectEqual(PackEvent.removed(.voice(other)).voiceEnable(selected: selected), nil, "another model went")
-            for event: PackEvent in [.installed(.translator), .removed(.translator), .removed(.glossary("zh-en")),
-                                     .voicePackageChosen(selected)] {
-                TestKit.expectEqual(event.voiceEnable(selected: selected), nil, "\(event)")
-            }
-        }
-    }
-
     TestKit.test("packs page: Import from file is disabled exactly while it would do nothing") {
         let bench = Bench()
         let pack = bench.controller
         await pack.load()
-        for place in [PackImportPlace.glossary, .translator, .voice] { TestKit.expect(pack.canImport(place), place.rawValue) }
+        for place in [PackImportPlace.glossary, .translator, .voice, .learning] { TestKit.expect(pack.canImport(place), place.rawValue) }
         let files = voiceFiles(.qwen, size: 2000)
         bench.release.publish(voiceManifest(version: 1, files: files.map { packFile($0.0, $0.1) }), at: "voice/voice-qwen3-asr.json")
         for (name, data) in files { bench.release.server.put("voice/" + name, ServedFile(body: data, stallAfter: 50)) }
@@ -588,9 +578,17 @@ func registerPackLogicTests() {
         TestKit.expect(pack.canImport(.voice))
         let importing = pack.importPackage(bench.translatorPackage(version: 2), from: .translator)
         TestKit.expect(importing != nil && !pack.canImport(.translator), "while an import of the place runs")
+        TestKit.expect(!pack.canImport(.learning), "the Learning page's import may bring the model")
         TestKit.expect(pack.canImport(.voice))
         await importing?.value
         TestKit.expect(pack.canImport(.translator))
+        // The Learning page's one import may bring either: neither card imports meanwhile.
+        let either = pack.importPackage(bench.translatorPackage(version: 3), from: .learning)
+        TestKit.expect(either != nil && !pack.canImport(.translator) && !pack.canImport(.glossary) && !pack.canImport(.learning))
+        TestKit.expect(pack.canImport(.voice))
+        await either?.value
+        TestKit.expectEqual(pack.translator.installed?.version, 3)
+        TestKit.expect(pack.canImport(.learning) && pack.canImport(.glossary))
     }
 
     TestKit.test("packs page: what an unfinished install left can be removed, and only that") {
@@ -834,8 +832,8 @@ func registerPackLogicTests() {
         })
         used.remove("lang.")  // completed by the language code
         used.formUnion(GlossaryCatalog.pairs.map { "lang." + $0.target })
-        used.formUnion(["glossary", "translator", "voice"].flatMap { ["offline.kind_" + $0, "offline.place_" + $0] })
-        used.subtract(["offline.kind_", "offline.place_"])
+        used.formUnion(["glossary", "translator", "voice"].map { "offline.kind_" + $0 })
+        used.subtract(["offline.kind_"])
         TestKit.expect(used.count > 45, "\(used.count)")
         let errors: [PackError] = [.notFound, .network, .invalid, .disk(28), .unreadable, .ambiguous, .cancelled, .needsApp("9"),
                                    .unsupportedModel, .moving, .busy, .stateUnreadable(path: "/p")]
@@ -857,8 +855,9 @@ func registerPackLogicTests() {
             TestKit.expect(status.contains("v2") && status.contains("1.7") && status.contains("40834") && !status.contains("{"), status)
             let older = LocalText.key("offline.older", args: ["3", "5"]).resolve(strings)
             TestKit.expect(older.contains("v3") && older.contains("v5"), older)
-            let wrong = LocalText.key("offline.wrong_kind", named: ["0": .key("offline.kind_voice"), "1": .key("offline.place_voice")]).resolve(strings)
-            TestKit.expect(!wrong.contains("{") && wrong.contains(strings("offline.kind_voice")) && wrong.contains(strings("offline.place_voice")), wrong)
+            let wrong = LocalText.key("offline.wrong_kind", named: ["0": .key("offline.kind_voice"),
+                                                                    "1": PackController.place(of: .voice)]).resolve(strings)
+            TestKit.expect(!wrong.contains("{") && wrong.contains(strings("offline.kind_voice")) && wrong.contains(strings("nav.voice")), wrong)
         }
     }
 }

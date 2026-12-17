@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
-// Voice input's keys, on the Models page (settings/editor_voice_panel.cc; docs/voice-input.md), and the rules
-// by which they move together. voice.key_mode is a box of the Keys page (SchemaKeys.swift).
-// voice.device (the Windows graphics card; macOS recognizes on the CPU), voice.max_seconds,
+// Voice input's keys, on the Voice input page (settings/web/pages/voice.js, Windows 1.8.2;
+// docs/voice-input.md), and what the switch may do. The voice key itself is a switch key
+// (SwitchKeys.swift). voice.device (the Windows graphics card; macOS recognizes on the CPU), voice.max_seconds,
 // voice.auto_stop_ms and voice.min_gpu_memory_mb have no control and are never written. See
 // ConfigSchema.swift.
 
@@ -20,6 +20,12 @@ extension ConfigSchema {
         .init("voice.model", .choice(voiceModels), default: .string("sensevoice"), from: .defaultsFile),
         .init("voice.language", .choice(voiceLanguages), default: .string("auto"), from: .defaultsFile),
         .init("voice.itn", .bool, default: .bool(true), from: .defaultsFile),
+    ]
+
+    /// The Voice input page's keys: the switch, the built-in model, the recognition settings and how
+    /// the voice key is pressed.
+    static let voicePageSpecs: [ConfigKeySpec] = voiceSpecs + [
+        .init("voice.key_mode", .choice(voiceKeyModes), default: .string("tap"), from: .defaultsFile),
     ]
 }
 
@@ -51,22 +57,15 @@ enum VoiceRules {
         document.value(at: key.path) ?? ConfigSchema.spec(for: key)?.defaultValue
     }
 
-    /// Turning voice input on without an installed model, or without a program that recognizes.
-    /// (Windows saves voice.enable as false then: read_voice.)
+    /// Turning voice input on by its key alone while the choice is the built-in model and that is not
+    /// installed, or nothing recognizes (Windows saves voice.enable as false then: read_voice). The
+    /// page's switch is ModelsController.setFeature, which also puts a paused plugin back (R3); a
+    /// chosen plugin, served or paused, is not refused here. Choosing a model never moves the switch
+    /// (R7).
     static func refuses(settingKey key: ConfigKey, to value: JSONValue, in document: JSONValue, gate: () -> VoiceGate) -> Bool {
         guard key == VoiceKeys.enable, value == .bool(true), current(key, document) != value,
-              ModelRules.plugin(.voice, in: document) == nil else { return false }
+              RoleValue.plugin(of: ModelRules.choiceValue(.voice, in: document)) == nil else { return false }
         let gate = gate()
         return !gate.available || gate.installed(.named(current(VoiceKeys.model, document)?.stringValue)) != true
-    }
-
-    /// Choosing a model that is not installed turns voice input off, as the Windows page does.
-    static func implied(settingKey key: ConfigKey, to value: JSONValue, in document: JSONValue,
-                        gate: () -> VoiceGate) -> [(ConfigKey, JSONValue)] {
-        guard key == VoiceKeys.model, current(key, document) != value, current(VoiceKeys.enable, document) == .bool(true),
-              // A voice plugin recognizes, whatever built-in model is named.
-              ModelRules.plugin(.voice, in: document) == nil,
-              gate().installed(.named(value.stringValue)) == false else { return [] }
-        return [(VoiceKeys.enable, .bool(false))]
     }
 }

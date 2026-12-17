@@ -1,10 +1,13 @@
 # Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 #
-# Makes the dictionary bundle the session test reads, once (the first run takes about a minute):
+# Makes the dictionary bundle the session test reads (the first run takes about a minute):
 #   cmake -DSOURCE_DIR=... -DOUTPUT_DIR=... -DTOPN_BUILDER=... -DSCHEME_TOOL=... -DPYTHON=...
 #         -P prepare_test_data.cmake
-# The same steps as "Runtime data" in platform/README.md, and themes.json for ConfigStore. Delete
-# OUTPUT_DIR to make it again after the data changed (not while a test run uses it).
+# The same steps as "Runtime data" in platform/README.md, and themes.json for ConfigStore. The
+# bundle is made again whenever an input changed: .complete holds the stamp of the inputs (the list
+# of mac/package/dictionary_inputs.sh, which build_app.sh uses for the app's dictionaries, the files
+# copied below and this script). A bundle kept from older data would hide engine bugs (letter
+# words, the shuangpin tables of a newer compiler).
 
 # The bundle is made in a private folder next to OUTPUT_DIR and renamed into place when it is
 # complete, so that a reader (another ctest run on the same build folder, a test that starts late)
@@ -13,9 +16,43 @@
 # both when two runs started together, and every test that read the bundle then failed at its next
 # open of a dictionary.
 
-if(EXISTS "${OUTPUT_DIR}/.complete")
-    message(STATUS "dictionary bundle already in ${OUTPUT_DIR}")
+set(COPIED_FILES default.json punctuation.json english.words.tsv uv_chars.tsv themes.json)
+execute_process(
+    COMMAND /bin/bash -c ". \"$1/mac/package/dictionary_inputs.sh\" && zy_dictionary_stamp \"$1\" \"$2\" \"$3\""
+            stamp "${SOURCE_DIR}" "${TOPN_BUILDER}" "${SCHEME_TOOL}"
+    RESULT_VARIABLE stamp_result
+    OUTPUT_VARIABLE input_stamp
+    ERROR_VARIABLE stamp_error
+    OUTPUT_STRIP_TRAILING_WHITESPACE)
+if(NOT stamp_result EQUAL 0 OR input_stamp STREQUAL "")
+    message(FATAL_ERROR "the stamp of the dictionary inputs failed (${stamp_result}): ${stamp_error}")
+endif()
+set(stamp_text "${input_stamp}")
+foreach(name ${COPIED_FILES})
+    file(SHA256 "${SOURCE_DIR}/data/${name}" copied_hash)
+    string(APPEND stamp_text " ${name}=${copied_hash}")
+endforeach()
+file(SHA256 "${CMAKE_CURRENT_LIST_FILE}" script_hash)
+string(APPEND stamp_text " script=${script_hash}")
+string(SHA256 STAMP "${stamp_text}")
+
+# The stamp of the bundle at `dir`, or "" when it has none.
+function(bundle_stamp dir out)
+    set(value "")
+    if(EXISTS "${dir}/.complete")
+        file(READ "${dir}/.complete" value)
+        string(STRIP "${value}" value)
+    endif()
+    set(${out} "${value}" PARENT_SCOPE)
+endfunction()
+
+bundle_stamp("${OUTPUT_DIR}" existing)
+if(existing STREQUAL STAMP)
+    message(STATUS "dictionary bundle up to date in ${OUTPUT_DIR}")
     return()
+endif()
+if(NOT existing STREQUAL "")
+    message(STATUS "dictionary inputs changed: making the bundle in ${OUTPUT_DIR} again")
 endif()
 if(NOT PYTHON)
     message(FATAL_ERROR "python3 was not found: it is needed to make the dictionary bundle")
@@ -38,17 +75,18 @@ if(NOT result EQUAL 0)
     file(REMOVE_RECURSE "${STAGE_DIR}")
     message(FATAL_ERROR "prepare_dictionary_bundle.py failed (${result}):\n${output}")
 endif()
-foreach(name default.json punctuation.json english.words.tsv uv_chars.tsv themes.json)
+foreach(name ${COPIED_FILES})
     file(COPY "${SOURCE_DIR}/data/${name}" DESTINATION "${STAGE_DIR}")
 endforeach()
-file(WRITE "${STAGE_DIR}/.complete" "ok\n")
+file(WRITE "${STAGE_DIR}/.complete" "${STAMP}\n")
 
 # Publish: a rename of the whole folder. When another maker was first, its bundle stays (the files
 # are the same ones; a reader may already have them open) and ours is thrown away. A folder that is
-# there without .complete is what an interrupted older maker left; it is replaced.
+# there without this stamp (an interrupted older maker, or a bundle of older inputs) is replaced.
 execute_process(COMMAND ${CMAKE_COMMAND} -E rename "${STAGE_DIR}" "${OUTPUT_DIR}"
                 RESULT_VARIABLE renamed OUTPUT_QUIET ERROR_QUIET)
-if(NOT renamed EQUAL 0 AND NOT EXISTS "${OUTPUT_DIR}/.complete")
+bundle_stamp("${OUTPUT_DIR}" published)
+if(NOT renamed EQUAL 0 AND NOT published STREQUAL STAMP)
     file(REMOVE_RECURSE "${OUTPUT_DIR}")
     execute_process(COMMAND ${CMAKE_COMMAND} -E rename "${STAGE_DIR}" "${OUTPUT_DIR}"
                     RESULT_VARIABLE renamed OUTPUT_QUIET ERROR_QUIET)
@@ -56,7 +94,8 @@ endif()
 if(EXISTS "${STAGE_DIR}")
     file(REMOVE_RECURSE "${STAGE_DIR}")
 endif()
-if(NOT EXISTS "${OUTPUT_DIR}/.complete")
+bundle_stamp("${OUTPUT_DIR}" published)
+if(NOT published STREQUAL STAMP)
     message(FATAL_ERROR "could not put the dictionary bundle in place at ${OUTPUT_DIR} (${renamed})")
 endif()
 message(STATUS "dictionary bundle made in ${OUTPUT_DIR}")

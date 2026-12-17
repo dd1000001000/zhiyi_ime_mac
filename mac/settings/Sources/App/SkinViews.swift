@@ -24,6 +24,15 @@ struct SkinList: View {
                 .textSelection(.enabled)
         }
         if !skins.loaded && skins.problem == nil { ProgressView().controlSize(.small) }
+        // Not a key of its own: skin and theme_follow_system together (SkinController.setFollowing).
+        Toggle(isOn: Binding(get: { skins.following }, set: { on in Task { await skins.setFollowing(on) } })) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(text.tr("skin.follow"))
+                HintText(text.tr("skin.follow_hint"))
+            }
+        }
+        .disabled(!skins.loaded || skins.working)
+        .searchAnchor("skin-follow")
         if !rows.isEmpty {
             VStack(spacing: 2) {
                 ForEach(rows) { SkinRowView(row: $0, chosen: $0.id == chosen) }
@@ -32,9 +41,17 @@ struct SkinList: View {
             .accessibilityLabel(text.tr("skin.list_label"))
         }
         HStack {
-            Button(text.tr("skin.use")) { Task { await skins.use(chosen) } }
-                .buttonStyle(.borderedProminent)
-                .disabled(!(row?.canUse ?? false) || (row?.inUse ?? false) || skins.working)
+            // While following, the row is chosen for a mode instead (skin.js).
+            if skins.following {
+                Button(text.tr("skin.use_light")) { Task { await skins.use(chosen, dark: false) } }
+                    .disabled(!(row?.canLight ?? false) || (row?.forLight ?? false) || skins.working)
+                Button(text.tr("skin.use_dark")) { Task { await skins.use(chosen, dark: true) } }
+                    .disabled(!(row?.canDark ?? false) || (row?.forDark ?? false) || skins.working)
+            } else {
+                Button(text.tr("skin.use")) { Task { await skins.use(chosen) } }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!(row?.canUse ?? false) || (row?.inUse ?? false) || skins.working)
+            }
             Button(text.tr("skin.import")) { chooseSkinToImport() }
                 .disabled(skins.tool == nil || skins.working)
             Button(text.tr("skin.rename")) { skins.startRename(chosen, strings: text.strings) }
@@ -73,7 +90,8 @@ struct SkinList: View {
 }
 
 /// A skin: its small picture, its name and tags, and what it says about itself. A click picks it
-/// for the buttons below, a double click uses it.
+/// for the buttons below, a double click uses it (not while following the appearance: which mode
+/// would it be for).
 struct SkinRowView: View {
     let row: SkinRow
     let chosen: Bool
@@ -105,7 +123,10 @@ struct SkinRowView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .simultaneousGesture(TapGesture(count: 2).onEnded { Task { await skins.use(row.id) } })
+        .simultaneousGesture(TapGesture(count: 2).onEnded {
+            guard !skins.following else { return }
+            Task { await skins.use(row.id) }
+        })
         .accessibilityAddTraits(chosen ? .isSelected : [])
     }
 }

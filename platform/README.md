@@ -62,14 +62,16 @@ such as `!` hold Shift). Everything else is written in braces:
 | `{shift}` `{rshift}` `{ctrl}` `{rctrl}` | the modifier tapped alone |
 | `{ctrl+;}` `{ctrl+space}` `{shift+space}` `{ctrl+.}` `{ctrl+1}` `{shift+u}` `{alt+a}` | combinations |
 | `{select:3}` | a mouse click on the third candidate shown |
-| `{reload}` | the input method restarts: learning is saved and read back |
+| `{reload}` | the input method restarts: learning is saved and read back (the candidate preferences, English learning, the fuzzy pinyin picks `learning_fuzzy.txt` and the inputs not to correct again `learning_typo.txt`) |
 | `{{` | the key `{` |
 
 Output is one JSON line per case, the state after its last key: `line`, `schema`, `keys`,
 `committed` (all text the engine typed), `passed` (keys the engine left to the application),
 `composing`, `preedit`, `page`, `page_offset`, `highlighted`, `more`, `candidates` (`text`,
 `comment`, `learned`), `chinese`, and `error` when the case could not be run. Exit status: 0, 1
-(could not start), 2 (some case had an error).
+(could not start), 2 (some case had an error). The preedit is the session's: syllable or word
+boundaries, aux letters, the spaces of `engine.auto_space` and the keys a typo correction reads
+as other letters (issue #64) are worked out as `SessionManager` does.
 
 Every case starts from a new, empty user data directory under `$TMPDIR`, removed afterwards (a
 crash leaves it there), and the real user data is not opened. The query deadline is 0 and

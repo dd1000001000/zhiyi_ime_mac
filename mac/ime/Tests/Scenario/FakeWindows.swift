@@ -12,6 +12,8 @@ final class FakeCandidateWindow: CandidateWindow {
     let trace: EventTrace
     private(set) var isVisible = false
     private(set) var displayedCandidateCount = 0
+    /// What the window says it can draw (issue #69); a test sets it.
+    var supportsExpandedPanel = false
     private(set) var lastContent: CandidateWindowContent?
     private(set) var lastCaretRect: CGRect?
     private(set) var lastWindowLevel: Int?
@@ -23,13 +25,17 @@ final class FakeCandidateWindow: CandidateWindow {
     private(set) weak var handlerOwner: AnyObject?
     private var onCandidateSelected: (@MainActor (Int) -> Void)?
     private var onPageRequested: (@MainActor (CandidatePageDirection) -> Void)?
+    private var onGlobalCandidateSelected: (@MainActor (Int) -> Void)?
+    private var onExpandedPanelAction: (@MainActor (ExpandedPanelAction) -> Void)?
 
     init(trace: EventTrace) { self.trace = trace }
 
     func update(_ content: CandidateWindowContent) {
         trace.add(.windowUpdate(content))
         lastContent = content
-        displayedCandidateCount = content.page.items.count
+        // An open panel: the page's own row (row 0), as the real window counts it.
+        displayedCandidateCount = content.expanded.map { $0.open ? $0.row0Count : content.page.items.count }
+            ?? content.page.items.count
     }
 
     func show(caretRect: CGRect, clientWindowLevel: Int) {
@@ -59,11 +65,15 @@ final class FakeCandidateWindow: CandidateWindow {
 
     func setHandlers(owner: AnyObject,
                      onCandidateSelected: @escaping @MainActor (Int) -> Void,
-                     onPageRequested: @escaping @MainActor (CandidatePageDirection) -> Void) {
+                     onPageRequested: @escaping @MainActor (CandidatePageDirection) -> Void,
+                     onGlobalCandidateSelected: @escaping @MainActor (Int) -> Void,
+                     onExpandedPanelAction: @escaping @MainActor (ExpandedPanelAction) -> Void) {
         trace.add(.windowSetHandlers)
         handlerOwner = owner
         self.onCandidateSelected = onCandidateSelected
         self.onPageRequested = onPageRequested
+        self.onGlobalCandidateSelected = onGlobalCandidateSelected
+        self.onExpandedPanelAction = onExpandedPanelAction
     }
 
     func clearHandlers(owner: AnyObject) {
@@ -72,6 +82,8 @@ final class FakeCandidateWindow: CandidateWindow {
         handlerOwner = nil
         onCandidateSelected = nil
         onPageRequested = nil
+        onGlobalCandidateSelected = nil
+        onExpandedPanelAction = nil
     }
 
     // MARK: The user clicks the window
@@ -88,6 +100,22 @@ final class FakeCandidateWindow: CandidateWindow {
     func userClicksPage(_ direction: CandidatePageDirection) -> Bool {
         guard let handler = onPageRequested else { return false }
         handler(direction)
+        return true
+    }
+
+    /// A click on a cell of the expanded panel after the page (its global index).
+    @discardableResult
+    func userClicksPanelCell(globalIndex: Int) -> Bool {
+        guard let handler = onGlobalCandidateSelected else { return false }
+        handler(globalIndex)
+        return true
+    }
+
+    /// The panel's button, or a wheel step over the open panel.
+    @discardableResult
+    func userUsesPanel(_ action: ExpandedPanelAction) -> Bool {
+        guard let handler = onExpandedPanelAction else { return false }
+        handler(action)
         return true
     }
 

@@ -159,6 +159,9 @@ struct SessionEntry {
     // shown in the current composition, and the one whose composition has ended (not again).
     mutable std::string scheme_notice_shown;
     mutable std::string scheme_notice_done;
+    // Issue #69, learning mode: the expanded panel's revision whose highlighted row was last
+    // given to the translator (asked once a highlight, not again with every request).
+    std::uint64_t expanded_gloss_revision = 0;
 };
 
 void apply_resource_snapshot(SessionEntry& entry, const SharedResourceSnapshot& resources);
@@ -177,6 +180,10 @@ struct ProcessKeyResult {
     // Aux codes: the lead key and letters at the end of `preedit` (PreeditPresentationFlag::
     // AuxSuffix), only for a client with kClientCapabilityAuxCode; 0 otherwise.
     size_t aux_suffix_bytes = 0;
+    // Issue #64: the keys the highlighted candidate reads as other letters, bytes
+    // [start, end) of `preedit` (drawn faded); equal: none.
+    size_t corrected_preedit_start_bytes = 0;
+    size_t corrected_preedit_end_bytes = 0;
     cxxime::CandidatePresentationPage presentation;
     uint64_t candidate_revision = 0;
     cxxime::ImeStatus ime_status;
@@ -187,12 +194,15 @@ struct ProcessKeyResult {
     bool key_handled = false;
     // The voice key or Esc while recording (Engine::take_voice_request).
     cxxime::Engine::VoiceRequest voice_request = cxxime::Engine::VoiceRequest::kNone;
+    // Issue #63: how far the caret moves after commit_text (Engine::take_caret_shift).
+    int caret_shift = 0;
 };
 
 class ContinuationWorker;
 class NextWordsWorker;
 namespace cxxime {
 class BuiltinNextWords;
+struct NextWordsAsk;
 class PluginNextWords;
 }  // namespace cxxime
 namespace cxxime::plugin {
@@ -304,23 +314,37 @@ public:
     std::pair<cxxime::IPCStatus, cxxime::ImeStatus> toggle_shape(uint32_t id);
     std::pair<cxxime::IPCStatus, cxxime::ImeStatus> toggle_punct(uint32_t id);
     std::pair<cxxime::IPCStatus, cxxime::ImeStatus> switch_input_mode(uint32_t id, cxxime::InputMode mode);
-    // Pinyin style (english_style false: initials or full pinyin) or English style (true: word
-    // completion), shared by all sessions and saved like the style shortcut.
-    std::pair<cxxime::IPCStatus, cxxime::ImeStatus> set_input_style(uint32_t id,
-                                                                   bool english_style,
-                                                                   bool value);
-    // Pinyin style (full pinyin, initials or shuangpin), shared and saved as above.
+    // English style (true: word completion), shared by all sessions and saved like the style
+    // shortcut.
+    std::pair<cxxime::IPCStatus, cxxime::ImeStatus> set_english_style(uint32_t id, bool value);
+    // Pinyin style (full pinyin or shuangpin), shared and saved as above.
     std::pair<cxxime::IPCStatus, cxxime::ImeStatus> set_pinyin_style(uint32_t id,
                                                                     cxxime::PinyinStyle style);
     cxxime::IPCStatus sync_ascii_mode(uint32_t id, bool ascii_mode);
     std::pair<cxxime::IPCStatus, cxxime::ImeStatus> sync_caps_lock(uint32_t id, bool caps_lock);
 
+    // caret: the text around the caret the client read with the key (issue #63, pairing symbols).
+    // expand_supported (issue #69): the server's window draws this session's candidates, so Down
+    // may open the expanded panel (Engine::set_expand_supported).
     ProcessKeyResult process_key(uint32_t id, const cxxime::KeyEvent& event,
-                                 uint32_t visible_candidate_count = 0);
+                                 uint32_t visible_candidate_count = 0,
+                                 const cxxime::CaretText& caret = {},
+                                 bool expand_supported = false);
     cxxime::CandidatePage search_candidates(const std::string& input);
     bool record_search_result(const std::string& input, const std::string& result);
+    // global (issue #69, SELECT_GLOBAL_CANDIDATE): `index` is a global index of the expanded
+    // panel (Engine::select_global), else the index on the page shown.
     ProcessKeyResult select_candidate(uint32_t id, int index,
-                                      uint64_t candidate_revision = 0);
+                                      uint64_t candidate_revision = 0, bool global = false);
+    // Issue #69 EXPANDED_PANEL: the panel's button or the wheel (Engine::expanded_panel_action).
+    ProcessKeyResult expanded_panel_action(uint32_t id, cxxime::ExpandedPanelAction action,
+                                           uint32_t visible_candidate_count,
+                                           bool expand_supported);
+    // Issue #69: the session's expanded panel as its window draws it; false: no such session.
+    // Learning mode: the cells of the highlighted row carry their translations (the offline
+    // model or plugin asked for the missing ones; they arrive later, UiPresentationController::
+    // add_glosses), the other rows none.
+    bool expanded_candidate_view(uint32_t id, cxxime::ExpandedCandidateView* view);
     ProcessKeyResult commit_composition(uint32_t id);
     ProcessKeyResult clear_composition(uint32_t id);
     ProcessKeyResult focus_in(uint32_t id);
@@ -369,6 +393,8 @@ public:
     using NextWordsSource = std::function<std::vector<std::string>(const std::string& context,
                                                                    const std::string& lang, size_t count)>;
     void set_next_words_source(NextWordsSource source);
+    // The same, seeing the whole request (cxxime::NextWordsAsk: also which punctuation the keys type now).
+    void set_next_words_ask_source(std::function<std::vector<std::string>(const cxxime::NextWordsAsk& ask)> source);
     // The user's model plugins (plugin_host.h); none by default. A rank (word choice) or compose
     // (sentence composition) plugin's answer arrives like the continuation model's sentences
     // (start_background_continuation); a next-words plugin takes the place of the source above
@@ -535,7 +561,7 @@ private:
     std::deque<OwnPatch> style_patches_;
     std::deque<OwnPatch> english_words_patches_;
 #endif
-    // The style key in Chinese mode: full pinyin -> initials -> Wubi -> shuangpin -> full pinyin,
+    // The style key in Chinese mode: full pinyin -> Wubi -> shuangpin -> full pinyin,
     // skipping Wubi without its dictionary and shuangpin without its spelling table.
     static void cycle_input_style(const cxxime::EngineRuntimeState* runtime,
                                   GlobalVisibleState& state);

@@ -12,6 +12,7 @@
 #include <cxxime/ipc_protocol.h>
 #include <cxxime/keyboard_shortcut.h>
 #include <cxxime/punct_types.h>
+#include <cxxime/reading_penalty.h>
 
 namespace cxxime {
 
@@ -23,7 +24,7 @@ struct LayoutConfig {
     int margin_y = 12;
     int spacing = 10;          // preedit to candidates gap
     int candidate_spacing = 8; // between candidate cells
-    int row_spacing = 4;       // between candidate rows (vertical layout)
+    int row_spacing = 4;       // between candidate rows (vertical layout, expanded panel)
     int hilite_spacing = 4;    // inner gap: label↔text
     int hilite_padding_x = 4;  // highlight rect horizontal padding (InflateRect)
     int hilite_padding_y = 2;  // highlight rect vertical padding (InflateRect)
@@ -31,23 +32,40 @@ struct LayoutConfig {
     int round_corner_ex = 4;   // window corner radius
     int border_width = 1;      // window border
     int label_font_point = 0;  // preedit font size, 0 = derive from font_point
-    int preedit_highlight_padding_x = 4;    // focused input horizontal padding
-    int preedit_highlight_padding_y = 2;    // focused input vertical padding
     int preedit_confirmed_gap = 6;          // confirmed text to active input
-    int preedit_boundary_gap = 1;           // focused input to following syllable mark
-    int preedit_highlight_corner = 3;       // focused input corner radius
-    int preedit_highlight_border_width = 1; // focused input border
+    int preedit_boundary_gap = 1;           // spacing on either side of focused input
+    // Issue #69: the narrowest cell of the expanded panel's grid; 0 = from the font. Skins:
+    // candidate.layouts.horizontal.expanded.cell_min_width. The grid's row gap is row_spacing.
+    int expanded_cell_min_width = 0;
 };
 
 // engine.input_style: the Chinese input style, Wubi (input_mode 1) or a pinyin style.
 inline const char* input_style_name(int input_mode, PinyinStyle style) {
     return input_mode == 1                    ? "wubi"
-           : style == PinyinStyle::kInitials  ? "initials"
            : style == PinyinStyle::kShuangpin ? "shuangpin"
                                               : "full";
 }
 
 struct SkinPackage;  // cxxime/skin_package.h
+
+// A fuzzy pinyin preset the user saved (engine.fuzzy_presets, issue #77): a name and the
+// FuzzyGroup bits.
+struct FuzzyPreset {
+    std::string name;
+    uint16_t groups = 0;
+
+    bool operator==(const FuzzyPreset& other) const {
+        return name == other.name && groups == other.groups;
+    }
+};
+inline constexpr size_t kMaxFuzzyPresets = 20;
+inline constexpr size_t kMaxFuzzyPresetNameChars = 20;
+// The name with spaces around it (U+3000 too) removed, or "" when that is empty or longer than
+// kMaxFuzzyPresetNameChars characters.
+std::string fuzzy_preset_name(const std::string& text);
+// Adds a preset when the name is valid (fuzzy_preset_name) and not used yet, at least one pair
+// is chosen and the list has room.
+bool add_fuzzy_preset(std::vector<FuzzyPreset>& presets, const std::string& name, uint16_t groups);
 
 struct Config {
     bool load(const std::string& path);
@@ -62,27 +80,31 @@ struct Config {
     // engine
     // Candidates per page (settings: 3-10). Laya compares the first 2 * page_size candidates.
     int page_size = 7;
-    // engine.input_style (full | initials | wubi | shuangpin) is read into these two: Chinese
-    // input 0=pinyin, 1=wubi, and the pinyin style. The style key cycles full pinyin, initials,
+    // engine.input_style (full | wubi | shuangpin) is read into these two: Chinese
+    // input 0=pinyin, 1=wubi, and the pinyin style. The style key cycles full pinyin,
     // Wubi and shuangpin. Older configs: engine.input_mode and engine.pinyin_initials.
     int input_mode = 0;
     PinyinStyle pinyin_style = PinyinStyle::kFull;
     // The base spelling table: full pinyin (a shuangpin id here is read as shuangpin_scheme).
     std::string pinyin_scheme = "full_pinyin";
     // engine.shuangpin_scheme: microsoft_shuangpin | xiaohe_shuangpin | ziranma_shuangpin |
-    // sogou_shuangpin | abc_shuangpin.
+    // sogou_shuangpin | abc_shuangpin | shoudao_shuangpin.
     std::string shuangpin_scheme = "xiaohe_shuangpin";
     bool wubi_auto_commit = true;  // Auto-commit the only candidate at four codes.
     // engine.auto_space (issue #28): in English mode, and for learning-mode translations, a word
     // of a language written with spaces (learning.space_languages; English words are "en")
     // committed with a number, the mouse or Enter gets a space after it. Committed with Space or
-    // a punctuation mark it gets that mark either way. English words among Chinese candidates
-    // never get a space.
+    // a punctuation mark it gets that mark either way. In Chinese input (user 2026-12-11, with
+    // "en" among the languages: english_spaced) an English word gets one space between it and a
+    // Chinese character or another English word next to it (我用 python 写代码; word_gap.h).
     bool auto_space = true;
     // engine.emoji_candidates: on the pinyin pages, symbols and emoji follow the words they stand for
     // (上 then ↑, 笑 then 😄; symbols.json "symbol_words" (#59, hand-written, first) and "emoji_words"):
     // no limit per word, at most page_size / 2 a page, the rest open the next page (later_pages.h).
     bool emoji_candidates = true;
+    // engine.slash_symbols: / opens symbol input (Engine::symbol_input_enabled); off, / goes to the
+    // program as the key itself, as under English punctuation.
+    bool slash_symbols = true;
     bool wubi_commit_first_on_fifth_key = true;  // Commit the first choice before code 5.
     bool wubi_restart_on_fifth_after_miss = true;
     bool wubi_code_hint = false;  // Show the shortest remaining Wubi code in candidates.
@@ -106,6 +128,8 @@ struct Config {
     // learning.space_languages: languages written with spaces between words; their words and
     // translations get the space of engine.auto_space after them.
     std::vector<std::string> translation_space_languages = {"en", "ko", "fr", "de", "es", "ru"};
+    // engine.auto_space for English words: on, and "en" among learning.space_languages.
+    bool english_spaced() const;
     // learning.digits_type_translation: 1..9 type the translation and Ctrl+1..9 the candidate
     // itself (Ctrl+1..9 type the translation by default).
     bool digits_type_translation = false;
@@ -144,6 +168,13 @@ struct Config {
     // Fuzzy pinyin: master switch and the enabled pairs (FuzzyGroup bits, spellings_index.h).
     bool fuzzy_pinyin = false;
     uint16_t fuzzy_groups = 0;
+    // engine.fuzzy_presets: the user's saved presets, listed after the regions in Settings.
+    std::vector<FuzzyPreset> fuzzy_presets;
+    // engine.typo_composer_weight: issue #64 step 2's gate (pinyin_typo.h). Input that reads as
+    // typed is corrected only when the dictionary composer reads the changed keys' window better
+    // than the same keys as typed by more than this (ln). Larger = fewer corrections; 0-100
+    // (100: in practice none). No control in the settings program (maintainer 2026-12-11: 18).
+    double typo_composer_weight = kTypoComposerWeight;
 
     // Older versions' "initial_state" (width and punctuation a new session started with). The
     // server now saves the current state in input_state.json and reads these only when that file
@@ -155,13 +186,22 @@ struct Config {
     // style
     std::string font_name = "Microsoft YaHei UI";
     int font_size = 14;
-    std::string layout = "vertical";  // vertical | horizontal (no translations)
+    std::string layout = "vertical";  // vertical | horizontal (translations under the candidates)
+    // Issue #69: in the horizontal layout Down opens the expanded candidate panel (rows of the
+    // later pages under the page). Off, and in the vertical layout: Down is the next candidate.
+    // style.expand_on_down.
+    bool expand_on_down = true;
     std::string render_backend = "d2d";  // gdi | d2d
     // What is typed is shown in the document, underlined (pinyin with syllable boundaries,
     // the English word being typed). Always on, not a setting: the popup-only mode left a
     // placeholder character in the document.
     bool inline_preedit = true;
     std::string preedit_type = "composition";
+    // Issue #61: in Chinese mode the candidate window also shows what is typed (the pinyin with
+    // the syllable marks the engine puts in, as in the document) on a line above the candidates.
+    // Off = the line only where it was before (no candidates, the "preview" style, hosts that
+    // draw no composition). The text in the document is the same either way. style.pinyin_in_candidates.
+    bool pinyin_in_candidates = false;
 
     // theme
     std::string theme = "moon_light";  // "moon_light" (light) or "moon_dark" (dark)
@@ -177,6 +217,11 @@ struct Config {
     // A user skin (docs/skins.md): the folder name under <user data>\skins or <install>\data\skins;
     // empty = none. `theme` still chooses the light or dark look.
     std::string skin;
+    // While the box follows Windows' app mode (theme_follow_system) and `skin` is empty: the skin
+    // for the light mode and the one for the dark mode; empty = the built-in look of that mode.
+    // The server applies the one of the current mode, again when the mode changes (skin_loader.h).
+    std::string skin_light;
+    std::string skin_dark;
     // The loaded skin, set by the server from `skin` (never serialized; empty in the TSF
     // modules, which get the skin's colors and geometry through the runtime config).
     std::shared_ptr<const SkinPackage> skin_package;
@@ -204,6 +249,12 @@ struct Config {
         // translator / recognizer.
         std::string translate;
         std::string voice;
+        // 2026-12-10 (dev/settings_models_pages/DESIGN.md 4.1): the plugin chosen for translation / voice while
+        // that feature is switched off. Only Settings reads and writes these; the engine and the plugin host
+        // never look at them, so a paused plugin gets nothing. At most one of translate / translate_paused
+        // (voice / voice_paused) is set.
+        std::string translate_paused;
+        std::string voice_paused;
         // F4: no context number here: each role has its own (context.*, role_chars). "plugins.context_chars"
         // in the file is read into legacy_context (a migration input) and written as the downgrade mirror
         // (min(rank, compose, next), at most 256).
@@ -344,6 +395,12 @@ struct Config {
         double next_relative_probability = 0.05;
         double next_ngram_weight = 0.75;
         int next_ngram_pool = 10;
+        // Punctuation marks on a next-words page (user 2026-12-12; config file only, no control): at most this many
+        // on every page, and never more than half of it (a page of 1 has none). The marks are the model's own (a
+        // model that writes them, zhen-feather-1212), ranked with the words, full-width with Chinese punctuation and
+        // half-width otherwise (laya/next_words.h place_marks, MarkStyle). 0 = no marks; 0..10 (out of range: the
+        // default).
+        int next_marks_per_page = 1;
         int next_beam = 12;  // 1..32 (out of range: 12)
         // Chinese 联想 lengths in characters (config file only, no control; 2026-12-08): min 1 = one list in the
         // decoder's any mode, single characters, words and longer pieces ranked together by one probability; min 2+
@@ -497,6 +554,9 @@ struct Config {
     // differently from data/punctuation.json, one entry per key. Written as one JSON array so a
     // settings file replaces the whole list.
     std::vector<PunctuationKeyConfig> punctuation;
+    // Issue #63 ("punctuation": {"auto_pair"}, auto_pair.h): an opening symbol is typed with its
+    // closing one, the caret between them, where the text around the caret can be read.
+    bool punctuation_auto_pair = false;
 
     // Color scheme loaded from themes.json.
     // Fields default to -1 = "not set" (resolved to Weasel-style fallbacks in load_themes).
@@ -515,8 +575,6 @@ struct Config {
         int comment_text_color = -1;
         int prevpage_color = -1;
         int nextpage_color = -1;
-        int preedit_active_back_color = -1;
-        int preedit_active_border_color = -1;
     };
     std::unordered_map<std::string, SchemeColors> preset_color_schemes;
     std::vector<std::string> preset_color_scheme_order;

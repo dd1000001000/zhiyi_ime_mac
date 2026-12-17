@@ -1,14 +1,14 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
-// The pages of the settings window: which exist, in which order (that of editor_app.cc kPanelKeys,
-// with About last), what they are called and which configuration
-// keys each one edits. The macOS window has the Windows pages and the setup guide
+// The pages of the settings window: which exist, in which order (that of the Windows settings
+// window's kWebPageIds, settings/settings_pages.h, with About last), what they are called and which
+// configuration keys each one edits. The macOS window has the Windows pages and the setup guide
 // (SetupGuide.swift), which stands for the pages of the Windows setup, before About.
 
 import Foundation
 
 enum SettingsPage: String, CaseIterable, Sendable {
-    case general, skin, fuzzy, keys, dictionary, wordlists, phrases, learning, models, advanced, privacy, update, guide, about
+    case general, skin, fuzzy, keys, dictionary, wordlists, phrases, voice, learning, models, advanced, privacy, update, guide, about
 }
 
 struct PageInfo: Sendable {
@@ -42,9 +42,13 @@ enum PageRegistry {
                  configKeys: [], isShown: true),
         PageInfo(page: .phrases, titleKey: "nav.phrases", symbol: "text.quote",
                  configKeys: ConfigSchema.phrasesSpecs.map(\.key), isShown: true),
+        // Voice input's switch, its key, the built-in voice models and the microphone (Windows 1.8.2).
+        PageInfo(page: .voice, titleKey: "nav.voice", symbol: "mic",
+                 configKeys: ConfigSchema.voicePageSpecs.map(\.key), isShown: true),
+        // The translations, the language packs and the built-in translator with its switch.
         PageInfo(page: .learning, titleKey: "nav.learning", symbol: "graduationcap",
-                 configKeys: ConfigSchema.learningSpecs.map(\.key), isShown: true),
-        // Which model serves what, the built-in translator and voice models, and the plugins.
+                 configKeys: ConfigSchema.learningPageSpecs.map(\.key), isShown: true),
+        // Which model serves what, and the plugins.
         PageInfo(page: .models, titleKey: "nav.models", symbol: "cpu",
                  configKeys: ConfigSchema.modelsSpecs.map(\.key), isShown: true),
         PageInfo(page: .advanced, titleKey: "nav.advanced", symbol: "slider.horizontal.3",

@@ -58,9 +58,11 @@ internal); both Swift 5 and Swift 6 language modes compile.
 | `Layout/PanelGlass.swift` | | (macOS only) the glass look: the surface chosen by `DisplayOptions`, the appearance of a theme, the scrim, the veils, `Theme.forGlass()`, the corner radius per path |
 | `Layout/SkinLook.swift` | `skin_look.h` | `skin_look` of the runtime configuration: pictures, shadow, colours with alpha; `Theme.applying` |
 | `Layout/SkinGeometry.swift` | `skin_placement.cc`, `skin_layers.cc`, `skin_images.cc` | nine slices, where decorations and the shadow go and when they hide, the shadow's pixels |
-| `Layout/PreeditLayout.swift` | `candidate_window.cc` | the preedit line inside the window |
-| `Layout/WindowLayout.swift` | `candidate_window.cc` | whole window: size, page buttons, hover and click |
-| `Layout/WindowPlacement.swift` | `window_position.cc` | below / above the caret, screen clamping, caret rectangle fallback |
+| `Layout/PreeditLayout.swift` | `candidate_window.cc` | the preedit line inside the window: gaps, corrected keys, the cursor, scrolling |
+| `Layout/ExpandedPanel.swift` | `expanded_panel.h` (engine), `expanded_layout.h` | the expanded panel's view from the engine (`ExpandedPanelInput`), its actions (`ExpandedPanelAction`), limits, the engine's count of a comment's width |
+| `Layout/ExpandedLayout.swift` | `expanded_layout.cc` | the open panel: cells in columns, spans, labels on the highlight's row, the translation band, scrolling, the button and the scroll bar |
+| `Layout/WindowLayout.swift` | `candidate_window.cc` | whole window: size, page buttons, the panel's button, hover and click; `CandidateWindowMemory`, what the window keeps between frames |
+| `Layout/WindowPlacement.swift` | `window_position.cc` | below / above the caret, screen clamping, the panel's rows by the caret, caret rectangle fallback |
 | `Layout/Sparkle.swift` | `sparkle.h`, `update_sparkle` / `tick_sparkle` | the recommendation star's shape over its 0.9 s animation, and when it plays |
 | `AppKit/AppKitText.swift` | | `CandidateFontCache` (mapper + font descriptors), `AppKitTextMeasurer`, system high-contrast colours |
 | `AppKit/CandidatePanel*.swift` | `d2d_renderer.cc`, window procedure | `CandidatePanel`, `CandidatePanelView` |
@@ -115,12 +117,15 @@ drew the product name there).
   near the Dock therefore flips the window above the line. `CandidatePanel.usableAreas()` is the
   one place to change this.
 * **Screen width.** The width limit of the layout (80 % of the screen, at most 960) uses the width of
-  the caret's screen (`layoutScreenWidth`); `show` and `move` lay out again when the caret goes to a
-  screen of another width.
+  the usable area of the caret's screen (`layoutScreenWidth` with `usable:`, the visible frame, as
+  Windows 1.8.3 uses the work area); `show` and `move` lay out again when the caret goes to a screen of
+  another width. A skin's decorations are hidden by the same area.
 * **Scroll wheel.** The wheel and the trackpad turn the page (`PageScrollAccumulator`: a classic
   wheel notch is one step, a precise device gathers 20 points per step, momentum is ignored, down is
-  the next page). Windows has no wheel handling; this is a macOS addition. The step size is a first
-  guess and needs a feel test on a real trackpad.
+  the next page). While the expanded panel is open a step moves the highlight by one candidate
+  instead (`ExpandedPanelAction.step`, given to `onExpandedPanelAction`), as Windows 1.8.3 does with
+  its wheel. Windows has no other wheel handling; the paging is a macOS addition. The step size is a
+  first guess and needs a feel test on a real trackpad.
 * **Mode indicator.** `calculateIndicatorOrigin` gives the position of the 中 / 英 panel with the same
   rules (no side memory).
 * **No jitter.** The side (above / below) is kept while the window fits there, also when the
@@ -198,6 +203,30 @@ drew the product name there).
   `data/themes.json` and `GlassColors` of the Windows build, labels at 80 % and comments at 74 % of the
   candidate size on its baseline, the solid accent pill on glass and without it. The Mac glass and radius
   stay.
+* **Preedit line** (Windows 1.8.3). No box around the part being converted: it is set off by
+  `preedit_boundary_gap` on each side where there is text beside it, and the four
+  `preedit_highlight_*` keys and the scheme's `preedit_active_*` colours are read no more. Keys the
+  engine corrected (`PreeditInput.correctedStart` / `correctedEnd`, issue #64) are drawn at half the
+  preedit colour's alpha and struck through (with "Increase contrast", every key is in the preedit
+  colour and the corrected ones keep only their line). A line wider than the window scrolls so that
+  its end, or the cursor, shows, with an ellipsis at the left (#61). The line is as tall as a row and
+  the cursor is 80 % of the text high, centred on it.
+* **Translations in the horizontal layout** (Windows 1.8.3). Under each candidate, from its label, all
+  senses, wrapped at ten lines' width of the gloss font (a sense's label stays with its word, the dot
+  with the word before it, Chinese breaks anywhere); every box of the page is as tall as the longest. In
+  learning mode (a `learning` target in the configuration) one line is kept from the start, and the
+  lines never shrink while the window shows, so the window does not jump as one types.
+* **Expanded panel** (Windows 1.8.3, issue #69; horizontal only). While the engine allows it the bar
+  keeps 16 points for a chevron button after the page buttons, whether the button shows or not (#81).
+  Open, the window shows the page as row 0 and the candidates after it in five columns of equal cells
+  (6 units each, a unit the width the engine counts for half a Chinese character, at least
+  `expanded_cell_min_width`), a long candidate over two or more cells and cut in the middle with its
+  last character kept; numbers only on the highlight's row; up to five rows, scrolled with the highlight,
+  a scroll bar beside the rows; in learning mode the highlight row's translations in a band under it.
+  The panel keeps its width, its rows and its side of the caret while it is open, and takes fewer rows
+  (at least two) where the screen has no room for five. `CandidatePanel.update(..., expanded:)` takes
+  the engine's view; `onGlobalCandidateSelected` and `onExpandedPanelAction` give back a click on a
+  candidate after the page and the button, wheel and step actions.
 * **Aux codes.** The code at the end of the typed text is coloured; one that matches nothing is in the
   error colour, the candidates are grey and none is highlighted; with "Increase contrast", where colour
   may not tell, a cross follows the code.
@@ -207,19 +236,19 @@ drew the product name there).
   is taken, between the engine's crash-guard calls; so is the first drawing of each part.
 * **Not ported:** the DPI code, GDI renderer, high-contrast detection through Win32 (replaced by
   "Increase contrast", `HighContrastPalette.current`), dragging the window, owner windows, the
-  minimised-window and DWM cloaking handling. The horizontal layout does not wrap
+  minimised-window and DWM cloaking handling. The closed horizontal bar does not wrap
   to a second line in the Windows window either: a candidate that does not fit ends the row and
-  `rows.count` tells how many are shown.
+  `row0Count` tells how many of the page are shown (`rows.count` also counts the open panel's cells).
 * **Preedit cursor width** is 2 points: Windows reads the system caret width, which macOS has not.
 * **Level.** The panel goes one above the client window's level and never below `.floating`.
 
 ## Snapshot tests (`Snapshot/`)
 
 ```sh
-mac/candidate/Snapshot/build_and_test.sh                 # about 30 s; 65 tests, nothing on the screen
+mac/candidate/Snapshot/build_and_test.sh                 # about 30 s; 67 tests, nothing on the screen
 mac/candidate/Snapshot/build_and_test.sh /tmp/dir --png-dir /tmp/png   # also write every scene as PNG
 mac/candidate/Snapshot/build_and_test.sh /tmp/dir --update-golden      # rewrite this platform's hashes
-mac/candidate/Snapshot/mutations.sh                      # break the product code on a copy, see what catches it (57 mutations, minutes)
+mac/candidate/Snapshot/mutations.sh                      # break the product code on a copy, see what catches it (65 mutations, minutes)
 ```
 
 `SnapshotRenderer` makes a `CandidatePanelView`, gives it a layout, and calls its `draw(_:)` with a
@@ -232,8 +261,10 @@ them: `calculateCandidateWindowLayout` with `AppKitTextMeasurer`, the colours fr
 The matrix is vertical / horizontal x moon_light / moon_dark / high contrast (a fixed palette: white on
 black with a cyan highlight) x plain / comment / gloss / emoji / long text / preedit line / page
 buttons: 42 scenes, and 10 more (fallback glyphs at 8, 14 and 24 points, Segoe UI, SimSun and Consolas
-as the font name, the 1x scale, a middle page), and 14 with an aux code (matching and not). The
-assertions, all on pixels:
+as the font name, the 1x scale, a middle page), 14 with an aux code (matching and not), 12 with
+corrected keys or a scrolled preedit line, and 17 of the expanded panel (closed, open, scrolled and
+learning in the three themes, open under a preedit line, and four on the glass path). The assertions,
+all on pixels:
 
 * the margin around the window is fully transparent, the corner is rounded off, the border pixel has
   the border colour, free space has the background colour;
@@ -244,8 +275,12 @@ assertions, all on pixels:
 * the glyphs of every element, drawn alone without a clip, fit its rectangle at the top, left, right
   and bottom; and a copy of the layout with every text rectangle 24 points wider and taller (same
   origins) draws the *same pixels*, so nothing was clipped at the right or bottom edge;
-* emoji rows contain coloured pixels; the preedit line has its active colour, a cursor of the right
-  colour and the divider line; the page buttons draw a glyph inside their rectangle, the previous
+* emoji rows contain coloured pixels; the preedit line has no box (the background shows around the
+  part being converted), a cursor of the right colour and the divider line; corrected keys are faded
+  and struck through; a scrolled line starts with the ellipsis and ends with the last key inside the
+  margin; the panel's chevron points down when closed and up when open, in the page arrow colour, and
+  its scroll bar has a thumb darker than the track, lower when scrolled; labels show on the highlight's
+  row only; the page buttons draw a glyph inside their rectangle, the previous
   button in the disabled colour on the first page and the next in its colour (red / green / blue test
   theme);
 * the system high-contrast colours (`HighContrastPalette.systemColors`) differ between Aqua and Dark
@@ -280,12 +315,15 @@ their hiding, no seam in a nine-sliced picture, no clear pixel in the box, "Incr
 crash guard, decoding limits and EXIF turns. The child windows themselves and the panel's relayout are
 checked in a child process (`--skin-window-check`) with a parent far off screen that is never ordered in.
 
-Golden hashes (`golden/hashes.txt`) are SHA-256 of the pixels of all 121 scenes. Glyph rasterisation
+Golden hashes (`golden/hashes.txt`) are SHA-256 of the pixels of all 150 scenes. Glyph rasterisation
 belongs to the OS, so the file has one section per "macOS build, architecture, font of the default
 name" and a scene is only compared when this machine has a section; otherwise the test prints that
 it compared nothing and the pixel assertions still run. `--update-golden` writes this platform's
 section and no other. The glass scenes were added on one build only: on a machine whose build has
-another section, nothing is compared (the section was last written on one machine). `SNAPSHOT_SWIFT_FLAGS="-O -sanitize=thread"` builds the suite under ThreadSanitizer (the
+another section, nothing is compared (each section was last written on one machine). The 1.8.3 drawing
+(no preedit box, horizontal translations, the expanded panel) was written into one section only; the
+other sections still hold the 1.8.0 hashes of the scenes it changed and fail there until they are
+written again with `--update-golden` on such a machine. `SNAPSHOT_SWIFT_FLAGS="-O -sanitize=thread"` builds the suite under ThreadSanitizer (the
 font cache test runs 8 threads). Most of the mutations of `mutations.sh` are caught without the
 golden hashes; red/blue swapped in `RGBColor(bgr:)` only by the hashes, because the pixel assertions
 take their expected colours from the same theme. Not known: how the

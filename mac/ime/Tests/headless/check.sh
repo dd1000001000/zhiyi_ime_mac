@@ -43,7 +43,9 @@
 #                               has no voice input in headless runs.
 #   base  key_checklist.txt     -> key_checklist.expected.txt      groups 1-17. Compared fields: text,
 #                               marked, composing, passed, indicator (the fields that do not
-#                               depend on candidate order).
+#                               depend on candidate order). Every set also compares panel, which
+#                               is written only while the expanded panel is drawn open (issue #69):
+#                               the line of a case without it has no such field.
 #   m3    key_checklist_m3.txt  -> key_checklist_m3.expected.txt   group 18 (punctuation keys, emoji,
 #                               quick phrases, a phrases file, preview preedit, page size, candidate
 #                               labels and page buttons, the typed apostrophe). The same fields, and
@@ -190,6 +192,10 @@ for text in open(sys.argv[1], encoding="utf-8"):
             out[k] = r.get("preedit_window", "")
         elif k == "highlighted":
             out[k] = r.get("highlighted", -1)
+        elif k == "panel":
+            # Only while the expanded panel is drawn open: the other lines stay as they were.
+            if "panel" in r:
+                out[k] = r[k]
         else:
             out[k] = r[k]
     if os.environ["CONFIG"]:
@@ -459,15 +465,15 @@ if [ "$only" = laya ]; then
 fi
 if [ "$only" = all ] || [ "$only" = base ]; then
     run_set base "$here/key_checklist.txt" "$here/key_checklist.expected.txt" \
-        "line text marked composing passed indicator" || status=1
+        "line text marked composing passed indicator panel" || status=1
 fi
 if [ "$only" = all ] || [ "$only" = m3 ]; then
     run_set m3 "$here/key_checklist_m3.txt" "$here/key_checklist_m3.expected.txt" \
-        "line text marked composing passed indicator window preedit_window candidate_count candidates_head highlighted labels page extent page_buttons" || status=1
+        "line text marked composing passed indicator window preedit_window candidate_count candidates_head highlighted labels page extent page_buttons panel" || status=1
 fi
 if [ "$only" = all ] || [ "$only" = m6 ]; then
     run_set m6 "$here/key_checklist_m6.txt" "$here/key_checklist_m6.expected.txt" \
-        "line text marked composing passed indicator window candidates highlighted page glosses drawn_glosses" || status=1
+        "line text marked composing passed indicator window candidates highlighted page glosses drawn_glosses panel" || status=1
 fi
 # Only by name: it needs the voice test program (mac/ime/Tests/voice/build_and_check.sh), not a
 # built app.

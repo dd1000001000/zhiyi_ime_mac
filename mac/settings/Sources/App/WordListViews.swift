@@ -2,7 +2,8 @@
 //
 // The Word lists page's content (settings/editor_word_list_panel.cc): the imported lists, each with
 // its switch, its readings (when some were worked out) and Remove; Import…; and My words: its row
-// (switch and Remove, when it has words), Add words… and Edit… (their dialogs: MyWordsViews.swift).
+// (switch and Remove, when it has words), Add words… and Edit… (their dialogs: MyWordsViews.swift),
+// and its Export… (while it has words) and Import… of a word-a-line file (Core/MyWordsFile.swift).
 // What the controls do is
 // Core/UserFilesLogic.swift (WordListsController). As in BackupViews.swift every question is an
 // `.alert(` with `isPresented: shows(.<case>)` whose buttons each move the prompt on before they
@@ -34,6 +35,10 @@ struct WordListsSection: View {
         .alert(prompt.title, isPresented: shows(.confirmRemoveMyWords), actions: {
             Button(text.tr("wordlists.remove"), role: .destructive) { answer { await lists.removeMyWords() } }
             Button(text.tr("button.cancel"), role: .cancel) { lists.prompt = nil }
+        }, message: { Text(prompt.message) })
+        .alert(prompt.title, isPresented: shows(.confirmMyWordsImport), actions: {
+            Button(text.tr("words.import_do")) { answer { await lists.confirmMyWordsImport() } }
+            Button(text.tr("button.cancel"), role: .cancel) { lists.cancelMyWordsImport() }
         }, message: { Text(prompt.message) })
         .alert(prompt.title, isPresented: shows(.readings), actions: {
             Button(text.tr("button.ok"), role: .cancel) { lists.prompt = nil }
@@ -86,6 +91,13 @@ struct WordListsSection: View {
             HStack {
                 Button(text.tr("wordlists.add_words")) { lists.openAddWords() }
                 Button(text.tr("wordlists.edit")) { lists.openEditWords() }
+                Spacer()
+                if lists.myWordsHasWords {
+                    Button(text.tr("words.export")) { chooseMyWordsExportFile() }
+                        .disabled(lists.busy)
+                }
+                Button(text.tr("words.import")) { chooseMyWordsFile() }
+                    .disabled(lists.busy)
             }
             HintText(text.tr("wordlists.hint_add"))
                 .searchAnchor("my-words")
@@ -97,13 +109,14 @@ struct WordListsSection: View {
                 set: { on in MainActor.assumeIsolated { _ = Task { await lists.setMyWordsEnabled(on) } } })
     }
 
-    private enum Kind { case confirmImport, confirmRemove, confirmRemoveMyWords, readings, notice, failed }
+    private enum Kind { case confirmImport, confirmRemove, confirmRemoveMyWords, confirmMyWordsImport, readings, notice, failed }
 
     private func kind(of prompt: WordListsController.Prompt) -> Kind {
         switch prompt {
         case .confirmImport: return .confirmImport
         case .confirmRemove: return .confirmRemove
         case .confirmRemoveMyWords: return .confirmRemoveMyWords
+        case .confirmMyWordsImport: return .confirmMyWordsImport
         case .readings: return .readings
         case .notice: return .notice
         case .failed: return .failed
@@ -125,7 +138,7 @@ struct WordListsSection: View {
     private var prompt: PromptText {
         switch lists.prompt {
         case let .confirmImport(question)?, let .confirmRemove(_, question)?, let .confirmRemoveMyWords(question)?,
-             let .readings(question)?, let .notice(question)?, let .failed(question)?:
+             let .confirmMyWordsImport(question)?, let .readings(question)?, let .notice(question)?, let .failed(question)?:
             return PromptText(question.resolve(text.strings))
         case nil:
             return PromptText("")
@@ -149,6 +162,28 @@ struct WordListsSection: View {
         panel.allowedContentTypes = WordListOps.extensions.compactMap { UTType(filenameExtension: $0) }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         Task { await lists.beginImport(from: url) }
+    }
+
+    /// My words' Export…: where the file goes (a .txt; the header in the window's language).
+    private func chooseMyWordsExportFile() {
+        let panel = NSSavePanel()
+        panel.title = text.tr("words.export_title")
+        panel.nameFieldStringValue = text.tr("words.export_file_name")
+        panel.allowedContentTypes = [.plainText]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let header = text.tr("words.export_header")
+        Task { await lists.exportMyWords(to: url, header: header) }
+    }
+
+    /// My words' Import…: a .txt or any file (the Windows dialog offers both filters).
+    private func chooseMyWordsFile() {
+        let panel = NSOpenPanel()
+        panel.title = text.tr("words.import_title")
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task { await lists.beginMyWordsImport(from: url) }
     }
 }
 

@@ -1,7 +1,9 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
 // The preedit uses the 12 point font of the default style: 16 points, a Latin character is 8
-// wide and a line is 20 high; the line is padded to 24 and starts at y = 12 (text at y = 14).
+// wide and a line is 20 high. The line is as tall as a candidate row (23: the 19 point candidate
+// font) and starts at y = 12, the text centred in it at y = 13. Since Windows 1.8.3 the focused
+// part has no box and the line no padding for one (note 28 §2).
 
 import CoreGraphics
 import Foundation
@@ -141,40 +143,41 @@ func registerPreeditTests() {
         T.expectEqual(plain.focusedEnd, 3)
     }
 
-    T.test("preedit: plain text is one run on the preedit line, no highlight, no cursor") {
+    T.test("preedit: plain text is one run on the preedit line, no box, no cursor") {
         let layout = windowLayout(.plain("abcd"))
         let preedit = layout.preedit!
         T.expectEqual(preedit.runs.count, 1)
-        T.expectRect(preedit.runs[0].rect, left: 12, top: 14, right: 12 + 32 + 5, bottom: 34)
+        // The line is a candidate row tall (23), the 20 point text centred in it.
+        T.expectRect(preedit.runs[0].rect, left: 12, top: 13, right: 12 + 32 + 5, bottom: 33)
         T.expectEqual(preedit.runs[0].kind, .active)
         T.expect(!preedit.runs[0].focused)
-        T.expectEqual(preedit.activeRect.width, 0)
         T.expectEqual(preedit.cursorRect, .zero)
-        T.expectEqual(preedit.contentHeight, 24)
+        T.expectEqual(preedit.contentHeight, 23)
+        T.expect(!preedit.scrolled)
     }
 
-    T.test("preedit: syllable marks stay outside the highlighted syllable") {
+    T.test("preedit: syllable marks stay outside the focused syllable, one gap after it") {
         let converted = "华锐"
         let text = converted + "ji'shu"
         let n = converted.utf8.count
         let input = PreeditInput(text: text, cursor: n, convertedPrefix: n, focusedStart: n,
                                  focusedEnd: n + 2, hasSyllableBoundaries: true)
         let preedit = windowLayout(input).preedit!
-        T.expect(preedit.activeRect.width > 0)
         T.expect(preedit.cursorInFocus)
         T.expect(preedit.cursorRect.width >= 2)
-        T.expect(preedit.cursorRect.left > preedit.activeRect.left)
-        T.expect(preedit.cursorRect.height < preedit.activeRect.height)
         T.expectEqual(preedit.runs.first?.kind, .converted)
         T.expectEqual(preedit.runs.first?.text, converted)
         let separator = preedit.runs.first(where: { $0.kind == .separator })
         T.expect(separator != nil)
-        T.expect((separator?.rect.left ?? 0) > preedit.activeRect.right)
         T.expect(separator?.focused == false)
         T.expect(preedit.runs.contains(where: { $0.focused && $0.text == "ji" }))
-        // The converted text is followed by the 6 point gap, then the padded highlight.
+        // The converted text (32) and its 6 point gap, then the cursor's 4 point slot and the
+        // focused syllable without a gap before it (nothing typed is before it), then the
+        // boundary gap (1) and the mark.
         let focused = preedit.runs.first(where: { $0.focused })!
-        T.expect(focused.rect.left >= preedit.activeRect.left + 4)
+        T.expectEqual(focused.rect.left, 12 + 32 + 6 + 4)
+        T.expectEqual(preedit.cursorRect.left, 12 + 32 + 6 + 1)
+        T.expectEqual((separator?.rect.left ?? 0) - (focused.rect.left + 16), 1)
     }
 
     T.test("preedit: without syllable boundaries an apostrophe is just a letter") {
@@ -213,30 +216,34 @@ func registerPreeditTests() {
         T.expectEqual(inside.requiredWidth - plain.requiredWidth, 2 + 1 + 1)
     }
 
-    T.test("preedit: the highlight and the cursor use the configured padding, border and corner") {
+    // Windows 1.8.3 (note 28 §2) dropped the box and its four layout keys: preedit_boundary_gap now
+    // is the gap on each side of the focused part where there is text beside it, and the cursor is
+    // centred on the text instead of being kept inside the box.
+    T.test("preedit: the focused part has the boundary gap on each side with text beside it; the cursor is centred") {
         var style = CandidateStyle()
-        style.layout.preeditHighlightPaddingX = 9
-        style.layout.preeditHighlightPaddingY = 5
         style.layout.preeditBoundaryGap = 7
-        style.layout.preeditHighlightCorner = 11
-        style.layout.preeditHighlightBorderWidth = 3
-        let input = PreeditInput(text: "ji'shu", cursor: 0, focusedStart: 0, focusedEnd: 2, hasSyllableBoundaries: true)
-        let preedit = windowLayout(input, style: style).preedit!
-        T.expectEqual(preedit.cornerRadius, 11)
-        T.expectEqual(preedit.borderWidth, 3)
-        // The highlight is the text plus 5 above and below.
-        T.expectEqual(preedit.activeRect.height, 20 + 10)
-        let focused = preedit.runs.first(where: { $0.focused })!
-        T.expectEqual(focused.rect.top - preedit.activeRect.top, 5)
-        let separator = preedit.runs.first(where: { $0.kind == .separator })!
-        T.expectEqual(separator.rect.left - preedit.activeRect.right, 7)
-        // The cursor keeps clear of the rounded corner and the border: the safe inset is
-        // (3 + 1) / 2 + 1 = 3 from top and bottom, plus the 11 corner at the sides.
-        T.expect(preedit.cursorRect.top >= preedit.activeRect.top + 3)
-        T.expect(preedit.cursorRect.bottom <= preedit.activeRect.bottom - 3)
-        T.expect(preedit.cursorRect.left >= preedit.activeRect.left + 3 + 11)
-        // The cursor is 80% of the text height (16 of 20), centred in the line.
-        T.expectEqual(preedit.cursorRect.height, 16)
+        let middle = PreeditInput(text: "ab'cd'ef", cursor: 8, focusedStart: 3, focusedEnd: 5,
+                                  hasSyllableBoundaries: true)
+        let runs = windowLayout(middle, style: style).preedit!.runs
+        T.expectEqual(runs.map(\.text), ["ab", "'", "cd", "'", "ef"])
+        T.expectEqual(runs.map(\.focused), [false, false, true, false, false])
+        T.expectEqual(runs[2].rect.left - (runs[1].rect.left + 8), 7)
+        T.expectEqual(runs[3].rect.left - (runs[2].rect.left + 16), 7)
+        // At the start of the text no gap before it; at the end none after it.
+        let first = windowLayout(PreeditInput(text: "cd'ef", cursor: 5, focusedStart: 0, focusedEnd: 2,
+                                              hasSyllableBoundaries: true), style: style).preedit!.runs
+        T.expectEqual(first[0].rect.left, 12)
+        T.expectEqual(first[1].rect.left - (first[0].rect.left + 16), 7)
+        let last = windowLayout(PreeditInput(text: "ab'cd", cursor: 5, focusedStart: 3, focusedEnd: 5,
+                                             hasSyllableBoundaries: true), style: style).preedit!
+        // The width ends after the last glyph's slack (5): Windows 1.8.3 keeps its overhang in the window.
+        T.expectEqual(last.requiredWidth, 12 + 16 + 8 + 7 + 16 + 5 + 12)
+        // The cursor is 80% of the text height (16 of 20), centred on the text (top 13).
+        let cursor = windowLayout(PreeditInput(text: "ji'shu", cursor: 0, focusedStart: 0, focusedEnd: 2,
+                                               hasSyllableBoundaries: true), style: style).preedit!
+        T.expect(cursor.cursorInFocus)
+        T.expectEqual(cursor.cursorRect.height, 16)
+        T.expectEqual(cursor.cursorRect.top, 13 + 2)
     }
 
     T.test("preedit: a cursor outside the highlight is not in focus") {
@@ -244,17 +251,20 @@ func registerPreeditTests() {
         let preedit = windowLayout(input).preedit!
         T.expect(!preedit.cursorInFocus)
         T.expect(preedit.cursorRect.width >= 2)
-        // A cursor in front of the highlight moves it along.
+        // A cursor in front of the focused part moves it along by its slot.
         let before = windowLayout(PreeditInput(text: "xyji", cursor: 0, focusedStart: 2, focusedEnd: 4)).preedit!
         let reference = windowLayout(PreeditInput(text: "xyji", cursor: 4, focusedStart: 2, focusedEnd: 4)).preedit!
-        T.expectEqual(before.activeRect.left - reference.activeRect.left, 4)
+        let focusedLeft = { (p: PreeditGeometry) in p.runs.first(where: { $0.focused })?.rect.left ?? 0 }
+        T.expectEqual(focusedLeft(before) - focusedLeft(reference), 4)
         T.expect(!before.cursorInFocus)
     }
 
-    T.test("preedit: long text is clipped between the margins and the cursor may disappear") {
+    // Windows 1.8.3 (#61, note 24 §4.2): a line wider than the window used to be cut at the right,
+    // where one types; now it scrolls so that its end, or the cursor, shows, with an ellipsis at
+    // the left.
+    T.test("preedit: a long line scrolls to the cursor, with an ellipsis at the left, inside the margins") {
         var style = CandidateStyle()
         style.layout.maxWidth = 160
-        style.layout.preeditHighlightPaddingX = 20
         let text = String(repeating: "w", count: 128)
         let input = PreeditInput(text: text, cursor: 64, focusedStart: 0, focusedEnd: 128)
         let layout = windowLayout(input, style: style)
@@ -262,14 +272,35 @@ func registerPreeditTests() {
         // The text is 1024 points wide: the window is as wide as allowed (160 and the border),
         // and nothing leaves the area between the 12 point margins.
         T.expectEqual(layout.size.width, 162)
-        T.expect(preedit.activeRect.right <= 148)
+        T.expect(preedit.scrolled)
+        T.expectEqual(preedit.runs.first?.text, "\u{2026}")
+        T.expectEqual(preedit.runs.first?.kind, .separator)
+        // The ellipsis takes its width and the slack (8 + 5) from the left margin.
+        T.expectRect(preedit.runs[0].rect, left: 12, top: 13, right: 25, bottom: 33)
         for run in preedit.runs {
             T.expect(run.rect.left >= 12, "run starts at \(run.rect.left)")
             T.expect(run.rect.right <= 148, "run ends at \(run.rect.right)")
         }
-        // A cursor that is clipped away leaves no sliver.
-        T.expect(preedit.cursorRect == .zero
-                 || (preedit.cursorRect.left >= 12 && preedit.cursorRect.right <= 148))
+        for run in preedit.runs.dropFirst() { T.expect(run.rect.left >= 25, "\(run.rect)") }
+        // The cursor's slot ends at the right edge: the cursor shows.
+        T.expectRect(preedit.cursorRect, left: 145, top: 15, right: 147, bottom: 31)
+
+        // The cursor at the end: the last letter shows at the right edge, whole.
+        let end = windowLayout(PreeditInput(text: text, cursor: 128, focusedStart: 0, focusedEnd: 128),
+                               style: style).preedit!
+        T.expect(end.scrolled)
+        T.expectEqual(end.runs.first?.text, "\u{2026}")
+        T.expectEqual(end.runs.last?.rect.right, 148)
+        let tail = end.runs.last?.text ?? ""
+        T.expect(!tail.isEmpty && tail.allSatisfy { $0 == "w" }, tail)
+        // The kept text starts after the ellipsis and ends at the right edge with its slack.
+        T.expectEqual((end.runs.last?.rect.left ?? 0) + CGFloat(tail.count) * 8 + 5, 148)
+        T.expect((end.runs.last?.rect.left ?? 0) >= 25)
+
+        // A line that fits is not scrolled and has no ellipsis.
+        let short = windowLayout(PreeditInput(text: "wwww", cursor: 2), style: style).preedit!
+        T.expect(!short.scrolled && !short.runs.contains { $0.text == "\u{2026}" })
+
         // Near the left edge the cursor still fits and the text after it starts beyond it.
         let near = windowLayout(PreeditInput(text: text, cursor: 5, focusedStart: 0, focusedEnd: 128), style: style)
         T.expect((near.preedit?.cursorRect.width ?? 0) > 0)
@@ -291,7 +322,51 @@ func registerPreeditTests() {
         var style = CandidateStyle()
         style.layout.labelFontPoint = 30   // 40 points, 44 high
         let layout = windowLayout(.plain("ab"), style: style)
-        T.expectEqual(layout.preedit?.contentHeight, 44 + 4)
-        T.expectEqual(layout.rows[0].labelRect.top, 12 + 48 + 10)
+        T.expectEqual(layout.preedit?.contentHeight, 44)
+        T.expectEqual(layout.rows[0].labelRect.top, 12 + 44 + 10)
+    }
+
+    T.test("corrected keys (#64): split off in their own kind, inside a run, across a mark, before the aux code") {
+        @MainActor func runs(_ input: PreeditInput) -> [PreeditRun] { windowLayout(input).preedit?.runs ?? [] }
+        // Inside one run: each piece but the last as wide as its text, the last keeps the run's end.
+        let inside = runs(PreeditInput(text: "nihao", cursor: 5, correctedStart: 1, correctedEnd: 3))
+        T.expectEqual(inside.map(\.text), ["n", "ih", "ao"])
+        T.expectEqual(inside.map(\.kind), [.active, .corrected, .active])
+        if inside.count == 3 {
+            T.expectRect(inside[0].rect, left: 12, top: 13, right: 20, bottom: 33)
+            T.expectRect(inside[1].rect, left: 20, top: 13, right: 36, bottom: 33)
+            T.expectRect(inside[2].rect, left: 36, top: 13, right: 12 + 40 + 5, bottom: 33)
+        }
+        // Across a syllable mark (w'i): every run in the range.
+        let across = runs(PreeditInput(text: "w'i", cursor: 3, hasSyllableBoundaries: true,
+                                       correctedStart: 0, correctedEnd: 3))
+        T.expectEqual(across.map(\.text), ["w", "'", "i"])
+        T.expectEqual(across.map(\.kind), [.corrected, .corrected, .corrected])
+        // Right before an aux code.
+        let aux = runs(PreeditInput(text: "ni;ab", cursor: 5, auxSuffixBytes: 3, correctedStart: 0, correctedEnd: 2))
+        T.expectEqual(aux.map(\.text), ["ni", ";ab"])
+        T.expectEqual(aux.map(\.kind), [.corrected, .auxSuffix])
+    }
+
+    T.test("corrected keys (#64): a range that is empty, reversed, in the converted part or the aux code is none") {
+        func range(_ input: PreeditInput) -> [Int] { [input.correctedStart, input.correctedEnd] }
+        T.expectEqual(range(PreeditInput(text: "nihao", cursor: 5, correctedStart: 2, correctedEnd: 4)), [2, 4])
+        T.expectEqual(range(PreeditInput(text: "nihao", cursor: 5, correctedStart: 3, correctedEnd: 3)), [0, 0])
+        T.expectEqual(range(PreeditInput(text: "nihao", cursor: 5, correctedStart: 4, correctedEnd: 2)), [0, 0])
+        // Checked as given, as the Windows window does: a range outside the text is none, not cut
+        // down to fit.
+        T.expectEqual(range(PreeditInput(text: "nihao", cursor: 5, correctedStart: -1, correctedEnd: 2)), [0, 0])
+        T.expectEqual(range(PreeditInput(text: "nihao", cursor: 5, correctedStart: 2, correctedEnd: 9)), [0, 0])
+        T.expectEqual(range(PreeditInput(text: "nihao", cursor: 5, correctedStart: 2, correctedEnd: 5)), [2, 5])
+        T.expectEqual(range(PreeditInput(text: "你hao", cursor: 6, convertedPrefix: 3,
+                                         correctedStart: 1, correctedEnd: 5)), [0, 0])
+        T.expectEqual(range(PreeditInput(text: "ni;ab", cursor: 5, auxSuffixBytes: 3,
+                                         correctedStart: 1, correctedEnd: 4)), [0, 0])
+        // Offsets move back onto a character.
+        T.expectEqual(range(PreeditInput(text: "a你b", cursor: 5, correctedStart: 2, correctedEnd: 4)), [1, 4])
+        // ... and a range inside one character, so moved, is empty: none.
+        T.expectEqual(range(PreeditInput(text: "a你b", cursor: 5, correctedStart: 2, correctedEnd: 3)), [0, 0])
+        // Nothing marked without a range.
+        T.expect(!(windowLayout(.plain("nihao")).preedit?.runs.contains { $0.kind == .corrected } ?? true))
     }
 }

@@ -3,19 +3,25 @@
 #ifndef CXXIME_TRANSLATOR_H_
 #define CXXIME_TRANSLATOR_H_
 
+#include <map>
 #include <memory>
+#include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <cxxime/candidate.h>
 #include <cxxime/dict.h>
 #include <cxxime/pinyin_resource.h>
+#include <cxxime/pinyin_typo.h>
+#include <cxxime/reading_penalty.h>
 #include <cxxime/segmentor.h>
 #include <cxxime/translation_result.h>
 
 namespace cxxime {
 
 class ShortCodeCache;
+class TypoSpellings;
 class SpanScorer;
 struct QueryTrace;
 struct QueryBudget;
@@ -39,25 +45,90 @@ public:
     void bind_pinyin(std::shared_ptr<const PinyinResourceSet> resources,
                      PinyinQueryPolicy policy);
     void set_short_cache(const ShortCodeCache* cache) { short_cache_ = cache; }
+    // Shuangpin + jianpin (user 2026-12-10, the full-pinyin bridge): a shuangpin input with keys
+    // typed alone ("tigsbcw" 提供报文, w alone for wen) is also read as full pinyin, the pairs as
+    // their syllables and the single keys as initials ("tigongbaow"), by a full-pinyin translator
+    // over `full`. Call after set_dict, bind_pinyin (the scheme's) and set_short_cache.
+    void set_shuangpin_bridge(std::shared_ptr<const PinyinResourceSet> full, PinyinQueryPolicy policy);
+    // One token of a reading: a pair of keys (its syllables, the first one written) or a key alone
+    // (the initial written).
+    struct ShuangpinBridgeToken {
+        bool single = false;
+        bool letter = false;                 // a key alone read as its letter (U盘's u, letter_units.h)
+        std::string initial;                 // a key alone: zh, b, a; or its letter: u
+        std::vector<std::string> syllables;  // a pair: the syllables it spells
+        std::size_t sp_end = 0;              // the token's end in the shuangpin keys
+        std::size_t fp_end = 0;              // and in `full`
+    };
+    struct ShuangpinBridgeReading {
+        std::string full;  // the full-pinyin letters ("tigongbaow")
+        std::vector<ShuangpinBridgeToken> tokens;
+    };
+    // The readings the bridge translates `input` by, best first (empty: not bridged).
+    // `min_singles`: the fewest keys alone any reading of the keys has (0: they all pair up).
+    std::vector<ShuangpinBridgeReading> shuangpin_bridge_readings(const std::string& input,
+                                                                  int* min_singles = nullptr) const;
+    // Whether a candidate's `syllables` ("ti:gong:bao:wen") match the first `token_count` tokens of
+    // `reading` one to one (a pair's syllable; a syllable starting with a single key's initial).
+    static bool shuangpin_bridge_spells(const ShuangpinBridgeReading& reading, std::size_t token_count,
+                                        const std::string& syllables);
+
+    // Issue #64 (pinyin_typo.h): the readings of a full-pinyin input with one change, best first:
+    // step 1's (at most kTypoMaxReadings) or the one step 2's gate lets through; empty when the
+    // input is the other step's or is not corrected. `budget`: its deadline stops the search (what
+    // was found so far counts).
+    std::vector<TypoEdit> typo_edits(const std::string& input, TypoStep step, const QueryBudget* budget = nullptr);
+    // On by default (the feature has no setting); off for the shuangpin bridge's translator and in
+    // tests (then the lists are as before).
+    void set_typo_correction_enabled(bool enabled) { typo_correction_ = enabled; }
+    // Step 2's gate: engine.typo_composer_weight (Config), set by Engine::rebuild_pipeline.
+    void set_typo_composer_weight(double weight) { typo_composer_weight_ = weight; }
 
     void clear_query_cache() override {
+        typo_window_scores_.clear();
         query_cache_.clear();
         aux_cache_.clear();
         aux_pool_cache_.clear();
+        if (bridge_) bridge_->clear_query_cache();
     }
     void set_sentence_composition_enabled(bool enabled) override;
     void set_candidate_learning_enabled(bool enabled) override;
-    // The composer's model (pinyin_composer.h) for the following translate_page calls; translate()
-    // takes it from the request. Not owned; the caller keeps it alive.
-    void set_span_scorer(SpanScorer* scorer) { span_scorer_ = scorer; }
-
     TranslationResult translate(const TranslationRequest& request) override;
+
+    // The plain sentences translate_page composed for a pool's head (PageOptions::aux_plain_out), reused by
+    // the calls with a code for the same input (PageOptions::aux_plain_in): the same paths (the first
+    // kPlainCompositionPaths, without the model). An aux call composes even when the words fill
+    // the page and asks for kAuxMinSentences at least: past the composer's max_sentences, so every
+    // aux call (the head's, the full scan's, a code's) gets the same sentences.
+    struct AuxPlainComposition {
+        bool ran = false;              // the composer was asked (the input composes)
+        bool valid = false;            // composed within the deadline: reusable
+        std::size_t requested = 0;
+        std::vector<Candidate> sentences;
+        bool truncated = false;
+        bool typed_spans = false;      // sentences over the typed letters went in (compose_typed_spans)
+        bool cut = false;              // the page left candidates out (more words or sentences past it)
+    };
+    // What one translate_page call is for beyond the input and the page; the defaults: an ordinary page.
+    struct PageOptions {
+        SpanScorer* span_scorer = nullptr;  // the composer's model (pinyin_composer.h); not owned
+        const AuxConstraint* aux = nullptr;  // F1: the aux state of the call (translate_aux)
+        const AuxPlainComposition* aux_plain_in = nullptr;  // F1: the plain sentences to reuse ...
+        AuxPlainComposition* aux_plain_out = nullptr;       // ... and to keep (the aux pool's head)
+        bool paging = false;                 // the paging pool's (translate_paging)
+    };
     CandidatePage translate_page(const std::string& pinyin, int page_index = 0,
                                  int page_size = 9, QueryTrace* trace = nullptr,
                                  const QueryBudget* budget = nullptr,
                                  QueryScratch* scratch = nullptr,
                                  int candidate_offset = -1,
                                  bool require_runtime_paths = false);
+    // The same with options. (Not one function with `options = {}`: clang does not take a nested
+    // class with default member initializers as a default argument inside the enclosing class.)
+    CandidatePage translate_page(const std::string& pinyin, int page_index, int page_size,
+                                 QueryTrace* trace, const QueryBudget* budget, QueryScratch* scratch,
+                                 int candidate_offset, bool require_runtime_paths,
+                                 const PageOptions& options);
 
     // F1 (tests): the aux state's list by the full scan the fast path (translate_aux) stands for:
     // translate_page over every candidate (no cap, no budget, no cache), partitioned the same way.
@@ -79,26 +150,38 @@ private:
         bool complete_index_hit = false;
         std::vector<Candidate> candidates;
     };
-    struct QueryCacheEntry {
-        std::string input;
-        int page_index = 0;
-        int candidate_offset = 0;
-        int page_size = 0;
-        uint64_t user_dict_version = 0;
-        uint64_t candidate_preference_version = 0;
-        uint64_t manual_candidate_order_version = 0;
-        uint64_t disabled_system_entry_version = 0;
-        uint64_t sequence = 0;
-        CandidatePage page;
-    };
     struct QueryCacheVersions {
         uint64_t user_dict = 0;
         uint64_t candidate_preference = 0;
         uint64_t manual_candidate_order = 0;
         uint64_t disabled_system_entry = 0;
+        uint64_t fuzzy_picks = 0;  // Dict::fuzzy_picks(): the fuzzy pinyin costs
+        bool operator==(const QueryCacheVersions& other) const {
+            return user_dict == other.user_dict && candidate_preference == other.candidate_preference &&
+                   manual_candidate_order == other.manual_candidate_order &&
+                   disabled_system_entry == other.disabled_system_entry && fuzzy_picks == other.fuzzy_picks;
+        }
+    };
+    struct QueryCacheEntry {
+        std::string input;
+        int page_index = 0;
+        int candidate_offset = 0;
+        int page_size = 0;
+        QueryCacheVersions versions;
+        uint64_t sequence = 0;
+        CandidatePage page;
     };
     IndexedFastResult lookup_indexed_fast(const std::string& key, int limit,
                                           QueryTrace* trace) const;
+    // Shuangpin (shuangpin_source.cc): the fast path, each whole-input path among the first
+    // `max_paths` looked up by its key in the letter-keyed stores (complete when one normal path's
+    // Top-N list holds `need` of its reading); and the candidates one path found, finished (learned
+    // words, only the path's `reading`, the disabled words out, the input code its `letters`).
+    IndexedFastResult lookup_shuangpin_paths(const std::string& pinyin, const std::vector<SegmentedPath>& paths,
+                                             std::size_t max_paths, int need, bool input_is_syllables,
+                                             QueryTrace* trace) const;
+    void finish_shuangpin_path(const std::string& reading, const std::string& letters,
+                               std::vector<Candidate>& candidates) const;
     // Sentences for an input typed partly by initials ("rangwolaibsmoxing"): the Top-N index
     // looked up span by span over the typed letters. See compose_typed_spans in the source.
     // With `scorer` (prepared on the typed syllables) and `slot_offsets` (the letter offset of
@@ -124,12 +207,12 @@ private:
     // tail's, without the model, taken from the pool).
     TranslationResult translate_aux(const TranslationRequest& request);
     // Issue #57 §3.2b: the paging pool (request.paging, engine/src/later_pages.h). Every candidate the
-    // scans find (translate_page with paging_: no cap, the exact scans whole, always composed, the
+    // scans find (translate_page with PageOptions::paging: no cap, the exact scans whole, always composed, the
     // learned and manual orders over kPagingPoolMax), then all the parts (32 a reading, none cut over
     // all), shaped as translate() shapes its list; then cut to request.paging whole-input entries.
     // Complete (extent) when no deadline cut it and fewer whole-input entries than request.paging were
-    // found. request.paging_effort is not read: the prefix scan is the first page's (the initials mode's
-    // at the most effort, kInitialsPagingEffort).
+    // found. request.paging_effort is not read: full-pinyin consonant abbreviations use the
+    // maximum prefix scan effort, other queries use the first page's budget.
     TranslationResult translate_paging(const TranslationRequest& request);
     static constexpr int kPagingPoolMax = 1 << 20;
     // translate(): a long input whose last syllable is still being typed and that has no whole-input
@@ -139,20 +222,6 @@ private:
     // The page of the partitioned `list` (aux_partition by tier) the request asks for.
     TranslationResult aux_page(const TranslationRequest& request, std::vector<const Candidate*>& list,
                                bool complete) const;
-    // The plain sentences translate_page composed for a pool's head (aux_plain_out_), reused by
-    // the calls with a code for the same input (aux_plain_in_): the same paths (the first
-    // kPlainCompositionPaths, without the model). An aux call composes even when the words fill
-    // the page and asks for kAuxMinSentences at least: past the composer's max_sentences, so every
-    // aux call (the head's, the full scan's, a code's) gets the same sentences.
-    struct AuxPlainComposition {
-        bool ran = false;              // the composer was asked (the input composes)
-        bool valid = false;            // composed within the deadline: reusable
-        std::size_t requested = 0;
-        std::vector<Candidate> sentences;
-        bool truncated = false;
-        bool typed_spans = false;      // sentences over the typed letters went in (compose_typed_spans)
-        bool cut = false;              // the page left candidates out (more words or sentences past it)
-    };
     static constexpr std::size_t kAuxMinSentences = 64;
     // The aux state's plain list pool (design §4.4): the list the full scan (translate_aux_full_scan
     // without a code) gives, built one of three ways. The ordinary list's first kAuxPoolHead
@@ -162,7 +231,7 @@ private:
     //   - else, when every reading of the input is one syllable (typed in full, by its initial, by
     //     a fuzzy spelling or completed: "ji", "j", "x") and nothing composed, the head, then every
     //     other word of those readings (the hundreds of homophones of "ji" or "yi"), by score;
-    //   - else (two syllables and their sentences, the initials mode, too many readings) the full
+    //   - else (two syllables and their sentences, too many readings) the full
     //     scan itself: translate_page for kAuxFullScanPool candidates (`whole`).
     // The code, its scheme, the match mode and the table do not change it: a code letter typed or
     // deleted only partitions it again. Kept by (input, dictionary versions) when complete (no
@@ -210,11 +279,6 @@ private:
     uint64_t aux_cache_sequence_ = 0;
     static constexpr size_t kMaxAuxCacheEntries = 8;
     AuxWork aux_work_;
-    // The aux state of the translate_page call under way (translate_aux), else null.
-    const AuxConstraint* aux_ = nullptr;
-    // The plain sentences for the translate_page call under way to reuse / to keep, else null.
-    const AuxPlainComposition* aux_plain_in_ = nullptr;
-    AuxPlainComposition* aux_plain_out_ = nullptr;
     Dict* dict_ = nullptr;
     std::shared_ptr<const PinyinResourceSet> pinyin_resources_;
     PinyinQueryPolicy pinyin_query_policy_;
@@ -224,8 +288,6 @@ private:
     // input reaches only through fuzzy spellings.
     void annotate_fuzzy_matches(const std::string& input, std::vector<CandidateEntry>& entries,
                                 int begin, int end) const;
-    // Initials mode: drops candidates whose syllables do not match `pinyin` as initials.
-    void keep_initials_matches(const std::string& pinyin, std::vector<Candidate>& candidates) const;
     // Moves the longer words that spell the whole input (西安 for "xian") up to the first page.
     void promote_long_words(const std::string& pinyin, std::vector<Candidate>& sorted,
                             const QueryBudget* budget) const;
@@ -235,12 +297,52 @@ private:
     std::vector<QueryCacheEntry> query_cache_;
     uint64_t query_cache_sequence_ = 0;
     bool sentence_composition_enabled_ = true;
-    SpanScorer* span_scorer_ = nullptr;
     bool candidate_learning_enabled_ = false;
-    // The translate_page call under way is the paging pool's (translate_paging).
-    bool paging_ = false;
     static constexpr size_t kMaxQueryCacheEntries = 64;
+
+    // translate() without the shuangpin bridge and its reading gate.
+    TranslationResult translate_scheme(const TranslationRequest& request);
+    // Shuangpin (shuangpin_source.cc): translate(); the scheme's own list from its first candidate
+    // (a paging pool as asked), through the reading gate; the gate itself, which drops the entries
+    // whose reading the keys typed cannot spell and returns how many of the first `head` it dropped.
+    TranslationResult translate_shuangpin(const TranslationRequest& request);
+    TranslationResult shuangpin_scheme_list(const TranslationRequest& request);
+    std::size_t keep_spellable_readings(const std::string& input, std::vector<CandidateEntry>& entries,
+                                        std::size_t head = 0) const;
+    // The shuangpin bridge (set_shuangpin_bridge): the full-pinyin translator and the initials each
+    // key stands for alone.
+    std::unique_ptr<PinyinTranslator> bridge_;
+    std::map<char, std::vector<std::string>> bridge_key_initials_;
+    // Set on the bridge's translator during one call: the reading's token ends in its letters;
+    // translate_page reads the whole letters by those syllables only.
+    std::vector<std::size_t> required_bounds_;
+    // The scheme's list and the readings' lists merged (false: the input is not bridged).
+    bool bridge_translate(const TranslationRequest& request, TranslationResult& result);
+    // Issue #64 step 1: the list as typed with the typo readings' candidates added (false: the input
+    // reads as typed or is not corrected).
+    bool typo_translate(const TranslationRequest& request, TranslationResult& result);
+    // Issue #64 step 2: after the list as typed (`result`, left as it is), the correction for the
+    // 2nd place of a first page, as a slot request (TranslationResult::slot_requests).
+    void add_typo_correction(const TranslationRequest& request, TranslationResult& result);
+    // A change's letters translated for both steps (no scratch, trace or model: pinyin_typo.cc).
+    TranslationResult translate_typo_letters(const TranslationRequest& request, const std::string& letters);
+    bool typo_correction_ = true;
+    double typo_composer_weight_ = kTypoComposerWeight;
+    // The composer's score of a window's letters (none: they do not read as whole syllables), kept
+    // across keys (at most kMaxTypoWindowScores; emptied when full or the dictionary data changes).
+    std::unordered_map<std::string, std::optional<double>> typo_window_scores_;
+    QueryCacheVersions typo_window_versions_;
+    // What the spelling table reads at a few letters, kept across keys (pinyin_typo.cc).
+    std::shared_ptr<TypoSpellings> typo_spellings_;
 };
+
+inline CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int page_index,
+                                                     int page_size, QueryTrace* trace,
+                                                     const QueryBudget* budget, QueryScratch* scratch,
+                                                     int candidate_offset, bool require_runtime_paths) {
+    return translate_page(pinyin, page_index, page_size, trace, budget, scratch, candidate_offset,
+                          require_runtime_paths, PageOptions{});
+}
 
 } // namespace cxxime
 

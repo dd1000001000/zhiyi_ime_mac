@@ -35,6 +35,9 @@ enum ValueKind: Sendable, Equatable {
     case scheme([String])
     /// A model plugin's id, "" for none (ModelRules.isPluginID).
     case pluginID
+    /// The user's fuzzy pinyin presets: at most ConfigSchema.maxFuzzyPresets entries
+    /// {"name", "groups"}, names distinct (FuzzyPreset).
+    case fuzzyPresets
 }
 
 /// Where the default of a key is written, in the order the app resolves them.
@@ -85,6 +88,13 @@ struct ConfigKeySpec: Sendable {
                 guard let text = item.stringValue, options.contains(text), seen.insert(text).inserted else { return false }
             }
             return true
+        case .fuzzyPresets:
+            guard let items = value.arrayValue, items.count <= ConfigSchema.maxFuzzyPresets else { return false }
+            var names = Set<String>()
+            for item in items {
+                guard let preset = FuzzyPreset(item), names.insert(preset.name).inserted else { return false }
+            }
+            return true
         case .languageCode:
             guard let text = value.stringValue, !text.isEmpty, text.count <= 16 else { return false }
             return text.unicodeScalars.allSatisfy {
@@ -96,7 +106,7 @@ struct ConfigKeySpec: Sendable {
 
 enum ConfigSchema {
     static let specs: [ConfigKeySpec] = generalSpecs + skinSpecs + fuzzySpecs + keysSpecs + dictionarySpecs
-        + phrasesSpecs + advancedSpecs + privacySpecs + learningSpecs + modelsSpecs + updateSpecs
+        + phrasesSpecs + advancedSpecs + privacySpecs + learningPageSpecs + voicePageSpecs + modelsSpecs + updateSpecs
 
     private static let byKey: [ConfigKey: ConfigKeySpec] = Dictionary(uniqueKeysWithValues: specs.map { ($0.key, $0) })
 

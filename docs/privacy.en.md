@@ -31,7 +31,7 @@ to `experience.1.jsonl` (only that one old file is kept). Every record has `t` (
 | Record | Written | Contents |
 |---|---|---|
 | `start` | when the background service starts | `version` IME version; `windows` Windows version number; `cpu_count` logical CPUs; `memory_gb` memory size (GB) |
-| `config` | when first enabled and when settings change | `settings`: Chinese input (pinyin / Wubi), pinyin scheme, pinyin style (full / initials / shuangpin) and shuangpin scheme, fuzzy pinyin and its pairs, self-learning, candidates per page, font size, theme, interface language, recommendation model on/off, English spelling correction, English word mode, renderer, horizontal / vertical layout, whether input collection is allowed, the update reminder switch, the 4 switch keys and the tap Shift / Ctrl setting |
+| `config` | when first enabled and when settings change | `settings`: Chinese input (pinyin / Wubi), pinyin scheme, pinyin style (full / shuangpin) and shuangpin scheme, fuzzy pinyin and its pairs, self-learning, candidates per page, font size, theme, interface language, recommendation model on/off, English spelling correction, English word mode, renderer, horizontal / vertical layout, whether input collection is allowed, the update reminder switch, the 4 switch keys and the tap Shift / Ctrl setting |
 | `health` | checked every 30 minutes, written only after errors or when the recommendation model state changes | `errors` responses that could not be built (the key then reaches the program unhandled); `laya` recommendation model state (off / ready / failed) |
 
 Tier 1 does **not** include anything you type, any keys, the programs you use, or usage counts.
@@ -80,7 +80,8 @@ as the recommendation model's.
 - **Password fields**: Windows turns the IME off in password fields, so those keys never reach it;
   the IME also never reads the text of password fields or other fields marked private. Some programs
   let the IME be used in such a field: when the program marks it as password or private, what is typed
-  there is not recorded either and not sent to plugins; next words come from the built-in model only,
+  there is not recorded either, not learned (no word choices, no English words) and not sent to
+  plugins; next words come from the built-in model only,
   from the word just committed, which is not kept (with a next-words plugin chosen there are none).
 - Identity information such as user name, computer name, IP address or hardware serial numbers,
   and full file paths.
@@ -108,6 +109,9 @@ feedback" settings control. It does not go through the IME and does not contain 
 words, translate candidates or recognize speech. A plugin
 replaces the built-in model for the scenario it is chosen for: that scenario does not go through the built-in model, and when the plugin gives no answer the default order is shown (no next words for next words). A plugin
 runs only after you choose it for a scenario under Settings > Models and confirm it in the dialog (a voice plugin needs a second confirmation).
+While translation or voice input is switched off (on the Learning page or the Voice input page), the chosen translation / voice
+plugin does not run and receives nothing; the settings program only keeps its name in `plugins.translate_paused` /
+`plugins.voice_paused` so it is used again when the switch is turned back on.
 
 A plugin receives:
 
@@ -152,7 +156,7 @@ data location chosen in Settings > Dictionary, these files (and `plugin-data\<id
 
 ## Offline translation (not part of this program)
 
-With the Zhiyi translation model chosen in the Translation row of Settings > Models, candidates the language pack lacks and the text before
+With "Translation" turned on on the Learning page and the Zhiyi translation model used in the Translation row of Settings > Models, candidates the language pack lacks and the text before
 the caret (the Translation row's "Context", 32 characters by default, at most 120 for the built-in model) are given to the translation model running on this computer
 (llama.cpp's `llama-server.exe`, listening on 127.0.0.1 only with a random key). The text is only
 processed in this computer's memory and video memory, **never sent over the network**; translations
@@ -161,12 +165,12 @@ GitHub or its ModelScope mirror only on "Download" or "Update" (see "Update chec
 
 ## Voice input (not part of this program)
 
-Only after a speech model is chosen in the Voice row of Settings > Models (not "Not used") and the voice key is pressed does the
+Only after voice input is turned on on the Voice input page (in the old settings window on 32-bit Windows: the Voice row of Settings > Models is not "Not used") and the voice key is pressed does the
 background service open the microphone; it closes it as soon as the key is pressed again, stop is
 clicked, Esc is pressed or the input box is left (the microphone icon on the taskbar shows exactly
 this time). The recording is turned into text in memory, **never saved and never sent anywhere**,
 and the text is not written to any log. The voice model is downloaded from GitHub or its ModelScope
-mirror only when it is chosen or "Download" or "Update" is clicked. With a voice plugin chosen in the Voice row, the recording is
+mirror only when "Download" or "Update" is clicked. With a voice plugin chosen in the Voice row, the recording is
 handed to that plugin after a second confirmation (see "Model plugins" below); a plugin that declares
 `cloud` sends it over the network.
 

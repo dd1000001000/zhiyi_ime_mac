@@ -162,8 +162,8 @@ Candidate rebuild_candidate(const std::string& input, const CompositionPath& pat
     candidate.origin = CandidateOrigin::kComposed;
     candidate.source = CandidateSource::kPinyin;
     candidate.source_frequency = nodes[node_index].weakest_frequency;
-    candidate.frequency = sentence_frequency(nodes[node_index].aggregate_score);
-    candidate.composed_score = nodes[node_index].aggregate_score;
+    candidate.frequency = sentence_frequency(nodes[node_index].aggregate_score - path.penalty);
+    candidate.composed_score = nodes[node_index].aggregate_score - path.penalty;
     return candidate;
 }
 
@@ -564,14 +564,15 @@ PinyinComposer::compose(const std::string& input, const std::vector<CompositionP
                 candidate.syllables = join_syllables(*path.syllables);
                 candidate.origin = CandidateOrigin::kComposed;
                 candidate.source = CandidateSource::kPinyin;
+                const int64_t score = found_path.score - path.penalty;
                 candidate.source_frequency = weakest;
-                candidate.frequency = sentence_frequency(found_path.score);
-                candidate.composed_score = (std::min)(found_path.score, int64_t{-1});
+                candidate.frequency = sentence_frequency(score);
+                candidate.composed_score = (std::min)(score, int64_t{-1});
                 result.kind = path.kind;
                 result.path_rank = path.rank;
                 result.segment_count = static_cast<uint16_t>(found_path.edges.size());
                 result.weakest_frequency = weakest;
-                result.aggregate_score = found_path.score;
+                result.aggregate_score = score;
                 result.sequence = ++result_sequence;
                 offer_result(results, std::move(result), result_capacity);
             }
@@ -652,7 +653,7 @@ PinyinComposer::compose(const std::string& input, const std::vector<CompositionP
             result.path_rank = path.rank;
             result.segment_count = node.segment_count;
             result.weakest_frequency = node.weakest_frequency;
-            result.aggregate_score = node.aggregate_score;
+            result.aggregate_score = node.aggregate_score - path.penalty;
             result.sequence = ++result_sequence;
             offer_result(results, std::move(result), result_capacity);
         }
@@ -743,7 +744,7 @@ PinyinComposer::compose(const std::string& input, const std::vector<CompositionP
     }
     // The order: the best sentence, then the best of each other path close to it (one per
     // reading, close_to_best), then the rest by score (the leading path's other homophones). The word choice judges only the first sentences
-    // (laya_rerank.cc kMaxSentenceOptions) and the page shows five (engine.cc
+    // (laya_rerank.cc kMaxSentenceOptions) and the page leads with at most five (engine.cc
     // move_extra_sentences_back): a reading behind eight homophones of the first would never be
     // seen. The translator orders the sentences by frequency, so each one's is kept below the one
     // before it (composed_score, the composer's own score, stays as it was).

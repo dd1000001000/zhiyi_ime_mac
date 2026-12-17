@@ -20,7 +20,9 @@ bool CompositionPresentation::fits_transport() const {
            display_converted_prefix_bytes <= display_preedit.size() &&
            focused_preedit_start_bytes <= focused_preedit_end_bytes &&
            focused_preedit_end_bytes <= display_preedit.size() &&
-           aux_suffix_bytes <= logical_preedit.size() - converted_prefix_bytes;
+           aux_suffix_bytes <= logical_preedit.size() - converted_prefix_bytes &&
+           corrected_start_bytes <= corrected_end_bytes &&
+           corrected_end_bytes <= display_preedit.size();
 }
 
 CompositionPresentation derive_composition_presentation(const CompositionState& state) {
@@ -34,14 +36,15 @@ CompositionPresentation derive_composition_presentation(const CompositionState& 
                                                         const std::string& preferred_syllables,
                                                         bool terminal_completion,
                                                         bool enable_fuzzy,
-                                                        bool initials_only,
                                                         uint16_t fuzzy_groups,
                                                         const std::vector<std::size_t>* word_boundaries,
-                                                        std::size_t aux_letter_bytes) {
+                                                        std::size_t aux_letter_bytes,
+                                                        const std::vector<std::size_t>* corrected_keys,
+                                                        bool spaced_words) {
     CompositionPresentation presentation;
-    for (const auto& segment : state.converted_segments()) {
-        presentation.logical_preedit += segment.text;
-    }
+    // The segments as they will be committed (engine.auto_space), without the space a commit may put
+    // before them (the character before the caret is not shown).
+    presentation.logical_preedit = state.converted_text(WordSpacing{spaced_words, {}});
     presentation.converted_prefix_bytes = presentation.logical_preedit.size();
     presentation.logical_preedit += state.active().input;
     presentation.preview_preedit = presentation.logical_preedit;
@@ -71,7 +74,6 @@ CompositionPresentation derive_composition_presentation(const CompositionState& 
         SyllabifierOptions options;
         options.enable_fuzzy = enable_fuzzy;
         options.fuzzy_groups = fuzzy_groups;
-        options.initials_only = initials_only;
         options.enable_terminal_completion = terminal_completion;
         options.collect_path_metadata = true;
         std::size_t at = 0;
@@ -100,7 +102,6 @@ CompositionPresentation derive_composition_presentation(const CompositionState& 
         SyllabifierOptions options;
         options.enable_fuzzy = enable_fuzzy;
         options.fuzzy_groups = fuzzy_groups;
-        options.initials_only = initials_only;
         options.enable_terminal_completion = terminal_completion;
         options.collect_path_metadata = true;
         const SegmentResult segmented =
@@ -241,6 +242,12 @@ CompositionPresentation derive_composition_presentation(const CompositionState& 
     presentation.focused_preedit_start_bytes = presentation.display_converted_prefix_bytes;
     presentation.focused_preedit_end_bytes = mapped_active_offset(
         focused_input_bytes, focused_input_bytes == state.active().input.size());
+    // Issue #64: the keys read as other letters (one, or two swapped: always one run), in the
+    // display text.
+    if (corrected_keys && !corrected_keys->empty() && corrected_keys->back() < aux_begin) {
+        presentation.corrected_start_bytes = mapped_active_offset(corrected_keys->front(), true);
+        presentation.corrected_end_bytes = mapped_active_offset(corrected_keys->back(), true) + 1;
+    }
     if (!aux_suffix.empty()) {
         presentation.logical_preedit += aux_suffix;
         presentation.preview_preedit += aux_suffix;

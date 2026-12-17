@@ -23,6 +23,7 @@
 #include <cxxime/context_budget.h>
 #include <cxxime/dict.h>
 #include <cxxime/engine_runtime.h>
+#include <cxxime/fuzzy_pinyin.h>
 #include <cxxime/ipc_protocol.h>
 #include <cxxime/model_provider.h>
 #include <cxxime/output_options.h>
@@ -43,6 +44,7 @@ struct SlotRequest;
 struct SymbolCategory;
 struct ContinuationWork;
 class PagingAdmission;
+struct MethodTraits;  // engine/src/method_traits.h
 
 // Which position the user picked (for the experience log): no text.
 struct CandidatePick {
@@ -111,7 +113,37 @@ public:
     // matches; derive_composition_presentation's aux_letter_bytes). 0 otherwise, also in the lead
     // key's aux state (its letters are not in the input: CompositionState::aux_suffix).
     std::size_t typed_aux_input_bytes() const;
+    // The comments the candidate window shows after `entries` (one per entry): each entry's hint
+    // (a fuzzy pinyin reading, ...) with the F1 aux code letters typed (是(R), 是(shi · R)), or the
+    // usual code of a single character with advanced.aux_code_show ("gc · zhāng"). The bar's page
+    // (the server) and the expanded panel's cells (its spans too) both take them from here.
+    std::vector<std::string> shown_hints(const std::vector<CandidateEntry>& entries) const;
     bool select_candidate(int index);
+    // Issue #69 (dev/design/issue69/contract.md), the expanded candidate panel:
+    // Whether the window this session's keys answer draws the panel (the server's window with a
+    // visible count; not a program's own candidate list or the client's local window). The
+    // session manager sets it before each key and EXPANDED_PANEL; false keeps Down as before.
+    void set_expand_supported(bool supported) { expand_supported_ = supported; }
+    // Down would open the panel now: Context::expand_allowed, a pinyin / shuangpin / Wubi
+    // composition with Chinese candidates (not English completion, symbols, U/V, next words)
+    // and candidates after the page shown.
+    bool can_expand() const;
+    // Up to `count` candidates from global index `offset` on (page offsets, issue #57 order),
+    // read from the page shown and PagingState::seq (built first as the first PageDown would).
+    // Changes no page state: the page history and the seen sets stay. Fewer at the end.
+    std::vector<CandidateEntry> peek_candidates(int offset, int count);
+    // Commits the candidate at global index `index` (a row-0 one as select_candidate would)
+    // through the usual commit and learning path, and closes the panel. False when out of range.
+    bool select_global(int index);
+    // The button and the wheel (ExpandedPanelAction): kOpen as Down, kClose as Esc's first
+    // press, kStepNext / kStepPrevious as Tab / Shift+Tab inside the panel. False when it changed
+    // nothing (a step while closed, kOpen when !can_expand()).
+    bool expanded_panel_action(ExpandedPanelAction action, int visible_candidate_count);
+    // The panel as the window draws it: the cells from the first grid row on screen, at most
+    // kExpandedCandidateCapacity; `expandable` = can_expand() while closed.
+    ExpandedCandidateView expanded_candidate_view() const;
+    // The panel is open for the composition and page shown (a stale one reads as closed).
+    bool expanded_panel_open() const { return expanded_panel_current(); }
     // The trailing text the Laya model gets as context (at most `max_chars` characters). F4: the engine
     // keeps the last 1024 characters (code points; cut back once past 1280), so any role's number fits.
     std::string laya_context(std::size_t max_chars) const;
@@ -144,19 +176,11 @@ public:
     // What the last first page still needs from the plugin, once, and the composition it is for
     // (continuation_key()); nullptr when nothing.
     std::shared_ptr<const PluginRankQuery> take_plugin_rank_work(std::string* key) {
-        auto work = std::move(plugin_work_);
-        plugin_work_.reset();
-        if (key) *key = std::move(plugin_work_key_);
-        plugin_work_key_.clear();
-        return work;
+        return rank_plugin_.take_work(key);
     }
     // The same for the composition plugin's question.
     std::shared_ptr<const PluginRankQuery> take_plugin_compose_work(std::string* key) {
-        auto work = std::move(compose_work_);
-        compose_work_.reset();
-        if (key) *key = std::move(compose_work_key_);
-        compose_work_key_.clear();
-        return work;
+        return compose_plugin_.take_work(key);
     }
     // The model scenarios the engine serves (model_provider.h): word choice and sentence composition,
     // each by its built-in stage and by a plugin's. stage_info / stage_active describe one stage (the
@@ -195,7 +219,16 @@ public:
     // sentence first, when the composition is still `key`'s and nothing moved on its first page
     // (no other page, no other highlight). True when it did.
     bool refresh_continuation(const std::string& key);
-    // After COMMIT_TRANSLATION: the candidate whose translation Ctrl+1..9 asked for, once.
+    // Issue #63 (auto_pair.h): how far the caret moves after this key's commit (UTF-16 units;
+    // negative: back between a pair just typed, positive: over a closing symbol), once.
+    int take_caret_shift() {
+        const int shift = caret_shift_;
+        caret_shift_ = 0;
+        return shift;
+    }
+    // After COMMIT_TRANSLATION: the candidate whose translation Ctrl+1..9 asked for, once. A
+    // global index (page offsets, as select_global): the bar's number on the page shown, or the
+    // place in the expanded panel's highlighted row (issue #69); peek_candidates reads it.
     std::optional<int> take_translation_request() {
         auto index = translation_request_;
         translation_request_.reset();
@@ -220,12 +253,13 @@ public:
     // kVoiceKeyPress / kVoiceKeyRelease / kVoiceKeyCancel; the voice shortcut and toggle_voice
     // taps then do nothing here.
     void set_voice_key_from_client(bool from_client);
-    // Types `translation` in place of candidate `index` (text confirmed before it stays; input
+    // Types `translation` in place of candidate `index`, a global index as
+    // take_translation_request gives it (text confirmed before it stays; input
     // after it is typed on), with the space of engine.auto_space after it when `spaced` (its
     // language writes spaces between words, learning.space_languages) and the input ends there
     // (issue #28). Nothing happens (ACCEPTED)
-    // without a translation; COMMITTED otherwise. Teaches nothing: the translation is not a
-    // pick of the candidate.
+    // without a translation or such a candidate; COMMITTED otherwise (the expanded panel
+    // closes). Teaches nothing: the translation is not a pick of the candidate.
     ProcessResult commit_translation(int index, const std::string& translation,
                                      bool spaced = false);
     void set_partial_selection_enabled(bool enabled) {
@@ -276,27 +310,8 @@ public:
         int key_cuts = 0;
     };
     const PagingStats& paging_stats() const { return paging_stats_; }
-    // Tests: the next `cut_builds` pool builds with a deadline count as cut by it; `deadline_passed`:
-    // every key's deadline has passed before it is handled (the deadline must be on).
-    void set_paging_test_hooks(int cut_builds, bool deadline_passed) {
-        paging_cut_builds_ = cut_builds;
-        paging_deadline_passed_ = deadline_passed;
-    }
-    // Diagnostics (laya_smoke): each entry of the page shown: P a part of the input, W the whole of
-    // it (X an extension word), R a rare character (either), e an emoji or symbol, o anything else.
-    std::string candidate_kinds() const;
-    // Diagnostics: the page offset from which long pinyin's later pages read the whole input only (the
-    // sentences past the first few); -1 when not on such pages.
-    int paging_late_begin() const;
-    // Diagnostics: how many entries a complete paging pool holds that the pages shown so far did not show
-    // (`entries`, if given: those entries, in the pool's order). Builds a pool; changes no page. Long pinyin's
-    // later pages (C) count the entries they add that the pool lacks too (the first sentence without its last
-    // word, a part a model or plugin wrote), after the pool's.
-    int unshown_paging_entries(std::vector<CandidateEntry>* entries = nullptr);
-    // Diagnostics: the extension words (later_pages.h is_extension_word) the translator's ordinary lists
-    // of the input hold, limit 8 to 421 by 7 and 800 to 12800, scan effort 0 to 5 (what the pages before
-    // issue #57 could show).
-    std::vector<std::string> listed_extension_words();
+    // The tests' and laya_smoke's look inside (what the pages hold, test hooks): engine_diagnostics.h.
+    friend struct EngineDiagnostics;
 
     // Mode switching
     void switch_mode(InputMode mode);
@@ -305,14 +320,10 @@ public:
     // English mode style: word completion (true) or letter-by-letter input (false).
     void set_english_word_mode(bool enabled) { english_word_mode_ = enabled; }
     bool english_word_mode() const { return english_word_mode_; }
-    // Pinyin style: full pinyin, initials only or shuangpin. In pinyin mode the keys typed so
+    // Pinyin style: full pinyin or shuangpin. In pinyin mode the keys typed so
     // far are read again in the new style (the composition shows them as typed).
     void set_pinyin_style(PinyinStyle style);
     PinyinStyle pinyin_style() const { return pinyin_style_; }
-    void set_pinyin_initials(bool enabled) {
-        set_pinyin_style(enabled ? PinyinStyle::kInitials : PinyinStyle::kFull);
-    }
-    bool pinyin_initials() const { return pinyin_style_ == PinyinStyle::kInitials; }
     // The spellings the pinyin translator reads the keys with: the shuangpin scheme's in
     // shuangpin style (when installed), else full pinyin's. Null before initialize().
     const PinyinResourceSet* active_pinyin_resources() const;
@@ -322,6 +333,10 @@ public:
 private:
     ProcessResult process_key_event(const KeyEvent& event, const OutputOptions& opts,
                                     int visible_candidate_count);
+    // Issue #69: a key while the panel is open, or Down that opens it. True when the key was
+    // the panel's (*result set); false: the processors take it as before. Called from
+    // process_key_event before the processors.
+    bool handle_expanded_key(const KeyEvent& event, ProcessResult* result);
     void init_per_session(const Config& config);
     void reset_composition_state();
     void rebuild_pipeline(InputMode mode, bool force = false);
@@ -332,13 +347,17 @@ private:
         return mode_ == InputMode::PINYIN && resources &&
                resources->kind() == PinyinSchemeKind::kShuangpin;
     }
+    // What the page frame does differently for the method a composition in `scheme` is typed with
+    // (method_traits.h): the page code asks these, never which method is on.
+    const MethodTraits& method_traits_for(CompositionScheme scheme) const;
+    // Pinyin mode's (full pinyin or shuangpin, as set): for the parts only pinyin pages use.
+    const MethodTraits& pinyin_method() const;
     bool symbol_input_enabled(const OutputOptions& opts) const;
     TranslationResult translate_current_composition(const QueryDeadline& deadline);
     TranslationResult translate_composition(const CompositionState& state,
                                             int page_index,
                                             int page_offset,
                                             const QueryDeadline& deadline,
-                                            int candidate_limit = 0,
                                             int paging = 0,
                                             uint32_t paging_effort = 0,
                                             bool later_pages = false);
@@ -349,12 +368,13 @@ private:
     // after the code are first an aux code (the aux state's list) and page 1 ends with the literal
     // sentence. Same arguments as translate_composition, which calls it.
     TranslationResult translate_literal_letters(const CompositionState& state, int page_index, int page_offset,
-                                                const QueryDeadline& deadline, int candidate_limit, int paging,
-                                                uint32_t paging_effort, bool later_pages);
-    // The literal sentence of `text` (lowercase parts converted by the translator, the first
-    // covering candidate each, uppercase letters as they are).
-    std::string literal_letters_sentence(CompositionScheme scheme, const std::string& text,
-                                         const QueryDeadline& deadline);
+                                                const QueryDeadline& deadline, int paging, uint32_t paging_effort,
+                                                bool later_pages);
+    // Appends the literal sentence of `text` to `sentence` (lowercase parts converted by the
+    // translator, the first covering candidate each, else as typed; uppercase letters as they are,
+    // an English word for engine.auto_space: 用 PPT 做).
+    void append_literal_letters(SpacedText& sentence, CompositionScheme scheme, const std::string& text,
+                                const QueryDeadline& deadline);
     // Issue #57 §3.2b: the page after the page shown, from Context::paging_state (later_pages.h). Pinyin
     // and Wubi PageDown come here past the deadline too: a page seq holds is shown, a pool to build is
     // counted as cut (so the next PageDown builds it without the deadline).
@@ -374,6 +394,8 @@ private:
     // Whether an aux code is in effect, typed either way (the lead key's aux state, or uppercase
     // letters right after the code): the later pages keep its block and its error state.
     bool paging_aux_state() const;
+    // What a seq built now would be for (Context::paging_state); `visible_count`: the page shown.
+    PagingKey paging_key(int visible_count) const;
     bool paging_state_current(int visible_count, int target_offset) const;
     // Issue #57: the first page's sentence without its last word (a dictionary word of 2 to 4
     // syllables, else its last character), as a part of `input` to pick; none for a sentence of
@@ -404,14 +426,61 @@ private:
     std::string composition_reading() const;
 #endif
     bool finalize_selection(const CandidateEntry& entry);
+    // Commits `entry` (or takes the part it reads) as picking it from a page would; `pick`: what
+    // the pick tells the experience log (dispatch_candidate_selection, select_global).
+    bool dispatch_entry_selection(const CandidateEntry& entry, const CandidatePick& pick,
+                                  const QueryDeadline& deadline);
+    // Issue #69, the expanded panel (engine.cc, next to translate_later_page):
+    // style.expand_on_down, the horizontal layout and a window that draws the panel.
+    bool expand_allowed() const;
+    // The panel is open and still for this composition, caret, page and first page.
+    bool expanded_panel_current() const;
+    // Closes a panel that is no longer current (expanded_panel_current).
+    void drop_stale_expanded_panel();
+    // Up to `count` candidates from global index `offset` on (the page shown, then the paging
+    // seq); *ended: no more come after them (false when the deadline cut the pool).
+    std::vector<CandidateEntry> read_candidates(int offset, int count, bool* ended);
+    // Opens the panel with the highlight on row 1's first candidate. False when there would be
+    // no row 1 (everything fits in row 0, nothing after the page, or the pool not built in time:
+    // the next try builds it).
+    bool open_expanded_panel();
+    // Reads the panel's cells from row `row`'s first candidate on (kExpandedCandidateCapacity of
+    // them) unless it holds them already; the new candidates' spans, the rows and has_more
+    // follow.
+    void fill_expanded_cells(int row);
+    // Scrolls the panel as little as shows row `row`, then reads the cells from the first row on
+    // screen.
+    void show_expanded_row(int row);
+    // Moves the highlight to global index `index` (a known candidate), scrolling to show it;
+    // `before`: the panel as it was (kept when nothing moved). False when nothing moved.
+    bool highlight_expanded(int index, const ExpandedPanelState& before);
+    // The highlight to row `row`: its candidate under the goal column (the row's last when it
+    // ends before).
+    bool move_expanded_row(int row);
+    // The highlight one candidate on (`step` 1) or back (-1), across rows; the goal column
+    // follows.
+    bool step_expanded_highlight(int step);
+    // Commits the candidate at global index `index` after the page (as the page it is on).
+    bool select_grid_candidate(int index);
+    // The candidate at global index `index` (the page shown or a later one), as
+    // peek_candidates reads it; none before the page or past the end.
+    std::optional<CandidateEntry> candidate_at(int index);
+    // Learning mode's number keys (docs/learning-mode.md): a translation target is set;
+    // swapped: learning.digits_type_translation (the number types the translation, Ctrl+number
+    // picks the candidate).
+    bool learning_number_keys() const;
+    bool learning_number_keys_swapped() const;
     bool replace_active_input(const ReplaceActiveInputAction& action,
                               const QueryDeadline& deadline);
+    // Fuzzy pinyin for a translation in `scheme` (fuzzy_pinyin.h): full pinyin with a group on, else none.
+    std::optional<FuzzyPinyin> fuzzy_pinyin(CompositionScheme scheme) const;
     void apply_commit_learning_plan();
     // Backspace right after a commit takes back what it taught (Rime's "forget about last
     // commit"); any other key keeps it.
     void revoke_last_commit_learning();
     struct CommitLearningSession {
         std::vector<std::pair<Dict*, CandidatePreferenceReceipt>> receipts;
+        std::string typo_suppression;  // added by the commit (issue #64)
         bool armed = false;  // the next key decides: Backspace undoes, anything else keeps
     };
     CommitLearningSession last_learning_;
@@ -420,15 +489,17 @@ private:
     // Laya reranking: committed text of this session (context for the model) and the text
     // already confirmed inside the current composition.
     void remember_commit(const std::string& text);
-    // A rank plugin's say in `result` (after the built-in ranking, plugin_rank.h): on the first
-    // page of a composition its cached answer, or the work to get it; on the longer queries of
-    // the following pages, the choice the first page showed.
-    void rank_with_plugin(const CompositionState& state, bool first_page, TranslationResult& result,
+    // Issue #34 (laya.exact_pinyin_first, and shuangpin's two keys): whether a pinyin candidate spells
+    // `input` exactly, every syllable in full; empty when the rule is off.
+    std::function<bool(const Candidate&)> exact_spelling(const std::string& input) const;
+    // A rank plugin's say in `result`, the first page of a composition (after the built-in ranking,
+    // plugin_rank.h): its cached answer, or the work to get it.
+    void rank_with_plugin(const CompositionState& state, TranslationResult& result,
                           const std::function<bool(const Candidate&)>& spells_exactly);
-    // A compose plugin's say in `result`, in the same places (the sentences of the page, and the
+    // A compose plugin's say in `result`, in the same place (the sentences of the page, and the
     // validated sentences the plugin wrote itself, in the order of its scores).
     // `aux` (F1 aux state): the plugin's own sentences that do not match are left out.
-    void compose_with_plugin(const CompositionState& state, bool first_page, TranslationResult& result,
+    void compose_with_plugin(const CompositionState& state, TranslationResult& result,
                              const std::function<bool(const Candidate&)>& spells_exactly,
                              const AuxConstraint* aux = nullptr);
     // What a plugin is asked about the entries `compared` of `result` (plugin_rank.h). `role` (kRank or
@@ -437,49 +508,56 @@ private:
                                                        const TranslationResult& result,
                                                        const std::vector<std::size_t>& compared,
                                                        ContextRole role) const;
-    // The four stages a first page passes through, in call order (model_provider.h); stateless, so
-    // they are shared by all engines. The nested classes are defined in engine.cc.
-    class BuiltinRankStage;
-    class BuiltinComposeStage;
-    class PluginComposeStage;
-    class PluginRankStage;
-    struct PageStages {
-        const PageStage* builtin_rank;
-        const PageStage* builtin_compose;
-        const PageStage* plugin_compose;
-        const PageStage* plugin_rank;
-    };
-    static const PageStages& page_stages();
     PluginRanker* plugin_ranker_ = nullptr;
     PluginRanker* plugin_composer_ = nullptr;
     bool private_input_ = false;
-    std::shared_ptr<const PluginRankQuery> plugin_work_;
-    std::string plugin_work_key_;
-    // The plugin's choice on the first page shown, for the following pages (continuation key
-    // and text).
-    std::string plugin_shown_key_;
-    std::string plugin_shown_text_;
-    // The same for the compose plugin: the sentences of the first page as it showed them, best
-    // first (texts), so that the following pages keep that order.
-    std::shared_ptr<const PluginRankQuery> compose_work_;
-    std::string compose_work_key_;
-    std::string compose_shown_key_;
-    std::vector<std::string> compose_shown_order_;
-    // The sentences the compose plugin wrote that the first page showed (validated, in no order), valid
-    // for compose_shown_key_: the following pages and a refresh waiting for its answer put them back.
-    std::vector<CandidateEntry> compose_generated_;
+    // What a plugin's first page leaves for later (the same for the rank and the compose plugin).
+    struct PluginPageMemory {
+        // The question still to ask, once, and the composition it is for (continuation_key).
+        std::shared_ptr<const PluginRankQuery> work;
+        std::string work_key;
+        // What the plugin put first for `shown_key` as the page showed it, best first (texts: a rank plugin's
+        // pick; a compose plugin's sentences), and the sentences a compose plugin wrote that it showed
+        // (validated, in no order). A refresh waiting for its answer keeps them.
+        std::string shown_key;
+        std::vector<std::string> shown;
+        std::vector<CandidateEntry> generated;
+
+        void forget_work() {
+            work.reset();
+            work_key.clear();
+        }
+        void forget_shown() {
+            shown_key.clear();
+            shown.clear();
+            generated.clear();
+        }
+        std::shared_ptr<const PluginRankQuery> take_work(std::string* key) {
+            auto taken = std::move(work);
+            work.reset();
+            if (key) *key = std::move(work_key);
+            work_key.clear();
+            return taken;
+        }
+    };
+    PluginPageMemory rank_plugin_;
+    PluginPageMemory compose_plugin_;
     // The date and time custom phrases are filled with: taken once for an input, so paging
     // through its candidates finds the same texts.
     std::tm phrase_time(const std::string& input);
-    // The custom phrases and built-in date / time (pinyin only) for the typed letters, as slot
-    // requests.
-    std::vector<SlotRequest> phrase_requests(const std::string& input, bool pinyin);
+    // The custom phrases, and the built-in date / time when `builtin_dates` (MethodTraits), for the
+    // typed letters, as slot requests.
+    std::vector<SlotRequest> phrase_requests(const std::string& input, bool builtin_dates);
     std::vector<SymbolCategory> time_symbol_categories(const std::string& input);
     // U mode and V mode (uv_mode.h).
     std::optional<char> uv_mode_trigger(const KeyEvent& event, const OutputOptions& opts) const;
-    TranslationResult translate_uv_mode(const std::string& input, int page_index, int page_offset,
-                                        int candidate_limit);
+    TranslationResult translate_uv_mode(const std::string& input, int page_index, int page_offset);
     const std::vector<CandidateEntry>& uv_mode_entries(const std::string& input);
+    // The letter words `input` spells in full, each unit typed out (U盘 for "upan", V站 for "vzhan";
+    // letter_units.h), the most used first, at most `limit`: pinyin candidates of the whole input.
+    // Full pinyin only (U / V mode is a shifted key in shuangpin and Wubi).
+    std::vector<CandidateEntry> letter_words_spelled_in_full(const std::string& input, std::size_t limit) const;
+    static constexpr std::size_t kUvLetterWords = 3;  // the letter words leading a U / V mode page
     std::string phrase_time_input_;
     std::tm phrase_time_{};
     bool phrase_committed_ = false;  // the commit is a custom phrase: not the model's context
@@ -530,6 +608,7 @@ private:
     std::vector<std::string> english_corrections_shown_;  // corrections in english_entries_
     bool english_composing_ = false;
     bool english_word_mode_ = true;
+    bool expand_supported_ = false;  // issue #69: set_expand_supported
     PinyinStyle pinyin_style_ = PinyinStyle::kFull;
     KeyboardShortcut english_style_shortcut_;
     KeyboardShortcut ascii_toggle_shortcut_;
@@ -544,6 +623,9 @@ private:
     // " " after an English-mode word committed with a number, the mouse or Enter
     // (engine.auto_space, English among learning.space_languages), else "" (issue #28).
     std::string english_auto_space() const;
+    // engine.auto_space between an English word and its neighbours in Chinese input (word_gap.h): the
+    // switch, not in English mode.
+    bool words_spaced() const;
 
     std::shared_ptr<const EngineRuntimeState> runtime_;
 
@@ -562,8 +644,16 @@ private:
     InputMode mode_ = InputMode::PINYIN;
     TranslationPolicy translation_policy_;
     uint32_t handled_shortcut_key_ = 0;
+    // Backspace or Delete whose press emptied the composition (issue #64): until the key is
+    // released, its auto-repeat is swallowed, so holding it never deletes the program's text.
+    uint32_t swallow_repeat_key_ = 0;
     std::optional<CandidatePick> last_pick_;
     std::optional<int> translation_request_;
+    // Issue #69: the expanded panel's highlighted cell after the page, kept while the key that
+    // closed the panel goes on, so a symbol key commits it before the symbol
+    // (commit_with_punctuation) as it commits the bar's highlight. Cleared after every key.
+    std::optional<CandidateEntry> expanded_choice_;
+    int caret_shift_ = 0;  // take_caret_shift
     // Set while a swapped Ctrl+number (learning.digits_type_translation) is handled as the
     // number, so that it picks the candidate instead of asking for its translation.
     bool picking_by_ctrl_digit_ = false;
@@ -595,6 +685,15 @@ private:
     bool handle_full_shape(const KeyEvent& event, Context& context, const OutputOptions& opts);
     void commit_with_punctuation(Context& context, const std::string& output);
     ProcessResult type_into_composition(char ch, bool literal, const OutputOptions& opts);
+    // Issue #63: commit_with_punctuation with the pair of `value`, or stepping over the closer after
+    // the caret (auto_pair.h). False when there is nothing to pair: nothing is done.
+    bool commit_auto_pair(Context& context, const std::string& value, const std::string& entry_close,
+                          const OutputOptions& opts);
+    // The same for a printable key, by what it types now (its punctuation's alternation kept).
+    bool commit_key_auto_pair(Context& context, char ch, const OutputOptions& opts);
+    // A symbol key that would go to the program (English punctuation, nothing composed): typed by
+    // the IME only to pair it or step over a closer.
+    bool type_english_auto_pair(const KeyEvent& event, const OutputOptions& opts);
 };
 
 } // namespace cxxime

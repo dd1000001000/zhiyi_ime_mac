@@ -69,6 +69,27 @@ enum SceneBackdrop: String, CaseIterable {
     }
 }
 
+/// What the preedit line of a `.preedit` scene holds besides the plain typed text.
+enum ScenePreedit: String {
+    case plain
+    /// Keys the engine corrected, faded and struck through (Windows 1.8.3, #64).
+    case corrected
+    /// A line wider than the window: it scrolls to the cursor, an ellipsis at the left (#61).
+    case scrolled
+}
+
+/// Issue #69: the state of the expanded candidate panel of a horizontal scene.
+enum ScenePanel: String, CaseIterable {
+    /// The bar with its open button.
+    case closed
+    /// Open, the highlight on the page's row.
+    case open
+    /// Open, the highlight far down: the panel scrolls, with its bar.
+    case scrolled
+    /// Open, learning mode: the highlight row's translations in a band under it.
+    case learning
+}
+
 extension RGBColor {
     var cgColor: CGColor { CGColor(srgbRed: CGFloat(red) / 255, green: CGFloat(green) / 255, blue: CGFloat(blue) / 255, alpha: CGFloat(alpha) / 255) }
 }
@@ -94,11 +115,15 @@ struct SnapshotScene {
     /// For `.preedit`: the typed text ends in an aux code, which matches nothing with `auxError`.
     var auxSuffix = false
     var auxError = false
+    var preedit = ScenePreedit.plain
+    var panel: ScenePanel?
 
     var name: String {
         var text = "\(orientation == .vertical ? "vertical" : "horizontal")-\(theme.rawValue)-\(content.rawValue)"
         if !variant.isEmpty { text += "-" + variant }
         if auxSuffix { text += auxError ? "-auxerror" : "-aux" }
+        if preedit != .plain { text += "-" + preedit.rawValue }
+        if let panel { text += "-panel-" + panel.rawValue }
         if let backdrop { text += "-glass-" + backdrop.rawValue }
         if content == .pages && pageCurrent != 1 { text += "-page\(pageCurrent)" }
         if scale != 2 { text += "-\(scale)x" }
@@ -175,9 +200,20 @@ enum SceneFactory {
                                       state: paged ? .hasMore : .exhausted, complete: !paged)
         var input = CandidateWindowInput(page: page, screenWidth: scene.screenWidth)
         if scene.content == .preedit {
-            input.preedit = PreeditInput(text: "nihao", cursor: 2, convertedPrefix: 0, focusedStart: 0,
-                                         focusedEnd: 5)
+            switch scene.preedit {
+            case .plain:
+                input.preedit = PreeditInput(text: "nihao", cursor: 2, convertedPrefix: 0, focusedStart: 0,
+                                             focusedEnd: 5)
+            case .corrected:
+                // "zhogn" typed, read as "zhong": the two swapped keys are marked.
+                input.preedit = PreeditInput(text: "zhogn'guo", cursor: 9, focusedStart: 0, focusedEnd: 5,
+                                             hasSyllableBoundaries: true, correctedStart: 3, correctedEnd: 5)
+            case .scrolled:
+                let text = Array(repeating: "zhong'hua'ren'min", count: 12).joined(separator: "'")
+                input.preedit = PreeditInput(text: text, cursor: text.utf8.count, hasSyllableBoundaries: true)
+            }
         }
+        if let panel = scene.panel { input.expanded = panelView(panel, page: list) }
         if scene.auxSuffix {
             input.preedit = PreeditInput(text: "nihao;ab", cursor: 8, focusedStart: 0, focusedEnd: 5,
                                          auxSuffixBytes: 3)
@@ -190,6 +226,84 @@ enum SceneFactory {
         let layout = calculateCandidateWindowLayout(input, style: style, theme: theme,
                                                     measurer: AppKitTextMeasurer())
         return BuiltScene(scene: scene, layout: layout, theme: theme, style: style, items: list)
+    }
+
+    /// The words of the expanded panel after the page, some long enough to take two or three cells.
+    static let panelWords = ["中国", "中华人民共和国", "钟", "种", "重", "众", "忠", "终", "中间", "中心",
+                             "中文输入法", "仲", "衷", "盅", "中午", "中学", "中央", "钟表", "种子", "重要",
+                             "众多", "忠诚", "终于", "肿", "中秋节快乐", "冢", "踵", "中国人民", "中途", "中和",
+                             "终点", "种类", "重量", "众人", "忠实"]
+    static let panelGloss = "n.\u{1F}middle\u{1E}adj.\u{1F}central"
+
+    /// The view the engine gives of the page `page` and `panelWords` after it, five columns, packed
+    /// as the engine packs them (pack_expanded_rows: a cell that does not fit starts the next row).
+    static func panelView(_ panel: ScenePanel, page: [CandidateItem]) -> ExpandedPanelInput {
+        var view = ExpandedPanelInput()
+        view.allowed = true
+        view.expandable = true
+        view.open = panel != .closed
+        view.columns = 5
+        view.row0Count = page.count
+        view.gridOffset = page.count
+        var cells = page
+        for word in panelWords {
+            cells.append(CandidateItem(text: word, gloss: panel == .learning ? panelGloss : ""))
+        }
+        var used = 0, row = 0
+        for (i, cell) in cells.enumerated() {
+            if i < page.count {
+                view.places.append(ExpandedCellPlace(row: 0, column: i, span: 1))
+                continue
+            }
+            if i == page.count { row = 1; used = 0 }
+            let span = min(view.columns, max(1, (cell.text.count * 2 + 5) / 6))
+            if used + span > view.columns { row += 1; used = 0 }
+            view.places.append(ExpandedCellPlace(row: row, column: used, span: span))
+            used += span
+        }
+        view.cells = cells
+        view.knownRows = row + 1
+        view.highlighted = panel == .scrolled ? cells.count - 3 : panel == .learning ? page.count + 1 : 1
+        return view
+    }
+
+    /// The expanded panel's scenes: each state in the three themes, the open panel under the preedit
+    /// line, and on the glass path.
+    static func panelScenes() -> [SnapshotScene] {
+        var scenes: [SnapshotScene] = []
+        for panel in ScenePanel.allCases {
+            for theme in SceneTheme.allCases {
+                var scene = SnapshotScene(orientation: .horizontal, theme: theme, content: .plain)
+                scene.panel = panel
+                scenes.append(scene)
+            }
+        }
+        var typed = SnapshotScene(orientation: .horizontal, theme: .moonLight, content: .preedit)
+        typed.panel = .open
+        scenes.append(typed)
+        for (theme, backdrop) in [(SceneTheme.moonDark, SceneBackdrop.blue), (.moonLight, .white)] {
+            for panel in [ScenePanel.closed, .scrolled] {
+                var glass = SnapshotScene(orientation: .horizontal, theme: theme, content: .plain, backdrop: backdrop)
+                glass.panel = panel
+                scenes.append(glass)
+            }
+        }
+        return scenes
+    }
+
+    /// Corrected keys and a scrolled line, both orientations and themes.
+    static func preeditScenes() -> [SnapshotScene] {
+        var scenes: [SnapshotScene] = []
+        for variant in [ScenePreedit.corrected, .scrolled] {
+            for orientation in [CandidateOrientation.vertical, .horizontal] {
+                for theme in SceneTheme.allCases {
+                    var scene = SnapshotScene(orientation: orientation, theme: theme, content: .preedit)
+                    scene.preedit = variant
+                    scenes.append(scene)
+                }
+            }
+        }
+        return scenes
     }
 
     /// The typed text with an aux code, matching and not, and page 2 of a greyed list.

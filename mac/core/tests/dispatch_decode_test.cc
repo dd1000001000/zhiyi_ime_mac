@@ -4,6 +4,7 @@
 // dictionary. The offsets, the checks of the Windows server's response builder and the eaten
 // decision of the Windows text service.
 
+#include <optional>
 #include <string>
 
 #include "process_key_dispatch.h"
@@ -391,6 +392,199 @@ void test_field_sizes() {
     CHECK(out.status == cxxime::IPCStatus::ERR_ENGINE_PROCESS_FAILED && out.commit_text.empty());
 }
 
+// Issue #64: the corrected keys in both preedits (the logical one through the boundaries that are
+// left out); a range that is not inside the active text before the aux suffix, or not on a
+// character, is dropped and the answer stays OK (ipc_response_builder.cc, engine_response.cpp).
+void test_corrected_range() {
+    // "wo'men'shi": "men" is read as other letters.
+    ProcessKeyResult r = composing_answer("wo'men'shi");
+    r.preedit_presentation_flags = kBoundaries;
+    r.corrected_preedit_start_bytes = 3;
+    r.corrected_preedit_end_bytes = 6;
+    KeyDispatchOutput out = decode_process_key_result(r);
+    CHECK(out.status == cxxime::IPCStatus::OK);
+    CHECK(out.presentation.corrected_start_bytes == 3 && out.presentation.corrected_end_bytes == 6);
+    CHECK(out.presentation.display_preedit.corrected_start == 3);
+    CHECK(out.presentation.display_preedit.corrected_end == 6);
+    CHECK(out.presentation.logical_preedit.text == u"womenshi");
+    CHECK(out.presentation.logical_preedit.corrected_start == 2);
+    CHECK(out.presentation.logical_preedit.corrected_end == 5);
+
+    // After a converted prefix of two characters (six bytes, two units).
+    r = composing_answer("\xE6\x88\x91\xE4\xBB\xAC" "shi'jie");
+    r.preedit_presentation_flags = kBoundaries;
+    r.converted_prefix_bytes = 6;
+    r.corrected_preedit_start_bytes = 10;
+    r.corrected_preedit_end_bytes = 13;
+    out = decode_process_key_result(r);
+    CHECK(out.status == cxxime::IPCStatus::OK);
+    CHECK(out.presentation.display_preedit.corrected_start == 6);
+    CHECK(out.presentation.display_preedit.corrected_end == 9);
+    CHECK(out.presentation.logical_preedit.corrected_start == 5);
+    CHECK(out.presentation.logical_preedit.corrected_end == 8);
+
+    // Dropped: in the converted prefix, empty, reversed, past the text, inside the aux suffix,
+    // inside a character.
+    const auto dropped = [](const ProcessKeyResult& answer) {
+        const KeyDispatchOutput decoded = decode_process_key_result(answer);
+        return decoded.status == cxxime::IPCStatus::OK && decoded.composing &&
+               decoded.presentation.corrected_start_bytes == 0 &&
+               decoded.presentation.corrected_end_bytes == 0 &&
+               decoded.presentation.display_preedit.corrected_start ==
+                   decoded.presentation.display_preedit.corrected_end &&
+               decoded.presentation.logical_preedit.corrected_start ==
+                   decoded.presentation.logical_preedit.corrected_end &&
+               decoded.presentation.candidates.items.size() == 2;
+    };
+    ProcessKeyResult bad = r;
+    bad.corrected_preedit_start_bytes = 3;
+    bad.corrected_preedit_end_bytes = 9;
+    CHECK(dropped(bad));
+    bad.corrected_preedit_start_bytes = 8;
+    bad.corrected_preedit_end_bytes = 8;
+    CHECK(dropped(bad));
+    bad.corrected_preedit_start_bytes = 10;
+    bad.corrected_preedit_end_bytes = 8;
+    CHECK(dropped(bad));
+    bad.corrected_preedit_start_bytes = 10;
+    bad.corrected_preedit_end_bytes = 40;
+    CHECK(dropped(bad));
+    bad = composing_answer("ni'hao`n");
+    bad.preedit_presentation_flags = kBoundaries | kAuxSuffix;
+    bad.aux_suffix_bytes = 2;
+    bad.corrected_preedit_start_bytes = 3;
+    bad.corrected_preedit_end_bytes = 7;
+    CHECK(dropped(bad));
+    bad.corrected_preedit_end_bytes = 6;  // up to the suffix: kept
+    out = decode_process_key_result(bad);
+    CHECK(out.presentation.display_preedit.corrected_start == 3 &&
+          out.presentation.display_preedit.corrected_end == 6);
+    bad = composing_answer("\xE6\x88\x91" "men");
+    bad.corrected_preedit_start_bytes = 1;
+    bad.corrected_preedit_end_bytes = 6;
+    CHECK(dropped(bad));
+}
+
+// Issue #63: the caret shift as the text service takes it (caret_shift_after_commit): only after a
+// whole commit; 1, or back into the commit text (UTF-16 units, after the line ends are made "\n").
+void test_caret_shift() {
+    ProcessKeyResult r;
+    r.status = cxxime::IPCStatus::OK;
+    r.result = cxxime::ProcessResult::COMMITTED;
+    r.commit_text = "\xEF\xBC\x88\xEF\xBC\x89";  // （）
+    r.caret_shift = -1;
+    CHECK(decode_process_key_result(r).caret_shift == -1);
+    r.caret_shift = -2;
+    CHECK(decode_process_key_result(r).caret_shift == -2);
+    r.caret_shift = -3;  // more than the two units committed
+    CHECK(decode_process_key_result(r).caret_shift == 0);
+    r.caret_shift = -5;
+    CHECK(decode_process_key_result(r).caret_shift == 0);
+    r.caret_shift = 2;
+    CHECK(decode_process_key_result(r).caret_shift == 0);
+    r.caret_shift = 1;
+    CHECK(decode_process_key_result(r).caret_shift == 1);
+    // A surrogate pair is two units.
+    r.commit_text = "\xF0\x9F\x98\x80";  // U+1F600
+    r.caret_shift = -2;
+    CHECK(decode_process_key_result(r).caret_shift == -2);
+    // "\r\n" counts as the one unit inserted.
+    r.commit_text = "a\r\n";
+    r.caret_shift = -3;
+    CHECK(decode_process_key_result(r).caret_shift == 0);
+    r.caret_shift = -2;
+    CHECK(decode_process_key_result(r).caret_shift == -2);
+    // Stepping over a closing symbol: no commit text, the key handled.
+    r = ProcessKeyResult();
+    r.status = cxxime::IPCStatus::OK;
+    r.result = cxxime::ProcessResult::ACCEPTED;
+    r.key_handled = true;
+    r.caret_shift = 1;
+    KeyDispatchOutput out = decode_process_key_result(r, true, false);
+    CHECK(out.caret_shift == 1 && out.eaten && out.commit_text.empty());
+    r.caret_shift = -1;  // nothing committed to go back into
+    CHECK(decode_process_key_result(r).caret_shift == 0);
+    // While composing: never.
+    r = composing_answer("a");
+    r.commit_text = "\xEF\xBC\x88\xEF\xBC\x89";
+    r.caret_shift = -1;
+    CHECK(decode_process_key_result(r).caret_shift == 0);
+    // A commit that fails the checks moves nothing.
+    r = ProcessKeyResult();
+    r.status = cxxime::IPCStatus::OK;
+    r.commit_text = "\xFF";
+    r.caret_shift = 1;
+    out = decode_process_key_result(r);
+    CHECK(out.status == cxxime::IPCStatus::ERR_ENGINE_PROCESS_FAILED && out.caret_shift == 0);
+}
+
+cxxime::ExpandedCandidateView sample_view() {
+    cxxime::ExpandedCandidateView view;
+    view.revision = 4;
+    view.allowed = true;
+    view.open = true;
+    view.columns = 5;
+    view.row0_count = 5;
+    view.grid_offset = 5;
+    view.highlighted = 6;
+    for (int i = 0; i < 7; ++i) {
+        cxxime::Candidate cell;
+        cell.text = "\xE5\xAD\x97" + std::to_string(i);  // 字0 ...
+        view.cells.push_back(cell);
+        view.places.push_back({i / 5, i % 5, 1});
+    }
+    return view;
+}
+
+// Issue #69: what goes to the window of the expanded panel.
+void test_expanded_view() {
+    using zhiyi::mac::decode_expanded_view;
+    cxxime::ExpandedCandidateView view = sample_view();
+    std::optional<cxxime::ExpandedCandidateView> out = decode_expanded_view(view);
+    CHECK(out && out->cells.size() == 7 && out->places.size() == 7 && out->highlighted == 6);
+    CHECK(out && cxxime::expanded_view_highlight_row(*out) == 1);
+
+    // The panel off: no view kept (the window draws the plain bar).
+    view.open = false;
+    view.allowed = false;
+    CHECK(!decode_expanded_view(view));
+    // Allowed and closed: the bar keeps the button's room.
+    view.allowed = true;
+    CHECK(decode_expanded_view(view).has_value());
+
+    // Not sound: dropped.
+    view = sample_view();
+    view.places.pop_back();
+    CHECK(!decode_expanded_view(view));
+    view = sample_view();
+    view.cells[3].text.clear();
+    CHECK(!decode_expanded_view(view));
+    view = sample_view();
+    view.cells[3].text = "\xC3";
+    CHECK(!decode_expanded_view(view));
+    view = sample_view();
+    view.cells[3].text = std::string(cxxime::kCandidateTextCapacity, 'a');
+    CHECK(!decode_expanded_view(view));
+    view = sample_view();
+    while (view.cells.size() <= cxxime::kExpandedCandidateCapacity) {
+        view.cells.push_back(view.cells.front());
+        view.places.push_back(view.places.front());
+    }
+    CHECK(!decode_expanded_view(view));
+
+    // A comment or a gloss that is not text is cleared; the cell stays.
+    view = sample_view();
+    view.cells[2].comment = "\xC3";
+    view.cells[2].gloss = "\xC3";
+    view.cells[1].comment = "hao";
+    out = decode_expanded_view(view);
+    CHECK(out && out->cells[2].comment.empty() && out->cells[2].gloss.empty() &&
+          out->cells[1].comment == "hao" && out->cells[2].text == view.cells[2].text);
+
+    // A decoded answer has no view of its own: the dispatch functions add the session's.
+    CHECK(!decode_process_key_result(composing_answer("a")).expanded);
+}
+
 } // namespace
 
 int main() {
@@ -402,6 +596,9 @@ int main() {
     test_page_counts();
     test_eaten();
     test_offset_helper();
+    test_corrected_range();
+    test_caret_shift();
+    test_expanded_view();
     if (test_support::failures().load() != 0) {
         std::printf("%d check(s) failed\n", test_support::failures().load());
         return 1;

@@ -191,11 +191,22 @@ There is no key-up. The controller converts the event and calls the adapter:
    first and never after, because the engine tells a held key from a new press by the key-up in
    between (`handled_shortcut_key_`) and a key-up after the key down would break the repeat guard;
    and because a non-modifier key code (key-up included) is what cancels a pending Shift / Ctrl
-   tap, which is wanted here.
+   tap, which is wanted here. The same key-up ends a held Backspace or Forward Delete at the end of
+   the pinyin (Windows 1.8.2): the press that empties the composition makes the engine eat that
+   key's repeats (`INPUT_MODE_SHORTCUT_HANDLED`, eaten), so they do not delete the text before it;
+   a new press sends its key-up first and goes to the application. Nothing in the adapter does
+   this beyond this step (`PanelTests`, base checklist group 11).
 7. Send the key down: `EngineKey(vk, mods, isKeyUp: false, candidateWindowVisible: window.isVisible,
-   visibleCandidateCount: window.displayedCandidateCount, wasComposing: isComposing)`, with
+   visibleCandidateCount: window.displayedCandidateCount, wasComposing: isComposing, caret:,
+   expandSupported: window.supportsExpandedPanel)`, with
    `mods = KeyMap.engineModifiers(for: flags)` (Shift, Control, Option as Alt, Caps Lock as the
-   lock state; the lock bit is on every key).
+   lock state; the lock bit is on every key). `expandSupported` (Windows 1.8.3, issue #69) says the
+   window draws the expanded panel; it is a fixed property of the window, not of what it shows (the
+   count is 0 before the window first shows), and only key downs carry it: the key-up of step 6,
+   `VK.noKey` and the voice codes never do. The engine decides the rest (`style.layout` horizontal
+   and `style.expand_on_down`). While the panel is open `displayedCandidateCount` stays the bar's
+   own count (`layout.row0Count`), which the engine takes as the visible count. `caret` is what
+   the engine needs around the caret ("Auto pair and the space before an English word", below).
 8. `status == .invalidSession`: drop the adapter's own marked text (`clearMarkedText`, hide the
    window), make a new session from the factory, send the key again, once. Factory nil: return false.
 9. Apply the answer (Composition model) and return `eaten`, or true when `result` is `.toggleShape`
@@ -254,6 +265,59 @@ ignores otherwise). Done when: activation, `yieldFocus`, `deactivate`, a Command
 combination, a key with no engine code, the tap limits above, the selection moved under a
 composition (stale check). Only when a modifier is currently considered
 down in the tracker. After it the tracker's previous flags are the current ones.
+
+The expanded panel (Windows 1.8.3, issue #69). With `style.layout` horizontal and
+`style.expand_on_down` on, Down opens a grid under the bar. Its keys (Up and Down by row, Left /
+Right / Tab / Shift+Tab by cell, PageUp / PageDown / `-` / `=` by row, a digit in the highlighted
+row, Space and Return, the first Esc closes it, a punctuation key commits the highlight with its
+symbol) are all the engine's: KeyMap gives them as ever and the adapter has no rule of its own.
+Every composing answer carries the engine's view of the panel (`KeyOutput.expanded`), and the
+window gets it with the page (`CandidateWindowContent.expanded`; nil when the panel is off for the
+session and closed, and never for next words). A move inside the panel leaves the marked text as
+it is and still updates the window, because `apply` updates the window for every answer but the
+lenient key-up of step 6 (that key-up carries the same view, so it never draws the panel closed).
+The window calls back: a click on a cell of the bar is `candidateClicked(index:)` as ever; a click
+on a cell of the grid is `globalCandidateClicked(index:)` (`selectGlobalCandidate(index:revision:)`
+with the shown revision; `staleCandidate` shows the engine's page; never while next words are
+shown; a commit by it brings no next words); the button and the wheel are
+`expandedPanelAction(_:)` (`open`, `close`, `stepNext`, `stepPrevious`, with the window's state;
+a refusal changes nothing). The session answers in this process at once, so the page and the view
+of one answer always belong together: the Windows checks of a late view (`candidate_revision`)
+have nothing to do here.
+
+Auto pair and the space before an English word (Windows 1.8.3). The engine decides both; the
+adapter tells it what is around the caret (`EngineKey.caret`, a `CaretText`) and moves the caret
+when the answer says so:
+
+* `punctuation.auto_pair` (issue #63; `ZYBService.autoPairWanted`): a key that types a symbol
+  (`InputAdapter.typesSymbol`: the punctuation keys, VK 0xBA-0xC0, 0xDB-0xDF and 0xE2, and Shift
+  with a main-row digit; never with Control or Option, never the keypad) sends the UTF-16 unit
+  before and after the caret, or around the marked text while composing (0 at either end of the
+  text, and for U+FFFC and U+FFFD). Nothing is read with text selected, in secure input, in a
+  terminal (`ContextReader.mayReadText`) or when the application does not give the text. The
+  answer may move the caret (`KeyOutput.caretShift`: 1 steps over a closing symbol, a negative
+  shift puts the caret inside the commit). No IMKTextInput call sets the selection, so the adapter
+  inserts an empty text with an empty replacement range where the caret must go
+  (`TextClient.moveCaret`) and checks the selection afterwards. An application where that does not
+  move the caret must not get a pair it cannot step into, so the move is tried once per
+  application (bundle identifier), with nothing composed and nothing selected, by moving one unit
+  back and forth at its first symbol key (`ActiveAdapterRegistry.caretMoves`; in an empty input box,
+  with nothing to move over, the first pair is let through and its own move is the try). Until then, while
+  composing in it, and when the try failed, nothing is read and the engine pairs nothing; a move
+  that fails later marks the application the same way. Right after a pair was typed with the caret
+  between its halves, a plain Backspace (no Control, Option or Command; nothing composed; the same
+  input box; the caret still between them) deletes both without asking the engine; any other key,
+  a modifier going down (not the release of the Shift that typed the pair), a click on the window
+  or another input box forgets the pair. While composing in an application not tried yet nothing
+  is paired (`nihao<` gives `你好《`): moving the caret would disturb the marked text.
+* `engine.auto_space` with English in `learning.space_languages` (`ZYBService.caretBeforeWanted`):
+  the letter A-Z that starts a composition in Chinese mode (no Control or Option) sends the
+  character before the selection (`beforeOnly`; a surrogate pair joined; 0 at the start, for
+  U+FFFC and U+FFFD and for a lone half), from the text read for the model when it was read with a
+  nonzero length, else read alone. With text selected it is the character before the selection
+  (Windows sends it only when it came from the model's read; the word replaces the selection, so
+  the character before the selection is the one beside the word). Nothing in secure input or a
+  terminal, nothing on the key-up.
 
 Caps Lock also: the input method declares `TICapsLockLanguageSwitchCapable` (Info.plist.template), so with the system
 setting "use Caps Lock to switch to and from ABC" on, a tap changes the input source and only a long press locks
@@ -451,8 +515,6 @@ that setting it changes nothing. Groups 18g and 18h cover the explicit apostroph
 
 Known limitations of the engine (shared with Windows):
 
-* In the initials style a typed apostrophe leaves no candidates (`x'a`, `n'h`; `xa`, `nh` have
-  them). Enter commits the letters as typed.
 * Editing can leave an apostrophe first (`xi'an`, Home, Delete, Delete gives `'an`): no
   candidates, and Space drops the composition.
 * Double pinyin `rq`, a code that is no syllable but reads as 日期: the list has the date forms
@@ -491,8 +553,10 @@ Lock ("switch to ABC") before the input method sees them.
 The behaviour is the shared engine's (`docs/learning-mode.md`): a translation after each candidate
 in the vertical layout, Ctrl+1..9 (0 with ten rows) types its first sense,
 `learning.digits_type_translation` trades the keys, a space follows for `learning.space_languages`
-when `engine.auto_space` is on. In the horizontal layout there are no translations, the learning
-keys are not taken and the translator is not asked, as on Windows.
+when `engine.auto_space` is on. The horizontal layout has them too since Windows 1.8.3 (until
+1.8.2 it had no translations, the learning keys were not taken and the translator was not asked):
+the bar shows the translations of its candidates, the expanded panel those of its highlighted row,
+and Ctrl+number types the translation of that row's candidate.
 
 **Language packs.** `<user data folder>/glossary/<source>-<target>.gloss`, that is
 `~/Library/Application Support/<APP_SUPPORT_DIR>/glossary/zh-en.gloss` or the same under a moved
@@ -517,8 +581,8 @@ only the translations (`mac/bridge/README.md` "Offline translation").
 None of the case sets starts the translator. `Tests/headless/translator_check.py` does: it needs an
 app built with the translator, runs a copy of it with the tests' stand-in server (no model needed),
 or with the real `llama-server` and model, and checks the late translations, the keys on them, that
-nothing starts a server in the horizontal layout or with the translator off, and that none survives
-the app. `check.sh` runs it only when `ZHIYI_TRANSLATOR_SERVER` is set: alone with `--set
+the horizontal layout starts a server as the vertical does, that nothing starts one with the
+translator off, and that none survives the app. `check.sh` runs it only when `ZHIYI_TRANSLATOR_SERVER` is set: alone with `--set
 translator`, or after the sets in a run with no `--set` (not with `--match` or `--update`). Without
 the variable such a run says "translator check NOT RUN" and passes or fails by the rest, so a green
 run says nothing about the translator unless it also says "translator check passed". Run it after a
@@ -551,11 +615,12 @@ Rules, and the exact client calls:
    c. `!composing` and marked text is open and no commit was made: `client.clearMarkedText()`,
       `isComposing = false`.
    d. Window: `composing` with candidates, or `predicting` with a page: `window.update(content)`, then
-      `show` (first time) or `move`. Otherwise `hide()`. The caret rect is
-      `client.lineRect(forCharacterIndex:)` of the index `markedLocation + cursor` (the marked
-      location comes from `client.markedRange()` after step b, else from `selectedRange()`); a nil,
-      zero or non-finite rect makes the adapter ask again for the previous character, down to the
-      start of the marked text, then the selection start. Window level: `client.windowLevel`.
+      `show` (first time) or `move`. Otherwise `hide()`. The window's rect is that of index 0 of
+      the marked text (`CaretLocator`: IMK answers `attributes(forCharacterIndex:)` reliably only
+      there), else the character before the cursor, looking back to the start of the marked text,
+      else the selection start. Windows takes only x from the composition start and y from the
+      caret's line; on Mac the caret line cannot be read reliably, so a composition that wraps onto
+      the next line may be covered. Window level: `client.windowLevel`.
    e. The state indicator (Key model, step 10).
    A commit and the new preedit of one answer are therefore always inserted and marked in this order
    and never in two answers.
@@ -603,9 +668,11 @@ Rules, and the exact client calls:
      (below).
    The rules that depend on what an application reports are used only where this client has shown that
    it follows them: a selection outside the marked text counts only when it differs from the one the
-   client reported right after the composition started (an application that pins or misreports the
-   selection reports the same one every time, and would otherwise make every key after the first start
-   a new composition and lose the letters); a marked range with no location counts only when the
+   client reported right after the last change of the marked text (an application that pins or
+   misreports the selection reports the same one every time; macOS QQ, an Electron editor, reports a
+   relative selection {0, length} that grows with the marked text; either would otherwise make every
+   key after the first start a new composition and lose the letters). Every path that changes the
+   marked text first checks for a stale composition, so a click between two keys is still seen; a marked range with no location counts only when the
    application gave a location right after the first marked text; the text rule counts only when
    `text(in:)` gave back exactly the marked text right after the first marked text and after every
    change of it (an application that returns nil, normalised or delayed text is never judged by it).
@@ -1045,7 +1112,7 @@ true)`, macOS only; the Windows server drops it):
   page follows is not in the new list (a list that is complete), the old sequence is gone: the walk ends
   and the composition shows the new sequence's first page, as the Page Down key does (`reload: sequence
   invalidated`);
-* the pinyin style stays the session's: the style key (full pinyin, initials, shuangpin) is ahead of
+* the pinyin style stays the session's: the style key (full pinyin, shuangpin) is ahead of
   the settings until its patch lands, and the swap must not take it back. `Engine::apply_runtime_state`
   reads the style from the new settings only when they differ from the old settings' (`style ahead of
   the settings`);
@@ -1056,8 +1123,8 @@ true)`, macOS only; the Windows server drops it):
 * the aux code of a pinyin composition goes when aux codes are switched off or the scheme, the lead
   key or the match mode changes; the pinyin stays (`config change drops the aux code`);
 * dropped: an inline English run, and a composition whose letters would mean
-  something else now (another pinyin scheme, another shuangpin scheme while shuangpin is in use, full
-  pinyin read as initials or the other way round, another input mode, the Wubi dictionary gone:
+  something else now (another pinyin scheme, another shuangpin scheme while shuangpin is in use,
+  another input mode, the Wubi dictionary gone:
   `Engine::composition_reading`, which holds the mode, the spelling table's scheme and kind and the style
   the session reads in, differs; `reload without the Wubi dictionary` over runtimes put together by hand,
   since a reload of the product fails without it and keeps the old ones). The same rule decides a

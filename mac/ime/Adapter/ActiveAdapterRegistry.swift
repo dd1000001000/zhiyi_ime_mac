@@ -15,6 +15,11 @@ final class ActiveAdapterRegistry {
     /// adapter met the failure first).
     var startFailureReported = false
 
+    /// Issue #63: whether moving the caret works in an application (by bundle identifier), as the
+    /// adapter found it out (InputAdapter, "Auto pair"); missing: not tried yet. Kept for the
+    /// process: every input box of an application is the same code.
+    var caretMoves: [String: Bool] = [:]
+
     init() {}
 
     /// Makes `adapter` the active one; the previous active adapter, if another, gets

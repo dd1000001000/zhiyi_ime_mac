@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
-// The Keys page. The switch key card is SwitchKeyViews.swift; the menu beside its voice key is here.
+// The Keys page (settings/web/pages/keys.js): the four switch keys, with a line that says the voice
+// key is set on the Voice input page (Windows 1.8.2), and the page keys. The switch key boxes are
+// SwitchKeyViews.swift.
 
 import SwiftUI
 
@@ -10,13 +12,8 @@ struct KeysPage: View {
 
     var body: some View {
         PageScaffold(title: text.tr("nav.keys")) {
-            SwitchKeysCard {
-                Picker(text.tr("keys.voice"), selection: model.choiceBinding("voice.key_mode")) {
-                    Text(text.tr("keys.voice_tap")).tag("tap")
-                    Text(text.tr("keys.voice_hold")).tag("hold")
-                }
-                .labelsHidden()
-                .fixedSize()
+            Section(text.tr("keys.card")) {
+                SwitchKeysCard(page: .keys)
             }
             Section(text.tr("keys.page_card")) {
                 Picker(text.tr("keys.page_up"), selection: model.choiceBinding("shortcuts.page_up")) {

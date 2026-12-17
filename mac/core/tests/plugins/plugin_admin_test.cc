@@ -126,6 +126,8 @@ struct Bench {
                 if (key == "compose") plugins.compose = value;
                 if (key == "translate") plugins.translate = value;
                 if (key == "voice") plugins.voice = value;
+                if (key == "translate_paused") plugins.translate_paused = value;
+                if (key == "voice_paused") plugins.voice_paused = value;
             }
             now = plugins;
         }
@@ -475,6 +477,79 @@ void test_import_replace_delete() {
     CHECK(bench.run({{"op", "delete"}, {"id", "my-plugin"}}).at("error") == "not_found");
 }
 
+// A plugin kept only as the paused translation / voice choice (plugins.*_paused, translation or voice switched
+// off): a delete takes it out of those too (Windows 1.8.3 remove_plugin, names_plugin), so switching translation
+// back on cannot bring back a deleted plugin; a delete that fails puts it back without switching the plugins on.
+// A replace leaves a paused choice alone (Windows replace_installed keeps uses_plugin): the id still names the
+// same plugin.
+void test_paused_choice() {
+    Bench bench;
+    bench.world.add("words", manifest("w", bench.world.temp.path + "/r", {"next"}));
+    const auto pause = [&] {
+        std::lock_guard<std::mutex> lock(bench.mutex);
+        bench.plugins.enable = false;
+        bench.plugins.translate.clear();
+        bench.plugins.translate_paused = "words";
+        bench.plugins.voice_paused = "words";
+        bench.plugins.generation = 7;
+        bench.patches.clear();
+    };
+    const auto paused = [&] {
+        std::lock_guard<std::mutex> lock(bench.mutex);
+        return std::make_pair(bench.plugins.translate_paused, bench.plugins.voice_paused);
+    };
+    pause();
+    bench.trash_works = false;
+    Json done = bench.run({{"op", "delete"}, {"id", "words"}});
+    CHECK(done.at("error") == "trash_failed");
+    CHECK(paused() == std::make_pair(std::string("words"), std::string("words")));
+    {
+        std::lock_guard<std::mutex> lock(bench.mutex);
+        CHECK(bench.patches.size() == 2 && !bench.plugins.enable);
+        const Json cleared = Json::parse(bench.patches[0])["plugins"];
+        CHECK(cleared.at("translate_paused") == "" && cleared.at("voice_paused") == "" &&
+              cleared.at("generation") == 8);
+        const Json restored = Json::parse(bench.patches[1])["plugins"];
+        CHECK(restored.at("translate_paused") == "words" && !restored.contains("enable"));
+    }
+    bench.trash_works = true;
+    pause();
+    done = bench.run({{"op", "delete"}, {"id", "words"}});
+    CHECK(done.at("state") == "done" && !fs::exists(bench.world.plugins + "/words"));
+    CHECK(paused() == std::make_pair(std::string(), std::string()));
+    {
+        std::lock_guard<std::mutex> lock(bench.mutex);
+        CHECK(bench.patches.size() == 1 && bench.plugins.generation == 8);
+    }
+
+    // Replace: nothing is cleared for a paused choice.
+    const std::string incoming = bench.world.plugins + "/.incoming";
+    fs::create_directories(incoming);
+    Json packed = manifest("packed", bench.world.temp.path + "/r", {"next"}, "1.0");
+    const auto put = [&] { write(incoming + "/p.zip", make_zip({{"My Plugin/plugin.json", packed.dump()}})); };
+    put();
+    CHECK(bench.run({{"op", "import"}, {"file", "p.zip"}}).at("state") == "done");
+    {
+        std::lock_guard<std::mutex> lock(bench.mutex);
+        bench.plugins.translate_paused = "my-plugin";
+        bench.patches.clear();
+    }
+    packed["version"] = "2.0";
+    put();
+    done = bench.run({{"op", "import"}, {"file", "p.zip"}});
+    CHECK(done.at("state") == "exists");
+    CHECK(bench.ask({{"op", "import_commit"}, {"job", done["job"]}, {"mode", "replace"}}).at("ok") == true);
+    Json state;
+    CHECK(wait_until([&] { return (state = bench.job(done["job"])).at("state") == "done"; }));
+    // Only the reload of a plugin not in use (the generation alone).
+    std::lock_guard<std::mutex> lock(bench.mutex);
+    CHECK(bench.plugins.translate_paused == "my-plugin");
+    for (const std::string& text : bench.patches) {
+        const Json sent = Json::parse(text)["plugins"];
+        CHECK(sent.size() == 1 && sent.contains("generation"));
+    }
+}
+
 // A copy keeps the modification time of what it was made from: the archive being imported is not what
 // an earlier import left behind, however old it says it is.
 void test_old_archive() {
@@ -605,6 +680,7 @@ int main() {
     test_open_question();
     test_voice();
     test_import_replace_delete();
+    test_paused_choice();
     test_old_archive();
     test_left_out_files_are_not_installed();
     test_slow_to_leave();

@@ -10,6 +10,8 @@ import Foundation
 enum SessionCall: Equatable {
     case key(EngineKey)
     case select(index: Int, revision: UInt64)
+    case selectGlobal(index: Int, revision: UInt64)
+    case expandedPanel(ExpandedPanelAction, visible: Bool, count: Int, supported: Bool)
     case commit
     case clear
     case focusIn
@@ -36,6 +38,7 @@ enum TraceEvent: Equatable {
     case insert(client: String, text: String, range: NSRange)
     case mark(client: String, text: MarkedText, replacement: NSRange)
     case unmark(client: String)
+    case moveCaret(client: String, to: Int)
     case windowUpdate(CandidateWindowContent)
     case windowShow(CGRect, level: Int)
     case windowMove(CGRect)

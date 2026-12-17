@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
 // The settings the candidate window reads from the configuration: the "style" and "layout"
-// sections, "theme" and "theme_follow_system" of default.json, and "skin_applied" / "skin_glass" of
-// the runtime configuration (engine/include/cxxime/config.h, engine/src/config.cc).
+// sections, "theme" and "theme_follow_system" of default.json, the translation targets of
+// "learning", and "skin_applied" / "skin_glass" of the runtime configuration (engine/include/cxxime/config.h, engine/src/config.cc).
 // All lengths are in points of the macOS coordinate space (one Windows pixel at 100% scaling
 // is one point); nothing is scaled by a DPI.
 
@@ -25,12 +25,11 @@ struct LayoutConfig: Equatable {
     var roundCornerEx: CGFloat = 4      // window corner radius
     var borderWidth: CGFloat = 1
     var labelFontPoint: Int = 0         // preedit font size, 0: derived from the font size
-    var preeditHighlightPaddingX: CGFloat = 4
-    var preeditHighlightPaddingY: CGFloat = 2
     var preeditConfirmedGap: CGFloat = 6
+    /// The gap on each side of the focused part of the preedit, where there is text beside it.
     var preeditBoundaryGap: CGFloat = 1
-    var preeditHighlightCorner: CGFloat = 3
-    var preeditHighlightBorderWidth: CGFloat = 1
+    /// The narrowest cell of the expanded panel (a skin's expanded_cell_min_width); 0: none.
+    var expandedCellMinWidth: CGFloat = 0
 
     /// The width limits as the Windows candidate window applies them before it lays out:
     /// the window is never wider than the screen it is on, and with no maximum set it is at most
@@ -85,6 +84,10 @@ struct CandidateStyle: Equatable {
     /// the layout and the font (SkinLook.swift).
     var skin: SkinLook?
     var layout = LayoutConfig()
+    /// Learning mode: a translation target is set (learning.chinese_target or english_target). The
+    /// horizontal layout then keeps a line for the translations from the start, as Windows does
+    /// (it looks at the configuration only, not at whether a translation came).
+    var learningMode = false
 
     init() {}
 
@@ -118,13 +121,17 @@ struct CandidateStyle: Equatable {
             number("round_corner", &layout.roundCorner)
             number("round_corner_ex", &layout.roundCornerEx)
             number("border_width", &layout.borderWidth)
-            number("preedit_highlight_padding_x", &layout.preeditHighlightPaddingX)
-            number("preedit_highlight_padding_y", &layout.preeditHighlightPaddingY)
+            // The preedit_highlight_* keys of 1.8.2 and before are ignored: the focused part has
+            // no box since Windows 1.8.3 (the engine no longer writes them).
             number("preedit_confirmed_gap", &layout.preeditConfirmedGap)
             number("preedit_boundary_gap", &layout.preeditBoundaryGap)
-            number("preedit_highlight_corner", &layout.preeditHighlightCorner)
-            number("preedit_highlight_border_width", &layout.preeditHighlightBorderWidth)
+            number("expanded_cell_min_width", &layout.expandedCellMinWidth)
             if let value = section["label_font_point"]?.int32Value { layout.labelFontPoint = Int(value) }
+        }
+        if let learning = root["learning"], learning.entries != nil {
+            let chinese = learning["chinese_target"]?.stringValue ?? ""
+            let english = learning["english_target"]?.stringValue ?? ""
+            learningMode = !chinese.isEmpty || !english.isEmpty
         }
         if let name = root["theme"]?.stringValue { themeName = name }
         func flag(_ key: String) -> Bool {

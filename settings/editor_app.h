@@ -24,6 +24,7 @@
 #include <cxxime/custom_phrases.h>
 #include <cxxime/word_list_control.h>
 
+#include "fuzzy_regions.h"
 #include "i18n.h"
 
 namespace cxxime {
@@ -221,7 +222,7 @@ private:
     HWND hPanels_[kPanelCount] = {};
 
     // General
-    HWND hFullPinyin_ = nullptr, hInitials_ = nullptr, hWubi_ = nullptr, hShuangpin_ = nullptr;
+    HWND hFullPinyin_ = nullptr, hWubi_ = nullptr, hShuangpin_ = nullptr;
     HWND hShuangpinScheme_ = nullptr;
     HWND hLight_ = nullptr, hDark_ = nullptr;
     HWND hFontSmall_ = nullptr, hFontMedium_ = nullptr, hFontLarge_ = nullptr;
@@ -244,6 +245,8 @@ private:
 
     // Fuzzy pinyin: master switch and one check box per pair (FuzzyGroup bit order)
     HWND hFuzzyEnabled_ = nullptr;
+    HWND hFuzzyRegion_ = nullptr;
+    FuzzyRegionSelection fuzzy_region_;
     HWND hFuzzyGroups_[10] = {};
 
     // Keys

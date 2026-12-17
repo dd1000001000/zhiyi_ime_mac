@@ -282,6 +282,7 @@ final class MenuBarIndicator {
 final class NoCandidateWindow: CandidateWindow {
     var isVisible: Bool { false }
     var displayedCandidateCount: Int { 0 }
+    var supportsExpandedPanel: Bool { false }
     func update(_ content: CandidateWindowContent) {}
     func show(caretRect: CGRect, clientWindowLevel: Int) {}
     func move(toCaretRect caretRect: CGRect) {}
@@ -289,7 +290,9 @@ final class NoCandidateWindow: CandidateWindow {
     func resetPlacement() {}
     func setHandlers(owner: AnyObject,
                      onCandidateSelected: @escaping @MainActor (Int) -> Void,
-                     onPageRequested: @escaping @MainActor (CandidatePageDirection) -> Void) {}
+                     onPageRequested: @escaping @MainActor (CandidatePageDirection) -> Void,
+                     onGlobalCandidateSelected: @escaping @MainActor (Int) -> Void,
+                     onExpandedPanelAction: @escaping @MainActor (ExpandedPanelAction) -> Void) {}
     func clearHandlers(owner: AnyObject) {}
 }
 

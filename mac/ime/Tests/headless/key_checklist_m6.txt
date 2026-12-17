@@ -87,7 +87,9 @@ shi{space}
 shi0
 shi{ctrl+0}
 
-# ---- horizontal layout: no translations, the numbers as ever (as on Windows) ---------------------
+# ---- horizontal layout: translations and the learning keys as in the vertical one ----------------
+# (Windows 1.8.3: the horizontal bar shows the translations and Ctrl+number types them; until 1.8.2
+# it had none and the numbers picked the candidates as ever.)
 @config {"learning":{"chinese_target":"en","english_target":"zh"},"style":{"layout":"horizontal"}}
 pingguo
 shi
@@ -96,6 +98,11 @@ shi{ctrl+1}
 @config {"learning":{"chinese_target":"en","digits_type_translation":true},"style":{"layout":"horizontal"}}
 shi1
 shi{ctrl+1}
+# the expanded panel (issue #69): the translations of its highlighted row, Ctrl+number in that row
+@config {"learning":{"chinese_target":"en","english_target":"zh"},"style":{"layout":"horizontal"}}
+shi{down}
+shi{down}{ctrl+2}
+shi{down}2
 
 # ---- learning mode off, and a target with no pack installed --------------------------------------
 @config

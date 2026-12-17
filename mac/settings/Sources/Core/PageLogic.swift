@@ -23,6 +23,8 @@ enum ControlRules {
         case "laya.exact_pinyin_first", "laya.next_words": return ConfigKey("laya.enable")
         // editor_translator.cc show_translator_state: the device only while the model is on.
         case "learning.translator_device": return ConfigKey("learning.translator")
+        // Down opens the panel only in the horizontal layout (lists_view_model.cc enabled).
+        case "style.expand_on_down": return ConfigKey("style.layout")
         default: return nil
         }
     }
@@ -61,24 +63,29 @@ enum ControlRules {
     /// The rows of "Which model to use": they wait while a plugin is confirmed, imported or deleted.
     static func isModelRow(_ key: ConfigKey) -> Bool { ModelRole(pluginKey: key) != nil }
 
-    /// The candidate box's colors: a skin brings its own (the Windows Skins page greys the choice).
-    static let boxColors = ConfigKey("theme")
+    /// The translation switch of the Learning page and voice input's of the Voice input page: greyed
+    /// while off and the choice cannot serve (R3, models_util.h). They write through
+    /// ModelsController.setFeature (featureBinding), not their key alone.
+    static func featureSwitch(_ key: ConfigKey) -> ModelFeature? {
+        key == LearningKeys.translator ? .translate : key == VoiceKeys.enable ? .voice : nil
+    }
 
     /// Whether the control of `key` is ever greyed out.
     static func canBeGreyed(_ key: ConfigKey) -> Bool {
         guardKey(of: key) != nil || needsContextModel(key) || needsTranslator(key) || key == LearningKeys.digits
-            || isVoiceControl(key) || key == boxColors || isModelRow(key) || needsAuxCode(key)
+            || isVoiceControl(key) || isModelRow(key) || needsAuxCode(key) || featureSwitch(key) != nil
     }
 
     /// Whether the control of `key` is usable, `value` being what the window shows for a key.
     static func isEnabled(_ key: ConfigKey, hasContextModel: Bool = true, translatorReady: Bool = true,
                           voice: () -> VoiceGate = { VoiceGate() }, modelsBusy: () -> Bool = { false },
+                          switchable: (ModelFeature) -> Bool = { _ in true },
                           value: (ConfigKey) -> JSONValue) -> Bool {
         if isModelRow(key) { return !modelsBusy() }
+        if let feature = featureSwitch(key) { return switchable(feature) }
         if needsAuxCode(key) { return value(ConfigKey("advanced.aux_code")) == .bool(true) }
         if servedByPlugin(key, value: value) { return true }
         if needsContextModel(key) && !hasContextModel { return false }
-        if key == boxColors { return (value(ConfigKey("skin")).stringValue ?? "").isEmpty }
         if needsTranslator(key) && !translatorReady { return false }
         if isVoiceControl(key) { return isVoiceEnabled(key, voice(), value: value) }
         // While no candidates are translated the number keys have nothing to type (Windows drops
@@ -91,6 +98,7 @@ enum ControlRules {
         guard let guarding = guardKey(of: key) else { return true }
         switch guarding.description {
         case "engine.input_style": return value(guarding) == .string("shuangpin")
+        case "style.layout": return value(guarding) == .string("horizontal")
         default: return value(guarding) == .bool(true)
         }
     }
@@ -133,7 +141,7 @@ extension ConfigModel {
     /// Whether the control of `dotted` is usable now.
     func isEnabled(_ dotted: String) -> Bool {
         ControlRules.isEnabled(ConfigKey(dotted), hasContextModel: hasContextModel, translatorReady: translatorCheck(),
-                               voice: voiceGate, modelsBusy: modelsBusy) {
+                               voice: voiceGate, modelsBusy: modelsBusy, switchable: canSwitchOn) {
             self.value($0)
         }
     }
@@ -151,6 +159,9 @@ extension ConfigModel {
         guard case .choiceList(let order)? = ConfigSchema.spec(for: key)?.kind, order.contains(member) else { return false }
         var chosen = Set(stringList(dotted))
         if isOn { chosen.insert(member) } else { chosen.remove(member) }
+        // No pair at all is refused (basic_view_model.cc set engine.fuzzy_groups, Windows 1.8.3):
+        // fuzzy pinyin is turned off with its own switch.
+        if dotted == "engine.fuzzy_groups" && chosen.isEmpty { return false }
         return request(dotted, .array(order.filter(chosen.contains).map(JSONValue.string))) == .done
     }
 
@@ -187,24 +198,6 @@ extension ConfigModel {
 }
 
 extension ConfigModel {
-    /// What the candidate box's colors are set to (the skin, when one is chosen, decides instead).
-    var boxLook: BoxLook {
-        if bool("theme_follow_system") { return .system }
-        return string("theme") == "moon_dark" ? .dark : .light
-    }
-
-    /// Following the system keeps `theme` for when it is turned off; light and dark end it
-    /// (settings_view_model.cc skin_page::set). False when nothing is loaded.
-    @discardableResult
-    func setBoxLook(_ look: BoxLook) -> Bool {
-        switch look {
-        case .system: return setFollowSystem(true)
-        case .light, .dark:
-            // Both are in the next save.
-            return set("theme", .string(look == .dark ? "moon_dark" : "moon_light")) && setFollowSystem(false)
-        }
-    }
-
     var settingsTheme: SettingsTheme { SettingsTheme.stored(string("ui.settings_theme")) }
 }
 

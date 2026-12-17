@@ -27,9 +27,16 @@ enum PackSubject: Hashable, Sendable {
     }
 }
 
-/// The three "Import from file…" buttons.
+/// The "Import from file…" buttons: one per kind of package, and the Learning page's, which takes a
+/// language pack or the translation model, whichever the package is (learning.importOffline,
+/// Windows 1.8.2).
 enum PackImportPlace: String, Sendable {
-    case glossary, translator, voice
+    case glossary, translator, voice, learning
+
+    /// Whether a package of `kind` is imported here.
+    func takes(_ kind: PackImportPlace) -> Bool {
+        self == kind || (self == .learning && (kind == .glossary || kind == .translator))
+    }
 }
 
 enum PackActivity: Equatable, Sendable {
@@ -201,25 +208,14 @@ struct PackNotice: Identifiable, Equatable, Sendable {
 
 /// What the pages (or the app) do about a change; the configuration is theirs.
 enum PackEvent: Equatable, Sendable {
-    /// Downloaded or imported. The translator or voice input (`voiceEnable`) is then turned on and
-    /// the model tried (LearningController, VoiceController), as the Windows program does.
+    /// Downloaded or imported. Nothing is chosen and no switch is turned on (Windows 1.8.2, R5): the
+    /// pages say where to choose the model (ModelsController); SenseVoice and a translator in use are
+    /// tried (VoiceController, LearningController).
     case installed(PackSubject)
-    /// A language whose pack is gone is turned off (learning.chinese_target / english_target), and
-    /// so is learning.translator when its model is, and voice.enable (`voiceEnable`).
+    /// A language whose pack is gone is turned off (learning.chinese_target / english_target); a
+    /// chosen translation or voice model that is gone hands over to another downloaded one or turns
+    /// its feature off (R6, ModelsController).
     case removed(PackSubject)
-    /// An offline voice package was chosen: voice.model becomes this model (also when nothing is
-    /// installed after all).
-    case voicePackageChosen(VoiceModelKind)
-
-    /// What the event means for voice.enable while voice.model names `selected`: nil to leave it.
-    /// Only the selected model counts; the other one coming or going changes nothing.
-    func voiceEnable(selected: VoiceModelKind) -> Bool? {
-        switch self {
-        case let .installed(subject): return subject == .voice(selected) ? true : nil
-        case let .removed(subject): return subject == .voice(selected) ? false : nil
-        case .voicePackageChosen: return nil
-        }
-    }
 }
 
 @MainActor
@@ -237,12 +233,6 @@ final class PackController: ObservableObject {
     @Published private(set) var dataFolder: URL?
 
     var events: (@MainActor (PackEvent) -> Void)?
-    /// The user started what ends with one of these voice models installed: Download or Update, or
-    /// "Import from file…" (whose model is not known yet). Not again for the answer to the question
-    /// about an older version, which is part of that import.
-    var voiceInstallStarted: (@MainActor ([VoiceModelKind]) -> Void)?
-    /// The same for the translation model.
-    var translatorInstallStarted: (@MainActor () -> Void)?
     var downloader: PackDownloader
     let application: PackApplication
     private let trust: PackTrust
@@ -540,8 +530,6 @@ final class PackController: ObservableObject {
             return nil
         case .idle:
             if card.installed == nil || card.hasUpdate {
-                if case let .voice(kind) = subject { voiceInstallStarted?([kind]) }
-                if subject == .translator { translatorInstallStarted?() }
                 return installModel(subject)
             }
             return checkModel(subject)
@@ -557,12 +545,16 @@ final class PackController: ObservableObject {
         switch row.button {
         case .cancel: return true
         case .checking: return false
-        case .download, .check, .update: return !importing.contains(.glossary)
+        case .download, .check, .update: return !importsPacks
         }
     }
 
     /// "Check all", for the same reason.
-    var canCheckAll: Bool { !importing.contains(.glossary) }
+    var canCheckAll: Bool { !importsPacks }
+
+    /// A package that may bring language packs is being opened or imported (the Learning page's one
+    /// import may bring either).
+    private var importsPacks: Bool { importing.contains(.glossary) || importing.contains(.learning) }
 
     private func pressPack(_ id: String) -> Task<Void, Never>? {
         guard let row = row(id) else { return nil }
@@ -845,7 +837,8 @@ final class PackController: ObservableObject {
             text = .key("learning.translator_remove_confirm")
         case let .voice(kind):
             if voices[kind]?.installed == nil { return askRemoveLeftovers(subject) }
-            text = .key("voice.remove_confirm")
+            // Which of the two, and what happens when it is the chosen one (R6).
+            text = .filled("voice.remove_model_confirm", [.shortName(.key(kind == .qwen ? "models.row_qwen" : "models.row_sensevoice"))])
         }
         question = PackQuestion(kind: .remove(subject), text: text)
     }
@@ -940,13 +933,17 @@ final class PackController: ObservableObject {
     // MARK: Import from file
 
     /// The "Import from file…" button of a place: false while pressing it would do nothing. (The
-    /// two voice models share the button, as on Windows.)
+    /// two voice models share the button, as on Windows; the Learning page has one for language packs
+    /// and the translation model, offline.import_auto.)
     func canImport(_ place: PackImportPlace) -> Bool {
         if importing.contains(place) { return false }
+        if place != .voice && importing.contains(.learning) { return false }
         switch place {
         case .glossary: return true
         case .translator: return isIdle(.translator)
         case .voice: return VoiceModelKind.allCases.allSatisfy { isIdle(.voice($0)) }
+        // A language pack can always be imported; the translator says it is busy when it is.
+        case .learning: return !importing.contains(.glossary) && !importing.contains(.translator)
         }
     }
 
@@ -955,8 +952,6 @@ final class PackController: ObservableObject {
     @discardableResult
     func importPackage(_ url: URL, from place: PackImportPlace) -> Task<Void, Never>? {
         guard canImport(place) else { return nil }
-        if place == .voice { voiceInstallStarted?(VoiceModelKind.allCases) }
-        if place == .translator { translatorInstallStarted?() }
         importing.insert(place)
         question = nil
         pendingImport = nil
@@ -967,6 +962,17 @@ final class PackController: ObservableObject {
     }
 
     private func say(_ text: LocalText) { notice = PackNotice(text: text) }
+
+    /// Where a package of `kind` is imported, for "this is a … package; import it on …": the language
+    /// packs' card, or the built-in model's card on the Learning or Voice input page
+    /// (offline.place_*_web of Windows 1.8.2).
+    static func place(of kind: PackImportPlace) -> LocalText {
+        switch kind {
+        case .glossary, .learning: return .key("offline.place_glossary")
+        case .translator: return .key("offline.place_translator_web", named: ["0": .key("nav.learning")])
+        case .voice: return .key("offline.place_voice_web", named: ["0": .key("nav.voice")])
+        }
+    }
 
     private func runImport(_ url: URL, from place: PackImportPlace) async {
         let package: OfflinePackage
@@ -986,9 +992,9 @@ final class PackController: ObservableObject {
         case .translator: found = .translator
         case .voice: found = .voice
         }
-        guard found == place else {
+        guard place.takes(found) else {
             return say(.key("offline.wrong_kind", named: ["0": .key("offline.kind_" + found.rawValue),
-                                                          "1": .key("offline.place_" + found.rawValue)]))
+                                                          "1": Self.place(of: found)]))
         }
         if case .glossary = package.kind { return await importGlossaries(package) }
 
@@ -1006,7 +1012,6 @@ final class PackController: ObservableObject {
         if let refusal = plan.refusal(appVersion: appVersion) {
             return say(Self.text(for: refusal, subject: subject, importing: true))
         }
-        if case let .voice(kind) = subject { events?(.voicePackageChosen(kind)) }
         // A question that is open (Remove, asked while this package was read) is answered first:
         // another in its place would be answered by the buttons of the one on the screen.
         while question != nil {

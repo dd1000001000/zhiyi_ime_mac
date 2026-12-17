@@ -28,12 +28,12 @@ DEST = os.path.join(ROOT, "models", "laya")
 # tokenizer.candidates.json is tokenizer.json with the Metaspace prepend "never" (the engine's
 # BpeTokenizer::encode_no_prepend): not downloaded. No rl_agent_config.json (only the old Laya prompt format read it).
 GRAPH = "laya.feather.onnx"
-HF_COMMIT = "51b80681393e380d5c16ad0e6a8c2583bf5b5d38"
+HF_COMMIT = "1af7d6f75e24fbde05e37f1b145715e9c7d86b5e"
 HF_URL = f"https://huggingface.co/zhiyi-ime/zhiyi-zhen-feather-E25M/resolve/{HF_COMMIT}/onnx/"
 # Each file and its SHA-256.
 FILES = {
-    GRAPH: "1e996265f215c0947d31615e36078d16a8761c09f2352b3f27a807c352e40ca0",
-    "next_rows.json": "40eba16abd5ac187db8b744ec8c35ef7ba64760c950444de49f5cfd18e95cfac",
+    GRAPH: "36df2970dc0748010e7476acbac8cbd4e73fc37706a8e2036ba0672430d08769",
+    "next_rows.json": "bb0bd3c29fb60d7306e2a93e4583764e9ce5fc3385f869b9d49b80d66a450416",
     "tokenizer.json": "c15b29233af2d53707b61d999037bef16433b48a652651521f038220eb4cf814",
     "unified_vocab.json": "196812c096c7d2a54e5d1be020ca0850601ad21dca849f92dc53a766643cfb53",
 }
@@ -43,7 +43,8 @@ FILES = {
 OLD_FILES = ["laya_decoder.int8.onnx", "laya_decoder_memory.int8.onnx", "laya_decoder_step.int8.onnx",
              "laya.one.next.slim.onnx", "laya.one.w4.onnx", "laya.next.head.w4.onnx", "laya.next.step.w4.onnx",
              "rl_agent_config.json"]
-# The model: 知意 zhen-feather-1206, Feather in Mini's structure (pre-trained, then trained jointly): word choice and
+# The model: 知意 zhen-feather-1212 (= -1206 with its next-word decoder retrained to offer punctuation marks,
+# next_rows.json marks_zh / marks_en), Feather in Mini's structure (pre-trained, then trained jointly): word choice and
 # next words as before (next words with a Chinese word-list start vector, dec_word), composition by the decoder (one
 # encoder run, a beam search over the syllables' characters, re-ranked by the same decoder as a language model); one
 # n-gram memory table (PQ16) inside the graph. Before: 知意 zhen-feather-1127 (1.7.3-), Feather retrained in full (no

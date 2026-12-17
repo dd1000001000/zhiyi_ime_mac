@@ -197,8 +197,13 @@ void row_ln_p() {
     CHECK(near(ln_p, laya::kUnwrittenLnP - 1.5 + laya::kUnwrittenLnP));
     CHECK(laya::sentence_ln_p(shan_shui_hua(), {7, 2, 4}, ln_p));  // past the slot's scores, 水, 花
     CHECK(near(ln_p, laya::kUnwrittenLnP - 0.5 - 1.25));
-    CHECK(laya::sentence_ln_p(shan_shui_hua(), {1000, -2, -1}, ln_p));
+    CHECK(laya::sentence_ln_p(shan_shui_hua(), {1000, -3, -1}, ln_p));
     CHECK(near(ln_p, 3 * laya::kUnwrittenLnP));
+    // A Latin letter of a letter word (U盘): the slot's best character, or 0 in a slot that writes
+    // none.
+    CHECK(laya::kLatinLetterId == -2);
+    CHECK(near(laya::slot_ln_p({-3.0f, -0.5f, -2.0f}, laya::kLatinLetterId), -0.5));
+    CHECK(near(laya::latin_letter_ln_p({}), 0.0));
     // -1e3 exactly cannot be written, anything above it can.
     CHECK(laya::sentence_ln_p({{-1000.0f}}, {0}, ln_p) && near(ln_p, laya::kUnwrittenLnP));
     CHECK(laya::sentence_ln_p({{-999.75f, -4.0f}}, {0}, ln_p) && near(ln_p, -999.75));

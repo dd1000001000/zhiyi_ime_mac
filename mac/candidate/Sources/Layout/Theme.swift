@@ -53,8 +53,6 @@ struct Theme: Equatable {
     var labelText = RGBColor(red: 128, green: 128, blue: 128)
     var preeditText = RGBColor(red: 128, green: 128, blue: 128)
     var preeditSeparator = RGBColor(red: 102, green: 102, blue: 102)
-    var preeditActiveBack = RGBColor(red: 232, green: 240, blue: 248)
-    var preeditActiveBorder = RGBColor(red: 176, green: 200, blue: 224)
     var preeditCursor = RGBColor(red: 0, green: 120, blue: 215)
     var hilitedText = RGBColor(red: 255, green: 255, blue: 255)
     var hilitedBack = RGBColor(red: 0, green: 120, blue: 215)
@@ -183,8 +181,6 @@ extension Theme {
         result.labelText = palette.windowText
         result.preeditText = palette.windowText
         result.preeditSeparator = palette.windowText
-        result.preeditActiveBack = palette.highlight
-        result.preeditActiveBorder = palette.highlightText
         result.preeditCursor = palette.windowText
         result.hilitedText = palette.highlightText
         result.hilitedBack = palette.highlight
@@ -224,8 +220,6 @@ struct SchemeColors: Equatable {
     var commentTextColor: Int32 = -1
     var prevPageColor: Int32 = -1
     var nextPageColor: Int32 = -1
-    var preeditActiveBackColor: Int32 = -1
-    var preeditActiveBorderColor: Int32 = -1
 
     init() {}
 
@@ -247,8 +241,6 @@ struct SchemeColors: Equatable {
         commentTextColor = color("comment_text_color")
         prevPageColor = color("prevpage_color")
         nextPageColor = color("nextpage_color")
-        preeditActiveBackColor = color("preedit_active_back_color")
-        preeditActiveBorderColor = color("preedit_active_border_color")
     }
 
     /// Fills every field that is not set, in the order of the Windows build (each rule may use
@@ -273,15 +265,6 @@ struct SchemeColors: Equatable {
         }
         if c.prevPageColor == -1 { c.prevPageColor = c.textColor }
         if c.nextPageColor == -1 { c.nextPageColor = c.textColor }
-        let dark = ColorMath.relativeLuminance(Int(c.backColor)) < 0.5
-        if c.preeditActiveBackColor == -1 {
-            c.preeditActiveBackColor = Int32(truncatingIfNeeded:
-                ColorMath.defaultPreeditActiveBack(c, dark: dark))
-        }
-        if c.preeditActiveBorderColor == -1 {
-            c.preeditActiveBorderColor = Int32(truncatingIfNeeded: ColorMath.blend(
-                Int(c.backColor), Int(c.hilitedCandidateBackColor), amount: dark ? 0.40 : 0.30))
-        }
         return c
     }
 }
@@ -356,19 +339,6 @@ enum ColorMath {
         let preferred = lightBackground ? onLight : onDark
         let alternate = lightBackground ? onLightAlternate : onDarkAlternate
         return distance(preferred, hilitedText) >= minimumDistance ? preferred : alternate
-    }
-
-    static func defaultPreeditActiveBack(_ c: SchemeColors, dark: Bool) -> Int {
-        let minimumContrast = 4.5
-        var amount = dark ? 0.20 : 0.12
-        while amount > 0.0 {
-            let candidate = blend(Int(c.backColor), Int(c.hilitedCandidateBackColor), amount: amount)
-            if contrastRatio(candidate, Int(c.hilitedTextColor)) >= minimumContrast {
-                return candidate
-            }
-            amount -= 0.02
-        }
-        return Int(c.backColor)
     }
 }
 
@@ -453,8 +423,6 @@ extension Theme {
         t.hilitedBack = RGBColor(bgr: Int(s.hilitedCandidateBackColor))
         t.preeditText = RGBColor(bgr: Int(s.hilitedTextColor))
         t.preeditSeparator = t.commentText
-        t.preeditActiveBack = RGBColor(bgr: Int(s.preeditActiveBackColor))
-        t.preeditActiveBorder = RGBColor(bgr: Int(s.preeditActiveBorderColor))
         t.preeditCursor = RGBColor(bgr: Int(s.preeditCursorColor))
         t.prevPage = RGBColor(bgr: Int(s.prevPageColor))
         t.nextPage = RGBColor(bgr: Int(s.nextPageColor))
@@ -492,8 +460,6 @@ extension Theme {
         t.border = RGBColor(red: 1, green: 78, blue: 139)
         t.preeditText = RGBColor(red: 248, green: 255, blue: 255)
         t.preeditSeparator = t.commentText
-        t.preeditActiveBack = RGBColor(bgr: ColorMath.blend(t.background.bgr, t.hilitedBack.bgr, amount: 0.20))
-        t.preeditActiveBorder = RGBColor(bgr: ColorMath.blend(t.background.bgr, t.hilitedBack.bgr, amount: 0.40))
         t.preeditCursor = RGBColor(red: 254, green: 255, blue: 127)
         t.prevPage = RGBColor(red: 100, green: 150, blue: 198)
         t.nextPage = RGBColor(red: 100, green: 150, blue: 198)

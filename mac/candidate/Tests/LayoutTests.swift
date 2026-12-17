@@ -13,10 +13,15 @@ private let measurer = FixedWidthMeasurer()
 private func items(_ texts: String...) -> [CandidateItem] { texts.map { CandidateItem(text: $0) } }
 
 private func horizontal(_ list: [CandidateItem], config: LayoutConfig = LayoutConfig(), pageTotal: Int = 1,
-                        letters: Bool = false) -> CandidateLayoutResult {
+                        letters: Bool = false, minGlossLines: Int = 0,
+                        expandButtonWidth: CGFloat = 0) -> CandidateLayoutResult {
     calculateHorizontalLayout(items: list, fontName: "Test", fontSize: 14, config: config,
-                              pageTotal: pageTotal, letterLabels: letters, measurer: measurer)
+                              pageTotal: pageTotal, letterLabels: letters, minGlossLines: minGlossLines,
+                              expandButtonWidth: expandButtonWidth, measurer: measurer)
 }
+
+/// Character counts as widths: wrapping rules without fonts.
+private func countWidth(_ text: String) -> CGFloat { CGFloat(text.count) }
 
 private func vertical(_ list: [CandidateItem], config: LayoutConfig = LayoutConfig()) -> CandidateLayoutResult {
     calculateVerticalLayout(items: list, fontName: "Test", fontSize: 14, config: config, measurer: measurer)
@@ -230,12 +235,104 @@ func registerLayoutTests() {
         T.expect(narrow.width <= 210)
     }
 
-    T.test("horizontal: translations are never shown") {
+    // Windows 1.8.3 (note 24 §3.3): the horizontal layout used to drop translations; it now puts
+    // them under the candidate, wrapped, and the page takes the lines of its longest one.
+    T.test("horizontal: a translation goes under its candidate, from the label, all senses") {
         var item = CandidateItem(text: "你好")
         item.gloss = "int.\u{1F}hello"
         let result = horizontal([item])
-        T.expectEqual(result.rows[0].gloss, "")
-        T.expectEqual(result.rows[0].glossRect, .zero)
+        let row = result.rows[0]
+        // The label and the word keep a no-break space; one line of the 15 point gloss font, 19 high.
+        T.expectEqual(row.gloss, "int.\u{00A0}hello")
+        T.expectEqual(row.glossLineHeight, 19)
+        // 10 characters of 7.5 = 75, + slack 5 + 75 / 20.
+        T.expectRect(row.glossRect, left: 12, top: 35, right: 95, bottom: 54)
+        // The highlight reaches over the translation, in width and height.
+        T.expectRect(row.highlightRect, left: 8, top: 10, right: 99, bottom: 56)
+        T.expectEqual(result.glossLines, 1)
+        T.expectEqual(result.height, 23 + 19 + 24)
+        T.expectEqual(row.glossLines.map(\.text), ["int.\u{00A0}hello"])
+
+        // Two senses, the dot between them; a candidate without one keeps the page's lines in its box.
+        var two = CandidateItem(text: "好")
+        two.gloss = "adj.\u{1F}good\u{1E}adv.\u{1F}well"
+        let page = horizontal([two, CandidateItem(text: "号")])
+        T.expectEqual(page.rows[0].gloss, "adj.\u{00A0}good \u{00B7} adv.\u{00A0}well")
+        T.expectEqual(page.rows[1].gloss, "")
+        T.expectEqual(page.rows[1].glossRect, .zero)
+        T.expectEqual(page.rows[1].highlightRect.bottom, page.rows[0].highlightRect.bottom)
+    }
+
+    T.test("horizontal: a long translation wraps at ten gloss lines' width; every box takes the page's lines") {
+        var long = CandidateItem(text: "发")
+        // 190 points of 7.5 point characters: 25 a line.
+        long.gloss = "v.\u{1F}develop\u{1E}v.\u{1F}send out\u{1E}v.\u{1F}issue\u{1E}v.\u{1F}become"
+        let result = horizontal([long, CandidateItem(text: "法")])
+        let row = result.rows[0]
+        let lines = row.glossLines
+        T.expect(lines.count >= 2, "\(lines.map(\.text))")
+        T.expectEqual(result.glossLines, lines.count)
+        for line in lines {
+            T.expect(CGFloat(line.text.count) * 7.5 <= 190, line.text)
+            T.expect(!line.text.hasPrefix("\u{00B7}") && !line.text.hasSuffix(" "), line.text)
+            T.expectEqual(line.rect.height, 19)
+        }
+        T.expectEqual(lines.map(\.text).joined(separator: " "), glossAllSenses(long.gloss))
+        T.expectEqual(row.glossRect.height, CGFloat(lines.count) * 19)
+        T.expectEqual(result.height, 23 + CGFloat(lines.count) * 19 + 24)
+        T.expectEqual(result.rows[1].highlightRect.bottom, row.highlightRect.bottom)
+        // The candidate is as wide as its translation; the next one starts after it.
+        T.expect(result.rows[1].labelRect.left >= row.glossRect.right + 8)
+    }
+
+    T.test("horizontal: the gloss lines a page keeps (minGlossLines) without any translation") {
+        let none = horizontal(items("ab", "cd"))
+        let kept = horizontal(items("ab", "cd"), minGlossLines: 1)
+        T.expectEqual(none.glossLines, 0)
+        T.expectEqual(kept.glossLines, 1)
+        T.expectEqual(kept.height - none.height, 19)
+        T.expectEqual(kept.rows[0].highlightRect.bottom - none.rows[0].highlightRect.bottom, 19)
+        T.expectEqual(kept.rows[0].gloss, "")
+        T.expectEqual(kept.width, none.width)
+    }
+
+    T.test("horizontal: a single shortened candidate's box still covers its translation") {
+        var cfg = LayoutConfig()
+        cfg.maxWidth = 120
+        var item = CandidateItem(text: String(repeating: "w", count: 60))
+        item.gloss = "n.\u{1F}" + String(repeating: "x", count: 10)
+        let result = horizontal([item], config: cfg)
+        let row = result.rows[0]
+        T.expect(row.text.contains("\u{2026}"))
+        T.expect(row.highlightRect.right >= row.glossRect.right + 4, "\(row.highlightRect) \(row.glossRect)")
+    }
+
+    T.test("gloss wrap: labels stay with their word, the dot with the word before, CJK breaks anywhere") {
+        T.expectEqual(wrapGlossLines("v.\u{00A0}develop the land", width: 10, measure: countWidth),
+                      ["v.\u{00A0}develop", "the land"])
+        T.expectEqual(wrapGlossLines("aaaa \u{00B7} bbbb", width: 6, measure: countWidth), ["aaaa \u{00B7}", "bbbb"])
+        T.expectEqual(wrapGlossLines("中文字符", width: 2, measure: countWidth), ["中文", "字符"])
+        T.expectEqual(wrapGlossLines("n.\u{00A0}中文", width: 4, measure: countWidth), ["n.\u{00A0}中", "文"])
+        // A word wider than a line is broken by characters (a character with its mark stays whole).
+        T.expectEqual(wrapGlossLines("abcdefghij", width: 4, measure: countWidth), ["abcd", "efgh", "ij"])
+        T.expectEqual(wrapGlossLines("e\u{301}e\u{301}e\u{301}", width: 2, measure: countWidth),
+                      ["e\u{301}e\u{301}", "e\u{301}"])
+        // Trailing spaces go; a text that fits is one line; nothing gives nothing.
+        T.expectEqual(wrapGlossLines("ab  ", width: 10, measure: countWidth), ["ab"])
+        T.expectEqual(wrapGlossLines("ab cd", width: 10, measure: countWidth), ["ab cd"])
+        T.expectEqual(wrapGlossLines("", width: 10, measure: countWidth), [])
+        T.expectEqual(glossAllSenses("n.\u{1F}now\u{1E}\u{1F}plain"), "n.\u{00A0}now \u{00B7} plain")
+    }
+
+    T.test("horizontal: the expanded panel's button takes room after the page buttons, kept like theirs") {
+        var cfg = LayoutConfig()
+        cfg.minWidth = 0
+        let plain = horizontal(items("ab", "cd"), config: cfg)
+        let button = horizontal(items("ab", "cd"), config: cfg, expandButtonWidth: 16)
+        let paged = horizontal(items("ab", "cd"), config: cfg, pageTotal: 2)
+        let both = horizontal(items("ab", "cd"), config: cfg, pageTotal: 2, expandButtonWidth: 16)
+        T.expectEqual(button.width - plain.width, 16)   // the button, no gap before it
+        T.expectEqual(both.width - paged.width, 16 + 2) // the button after a 2 point gap
     }
 
     T.test("vertical: a single long text is shortened to its column") {
@@ -269,17 +366,20 @@ func registerLayoutTests() {
         let with = calculateCandidateWindowLayout(
             CandidateWindowInput(page: page, preedit: .plain("ni")), style: style, theme: theme,
             measurer: measurer)
-        // Preedit font 12 points -> 16: line 20 high, padded to 24; plus the 10 point gap.
-        T.expectEqual(with.rows[0].labelRect.top - without.rows[0].labelRect.top, 34)
-        T.expectEqual(with.size.height - without.size.height, 34)
+        // Preedit font 12 points -> 16: line 20 high, as tall as a candidate row (23; Windows 1.8.3
+        // has no padding for a box around the focused part any more); plus the 10 point gap.
+        T.expectEqual(with.rows[0].labelRect.top - without.rows[0].labelRect.top, 33)
+        T.expectEqual(with.size.height - without.size.height, 33)
         T.expectEqual(with.size.width, without.size.width)   // "ni" is narrow: 75 + border
         // The line runs from margin to margin of the vertical window (75 wide).
-        T.expectRect(with.preedit?.rect ?? .zero, left: 12, top: 12, right: 63, bottom: 36)
+        T.expectRect(with.preedit?.rect ?? .zero, left: 12, top: 12, right: 63, bottom: 35)
 
         let long = calculateCandidateWindowLayout(
             CandidateWindowInput(page: page, preedit: .plain(String(repeating: "m", count: 40))),
             style: style, theme: theme, measurer: measurer)
-        T.expectEqual(long.size.width, 12 + 40 * 8 + 12 + 2)   // text 320 between the margins, border 2
+        // Text 320 and its last glyph's slack (5, kept in the window since Windows 1.8.3) between
+        // the margins, border 2.
+        T.expectEqual(long.size.width, 12 + 40 * 8 + 5 + 12 + 2)
     }
 
     T.test("window: a border widens the window but not the content coordinates") {

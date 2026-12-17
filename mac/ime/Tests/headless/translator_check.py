@@ -16,8 +16,8 @@
 #
 # Checked: translations arrive after the page is shown and fill it without moving the page or the
 # highlight; Ctrl+1 (and, swapped, 1) types the translation with the automatic space; nothing is
-# typed before it has arrived; a language pack's word keeps the pack's translation; horizontal
-# layout and learning.translator off start no server; no server is left when the input method
+# typed before it has arrived; a language pack's word keeps the pack's translation; the horizontal
+# layout starts one as the vertical does (Windows 1.8.3), learning.translator off starts no server; no server is left when the input method
 # quits, gets SIGTERM or is killed with SIGKILL (the headless process has no SIGTERM handler: that
 # run shows the server's own watch of its parent, not the input method's exit sequence, which is
 # mac/bridge/tests/zhiyi_bridge_translation_test, as is the data folder move).
@@ -257,10 +257,11 @@ def main():
               "the words the pack lacks get theirs from the model")
         show(row)
 
-        print("horizontal layout, and the translator off: no server")
+        # Windows 1.8.3: the horizontal bar has the translations too, so the server starts there.
+        print("horizontal layout: a server; the translator off: none")
         for name, settings, expected in (
                 ("vertical", vertical, 1),
-                ("horizontal", dict(vertical, style={"layout": "horizontal"}), 0),
+                ("horizontal", dict(vertical, style={"layout": "horizontal"}), 1),
                 ("translator off", dict(vertical, learning=dict(learning, translator=False)), 0),
                 ("no device chosen", dict(vertical, learning=dict(learning, translator_device="")), 0)):
             home, log = app.home(settings)

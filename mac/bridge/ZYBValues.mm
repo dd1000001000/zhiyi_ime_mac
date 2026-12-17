@@ -59,6 +59,18 @@ NSErrorUserInfoKey const ZYBStartPathsErrorKey = @"ZYBStartPaths";
     return self;
 }
 
+- (instancetype)initWithCandidate:(const cxxime::Candidate&)candidate {
+    self = [super init];
+    if (self) {
+        _text = zyb::ns_from_utf8(candidate.text);
+        _comment = zyb::ns_from_utf8(candidate.comment);
+        _recommended = candidate.recommended;
+        _learned = candidate.learned;
+        _gloss = zyb::ns_from_utf8(candidate.gloss);
+    }
+    return self;
+}
+
 @end
 
 @implementation ZYBCandidatePage
@@ -98,6 +110,58 @@ NSErrorUserInfoKey const ZYBStartPathsErrorKey = @"ZYBStartPaths";
         _focusedStart = preedit.focused_start;
         _focusedEnd = preedit.focused_end;
         _auxSuffix = preedit.aux_suffix;
+        _correctedStart = preedit.corrected_start;
+        _correctedEnd = preedit.corrected_end;
+    }
+    return self;
+}
+
+@end
+
+@implementation ZYBExpandedCell
+
+- (instancetype)initWithCandidate:(const cxxime::Candidate&)candidate
+                            place:(const cxxime::ExpandedCellPlace&)place {
+    self = [super init];
+    if (self) {
+        _candidate = [[ZYBCandidate alloc] initWithCandidate:candidate];
+        _row = place.row;
+        _column = place.column;
+        _span = place.span;
+    }
+    return self;
+}
+
+@end
+
+@implementation ZYBExpandedPanel
+
+- (instancetype)initWithView:(const cxxime::ExpandedCandidateView&)view {
+    self = [super init];
+    if (self) {
+        _revision = view.revision;
+        _candidateRevision = view.candidate_revision;
+        _allowed = view.allowed;
+        _expandable = view.expandable;
+        _open = view.open;
+        _columns = view.columns;
+        _row0Offset = view.row0_offset;
+        _row0Count = view.row0_count;
+        _gridOffset = view.grid_offset;
+        _highlighted = view.highlighted;
+        _firstIndex = view.first_index;
+        _scrollRow = view.scroll_row;
+        _knownRows = view.known_rows;
+        _hasMore = view.has_more;
+        _highlightRow = cxxime::expanded_view_highlight_row(view);
+        // mac/core checked that cells and places agree (decode_expanded_view).
+        const std::size_t count = std::min(view.cells.size(), view.places.size());
+        NSMutableArray<ZYBExpandedCell*>* cells = [NSMutableArray arrayWithCapacity:count];
+        for (std::size_t i = 0; i < count; ++i) {
+            [cells addObject:[[ZYBExpandedCell alloc] initWithCandidate:view.cells[i]
+                                                                  place:view.places[i]]];
+        }
+        _cells = [cells copy];
     }
     return self;
 }
@@ -125,6 +189,9 @@ NSErrorUserInfoKey const ZYBStartPathsErrorKey = @"ZYBStartPaths";
         _candidateRevision = output.candidate_revision;
         _imeStatus = zyb::ime_status_from(output.ime_status);
         _voiceState = static_cast<ZYBVoiceState>(output.voice_state);
+        _caretShift = output.caret_shift;
+        _expandedPanel = output.expanded ? [[ZYBExpandedPanel alloc] initWithView:*output.expanded]
+                                         : nil;
     }
     return self;
 }

@@ -113,11 +113,14 @@ func registerGlassTests() {
         T.expectEqual(PanelGlass.darkSelectionAlpha, 0.19)
         T.expect(PanelGlass.lightHoverAlpha < PanelGlass.lightSelectionAlpha && PanelGlass.darkHoverAlpha < PanelGlass.darkSelectionAlpha)
         T.expect(PanelGlass.hairlineAlpha(.light) > 0 && PanelGlass.hairlineAlpha(.dark) > 0)
-        // The border is a hairline, the divider and the active preedit part let the material show.
+        // The border is a hairline and the divider lets the material show. The focused part of the
+        // preedit has no box since Windows 1.8.3 (note 28 §2), so the glass theme has no colour for
+        // one any more: none of its colours is named for it.
         if let glass = shippedTheme("moon_light")?.forGlass() {
             T.expect(glass.border.alpha > 0 && glass.border.alpha < 64)
             T.expect(glass.preeditDivider.alpha > 0 && glass.preeditDivider.alpha < 80)
-            T.expect(glass.preeditActiveBack.alpha == PanelGlass.byte(PanelGlass.preeditActiveAlpha))
+            let names = Mirror(reflecting: glass).children.compactMap(\.label)
+            T.expect(!names.contains { $0.lowercased().contains("preeditactive") }, "\(names)")
         }
     }
 

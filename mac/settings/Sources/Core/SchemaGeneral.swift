@@ -8,10 +8,13 @@ import Foundation
 extension ConfigSchema {
     /// The built-in shuangpin scheme ids: the folder names under data/schemes/shuangpin/.
     static let shuangpinSchemes = ["microsoft_shuangpin", "xiaohe_shuangpin", "ziranma_shuangpin",
-                                   "sogou_shuangpin", "abc_shuangpin"]
+                                   "sogou_shuangpin", "abc_shuangpin", "shoudao_shuangpin"]
     /// The built-in aux-code schemes (engine/src/aux_code.cc), the last one the user's own table.
     static let auxSchemes = ["components", "wubi", "strokes", "user"]
-    static let inputStyles = ["full", "initials", "wubi", "shuangpin"]
+    /// The input styles the page offers (settings/settings_view_model.cc fields). The retired
+    /// "initials" is still read by the engine, as full pinyin; the page shows it so
+    /// (InputStyleChoice.shown) and never writes it.
+    static let inputStyles = ["full", "wubi", "shuangpin"]
     static let themes = ["moon_light", "moon_dark"]
     /// The window's own light or dark look; "" is a file that never said (it follows the system).
     static let settingsThemes = ["", "system", "light", "dark"]
@@ -35,6 +38,8 @@ extension ConfigSchema {
               from: .engineCode(structName: "EnglishConfig", member: "mixed_in_sentence")),
         .init("engine.auto_space", .bool, default: .bool(true), from: .defaultsFile),
         .init("engine.emoji_candidates", .bool, default: .bool(true), from: .defaultsFile),
+        // "/" opens the symbol input; off, it types a slash (issue #63's neighbour, config.h).
+        .init("engine.slash_symbols", .bool, default: .bool(true), from: .defaultsFile),
         // The context recommendation. A build with the model has laya.enable true in its own
         // default.json (mac/package/build_app.sh), which the input method's configuration reports.
         .init("laya.enable", .bool, default: .bool(false), from: .macOverlay),
@@ -67,9 +72,15 @@ enum FontSizeChoice: String, CaseIterable, Sendable {
 }
 
 enum InputStyleChoice {
+    /// The choice a stored style lights: the retired "initials" (and anything the page does not
+    /// offer) is full pinyin, as the engine reads it (engine/src/config.cc, settings_view_model.cc
+    /// input_style_of).
+    static func shown(_ stored: String) -> String {
+        ConfigSchema.inputStyles.contains(stored) ? stored : "full"
+    }
+
     static func titleKey(for style: String) -> String {
         switch style {
-        case "initials": return "general.initials"
         case "wubi": return "general.wubi"
         case "shuangpin": return "general.shuangpin"
         default: return "general.full_pinyin"
@@ -84,21 +95,8 @@ enum ShuangpinChoice {
         case "ziranma_shuangpin": return "general.shuangpin_ziranma"
         case "sogou_shuangpin": return "general.shuangpin_sogou"
         case "abc_shuangpin": return "general.shuangpin_abc"
+        case "shoudao_shuangpin": return "general.shuangpin_shoudao"
         default: return "general.shuangpin_xiaohe"
-        }
-    }
-}
-
-/// The colors of the candidate box while no skin is chosen (the Skins page's "style.theme"):
-/// two keys, `theme` and `theme_follow_system`, shown as one choice.
-enum BoxLook: String, CaseIterable, Sendable {
-    case system, light, dark
-
-    var titleKey: String {
-        switch self {
-        case .system: return "general.follow_system"
-        case .light: return "general.light"
-        case .dark: return "general.dark"
         }
     }
 }

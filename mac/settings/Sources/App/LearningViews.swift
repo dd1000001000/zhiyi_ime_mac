@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
 // The parts of the Learning page that are not one configuration value: the two candidate language
-// menus, the preview, the language packs, the translation model's rows (shown on the Models page),
-// and the questions and notices of the downloads. What they show and do is Core/PackLogic.swift and
+// menus, the preview, the language packs, the built-in translator's rows, and the questions and
+// notices of the downloads. What they show and do is Core/PackLogic.swift and
 // Core/LearningLogic.swift. The voice models use the downloads' parts too (VoiceViews.swift).
 
 import AppKit
@@ -32,7 +32,7 @@ struct LanguagePicker: View {
     private var items: [LanguagePopUp.Item] {
         LearningMenus.languages(source: source, selected: selection.wrappedValue,
                                 installed: packs.installedTargets(of: source), ready: packs.ready,
-                                byPlugin: learning.pluginTargets(of: source))
+                                byPlugin: learning.pluginTargets(of: source), translationOff: !learning.translationOn)
             .map { LanguagePopUp.Item(code: $0.code, title: $0.title.resolve(text.strings), enabled: $0.enabled) }
     }
 }
@@ -105,7 +105,7 @@ struct LearningNotes: View {
     @EnvironmentObject var learning: LearningController
 
     var body: some View {
-        if learning.layoutHidesTranslations { warning(text.tr("general.layout_hint")) }
+        if let hint = learning.targetHint { warning(hint.resolve(text.strings)) }
         ForEach(learning.missingPacks, id: \.self) { target in
             warning(text.format("mac.learning.pack_missing", [text.tr("lang." + target)]))
         }
@@ -121,7 +121,10 @@ struct LearningNotes: View {
 
 // MARK: The preview
 
-/// A candidate window with the translations of the chosen language, read from its pack.
+/// A candidate window with the translations of the chosen language, read from its pack, in the
+/// layout chosen on the Skins page (learning.js renderPreview): vertical, the gloss on the right of
+/// its candidate; horizontal, the candidates side by side, each gloss under its candidate from the
+/// left edge of its number, wrapped and never cut (as the candidate window draws it).
 struct GlossPreviewView: View {
     @EnvironmentObject var model: ConfigModel
     @EnvironmentObject var text: Localizer
@@ -130,31 +133,95 @@ struct GlossPreviewView: View {
 
     var body: some View {
         let preview = learning.preview()
+        let horizontal = model.string("style.layout") == "horizontal"
         VStack(alignment: .leading, spacing: 2) {
             Text(text.tr("learning.preview") + "   " + preview.typed)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 6)
-            ForEach(Array(preview.rows.enumerated()), id: \.offset) { index, row in
-                HStack(spacing: 10) {
-                    Text("\(index + 1). \(row.text)").fixedSize()
-                    Text(row.gloss)
-                        .font(.caption)
-                        .foregroundStyle(index == 0 ? Color.white : Color.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Spacer(minLength: 0)
+            if horizontal {
+                PreviewFlow(spacing: 20, lineSpacing: 6, maxItemWidth: 182) {
+                    ForEach(Array(preview.rows.enumerated()), id: \.offset) { index, row in
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("\(index + 1). \(row.text)").fixedSize()
+                            if !row.gloss.isEmpty {
+                                Text(GlossPreview.keptTogether(row.gloss))
+                                    .font(.caption)
+                                    .foregroundStyle(index == 0 ? Color.white : Color.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        .foregroundStyle(index == 0 ? Color.white : Color.primary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(index == 0 ? Color.accentColor : Color.clear, in: RoundedRectangle(cornerRadius: 4))
+                    }
                 }
-                .foregroundStyle(index == 0 ? Color.white : Color.primary)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 3)
-                .background(index == 0 ? Color.accentColor : Color.clear, in: RoundedRectangle(cornerRadius: 4))
+            } else {
+                ForEach(Array(preview.rows.enumerated()), id: \.offset) { index, row in
+                    HStack(spacing: 10) {
+                        Text("\(index + 1). \(row.text)").fixedSize()
+                        Text(row.gloss)
+                            .font(.caption)
+                            .foregroundStyle(index == 0 ? Color.white : Color.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Spacer(minLength: 0)
+                    }
+                    .foregroundStyle(index == 0 ? Color.white : Color.primary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(index == 0 ? Color.accentColor : Color.clear, in: RoundedRectangle(cornerRadius: 4))
+                }
             }
         }
         .padding(8)
         .frame(maxWidth: 420, alignment: .leading)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
         .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(nsColor: .separatorColor)))
+    }
+}
+
+/// Lays its views out side by side, top-aligned, going on to the next line when one does not fit
+/// (the horizontal preview's flex-wrap).
+struct PreviewFlow: Layout {
+    var spacing: CGFloat
+    var lineSpacing: CGFloat
+    /// A view wider than this on one line is given this width (a long gloss wraps, about ten
+    /// lines of its height wide, as learning.css's max-width: 10lh).
+    var maxItemWidth: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let frames = place(subviews, width: proposal.width ?? .infinity)
+        let width = frames.map(\.maxX).max() ?? 0
+        let height = frames.map(\.maxY).max() ?? 0
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (subview, frame) in zip(subviews, place(subviews, width: bounds.width)) {
+            subview.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                          anchor: .topLeading, proposal: ProposedViewSize(frame.size))
+        }
+    }
+
+    private func place(_ subviews: Subviews, width: CGFloat) -> [CGRect] {
+        var frames: [CGRect] = []
+        var x: CGFloat = 0, y: CGFloat = 0, lineHeight: CGFloat = 0
+        for subview in subviews {
+            let ideal = subview.sizeThatFits(.unspecified)
+            let size = ideal.width <= maxItemWidth ? ideal
+                : subview.sizeThatFits(ProposedViewSize(width: maxItemWidth, height: nil))
+            if x > 0, x + size.width > width {
+                x = 0
+                y += lineHeight + lineSpacing
+                lineHeight = 0
+            }
+            frames.append(CGRect(origin: CGPoint(x: x, y: y), size: size))
+            x += size.width + spacing
+            lineHeight = max(lineHeight, size.height)
+        }
+        return frames
     }
 }
 
@@ -224,10 +291,7 @@ struct LanguagePackSection: View {
             HStack {
                 OfflinePackagesLink()
                 Spacer()
-                Button(text.tr("offline.import")) {
-                    chooseOfflinePackage(.glossary, for: packs, title: text.tr("offline.pick_title"))
-                }
-                .disabled(!packs.ready || !packs.canImport(.glossary))
+                LearningImportButton()
                 Button(text.tr("learning.check_all")) { packs.checkAllPacks() }
                     .disabled(!packs.ready || !packs.canCheckAll)
             }
@@ -302,7 +366,25 @@ struct ActionButton: View {
     }
 }
 
-/// The translation model: what is installed, its buttons, import, and what the card says.
+/// The Learning page's "Import from file…" (offline.import_auto): a language pack or the translation
+/// model, whichever the package is.
+struct LearningImportButton: View {
+    @EnvironmentObject var text: Localizer
+    @EnvironmentObject var packs: PackController
+    @EnvironmentObject var learning: LearningController
+
+    var body: some View {
+        Button(text.tr("offline.import")) {
+            chooseOfflinePackage(.learning, for: packs, title: text.tr("offline.pick_title"))
+        }
+        .help(text.tr("offline.import_auto"))
+        .disabled(!packs.ready || !learning.canImport)
+    }
+}
+
+/// The built-in translator: what is installed, its buttons, its device, import, and what the card
+/// says. The device follows the switch (a chosen plugin turns learning.translator off); the buttons
+/// work whatever translates (translator_view).
 struct TranslatorModelRows: View {
     @EnvironmentObject var model: ConfigModel
     @EnvironmentObject var text: Localizer
@@ -310,10 +392,13 @@ struct TranslatorModelRows: View {
     @EnvironmentObject var learning: LearningController
 
     var body: some View {
+        if learning.translatorNotUsed { HintText(text.tr("learning.translator_not_used")) }
         if packs.ready {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(learning.translatorStatus.resolve(text.strings)).fixedSize(horizontal: false, vertical: true)
+                    Text(text.tr("models.row_translator")).fixedSize(horizontal: false, vertical: true)
+                    Text(learning.translatorStatus.resolve(text.strings))
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     ProgressLine(activity: packs.translator.activity)
                 }
                 Spacer()
@@ -327,16 +412,21 @@ struct TranslatorModelRows: View {
                         .disabled(!learning.canRemoveTranslator)
                 }
             }
+            .searchAnchor("translator-builtin")
         } else {
             PackProblem()
         }
+        Picker(text.tr("learning.translator_device"), selection: model.choiceBinding("learning.translator_device")) {
+            ForEach(LearningMenus.devices(selected: model.string("learning.translator_device")), id: \.value) {
+                Text($0.title.resolve(text.strings)).tag($0.value)
+            }
+        }
+        .searchAnchor("translator-device")
+        .disabled(!model.isEnabled("learning.translator_device"))
         HStack {
             OfflinePackagesLink()
             Spacer()
-            Button(text.tr("offline.import")) {
-                chooseOfflinePackage(.translator, for: packs, title: text.tr("offline.pick_title"))
-            }
-            .disabled(!packs.ready || !learning.canImportTranslator)
+            LearningImportButton()
         }
         .searchAnchor("translator-offline")
         HintText(learning.translatorHint.resolve(text.strings))

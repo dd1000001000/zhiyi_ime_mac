@@ -434,6 +434,73 @@ void test_loader() {
     CHECK(config.skin_applied && !config.skin_package->images_disabled && !exists(marker));
 }
 
+// ---- Windows 1.8.2 keys ----
+
+// The "basic" template with `candidate` merged in, loaded from a folder of its own.
+cxxime::SkinLoadResult load_basic_with(const std::string& name, const json& candidate) {
+    json skin = json::parse(read(g_data + "skins/templates/basic/skin.json"));
+    skin["candidate"].merge_patch(candidate);
+    const std::string folder = g_root + "sources/" + name;
+    write(folder + "/skin.json", skin.dump(2));
+    return cxxime::load_skin_folder(folder);
+}
+
+bool has_diagnostic(const cxxime::SkinLoadResult& result, const std::string& pointer, bool error) {
+    for (const cxxime::SkinDiagnostic& diagnostic : result.diagnostics) {
+        if (diagnostic.pointer == pointer && diagnostic.error == error) return true;
+    }
+    return false;
+}
+
+void test_expanded_and_preedit_colors() {
+    // Issue #69: the narrowest cell of the expanded panel, under layouts.horizontal (0 - 400).
+    cxxime::SkinLoadResult result = load_basic_with(
+        "cells", json::parse(R"({"layouts":{"horizontal":{"expanded":{"cell_min_width":120}}}})"));
+    CHECK(result.ok());
+    if (result.ok()) {
+        CHECK(result.package->horizontal.expanded_cell_min_width == 120);
+        CHECK(!result.package->vertical.expanded_cell_min_width.has_value());
+        cxxime::Config config = config_with("");
+        CHECK(config.layout_config.expanded_cell_min_width == 0);
+    }
+    result = load_basic_with("cells-zero",
+                             json::parse(R"({"layouts":{"horizontal":{"expanded":{"cell_min_width":0}}}})"));
+    CHECK(result.ok() && result.package->horizontal.expanded_cell_min_width == 0);
+    result = load_basic_with("cells-wide",
+                             json::parse(R"({"layouts":{"horizontal":{"expanded":{"cell_min_width":401}}}})"));
+    CHECK(!result.ok() || !result.package->horizontal.expanded_cell_min_width.has_value() ||
+          *result.package->horizontal.expanded_cell_min_width <= 400);
+    CHECK(!result.diagnostics.empty());
+    // A key the panel does not have is reported where it is.
+    result = load_basic_with("cells-unknown",
+                             json::parse(R"({"expanded":{"cell_min_width":90,"rows":4}})"));
+    CHECK(!result.diagnostics.empty());
+    bool reported = false;
+    for (const cxxime::SkinDiagnostic& diagnostic : result.diagnostics) {
+        if (diagnostic.pointer.find("/expanded") != std::string::npos) reported = true;
+    }
+    CHECK(reported);
+
+    // The active segment's background in the preedit may be fully transparent: no warning there,
+    // as for a border (it is not a colour that paints text).
+    result = load_basic_with("preedit-colors",
+                             json::parse(R"({"colors":{"preedit_active_background":"#B8651B00"}})"));
+    CHECK(result.ok());
+    if (result.ok()) {
+        CHECK(result.package->horizontal.colors.preedit_active_background.has_value());
+        CHECK(result.package->horizontal.colors.preedit_active_background->a == 0);
+    }
+    CHECK(!has_diagnostic(result, "/candidate/colors/preedit_active_background", false));
+    CHECK(!has_diagnostic(result, "/colors/preedit_active_background", false));
+    // A colour that paints text still warns.
+    result = load_basic_with("text-colors", json::parse(R"({"colors":{"text":"#3A302700"}})"));
+    bool warned = false;
+    for (const cxxime::SkinDiagnostic& diagnostic : result.diagnostics) {
+        if (!diagnostic.error && diagnostic.pointer.find("/colors/text") != std::string::npos) warned = true;
+    }
+    CHECK(warned);
+}
+
 // ---- the command ----
 
 struct Run {
@@ -570,6 +637,7 @@ int main() {
     test_pictures();
     test_picture_that_draws_nothing();
     test_loader();
+    test_expanded_and_preedit_colors();
     test_command();
 
     if (test_support::failures().load() != 0) {

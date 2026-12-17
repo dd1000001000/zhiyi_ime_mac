@@ -56,6 +56,10 @@ final class CandidatePanelView: NSView {
 
     /// A candidate was clicked (`CandidateRow.index`).
     var onCandidateClicked: ((Int) -> Void)?
+    /// Issue #69: a cell of the expanded panel after the page was clicked (its global index).
+    var onGlobalCandidateClicked: ((Int) -> Void)?
+    /// Issue #69: the panel's button was clicked, or the wheel stepped over the open panel.
+    var onExpandedPanelAction: ((ExpandedPanelAction) -> Void)?
     /// A page button was clicked.
     var onPageRequested: ((CandidatePageDirection) -> Void)?
     /// The pointer moved onto a candidate (its index) or off all candidates (nil).
@@ -74,6 +78,8 @@ final class CandidatePanelView: NSView {
                skin: SkinLook? = nil, pictures: SkinPictures? = nil) {
         self.skin = theme.skinned ? skin : nil
         self.pictures = theme.skinned ? pictures : nil
+        // The wheel gathers its steps afresh when the panel opens or closes.
+        if layout.expandedOpen != self.layout.expandedOpen { scrollPaging.reset() }
         self.layout = layout
         configuredTheme = theme
         self.theme = renderingTheme(theme)
@@ -169,6 +175,8 @@ final class CandidatePanelView: NSView {
     override func mouseDown(with event: NSEvent) {
         switch layout.clickAction(at: convert(event.locationInWindow, from: nil)) {
         case .candidate(let index): onCandidateClicked?(index)
+        case .globalCandidate(let global): onGlobalCandidateClicked?(global)
+        case .expandButton: onExpandedPanelAction?(layout.expandButtonAction)
         case .previousPage: onPageRequested?(.previous)
         case .nextPage: onPageRequested?(.next)
         case .none: break
@@ -176,10 +184,19 @@ final class CandidatePanelView: NSView {
     }
 
     /// The wheel and the trackpad turn the page (a macOS addition: the Windows window has no wheel
-    /// handling). A scroll the window cannot act on (no page that way, nothing shown) goes on to
-    /// the next responder as it was.
+    /// handling while closed). Over the open expanded panel they step the highlight one candidate
+    /// a step instead, as Windows does (issue #69). A scroll the window cannot act on (no page that
+    /// way, nothing shown) goes on to the next responder as it was.
     override func scrollWheel(with event: NSEvent) {
         if event.phase.contains(.began) || event.phase.contains(.mayBegin) { scrollPaging.reset() }
+        if layout.expandedOpen, let action = onExpandedPanelAction {
+            let momentum = !event.momentumPhase.isEmpty
+            if let direction = scrollPaging.add(deltaY: event.scrollingDeltaY,
+                                                precise: event.hasPreciseScrollingDeltas, momentum: momentum) {
+                action(.step(direction))
+            }
+            return
+        }
         guard let wanted = PageScrollAccumulator.direction(forDeltaY: event.scrollingDeltaY),
               layout.canPage(wanted) else {
             scrollPaging.reset()
@@ -223,6 +240,7 @@ final class CandidatePanelView: NSView {
             drawRow(row, font: candidateFont, glossFont: glossFont)
         }
         if layout.showsPageButtons { drawPageButtons(font: navigationFont) }
+        drawExpandedPanelParts()
 
         if cfg.borderWidth > 0 {
             let inset = cfg.borderWidth / 2
@@ -298,13 +316,19 @@ final class CandidatePanelView: NSView {
         }
     }
 
-    /// Draws one line of text with its top at the rectangle's top, clipped to the rectangle.
-    private func drawText(_ text: String, in rect: CGRect, font: NSFont, color: RGBColor) {
+    /// Draws one line of text with its top at the rectangle's top, clipped to the rectangle;
+    /// `struckThrough` draws a line through it in the same colour.
+    private func drawText(_ text: String, in rect: CGRect, font: NSFont, color: RGBColor,
+                          struckThrough: Bool = false) {
         guard !text.isEmpty, rect.width > 0, rect.height > 0 else { return }
         NSGraphicsContext.saveGraphicsState()
         NSBezierPath(rect: rect).addClip()
-        NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color.nsColor])
-            .draw(at: rect.origin)
+        var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color.nsColor]
+        if struckThrough {
+            attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
+            attributes[.strikethroughColor] = color.nsColor
+        }
+        NSAttributedString(string: text, attributes: attributes).draw(at: rect.origin)
         NSGraphicsContext.restoreGraphicsState()
     }
 
@@ -348,8 +372,11 @@ final class CandidatePanelView: NSView {
             let shift = Self.baselineShift(font, small)
             return CGRect(x: rect.minX, y: rect.minY + shift, width: rect.width, height: rect.height - shift)
         }
-        drawText(row.label, in: onBaseline(row.labelRect, labelFont), font: labelFont,
-                 color: highlighted ? (theme.selectedLabelText ?? theme.hilitedText) : theme.labelText)
+        // The expanded panel labels the highlight's row only; the others keep the room.
+        if !row.labelHidden {
+            drawText(row.label, in: onBaseline(row.labelRect, labelFont), font: labelFont,
+                     color: highlighted ? (theme.selectedLabelText ?? theme.hilitedText) : theme.labelText)
+        }
         // An aux code that matches nothing greys the list.
         drawText(row.text, in: row.textRect, font: font,
                  color: highlighted ? theme.hilitedText
@@ -359,8 +386,9 @@ final class CandidatePanelView: NSView {
                      color: highlighted ? onSelection
                          : (hovered && !theme.builtIn ? theme.text : theme.commentText))
         }
-        if !row.gloss.isEmpty {
-            drawText(row.gloss, in: row.glossRect, font: glossFont,
+        // One line in the vertical layout, the wrapped lines of the horizontal one.
+        for line in row.glossLines {
+            drawText(line.text, in: line.rect, font: glossFont,
                      color: highlighted ? onSelection : theme.commentText)
         }
         if recommended { drawRecommendationStar(in: row.markRect, highlighted: gradientSelection) }
@@ -370,33 +398,27 @@ final class CandidatePanelView: NSView {
         let fonts = CandidateFontCache.shared
         let font = fonts.font(for: FontSpec(name: theme.fontName, typographicPoints: theme.preeditFontSize))
 
-        if preedit.activeRect.width > 0 {
-            let path = NSBezierPath(roundedRect: preedit.activeRect, xRadius: preedit.cornerRadius,
-                                    yRadius: preedit.cornerRadius)
-            theme.preeditActiveBack.nsColor.setFill()
-            path.fill()
-            if preedit.borderWidth > 0 {
-                path.lineWidth = preedit.borderWidth
-                theme.preeditActiveBorder.nsColor.setStroke()
-                path.stroke()
-            }
-        }
+        // No box around the focused part (Windows 1.8.3): it is set off by gaps only.
         for run in preedit.runs {
             var color: RGBColor
             switch run.kind {
             case .converted: color = theme.text
             case .separator: color = theme.preeditSeparator
             case .active: color = theme.preeditText
-            case .auxSuffix: color = theme.highContrast ? theme.preeditText : theme.preeditCursor
-            case .auxError: color = theme.highContrast ? theme.preeditText : theme.auxErrorText
+            case .auxSuffix: color = theme.preeditCursor
+            case .auxError: color = theme.auxErrorText
+            // Issue #64: the preedit colour at half its alpha.
+            case .corrected: color = Self.faded(theme.preeditText)
             }
-            if theme.highContrast && run.focused { color = theme.hilitedText }
-            drawText(run.text, in: run.rect, font: font, color: color)
+            // "Increase contrast": every run in the preedit colour; the corrected keys keep only
+            // their line.
+            if theme.highContrast { color = theme.preeditText }
+            drawText(run.text, in: run.rect, font: font, color: color, struckThrough: run.kind == .corrected)
         }
         drawPreeditIcon(preedit.iconRect)
         if preedit.cursorRect.width > 0 {
             var color = theme.preeditCursor
-            if preedit.cursorInFocus && !cursorEmphasized { color = theme.preeditCursorIdle }
+            if !theme.highContrast && preedit.cursorInFocus && !cursorEmphasized { color = theme.preeditCursorIdle }
             color.nsColor.setFill()
             NSBezierPath(rect: preedit.cursorRect).fill()
         }
@@ -411,6 +433,11 @@ final class CandidatePanelView: NSView {
         line.lineWidth = 1
         theme.preeditDivider.nsColor.setStroke()
         line.stroke()
+    }
+
+    /// The colour of corrected keys (issue #64): `color` at half its alpha.
+    static func faded(_ color: RGBColor) -> RGBColor {
+        color.withAlpha(UInt8((Double(color.alpha) * 0.5).rounded()))
     }
 
     private func drawPageButtons(font: NSFont) {
@@ -438,6 +465,46 @@ final class CandidatePanelView: NSView {
                                   width: button.rect.width, height: height)
             attributed.draw(in: textRect)
         }
+    }
+
+    /// Issue #69: the expanded panel's scroll bar, a thin rounded thumb over a fainter track in the
+    /// text colour (under "Increase contrast" the thumb alone, in the full text colour), and the
+    /// open / close button, a chevron down (opens) or up (closes) in the page buttons' colour
+    /// (draw_expanded_panel_parts, ui/src/d2d_renderer.cc).
+    private func drawExpandedPanelParts() {
+        let track = layout.scrollbarTrackRect
+        if track.width > 0 && track.height > 0 {
+            let radius = track.width / 2
+            if !theme.highContrast {
+                theme.text.withAlpha(26).nsColor.setFill()
+                NSBezierPath(roundedRect: track, xRadius: radius, yRadius: radius).fill()
+            }
+            let thumb = layout.scrollbarThumbRect
+            if thumb.height > 0 {
+                theme.text.withAlpha(theme.highContrast ? 255 : 102).nsColor.setFill()
+                NSBezierPath(roundedRect: thumb, xRadius: radius, yRadius: radius).fill()
+            }
+        }
+        let button = layout.expandButtonRect
+        guard button.width > 0 else { return }
+        if hover == .expandButton {
+            theme.hoverBack.nsColor.setFill()
+            NSBezierPath(roundedRect: button, xRadius: 4, yRadius: 4).fill()
+        }
+        // In a 10 x 10 box: 1.6,3.3 to 5,6.7 to 8.4,3.3, upside down when open (the view is flipped).
+        let left = button.midX - 5
+        let top = button.midY - 5
+        let up = layout.expandButtonOpen
+        func at(_ x: CGFloat, _ y: CGFloat) -> NSPoint { NSPoint(x: left + x, y: top + (up ? 10 - y : y)) }
+        let chevron = NSBezierPath()
+        chevron.move(to: at(1.6, 3.3))
+        chevron.line(to: at(5, 6.7))
+        chevron.line(to: at(8.4, 3.3))
+        chevron.lineWidth = 1.7
+        chevron.lineCapStyle = .round
+        chevron.lineJoinStyle = .round
+        theme.nextPage.nsColor.setStroke()
+        chevron.stroke()
     }
 
     // MARK: Reranking mark (builds that carry the reranking model)

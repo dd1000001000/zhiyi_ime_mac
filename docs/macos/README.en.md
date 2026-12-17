@@ -5,7 +5,7 @@
 - [Building from source](build.md) (Chinese)
 - [Licence inventory](licenses.md) (Chinese)
 - [Privacy notes, macOS section](../privacy.en.md#macos)
-- Release notes for [1.8.1](../release-notes/1.8.1.en-US.md) and [1.8.0](../release-notes/1.8.0.en-US.md)
+- Release notes for [1.8.3](../release-notes/1.8.3.en-US.md), [1.8.1](../release-notes/1.8.1.en-US.md) and [1.8.0](../release-notes/1.8.0.en-US.md)
 - Features: [Auxiliary codes](../aux-code.en.md), [Input scheme packs](../schemes.md) (Chinese), [Skins](../skins.en.md),
   [Next words](../next-words.md) (Chinese), [Model plugins](../model-plugins.en.md)
 
@@ -111,16 +111,17 @@ and offer to start it; "Setup guide", "Updates" and "About" still open.
 
 | Page | Contents |
 |---|---|
-| General | Chinese input style, shuangpin scheme, the aux code switch and shape code (both with "Import..." and "Manage…" for scheme packs), English word mode and spelling correction, auto space, English words inside pinyin sentences, emoji and symbol candidates; the three recommendation switches (greyed without the model and without a plugin that takes over); the theme of the settings window itself, interface language; moving the data folder |
-| Skins | the built-in light and dark looks and imported skins (use, import, rename, delete, refresh, open the skins folder); the candidate box's colour (light / dark / follow the system), font size, horizontal / vertical, candidates per page. See [Skins](../skins.en.md) |
-| Fuzzy pinyin | the switch and ten fuzzy pairs |
-| Keys | the switch keys for Chinese/English, input style, punctuation and width, the voice key (tap / hold), two paging keys (`-` and `=` by default) |
+| General | Chinese input style, shuangpin scheme (with a drawing of its keyboard below), the aux code switch and shape code (both with "Import..." and "Manage…" for scheme packs), English word mode and spelling correction, auto space, English words inside pinyin sentences, emoji and symbol candidates, "Slash opens symbol input"; the three recommendation switches (greyed without the model and without a plugin that takes over) and the model "In use"; the theme of the settings window itself, interface language; moving the data folder |
+| Skins | the built-in light and dark looks and imported skins (use, import, rename, delete, refresh, open the skins folder); "Follow the system's light / dark appearance" with a skin to "Use in light mode" and one to "Use in dark mode"; font size, horizontal / vertical, candidates per page, "Show pinyin in the candidate box", "Down opens more candidates (horizontal layout)". See [Skins](../skins.en.md) |
+| Fuzzy pinyin | the switch and ten fuzzy pairs; presets by region (Sichuan-Chongqing, Hubei-Hunan, Jiangsu-Zhejiang-Shanghai, Fujian-Taiwan, Guangdong), and your own ticks can be "Save as preset" (up to 20) |
+| Keys | the switch keys for Chinese/English, input style, punctuation and width, two paging keys (`-` and `=` by default); the voice key is on the Voice input page |
 | Dictionary | self-learning, clearing learned data, exporting and importing a backup (`.zhiyi-backup`: settings, lexicon and learning records; not skins, input scheme packs, model plugins or auxiliary code tables of your own) |
-| Word lists | switching, removing and importing word lists (`.scel`, `.yaml`, `.yml`, `.txt`, `.csv`, `.tsv`), adding and editing your own words |
+| Word lists | switching, removing and importing word lists (`.scel`, `.yaml`, `.yml`, `.txt`, `.csv`, `.tsv`), adding, editing, exporting and importing your own words (UTF-8, UTF-16 or GBK) |
 | Phrases | custom phrases: on/off, add, edit, remove, position, import (Sogou phrases, Rime `custom_phrase.txt`), export, clear |
-| Learning | the translation language of Chinese and of English candidates, downloading / checking / importing language packs. Translations are shown in the vertical layout only |
-| Models | which model serves word choice, sentences, next words, translation and voice (Zhiyi built-in or a plugin), and for the first four how much "Context" each gets; downloading the offline translation model and its device (Metal or CPU); downloading the voice models, recognition language and numbers; the microphone permission; importing, deleting, reloading and inspecting plugins. See [Model plugins](../model-plugins.en.md) |
-| Advanced | U and V modes; the aux code lead key, which character, showing the code and "My code table" (see [Auxiliary codes](../aux-code.en.md)); the custom punctuation table |
+| Learning | the translation language of Chinese and of English candidates, downloading / checking / importing language packs; the offline translation switch, downloading the built-in translation model, its device (Metal or CPU) and offline import. Translations are shown in both layouts |
+| Voice input | the voice input switch, the model in use and "Change model"; the voice key (tap / hold) with this page's own "Restore defaults"; downloading, using and deleting the two built-in voice models, offline import; recognition language and numbers; the microphone permission |
+| Models | which model serves word choice, sentences, next words, translation and voice (Zhiyi built-in or a plugin), and for the first four how much "Context" each gets; "Fix" on a row whose plugin is gone; importing, deleting, reloading and inspecting plugins. Only which model: the translation and voice switches are on their own pages. See [Model plugins](../model-plugins.en.md) |
+| Advanced | U and V modes; the aux code lead key, which character, showing the code and "My code table" (see [Auxiliary codes](../aux-code.en.md)); the custom punctuation table, auto-pairing of brackets and quotes |
 | Privacy | the two switches of the improvement program, deleting all records, opening the log folder; see the [privacy notes](../privacy.en.md#macos) |
 | Updates | the "Check for updates when Settings opens" switch, the current version, "Check now" and "Update now". In-app updates exist only in a build made with both an update address and the public key of the updates; otherwise (the developer build, and builds made before the key is in `product.env`) the page says "Updates are not available in this build.", no new version of the application is looked for and the switch is about the language packs only |
 | Setup guide | macOS only: the state of the input method and how to add it |
@@ -163,7 +164,7 @@ copied or removed; a check for updates does not hold it up.
 | Chinese / English | tap Shift | tap Shift |
 | Zhiyi / system English (ABC) | tap Caps Lock | none |
 | Capitals locked | hold Caps Lock | Caps Lock |
-| Input style (full pinyin, initials, Wubi, shuangpin; in English: words / letters) | **Control + ;** | Ctrl + Space |
+| Input style (full pinyin, Wubi, shuangpin; in English: words / letters) | **Control + ;** | Ctrl + Space |
 | Chinese / English punctuation | Control + . | Ctrl + . |
 | Full / half width | Shift + Space | Shift + Space |
 | Voice input | none, set your own | none, set your own |
@@ -197,6 +198,14 @@ copied or removed; a check for updates does not hold it up.
   program holds it, Zhiyi does not work either.
 - Text before the caret is not read in terminal programs (Terminal, iTerm2, kitty, WezTerm, Alacritty,
   Ghostty, Warp, Hyper).
+- The candidate box follows the first line of the pinyin: macOS tells the place reliably only at its start, so
+  when the pinyin wraps onto the next line the box may cover that part (Windows follows the caret's line).
+- Auto-pairing of brackets and quotes (Advanced page, off by default): macOS gives an input method no call to
+  move the caret, so the first time a symbol is typed in an application Zhiyi moves the caret one character back
+  and forth to find out whether it can, and keeps the answer until the input method next starts. In an empty
+  box there is nothing to move over: the first pair itself is that try. Nothing is paired in an application
+  where the caret cannot be moved, nor, before the try, for a symbol typed while pinyin is being composed.
+  How it behaves in each kind of application is **not verified one by one**.
 - A browser's private window is not recognised: there, as in any other box, the text before the caret is
   read, plugins are called, and input is recorded (tier 2) and learned. Only secure keyboard entry and
   terminal programs are recognised.
@@ -226,7 +235,7 @@ copied or removed; a check for updates does not hold it up.
 - Voice input has been tried with a real microphone. The detection of a released held key and the voice
   bar over each kind of application are **not verified one by one**.
 - A voice plugin also needs one built-in voice model downloaded (either one): the speech detector (Silero VAD) it
-  uses comes with that download. With none, the voice card on the Models page says so and downloads one.
+  uses comes with that download. With none, the Voice input page says so and downloads one.
 
 ### Not available
 
@@ -244,8 +253,8 @@ Only voice input uses the microphone, and only the input method process does; th
 neither records nor asks for the permission. Only an application built with voice input declares that
 it uses the microphone.
 
-1. In the "Voice" row of the "Models" page choose a voice model (you are asked to download it if it is not there),
-   and set a voice key on the "Keys" page.
+1. On the "Voice input" page download a built-in voice model (or choose a voice plugin on the "Models" page),
+   turn voice input on, and set a voice key on the same page.
 2. The first press of the voice key makes macOS ask. That press records nothing: allow it, then press
    again.
 3. If you refused, turn Zhiyi on in System Settings > Privacy & Security > Microphone.

@@ -39,6 +39,43 @@ method process**, moving the user data folder, and their tests.
   under the data folder, the user's own under the user data folder (`build_app.sh` ships the
   built-in ones). `AuxCodeService` starts after the phrase service and stops after it.
 
+## What 1.8.2 and 1.8.3 add for the client
+
+* **The expanded candidate panel (issue #69).** `ZYBClientCapabilityExpandedPanel`: the shell
+  declares it only once its candidate window draws the panel. Every `ZYBKeyResult` carries the
+  session's `expandedPanel` (nil when the panel is off for the session: not declared, not
+  horizontal, `style.expand_on_down` off, or `expandedPanelSupported:` NO with the key); the
+  window draws it next to the page of the same `candidateRevision`. Down opens it as a key does
+  on Windows; the window's button and wheel send
+  `expandedPanelAction:candidateWindowVisible:visibleCandidateCount:expandedPanelSupported:`
+  (open, close, one step on, one step back), a click on a cell
+  `selectGlobalCandidateAtIndex:revision:` (`firstIndex` + the cell's position). A view that is
+  not sound (cells and places that differ in number, more than 50 cells, a cell without valid
+  text) is dropped, as the text service drops it on Windows.
+* **The text around the caret (issue #63, engine.auto_space).** The new `processKey...` selector
+  takes a `ZYBCaretText`: `ZYBCaretTextRead` when both neighbours were read where the shell can
+  move the caret back (punctuation.auto_pair may then type a pair and answer `caretShift` -1, or
+  step over a closer with `caretShift` 1 and no commit text), `ZYBCaretTextBeforeOnly` when only
+  the character before the caret is known (a space before a word after an English letter). A
+  `caretShift` other than 1 or a move back into the commit text is answered as 0. Read only when
+  `autoPairWanted` / `caretBeforeWanted` say so (the running settings, parsed in C++; NO without a
+  running engine). The old selector is the new one with nothing read and no panel.
+* **A typo read as other letters (issue #64).** `ZYBPreedit.correctedStart` / `correctedEnd` (UTF-16,
+  equal: none) while the highlighted candidate corrects them; a range outside the active text or
+  not on a character is dropped.
+* **Light and dark (Windows WM_SETTINGCHANGE).** With `theme_follow_system`, `skin_light` and
+  `skin_dark` and no skin of its own, the core loads the skin of the system's mode
+  (`AppleInterfaceStyle`). It watches `AppleInterfaceThemeChangedNotification` itself (the
+  observer is removed first in the exit sequence); `systemAppearanceDidChange` does the same for a
+  shell that notices first. The settings are read again only when the mode changed for a skin.
+  The runtime JSON always has `layout.expanded_cell_min_width` (the skin's, else the user's).
+* Initials (`ZYBPinyinStyleInitials`, its menu item) were removed by Windows 1.8.3 (#79): the style
+  reads as full pinyin. `shuangpinScheme` 5 is Shoudao.
+
+**Threads.** `processKey...`, `expandedPanelAction...` and `selectGlobalCandidateAtIndex:...` are
+called as the other session calls (one session from one thread at a time); `autoPairWanted`,
+`caretBeforeWanted` and `systemAppearanceDidChange` from any thread.
+
 ## Voice input (ZYBVoice.mm, voice/)
 
 `zhiyi-bridge` itself knows only the interfaces of `zyb_voice.h` and links nothing of

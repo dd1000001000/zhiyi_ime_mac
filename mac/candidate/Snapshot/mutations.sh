@@ -26,7 +26,7 @@ layout-ignores-fallback-glyphs|Sources/Layout/CandidateLayout.swift|s/m\.base as
 layout-row-too-short|Sources/Layout/CandidateLayout.swift|s/var height = m\.lineHeight\(font\)/var height = m.lineHeight(font) - 4/
 layout-shrinks-rows|Sources/Layout/CandidateLayout.swift|s/height = max\(height, max\(0, extents/height = min(height, max(0, extents/
 layout-rounds-down|Sources/Layout/CandidateLayout.swift|s/extents\.drawnHeight\(of: entry\.text, font: entry\.font\)\)\.rounded\(\.up\)/extents.drawnHeight(of: entry.text, font: entry.font)).rounded(.down)/
-layout-horizontal-ignores-comments|Sources/Layout/CandidateLayout.swift|s/\[\(\$0\.text, font\), \(formatComment\(\$0\.comment\), font\)\] \}\)/[(\$0.text, font)] })/
+layout-horizontal-ignores-comments|Sources/Layout/CandidateLayout.swift|s/\[\(\$0\.text, font\), \(formatCandidateComment\(\$0\.comment\), font\)\] \}\)/[(\$0.text, font)] })/
 layout-vertical-ignores-gloss|Sources/Layout/CandidateLayout.swift|s/,\n         \(glossDisplayText\(\$0\.gloss, count: Int\.max\), glossFont\)//
 measurer-ignores-ink|Sources/AppKit/AppKitText.swift|s/return max\(base, baseline - ink\.minY\)/return max(base, baseline - ink.minY - 1000)/
 measurer-baseline-zero|Sources/AppKit/AppKitText.swift|s/let baseline = font\.ascender\.rounded\(\)/let baseline: CGFloat = 0/
@@ -71,7 +71,7 @@ look-labels-full-size|Sources/Layout/CandidateLayout.swift|s/static let builtIn 
 look-no-baseline|Sources/AppKit/CandidatePanelView.swift|s/max\(0, font\.ascender\.rounded\(\) - small\.ascender\.rounded\(\)\)/0/
 aux-error-keeps-highlight|Sources/Layout/WindowLayout.swift|s/lr\.rows\.isEmpty \|\| input\.auxError \? -1/lr.rows.isEmpty ? -1/
 aux-list-not-greyed|Sources/AppKit/CandidatePanelView.swift|s/layout\.candidatesGreyed \? /false ? /
-aux-no-error-colour|Sources/AppKit/CandidatePanelView.swift|s/theme\.preeditText : theme\.auxErrorText/theme.preeditText : theme.preeditText/
+aux-no-error-colour|Sources/AppKit/CandidatePanelView.swift|s/case \.auxError: color = theme\.auxErrorText/case .auxError: color = theme.preeditText/
 skin-no-hide-on-caret-line|Sources/Layout/SkinGeometry.swift|s/placement\.reason = \.caretLine/placement.visible = placement.rect.intersection(monitor)/
 skin-overlay-takes-clicks|Sources/AppKit/SkinOverlays.swift|s/ignoresMouseEvents = true/ignoresMouseEvents = false/
 skin-guard-not-ended|Sources/AppKit/SkinPictures.swift|s/defer \{ crashGuard\.end\(key\.signature\) \}/_ = 0/
@@ -79,6 +79,14 @@ skin-keeps-system-shadow|Sources/AppKit/CandidatePanel.swift|s/hasShadow = drawn
 skin-ignores-increase-contrast|Sources/AppKit/SkinPictures.swift|s/options\.increaseContrast \? nil : style\.skin/style.skin/
 skin-box-not-clickable|Sources/AppKit/CandidatePanelView.swift|s/alpha: 1\.0 \/ 255\)\.setFill/alpha: 0).setFill/
 skin-picture-follows-links|Sources/AppKit/SkinPictures.swift|s/O_RDONLY \| O_NOFOLLOW \| /O_RDONLY | /
+preedit-corrected-not-faded|Sources/AppKit/CandidatePanelView.swift|s/case \.corrected: color = Self\.faded\(theme\.preeditText\)/case .corrected: color = theme.preeditText/
+preedit-corrected-not-struck|Sources/AppKit/CandidatePanelView.swift|s/struckThrough: run\.kind == \.corrected\)/struckThrough: false)/
+preedit-no-scroll|Sources/Layout/PreeditLayout.swift|s/if keepRight > clipRight \{/if keepRight > clipRight + 100_000 {/
+panel-labels-everywhere|Sources/AppKit/CandidatePanelView.swift|s/if !row\.labelHidden \{/if true {/
+panel-button-not-flipped|Sources/AppKit/CandidatePanelView.swift|s/let up = layout\.expandButtonOpen/let up = false/
+panel-thumb-stays-top|Sources/Layout/ExpandedLayout.swift|s/\(trackHeight - thumbHeight\) \* CGFloat\(first\)/(trackHeight - thumbHeight) * CGFloat(0)/
+panel-no-button|Sources/AppKit/CandidatePanelView.swift|s/chevron\.stroke\(\)/_ = chevron/
+panel-thumb-fills-track|Sources/AppKit/CandidatePanelView.swift|s/let thumb = layout\.scrollbarThumbRect/let thumb = layout.scrollbarTrackRect/
 MUTATIONS
 
 run_one() {

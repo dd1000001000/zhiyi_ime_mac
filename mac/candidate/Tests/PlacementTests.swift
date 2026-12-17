@@ -284,4 +284,61 @@ func registerPlacementTests() {
         T.expectEqual(p.y, 400 - 4 - 30)
         T.expect(calculateIndicatorOrigin(caretRect: pointer, size: size, screens: []) == nil)
     }
+
+    T.test("placement: the open expanded panel keeps its side, held on the screen") {
+        // Above was chosen; now only below fits. The panel stays above, pushed down to the top edge.
+        let kept = calculateCandidateWindowPlacement(caretRect: caret(x: 100, y: 700), size: CGSize(width: 300, height: 200),
+                                                     bounds: screen, previousSide: .above, keepSide: true)
+        T.expect(kept.side == .above)
+        T.expectEqual(kept.origin.y, 600)
+        let flipped = calculateCandidateWindowPlacement(caretRect: caret(x: 100, y: 700), size: CGSize(width: 300, height: 200),
+                                                        bounds: screen, previousSide: .above)
+        T.expect(flipped.side == .below)
+        // Unset: chosen as usual.
+        let fresh = calculateCandidateWindowPlacement(caretRect: caret(x: 100, y: 700), size: CGSize(width: 300, height: 200),
+                                                      bounds: screen, previousSide: .unset, keepSide: true)
+        T.expect(fresh.side == .below)
+    }
+
+    T.test("placement: the expanded panel takes the rows that fit by the caret, at least the minimum") {
+        // A panel of 4 grid rows is 300 high, each row 50; the caret's lower edge at y = 254.
+        func fit(_ y: CGFloat, side: CandidatePlacementSide = .unset, minRows: Int = 2) -> (Int, CandidatePlacementSide) {
+            let r = fitExpandedPanel(caretRect: caret(x: 10, y: y), fullHeight: 300, rowPitch: 50, wanted: 4,
+                                     minRows: minRows, bounds: screen, side: side)
+            return (r.gridRows, r.side)
+        }
+        T.expect(fit(400) == (4, .below))
+        T.expect(fit(254) == (3, .below))      // 254 - 4 - 250 = 0
+        T.expect(fit(210) == (2, .below))      // 2 rows are 200 high: 210 - 4 - 200 = 6
+        T.expect(fit(150) == (4, .above))      // below takes not even 2 rows; above all 4
+        // Above, once chosen, stays even when below would fit more.
+        T.expect(fit(400, side: .above) == (4, .above))
+        T.expect(fit(500, side: .above) == (3, .above))   // 500 + 20 + 4 + 300 > 800: one row less
+        T.expect(fit(700, side: .above) == (2, .above))   // not even the minimum fits: the minimum
+        // Nowhere room for the minimum: the minimum, below.
+        let small = CGRect(x: 0, y: 0, width: 1000, height: 200)
+        let none = fitExpandedPanel(caretRect: caret(x: 10, y: 90), fullHeight: 300, rowPitch: 50, wanted: 4,
+                                    minRows: 2, bounds: small, side: .unset)
+        T.expect(none.gridRows == 2 && none.side == .below)
+        // Fewer wanted than the minimum: the wanted rows.
+        let one = fitExpandedPanel(caretRect: caret(x: 10, y: 90), fullHeight: 100, rowPitch: 50, wanted: 1,
+                                   minRows: 2, bounds: small, side: .unset)
+        T.expectEqual(one.gridRows, 1)
+    }
+
+    T.test("placement: the tracker fits the panel's rows and remembers the side; the usable width") {
+        var tracker = CandidatePlacementTracker()
+        T.expectEqual(tracker.fitExpandedRows(caretRect: caret(x: 10, y: 150), fullHeight: 300, rowPitch: 50,
+                                              wanted: 4, screens: [screen]), 4)
+        T.expect(tracker.side == .above)
+        T.expect(tracker.fitExpandedRows(caretRect: caret(x: 10, y: 150), fullHeight: 300, rowPitch: 50,
+                                         wanted: 4, screens: []) == nil)
+        let menuBar = CGRect(x: 0, y: 0, width: 900, height: 770)
+        T.expectEqual(layoutScreenWidth(caretRect: caret(x: 10, y: 150), screens: [screen], usable: [menuBar],
+                                        fallback: 1), 900)
+        T.expectEqual(layoutScreenWidth(caretRect: caret(x: 10, y: 150), screens: [screen], fallback: 1), 1000)
+        // A usable list that does not match the screens is not used.
+        T.expectEqual(layoutScreenWidth(caretRect: caret(x: 10, y: 150), screens: [screen], usable: [],
+                                        fallback: 1), 1000)
+    }
 }

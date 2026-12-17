@@ -42,6 +42,15 @@ func registerTextTests() {
                 // The Windows privacy page is not here.
                 if i == Int(VoiceOverlayMessage.microphoneDenied.rawValue) {
                     T.expect(windows[key] != nil && mine.messages[i] != windows[key], key)
+                } else if i == Int(VoiceOverlayMessage.disabled.rawValue) {
+                    // Since 1.8.3 the switch is on the Voice input page (nav.voice); the Windows
+                    // string still names the Models page of 1.8.0, so this one names the page.
+                    guard let page = windows["nav.voice"] else {
+                        T.expect(false, "nav.voice")
+                        continue
+                    }
+                    T.expect(windows[key] != nil && mine.messages[i] != windows[key]
+                                 && mine.messages[i].contains(page), key)
                 } else {
                     T.expectEqual(mine.messages[i], windows[key], key)
                 }

@@ -427,8 +427,10 @@ void test_typing_and_lifecycle() {
 
     // ---- settings: a style key and a patch both come back through configDidChange ----
     const NSUInteger before_changes = changes.count;
-    ZYBStatusResult* initials = [session setPinyinStyle:ZYBPinyinStyleInitials];
-    CHECK(initials.status == ZYBStatusOK && initials.imeStatus.pinyinStyle == ZYBPinyinStyleInitials);
+    ZYBStatusResult* shuangpin = [session setPinyinStyle:ZYBPinyinStyleShuangpin];
+    CHECK(shuangpin.status == ZYBStatusOK && shuangpin.imeStatus.pinyinStyle == ZYBPinyinStyleShuangpin);
+    // Initials, which Windows 1.8.3 removed (#79), is full pinyin.
+    CHECK([[session setPinyinStyle:ZYBPinyinStyleInitials] imeStatus].pinyinStyle == ZYBPinyinStyleFull);
     CHECK(pump_until(^BOOL {
       return changes.count > before_changes;
     }, 20));
@@ -455,7 +457,7 @@ void test_typing_and_lifecycle() {
     // ---- the menu ----
     ZYBImeStatus* status = [session status].imeStatus;
     NSArray<ZYBMenuItem*>* menu = [service menuItemsForStatus:status includeSettings:YES];
-    CHECK(menu.count == 13);
+    CHECK(menu.count == 12);  // no Initials item since 1.8.3 (#79)
     CHECK(menu.firstObject.command == ZYBMenuCommandChinese && menu.firstObject.checked);
     CHECK(menu[1].command == ZYBMenuCommandEnglish && !menu[1].checked);
     NSUInteger state_commands = 0, groups = 0;
@@ -467,9 +469,9 @@ void test_typing_and_lifecycle() {
         if (item.command == ZYBMenuCommandSettings) has_settings = YES;
         if (item.command == ZYBMenuCommandExit) has_exit = YES;
     }
-    CHECK(has_settings && has_exit && state_commands == 10 && groups == 5);
+    CHECK(has_settings && has_exit && state_commands == 9 && groups == 5);
     NSArray<ZYBMenuItem*>* menu_without = [service menuItemsForStatus:status includeSettings:NO];
-    CHECK(menu_without.count == 12);
+    CHECK(menu_without.count == 11);
     CHECK(menu_without[menu_without.count - 2].command == ZYBMenuCommandAbout &&
           menu_without[menu_without.count - 2].startsGroup);
     NSString* summary = [service summaryForStatus:status];
@@ -785,6 +787,128 @@ void test_user_folder_is_made_again() {
     CHECK(file_exists([user stringByAppendingString:@"input_state.json"]));
 }
 
+// Windows 1.8.2 for the shell: the expanded panel (#69), the text around the caret (#63,
+// engine.auto_space) and the settings flags that say when to read it.
+void test_panel_and_caret() {
+    NSString* data = make_data_dir(NO);
+    NSString* user = fresh_dir(@"user");
+    write_text([user stringByAppendingString:@"default.json"],
+               @"{\"laya\":{\"enable\":false},\"style\":{\"layout\":\"horizontal\",\"expand_on_down\":true}}");
+    ZYBService* service = [[ZYBService alloc] init];
+    NSError* error = nil;
+    CHECK([service startWithConfiguration:configuration(data, user) error:&error]);
+    CHECK(!service.autoPairWanted);    // punctuation.auto_pair is off by default
+    CHECK(service.caretBeforeWanted);  // engine.auto_space with "en": on by default
+
+    // ---- the expanded panel ----
+    ZYBSession* session =
+        [service createSessionWithCapabilities:kMacCapabilities | ZYBClientCapabilityExpandedPanel];
+    Typist typist(session);
+    typist.apply([session focusIn]);
+    const auto key = [&](uint32_t vk, uint32_t modifiers, ZYBCaretText caret, BOOL panel) {
+        ZYBKeyResult* results[2];
+        for (int up = 0; up < 2; ++up) {
+            const BOOL visible = typist.last.composing && typist.last.page.items.count > 0;
+            results[up] = [session processKeyCode:vk
+                                        modifiers:static_cast<ZYBKeyModifiers>(modifiers)
+                                          isKeyUp:up
+                           candidateWindowVisible:visible
+                            visibleCandidateCount:static_cast<uint32_t>(typist.last.page.items.count)
+                                     wasComposing:typist.last.composing
+                                        caretText:caret
+                           expandedPanelSupported:panel];
+            [typist.committed appendString:results[up].commitText];
+            if (!up) typist.last = results[0];
+        }
+        return results[0];
+    };
+    for (const char* p = "shi"; *p; ++p) key(static_cast<uint32_t>(toupper(*p)), 0, ZYBCaretText{}, YES);
+    CHECK(typist.last.composing && typist.last.expandedPanel != nil);
+    CHECK(typist.last.expandedPanel.allowed && !typist.last.expandedPanel.open);
+    ZYBKeyResult* down = key(VK_DOWN, 0, ZYBCaretText{}, YES);
+    CHECK(down.status == ZYBStatusOK && down.expandedPanel.open);
+    ZYBExpandedPanel* panel = down.expandedPanel;
+    CHECK(panel.cells.count > typist.last.page.items.count);
+    CHECK(panel.cells.count <= 50);
+    CHECK(panel.highlightRow >= 0);
+    for (ZYBExpandedCell* cell in panel.cells) {
+        CHECK(cell.candidate.text.length > 0 && cell.span >= 1 && cell.column >= 0 && cell.row >= 0);
+    }
+    // The wheel steps, the button closes and opens it.
+    ZYBKeyResult* step = [session expandedPanelAction:ZYBExpandedPanelActionStepNext
+                         candidateWindowVisible:YES
+                          visibleCandidateCount:static_cast<uint32_t>(typist.last.page.items.count)
+                         expandedPanelSupported:YES];
+    CHECK(step.status == ZYBStatusOK && step.expandedPanel.open);
+    CHECK(step.expandedPanel.highlighted != panel.highlighted);
+    typist.apply(step);
+    ZYBKeyResult* closed = [session expandedPanelAction:ZYBExpandedPanelActionClose
+                           candidateWindowVisible:YES
+                            visibleCandidateCount:static_cast<uint32_t>(typist.last.page.items.count)
+                           expandedPanelSupported:YES];
+    CHECK(closed.status == ZYBStatusOK && closed.composing && !closed.expandedPanel.open);
+    typist.apply(closed);
+    ZYBKeyResult* opened = [session expandedPanelAction:ZYBExpandedPanelActionOpen
+                           candidateWindowVisible:YES
+                            visibleCandidateCount:static_cast<uint32_t>(typist.last.page.items.count)
+                           expandedPanelSupported:YES];
+    CHECK(opened.expandedPanel.open);
+    typist.apply(opened);
+    // A click on the last cell commits it.
+    panel = typist.last.expandedPanel;
+    ZYBExpandedCell* last_cell = panel.cells.lastObject;
+    const NSInteger global = panel.firstIndex + static_cast<NSInteger>(panel.cells.count) - 1;
+    [typist.committed setString:@""];
+    ZYBKeyResult* picked = [session selectGlobalCandidateAtIndex:global revision:typist.last.candidateRevision];
+    CHECK(picked.status == ZYBStatusOK && !picked.composing);
+    CHECK([picked.commitText isEqualToString:last_cell.candidate.text]);
+    typist.apply(picked);
+    // Without a composition there is nothing to open.
+    CHECK([session expandedPanelAction:ZYBExpandedPanelActionOpen
+           candidateWindowVisible:NO
+            visibleCandidateCount:0
+           expandedPanelSupported:YES].status == ZYBStatusProcessFailed);
+    // A window that does not draw it: no view, Down moves as before.
+    for (const char* p = "shi"; *p; ++p) key(static_cast<uint32_t>(toupper(*p)), 0, ZYBCaretText{}, NO);
+    CHECK(typist.last.composing && typist.last.expandedPanel == nil);
+    key(VK_ESCAPE, 0, ZYBCaretText{}, NO);
+    // The old selector is the same as no caret text and no panel.
+    typist.text("shi");
+    CHECK(typist.last.composing && typist.last.expandedPanel == nil && typist.last.caretShift == 0);
+    typist.key(VK_ESCAPE);
+
+    // ---- auto space: the character before the caret ----
+    ZYBCaretText letter{ZYBCaretTextBeforeOnly, 'a', 0};
+    [typist.committed setString:@""];
+    key('X', 0, letter, NO);
+    key('I', 0, ZYBCaretText{}, NO);
+    key('E', 0, ZYBCaretText{}, NO);
+    key(VK_SPACE, 0, ZYBCaretText{}, NO);
+    CHECK([typist.committed hasPrefix:@" "] && typist.committed.length > 1);
+
+    // ---- auto pair, once the settings turn it on ----
+    CHECK([service enqueueConfigPatch:@"{\"punctuation\":{\"auto_pair\":true}}"]);
+    CHECK(pump_until(^BOOL { return service.autoPairWanted; }, 5));
+    ZYBCaretText around{ZYBCaretTextRead, 0, 0};
+    ZYBKeyResult* pair = key('9', ZYBKeyModifierShift, around, NO);
+    CHECK([pair.commitText isEqualToString:@"（）"] && pair.caretShift == -1);
+    ZYBCaretText before_closer{ZYBCaretTextRead, 0xFF08, 0xFF09};
+    ZYBKeyResult* over = key('0', ZYBKeyModifierShift, before_closer, NO);
+    CHECK(over.eaten && over.commitText.length == 0 && over.caretShift == 1);
+    // Both flags: "read" wins.
+    ZYBCaretText both{ZYBCaretTextRead | ZYBCaretTextBeforeOnly, 0, 0};
+    pair = key('9', ZYBKeyModifierShift, both, NO);
+    CHECK(pair.caretShift == -1);
+    // Nothing read: as before.
+    pair = key('9', ZYBKeyModifierShift, ZYBCaretText{}, NO);
+    CHECK([pair.commitText isEqualToString:@"（"] && pair.caretShift == 0);
+    CHECK([service enqueueConfigPatch:@"{\"engine\":{\"auto_space\":false}}"]);
+    CHECK(pump_until(^BOOL { return !service.caretBeforeWanted; }, 5));
+
+    [session end];
+    [service stop];
+}
+
 }  // namespace
 
 int main() {
@@ -814,6 +938,7 @@ int main() {
         test_threads();
         test_reload_notifies_sessions();
         test_user_folder_is_made_again();
+        test_panel_and_caret();
 
         [[NSFileManager defaultManager] removeItemAtPath:g_root error:nil];
     }

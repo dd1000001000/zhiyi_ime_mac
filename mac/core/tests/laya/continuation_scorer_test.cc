@@ -544,9 +544,9 @@ std::unique_ptr<cxxime::PinyinTranslator> translator(World& world) {
 std::vector<Candidate> page(cxxime::PinyinTranslator& translator, cxxime::SpanScorer* scorer,
                             const std::string& input = kInput,
                             const cxxime::QueryBudget* budget = nullptr) {
-    translator.set_span_scorer(scorer);
-    const auto result = translator.translate_page(input, 0, 9, nullptr, budget);
-    translator.set_span_scorer(nullptr);
+    cxxime::PinyinTranslator::PageOptions options;
+    options.span_scorer = scorer;
+    const auto result = translator.translate_page(input, 0, 9, nullptr, budget, nullptr, -1, false, options);
     return result.candidates;
 }
 

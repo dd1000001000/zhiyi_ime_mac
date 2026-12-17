@@ -292,6 +292,41 @@ final class FakeBridgeSession: BridgeSession {
         return adopt(Reply.commit(shown.page.input.items[index].text))
     }
 
+    /// A click on a cell of the expanded panel; `onSelectGlobal` answers, else a stale revision is
+    /// stale and a cell of the shown panel is committed.
+    var onSelectGlobal: ((Int, UInt64) -> KeyOutput?)?
+    /// Answers the panel's button and wheel; nil: what is shown, or a failure with nothing open.
+    var onPanelAction: ((ExpandedPanelAction) -> KeyOutput?)?
+
+    func selectGlobalCandidate(index: Int, revision: UInt64) -> KeyOutput {
+        log(.selectGlobal(index: index, revision: revision))
+        if ended || invalid { return failedAnswer }
+        if let out = onSelectGlobal?(index, revision) { return adopt(out) }
+        if revision != shown.candidateRevision {
+            var out = echo(eaten: true)
+            out.status = .staleCandidate
+            return out
+        }
+        guard let view = shown.expanded, index - view.firstIndex >= 0,
+              index - view.firstIndex < view.cells.count else { return echo(eaten: true) }
+        return adopt(Reply.commit(view.cells[index - view.firstIndex].text))
+    }
+
+    func expandedPanel(_ action: ExpandedPanelAction, candidateWindowVisible: Bool,
+                       visibleCandidateCount: Int, expandSupported: Bool) -> KeyOutput {
+        log(.expandedPanel(action, visible: candidateWindowVisible, count: visibleCandidateCount,
+                           supported: expandSupported))
+        if ended || invalid { return failedAnswer }
+        if let out = onPanelAction?(action) { return adopt(out) }
+        guard shown.composing else {
+            var out = KeyOutput()
+            out.status = .processFailed
+            out.imeStatus = imeStatus
+            return out
+        }
+        return echo()
+    }
+
     func commitComposition() -> KeyOutput {
         log(.commit)
         if ended || invalid { return failedAnswer }

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 #include <unordered_map>
 #include <utility>
@@ -15,6 +16,7 @@
 #include <cxxime/ascii_composer.h>
 #include <cxxime/commit_learning.h>
 #include <cxxime/composition_state.h>
+#include <cxxime/expanded_panel.h>
 #include <cxxime/output_options.h>
 #include <cxxime/translation_result.h>
 
@@ -42,14 +44,23 @@ struct CompositionOrigin {
 // the design). Engine::translate_later_page builds it at the first PageDown from the first page (Wubi's
 // grows); a page is a slice of `seq`, which only grows, so a page shown again is the same. The Context
 // drops it with the pages (reset_pagination, replace_composition, ...).
-struct PagingState {
-    bool built = false;        // seq holds a committed pool (before: only the cuts of this input count)
+// What a paging seq's pool is for (Engine::paging_key): two equal keys, the same pool.
+struct PagingKey {
     uint64_t revision = 0;     // the composition (CompositionState::revision), its input and first page
     std::string input;
-    uint64_t lead_key = 0;     // the first page's entries and how many the window showed
+    uint64_t lead = 0;         // the first page's entries and how many the window showed
     bool arranged = false;     // long pinyin's later pages (C): seq is arrange_later_pages' sequence
-    std::size_t caret = 0;     // ... for this caret (the caret moves without a new revision)
     bool aux = false;          // F1 aux state: seq is the matching block, then the tail
+    bool operator==(const PagingKey& other) const {
+        return revision == other.revision && input == other.input && lead == other.lead &&
+               arranged == other.arranged && aux == other.aux;
+    }
+};
+
+struct PagingState {
+    bool built = false;        // seq holds a committed pool (before: only the cuts of this input count)
+    PagingKey key;
+    std::size_t caret = 0;     // C: seq is arranged for this caret (the caret moves without a new revision)
     int seq_base = 0;          // the page offset of seq[0]
     std::vector<CandidateEntry> seq;
     std::vector<std::uint8_t> in_block;  // F1: per entry of seq, in the matching block
@@ -75,6 +86,9 @@ public:
     // Config::page_up_key / page_down_key, copied by the engine for the processors.
     char page_up_key = 0;
     char page_down_key = 0;
+    // Issue #69: Down may open the expanded panel: the horizontal layout, style.expand_on_down
+    // and a window that draws it (Engine::set_expand_supported). Set by the engine every key.
+    bool expand_allowed = false;
 
     bool is_composing() const { return composition_.is_composing(); }
     const std::string& active_input() const { return composition_.active().input; }
@@ -162,6 +176,20 @@ public:
     // the first and before the first the last (no page turn).
     void cycle_highlight(bool backward);
     int selectable_candidate_count() const;
+    // Issue #69: the expanded candidate panel (expanded_panel.h). close_expanded_panel() closes
+    // it (no-op when closed); the engine calls it on a commit, an input change or a caret move.
+    const ExpandedPanelState& expanded_panel() const { return expanded_panel_; }
+    ExpandedPanelState& expanded_panel() { return expanded_panel_; }
+    void close_expanded_panel();
+    // Issue #69: the panel's highlighted cell when the highlight is after the page shown (a later
+    // candidate), the panel open for this composition, caret and page; else none (the page's
+    // highlight is the highlighted candidate, set_highlighted).
+    const CandidateEntry* expanded_highlight_cell() const;
+    // The highlighted candidate a commit takes: the panel's cell above, else the page's.
+    const CandidateEntry* highlighted_entry() const;
+    // Issue #69: puts the highlight on candidate `index` of the page shown (the panel's row 0);
+    // an index past the candidates the window shows changes nothing.
+    void set_highlighted(int index);
 
     const std::optional<CompositionOrigin>& composition_origin() const {
         return composition_origin_;
@@ -169,12 +197,24 @@ public:
 
     void set_commit_source(CommitSource source) { commit_source_ = source; }
     CommitSource commit_source() const { return commit_source_; }
-    std::pair<std::string, CommitSource> commit_with_source();
+    // Commits the highlighted candidate (highlighted_entry), or `chosen` in its place; one
+    // reading only part of the input confirms that part and the rest as typed. The expanded panel
+    // closes.
+    std::pair<std::string, CommitSource> commit_with_source(const CandidateEntry* chosen = nullptr);
 
     std::unordered_map<std::string, bool> pair_open;
     std::unordered_map<std::string, int> alt_index;
     // The last character typed (Engine::process_key): committed, or passed to the application.
     char last_committed_char = '\0';
+
+    // engine.auto_space (word_gap.h): what every commit of the composition is spaced by. The engine
+    // sets it when a key starts a composition (the character the client read before the caret,
+    // nothing when unread; Engine::process_key); note_commit moves its left side after any commit
+    // (Engine::remember_commit), so a composition that goes on after one (a learning-mode
+    // translation, Wubi's fifth key) is spaced from the text committed.
+    const WordSpacing& word_spacing() const { return word_spacing_; }
+    void set_word_spacing(const WordSpacing& spacing) { word_spacing_ = spacing; }
+    void note_commit(std::string_view text);
 
 private:
     struct PageHistoryEntry {
@@ -183,6 +223,10 @@ private:
     };
 
     bool commit_selection(const TextSelectionAction& action);
+    // What committing the letters as typed teaches (every such commit comes here): the candidate
+    // learning's, and the typo suppression when the last page shown for these letters had a
+    // correction.
+    CommitLearningPlan raw_learning_plan() const;
 
     CompositionState composition_;
     CompositionScheme ime_scheme_ = CompositionScheme::kPinyin;
@@ -194,7 +238,12 @@ private:
     std::optional<int> requested_candidate_index_;
     std::optional<CandidateNavigationRequest> requested_navigation_;
     PagingState paging_state_;
+    ExpandedPanelState expanded_panel_;
     std::optional<CompositionOrigin> composition_origin_;
+    WordSpacing word_spacing_;
+    // Issue #64: the input of the last page that showed a typo correction (pinyin_typo.h). Kept while
+    // the page goes (the temporary English mode clears it before the letters are committed).
+    std::string corrected_input_;
 };
 
 } // namespace cxxime

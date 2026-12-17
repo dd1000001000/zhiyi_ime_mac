@@ -1,8 +1,9 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
 // The Models page's keys (settings/web_api_models.cc; docs/model-plugins.md): the plugin of each
-// row, how much text before the caret each model gets, and the built-in translator's and voice
-// models' settings (SchemaLearning.swift, SchemaVoice.swift). plugins.generation is the input
+// row and how much text before the caret each model gets. The built-in translator's keys are the
+// Learning page's (SchemaLearning.swift), the voice models' the Voice input page's
+// (SchemaVoice.swift); the rows write them too (ModelRules). plugins.generation is the input
 // method's own (it bumps it to have the plugins read again) and is never written here. See
 // ConfigSchema.swift; the rules are ModelRules.swift.
 
@@ -29,7 +30,13 @@ extension ConfigSchema {
         .init("plugins.translate", .pluginID, default: .string(""),
               from: .engineCode(structName: "PluginsConfig", member: "translate")),
         .init("plugins.voice", .pluginID, default: .string(""), from: .engineCode(structName: "PluginsConfig", member: "voice")),
+        // The plugin kept while translation or voice input is off: the engine never reads it, the
+        // switch puts it back (ModelRules.setFeatureEnabled, settings/models_util.h).
+        .init("plugins.translate_paused", .pluginID, default: .string(""),
+              from: .engineCode(structName: "PluginsConfig", member: "translate_paused")),
+        .init("plugins.voice_paused", .pluginID, default: .string(""),
+              from: .engineCode(structName: "PluginsConfig", member: "voice_paused")),
     ]
 
-    static let modelsSpecs: [ConfigKeySpec] = contextSpecs + pluginSpecs + translatorSpecs + voiceSpecs
+    static let modelsSpecs: [ConfigKeySpec] = contextSpecs + pluginSpecs
 }

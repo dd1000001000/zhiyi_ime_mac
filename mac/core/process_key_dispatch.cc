@@ -142,6 +142,26 @@ bool decode_presentation(const ProcessKeyResult& result, DecodedPresentation* ou
     out->logical_preedit.aux_suffix = out->display_preedit.aux_suffix;
     out->display_focused_start_bytes = focused_start;
     out->display_focused_end_bytes = focused_end;
+    // Issue #64: the faded keys, in the active text before the aux suffix; only a look, so a range
+    // that is not is dropped and the answer stays (ipc_response_builder.cc, engine_response.cpp).
+    std::size_t corrected_start = result.corrected_preedit_start_bytes;
+    std::size_t corrected_end = result.corrected_preedit_end_bytes;
+    if (corrected_start < result.converted_prefix_bytes || corrected_start >= corrected_end ||
+        corrected_end > preedit.size() - aux_suffix_bytes || !is_offset(preedit, corrected_start) ||
+        !is_offset(preedit, corrected_end)) {
+        corrected_start = 0;
+        corrected_end = 0;
+    }
+    out->corrected_start_bytes = corrected_start;
+    out->corrected_end_bytes = corrected_end;
+    if (!prefix_units(preedit, corrected_start, &out->display_preedit.corrected_start) ||
+        !prefix_units(preedit, corrected_end, &out->display_preedit.corrected_end) ||
+        !prefix_units(logical, logical_offsets[corrected_start],
+                      &out->logical_preedit.corrected_start) ||
+        !prefix_units(logical, logical_offsets[corrected_end],
+                      &out->logical_preedit.corrected_end)) {
+        return false;
+    }
 
     // The page, counted as the response of the server counts it, and read back as the text
     // service reads it.
@@ -214,6 +234,36 @@ bool decide_eaten(const KeyDispatchOutput& out, bool was_composing) {
     return false;
 }
 
+// TextService's caret_shift_after_commit: only after a whole commit, a step over one closing
+// symbol, or back into the text just committed.
+int32_t checked_caret_shift(const ProcessKeyResult& result, const std::string& commit_text) {
+    if (result.composing) {
+        return 0;
+    }
+    const int shift = result.caret_shift;
+    if (shift == 1) {
+        return 1;
+    }
+    if (shift < 0) {
+        const std::size_t units = platform::utf8_to_utf16(commit_text).size();
+        if (static_cast<std::size_t>(-static_cast<long long>(shift)) <= units) {
+            return shift;
+        }
+    }
+    return 0;
+}
+
+// The server sends every answer's session panel to its window (server_app.cc); here it goes with
+// the answer.
+KeyDispatchOutput with_expanded(SessionManager& sessions, uint32_t session_id,
+                                KeyDispatchOutput out) {
+    cxxime::ExpandedCandidateView view;
+    if (sessions.expanded_candidate_view(session_id, &view)) {
+        out.expanded = decode_expanded_view(view);
+    }
+    return out;
+}
+
 bool is_key_handled_result(const ProcessKeyResult& r) {
     return r.key_handled || r.result == cxxime::ProcessResult::SWITCH_INPUT_MODE ||
            r.result == cxxime::ProcessResult::INPUT_MODE_SHORTCUT_HANDLED ||
@@ -249,6 +299,27 @@ std::string normalize_commit_newlines(const std::string& text) {
     return out;
 }
 
+std::optional<cxxime::ExpandedCandidateView> decode_expanded_view(
+    const cxxime::ExpandedCandidateView& view) {
+    if ((!view.open && !view.allowed) || view.cells.size() != view.places.size() ||
+        view.cells.size() > cxxime::kExpandedCandidateCapacity) {
+        return std::nullopt;
+    }
+    cxxime::ExpandedCandidateView out = view;
+    for (cxxime::Candidate& cell : out.cells) {
+        if (cell.text.empty() || !cxxime::candidate_text_fits(cell.text) || !valid_text(cell.text)) {
+            return std::nullopt;
+        }
+        if (!valid_text(cell.comment)) {
+            cell.comment.clear();
+        }
+        if (!valid_text(cell.gloss)) {
+            cell.gloss.clear();
+        }
+    }
+    return out;
+}
+
 KeyDispatchOutput decode_process_key_result(const ProcessKeyResult& result, bool key_handled,
                                             bool was_composing) {
     KeyDispatchOutput out;
@@ -278,6 +349,7 @@ KeyDispatchOutput decode_process_key_result(const ProcessKeyResult& result, bool
         }
         out.commit_text = normalize_commit_newlines(result.commit_text);
     }
+    out.caret_shift = checked_caret_shift(result, out.commit_text);
     out.predicting = result.predicting && !result.composing;
     if (!result.composing && !out.predicting) {
         return finish();
@@ -305,7 +377,8 @@ KeyDispatchOutput dispatch_process_key(SessionManager& sessions, const KeyDispat
         out.ime_status = status.ime_status;
         out.eaten = true;
         out.key_up_handled = true;
-        return out;
+        // Like every other answer, it carries the panel view, so an open panel stays drawn.
+        return with_expanded(sessions, input.session_id, std::move(out));
     }
     // The visible candidate count (the server's PROCESS_KEY, with the presenter of this process).
     cxxime::CandidateUiContext ui;
@@ -314,8 +387,9 @@ KeyDispatchOutput dispatch_process_key(SessionManager& sessions, const KeyDispat
     ui.local_visible_candidate_count = input.shell_visible_count;
     const std::uint32_t visible_candidate_count = cxxime::candidate_ui_visible_count(ui, 0);
 
-    const ProcessKeyResult r =
-        sessions.process_key(input.session_id, input.event, visible_candidate_count);
+    const ProcessKeyResult r = sessions.process_key(input.session_id, input.event,
+                                                    visible_candidate_count, input.caret,
+                                                    input.expand_supported);
 
     const bool key_handled = is_key_handled_result(r);
     // Voice (voice_service.h): the voice key starts or stops recording; Esc while recording drops
@@ -346,7 +420,7 @@ KeyDispatchOutput dispatch_process_key(SessionManager& sessions, const KeyDispat
     if (input.event.keycode == VK_CAPITAL) {
         out.eaten = true;  // key down: the engine sees it (the lock state), the application does not
     }
-    return out;
+    return with_expanded(sessions, input.session_id, std::move(out));
 }
 
 SessionStart start_session(SessionManager& sessions, uint64_t client_capabilities) {
@@ -371,16 +445,40 @@ void end_session(SessionManager& sessions, uint32_t session_id, VoiceHooks* voic
 
 KeyDispatchOutput dispatch_select_candidate(SessionManager& sessions, uint32_t session_id,
                                             int index, uint64_t candidate_revision) {
-    return decode_process_key_result(
-        sessions.select_candidate(session_id, index, candidate_revision));
+    return with_expanded(sessions, session_id,
+                         decode_process_key_result(
+                             sessions.select_candidate(session_id, index, candidate_revision)));
+}
+
+KeyDispatchOutput dispatch_select_global_candidate(SessionManager& sessions, uint32_t session_id,
+                                                   int global_index, uint64_t candidate_revision) {
+    return with_expanded(sessions, session_id,
+                         decode_process_key_result(sessions.select_candidate(
+                             session_id, global_index, candidate_revision, /*global=*/true)));
+}
+
+KeyDispatchOutput dispatch_expanded_panel(SessionManager& sessions, uint32_t session_id,
+                                          cxxime::ExpandedPanelAction action,
+                                          bool candidate_panel_visible,
+                                          uint32_t shell_visible_count, bool expand_supported) {
+    // The window's count when it shows this composition, else 0 (server_app.cc EXPANDED_PANEL).
+    const std::uint32_t visible_count =
+        candidate_panel_visible
+            ? (std::min)(shell_visible_count, static_cast<std::uint32_t>(cxxime::kCandidateCapacity))
+            : 0;
+    return with_expanded(sessions, session_id,
+                         decode_process_key_result(sessions.expanded_panel_action(
+                             session_id, action, visible_count, expand_supported)));
 }
 
 KeyDispatchOutput dispatch_commit_composition(SessionManager& sessions, uint32_t session_id) {
-    return decode_process_key_result(sessions.commit_composition(session_id));
+    return with_expanded(sessions, session_id,
+                         decode_process_key_result(sessions.commit_composition(session_id)));
 }
 
 KeyDispatchOutput dispatch_clear_composition(SessionManager& sessions, uint32_t session_id) {
-    return decode_process_key_result(sessions.clear_composition(session_id));
+    return with_expanded(sessions, session_id,
+                         decode_process_key_result(sessions.clear_composition(session_id)));
 }
 
 KeyDispatchOutput dispatch_focus_in(SessionManager& sessions, uint32_t session_id,
@@ -388,7 +486,8 @@ KeyDispatchOutput dispatch_focus_in(SessionManager& sessions, uint32_t session_i
     if (voice) {
         voice->focus_in(session_id);
     }
-    return decode_process_key_result(sessions.focus_in(session_id));
+    return with_expanded(sessions, session_id,
+                         decode_process_key_result(sessions.focus_in(session_id)));
 }
 
 KeyDispatchOutput dispatch_focus_out(SessionManager& sessions, uint32_t session_id,
@@ -396,16 +495,19 @@ KeyDispatchOutput dispatch_focus_out(SessionManager& sessions, uint32_t session_
     if (voice) {
         voice->focus_out(session_id);
     }
-    return decode_process_key_result(sessions.focus_out(session_id));
+    return with_expanded(sessions, session_id,
+                         decode_process_key_result(sessions.focus_out(session_id)));
 }
 
 KeyDispatchOutput dispatch_refresh_candidates(SessionManager& sessions, uint32_t session_id) {
-    return decode_process_key_result(sessions.refresh_candidates(session_id));
+    return with_expanded(sessions, session_id,
+                         decode_process_key_result(sessions.refresh_candidates(session_id)));
 }
 
 KeyDispatchOutput dispatch_set_chinese_mode(SessionManager& sessions, uint32_t session_id,
                                             bool chinese_mode) {
-    return decode_process_key_result(sessions.set_chinese_mode(session_id, chinese_mode));
+    return with_expanded(sessions, session_id,
+                         decode_process_key_result(sessions.set_chinese_mode(session_id, chinese_mode)));
 }
 
 StatusOutput dispatch_get_status(SessionManager& sessions, uint32_t session_id) {
@@ -431,13 +533,13 @@ StatusOutput dispatch_switch_input_mode(SessionManager& sessions, uint32_t sessi
 
 StatusOutput dispatch_set_input_style(SessionManager& sessions, uint32_t session_id,
                                       uint32_t bits) {
+    // Bit 1 with bit 0 is English word completion; without bit 0 it was the initials style, which
+    // Windows 1.8.3 removed (#79): it reads as full pinyin.
     return status_output(
         (bits & 1u) != 0
-            ? sessions.set_input_style(session_id, true, (bits & 2u) != 0)
-            : sessions.set_pinyin_style(session_id,
-                                        (bits & 4u) != 0   ? cxxime::PinyinStyle::kShuangpin
-                                        : (bits & 2u) != 0 ? cxxime::PinyinStyle::kInitials
-                                                           : cxxime::PinyinStyle::kFull));
+            ? sessions.set_english_style(session_id, (bits & 2u) != 0)
+            : sessions.set_pinyin_style(session_id, (bits & 4u) != 0 ? cxxime::PinyinStyle::kShuangpin
+                                                                      : cxxime::PinyinStyle::kFull));
 }
 
 StatusOutput dispatch_sync_caps_lock(SessionManager& sessions, uint32_t session_id,

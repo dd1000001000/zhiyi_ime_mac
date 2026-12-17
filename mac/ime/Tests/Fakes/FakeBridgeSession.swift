@@ -147,6 +147,36 @@ final class FakeBridgeSession: BridgeSession {
         }
     }
 
+    func selectGlobalCandidate(index: Int, revision: UInt64) -> KeyOutput {
+        let call = SessionCall.selectGlobalCandidate(index, revision)
+        record(call)
+        // The model engine has no expanded panel: it changes nothing.
+        return answerKeyOutput(call, model: { $0.refresh() }) {
+            guard snapshot.composing else { return unchanged() }
+            if revision != snapshot.candidateRevision {
+                var stale = unchanged()
+                stale.status = .staleCandidate
+                return stale
+            }
+            guard let view = snapshot.expanded, index - view.firstIndex >= 0,
+                  index - view.firstIndex < view.cells.count else { return unchanged() }
+            return Out.commit(view.cells[index - view.firstIndex].text, ime: imeStatus)
+        }
+    }
+
+    func expandedPanel(_ action: ExpandedPanelAction, candidateWindowVisible: Bool,
+                       visibleCandidateCount: Int, expandSupported: Bool) -> KeyOutput {
+        let call = SessionCall.expandedPanel(action, visible: candidateWindowVisible,
+                                             count: visibleCandidateCount, supported: expandSupported)
+        record(call)
+        // Nothing composed: the engine refuses it (ZYBStatusProcessFailed).
+        return answerKeyOutput(call, model: { engine in
+            engine.isComposing ? engine.refresh() : Out.failed(.processFailed)
+        }) {
+            snapshot.composing ? unchanged() : Out.failed(.processFailed)
+        }
+    }
+
     func commitComposition() -> KeyOutput {
         record(.commitComposition)
         return answerKeyOutput(.commitComposition, model: { $0.commitComposition() }) {

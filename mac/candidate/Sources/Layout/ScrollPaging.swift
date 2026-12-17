@@ -56,6 +56,14 @@ struct PageScrollAccumulator {
     }
 }
 
+extension ExpandedPanelAction {
+    /// Issue #69: over the open expanded panel the wheel steps the highlight one candidate a step:
+    /// down to the next (along the row, then the next row's start), up back.
+    static func step(_ direction: CandidatePageDirection) -> ExpandedPanelAction {
+        direction == .next ? .stepNext : .stepPrevious
+    }
+}
+
 extension CandidateWindowLayout {
     /// Whether the window can go a page in `direction`: the same conditions as a click on the
     /// matching button (`clickAction`).

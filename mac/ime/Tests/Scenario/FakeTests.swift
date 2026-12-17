@@ -83,15 +83,21 @@ func registerFakeTests() {
         let first = NSObject(), second = NSObject()
         var received: [String] = []
         window.setHandlers(owner: first, onCandidateSelected: { received.append("first \($0)") },
-                           onPageRequested: { _ in })
+                           onPageRequested: { _ in }, onGlobalCandidateSelected: { received.append("first g\($0)") },
+                           onExpandedPanelAction: { _ in received.append("first panel") })
         window.setHandlers(owner: second, onCandidateSelected: { received.append("second \($0)") },
-                           onPageRequested: { _ in })
+                           onPageRequested: { _ in }, onGlobalCandidateSelected: { received.append("second g\($0)") },
+                           onExpandedPanelAction: { _ in received.append("second panel") })
         window.userClicksCandidate(3)
+        window.userClicksPanelCell(globalIndex: 12)
+        window.userUsesPanel(.stepNext)
         window.clearHandlers(owner: first)
         window.userClicksCandidate(4)
         window.clearHandlers(owner: second)
         T.expect(!window.userClicksCandidate(5))
-        T.expectEqual(received, ["second 3", "second 4"])
+        T.expect(!window.userClicksPanelCell(globalIndex: 13))
+        T.expect(!window.userUsesPanel(.close))
+        T.expectEqual(received, ["second 3", "second g12", "second panel", "second 4"])
     }
 
     T.test("fake session: key up echoes the composition, key down follows the script") {

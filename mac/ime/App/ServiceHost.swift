@@ -34,10 +34,12 @@ final class ServiceHost {
     /// What a session is created with: every bit the shell implements, as
     /// the Windows text service sends all of its own (tsf/src/text_service_session.cpp). The
     /// refresh after `candidatesDidChange` (the background sentence, a reload) and the next words.
-    /// The two voice bits are added with voice devices (`capabilities`).
+    /// The two voice bits are added with voice devices (`capabilities`). The expanded panel of the
+    /// horizontal layout (issue #69): the candidate window draws it and sends its clicks, button
+    /// and wheel steps (PanelCandidateWindow.supportsExpandedPanel).
     static let clientCapabilities: ZYBClientCapabilities = [
         .segmentedSelection, .segmentedPreeditPresentation, .candidateRefresh, .nextWords,
-        .auxCode, .longContext,
+        .auxCode, .longContext, .expandedPanel,
     ]
 
     let identity: ProductIdentity
@@ -249,6 +251,8 @@ final class ServiceHost {
             settings.adapter.contextReadUnits = service.contextReadUnits
             settings.adapter.voicePluginChosen = service.voicePluginChosen
             settings.adapter.showsNextWords = service.nextWordsWanted
+            settings.adapter.autoPairWanted = service.autoPairWanted
+            settings.adapter.caretBeforeWanted = service.caretBeforeWanted
         }
         return settings
     }

@@ -282,6 +282,24 @@ func wordListTransitions(_ dismissal: Dismissal, _ strings: URL) async {
             fails ? s.lists.prompt?.isFailure == true : s.lists.lists.isEmpty
         }
     }
+    // My words from a file (Windows 1.8.2): the question with the count, Cancel adds nothing, Add
+    // adds and says how many.
+    Tally.scenario = "My words import, sheets \(dismissal.name)"
+    let s = await Screen(.wordlists, dismissal, strings: strings)
+    defer { s.close() }
+    let file = s.file("mine.txt", "# a comment\r\n阿里\r\nword\r\n")
+    let question = s.title("words.import_confirm")
+    await s.lists.beginMyWordsImport(from: file)
+    guard await s.appears(question) else { return }
+    let asked = await s.backend.fake.requests.count
+    await s.answer("button.cancel", then: []) { s.lists.prompt == nil }
+    let after = await s.backend.fake.requests.count
+    expect(after == asked, "Cancel sent \(after - asked) requests")
+    await s.lists.beginMyWordsImport(from: file)
+    guard await s.appears(question) else { return }
+    await s.answer("words.import_do", then: [s.title("words.imported")]) { !s.lists.busy && s.lists.prompt != nil }
+    await s.answer("button.ok", then: []) { s.lists.prompt == nil }
+    expect(s.lists.myWordsHasWords, "the words were not added")
 }
 
 @MainActor
@@ -721,18 +739,23 @@ final class PretendKeyboard: @unchecked Sendable {
     var activity: KeyboardActivity { KeyboardActivity(secondsSinceKeyDown: { 100 - self.lastKey }, uptime: { 100 }) }
 }
 
-/// The switch key card: a recorded key reaches the input method, a taken one is refused, the clear
-/// buttons clear their own row, and Restore defaults asks and does what its buttons say. (The box and
-/// the Restore button are drawn by SwiftUI and take no click here: what they call is called.)
+/// The switch key cards of the Keys and Voice input pages: a recorded key reaches the input method, a
+/// taken one is refused, the clear buttons clear their own row, and each page's Restore defaults asks
+/// and restores its own boxes. (The box and the Restore button are drawn by SwiftUI and take no click
+/// here: what they call is called.)
 @MainActor
 func switchKeyTransitions(_ dismissal: Dismissal, _ strings: URL) async {
     Tally.scenario = "switch keys, sheets \(dismissal.name)"
     let s = await Screen(.keys, dismissal, strings: strings)
     defer { s.close() }
     let editor = SwitchKeysEditor()
+    let voiceEditor = SwitchKeysEditor()
     let keyboard = PretendKeyboard()
     let recorder = KeyRecorder(activity: keyboard.activity)
-    s.show(Form { SwitchKeysCard(editor: editor, recorder: recorder) }.formStyle(.grouped))
+    s.show(Form {
+        SwitchKeysCard(page: .keys, editor: editor, recorder: recorder)
+        SwitchKeysCard(page: .voice, editor: voiceEditor, recorder: recorder)
+    }.formStyle(.grouped))
     await pause(0.3)
     func shown(_ slot: SwitchSlot) -> String { String(describing: SwitchKeys(document: s.model.document).choice(slot)) }
     func saved(_ name: String) async -> String {
@@ -818,18 +841,18 @@ func switchKeyTransitions(_ dismissal: Dismissal, _ strings: URL) async {
 
     // The voice key: a key another switch has is refused, a free one is saved.
     let before = await saved("voice_input")
-    recorder.record(.voice, into: editor, in: s.model)
+    recorder.record(.voice, into: voiceEditor, in: s.model)
     press(s.window, 49, shift)
-    expect(editor.refused == .init(slot: .voice, reason: .takenBy(.width)), "voice not refused: \(String(describing: editor.refused))")
+    expect(voiceEditor.refused == .init(slot: .voice, reason: .takenBy(.width)), "voice not refused: \(String(describing: voiceEditor.refused))")
     var voice = await saved("voice_input")
     expect(voice == before, "the refused key was written: \(voice)")
-    recorder.record(.voice, into: editor, in: s.model)
+    recorder.record(.voice, into: voiceEditor, in: s.model)
     press(s.window, 9, control | shift)
     voice = await saved("voice_input")
     expect(voice == "Ctrl+Shift+V", "recorded: \(voice)")
     await pause(0.3)
 
-    // Restore defaults.
+    // Restore defaults of the Keys page.
     let patches = await s.backend.fake.receivedPatches.count
     editor.askRestore()
     guard await s.appears(s.title("keys.restore_confirm")) else { return }
@@ -838,14 +861,19 @@ func switchKeyTransitions(_ dismissal: Dismissal, _ strings: URL) async {
     expect(sent == patches, "Cancel changed something")
     editor.askRestore()
     guard await s.appears(s.title("keys.restore_confirm")) else { return }
-    let words = sheetTexts(s.window.attachedSheet?.contentView).joined(separator: "\n")
-    expect(words.contains(s.text.tr("mac.keys.restore_clears_voice")), "the question does not say the voice key goes: \(words)")
     await s.answer("keys.restore", then: []) { !editor.confirmingRestore }
     punct = await saved("punct_toggle")
     let style = await saved("english_style")
     expect(punct == "Ctrl+." && style == "Ctrl+;", "not the defaults: \(punct), \(style)")
     voice = await saved("voice_input")
+    expect(voice == "Ctrl+Shift+V", "the voice key is the Voice input page's: \(voice)")
+    // The Voice input page's: the voice key goes (it has no default).
+    voiceEditor.askRestore()
+    guard await s.appears(s.title("voice.key_restore_confirm")) else { return }
+    await s.answer("keys.restore", then: []) { !voiceEditor.confirmingRestore }
+    voice = await saved("voice_input")
     expect(voice == "disabled", "the voice key stayed: \(voice)")
+    expect(await saved("punct_toggle") == "Ctrl+.", "the Keys page's boxes were touched")
 }
 
 // MARK: The Learning page
@@ -896,12 +924,14 @@ func learningTransitions(_ dismissal: Dismissal, _ strings: URL) async {
     expect(enabled(english) == [""], "English: \(enabled(english))")
     expect(chinese.titleOfSelectedItem == s.text.tr("learning.off"), "\(chinese.titleOfSelectedItem ?? "-")")
     // Choosing in the menu.
+    let layout = (try? await s.backend.loadConfig())?.value(at: ["style", "layout"])
     chinese.menu?.performActionForItem(at: 1)
     await pause(0.3)
     await s.model.flush()
     let saved = try? await s.backend.loadConfig()
     expect(saved?.value(at: ["learning", "chinese_target"])?.stringValue == "en", "the choice was not saved")
-    expect(saved?.value(at: ["style", "layout"])?.stringValue == "vertical", "the layout was not saved")
+    // Windows 1.8.2: the layout stays as it is.
+    expect(saved?.value(at: ["style", "layout"]) == layout, "the layout was changed")
     expect(chinese.titleOfSelectedItem == s.text.tr("lang.en"), "after choosing: \(chinese.titleOfSelectedItem ?? "-")")
     // A change that came from elsewhere is shown.
     s.model.set("learning.chinese_target", .string(""))
@@ -944,15 +974,15 @@ func learningTransitions(_ dismissal: Dismissal, _ strings: URL) async {
     expect(menu("zh").map(enabled) == [""], "after removing: \(menu("zh").map(enabled) ?? [])")
 }
 
-// MARK: Voice input, on the Models page
+// MARK: The Voice input page
 
-/// The page as the window shows it: the removal of the chosen model asks, Cancel keeps it, Remove
-/// takes it and turns voice input off. (The opener of the microphone pane is the one that opens
-/// nothing: UserFiles' default.)
+/// The page as the window shows it: the removal of the chosen model asks by its name, Cancel keeps
+/// it, Remove takes it and, with no other model, turns voice input off (R6). (The opener of the
+/// microphone pane is the one that opens nothing: UserFiles' default.)
 @MainActor
 func voiceTransitions(_ dismissal: Dismissal, _ strings: URL) async {
     Tally.scenario = "voice input, sheets \(dismissal.name)"
-    let s = await Screen(.models, dismissal, strings: strings)
+    let s = await Screen(.voice, dismissal, strings: strings)
     defer { s.close() }
     let folder = s.dataFolder.appendingPathComponent("local/voice", isDirectory: true)
     let version = folder.appendingPathComponent("v1", isDirectory: true)
@@ -967,7 +997,7 @@ func voiceTransitions(_ dismissal: Dismissal, _ strings: URL) async {
     expect(s.model.set("voice.enable", .bool(true)), "voice input could not be turned on")
     await pause(0.5)
 
-    let question = s.title("voice.remove_confirm")
+    let question = s.title("voice.remove_model_confirm")
     packs.askRemove(.voice(.senseVoice))
     guard await s.appears(question) else { return }
     await s.answer("button.cancel", then: []) { packs.question == nil }
@@ -981,8 +1011,8 @@ func voiceTransitions(_ dismissal: Dismissal, _ strings: URL) async {
 
 // MARK: The Models and Skins pages
 
-/// The plugins' questions: replace or keep both, delete; and the question about a model that is not
-/// downloaded (only its Cancel: Download would go to the network, the file button opens a panel).
+/// The plugins' questions: replace or keep both, delete; and no question for a model that is not
+/// downloaded (Windows 1.8.2, R1: the row does not offer it).
 @MainActor
 func modelsTransitions(_ dismissal: Dismissal, _ strings: URL) async {
     Tally.scenario = "models, sheets \(dismissal.name)"
@@ -1013,11 +1043,12 @@ func modelsTransitions(_ dismissal: Dismissal, _ strings: URL) async {
     }
     expect(!models.installedRows.map(\.id).contains("mine"), "not deleted")
 
-    // Chosen in the row, as the picker does it.
+    // Chosen in the row, as the picker does it: not offered, so nothing happens.
+    let asked = s.window.asked.count
     s.model.roleBinding("plugins.voice").wrappedValue = RoleValue.qwen
-    guard await s.appears(s.title("models.download_ask")) else { return }
-    await s.answer("button.cancel", then: []) { models.question == nil }
-    expect(!s.model.bool("voice.enable") && models.pending.isEmpty, "Cancel chose the model")
+    await pause(0.6)
+    expect(s.window.asked.count == asked && models.question == nil, "a question for a model that is not downloaded")
+    expect(s.model.string("voice.model") != "qwen3-asr" && !s.model.bool("voice.enable"), "a model that is not here was chosen")
 }
 
 /// The skins' questions: replace or keep both, delete.

@@ -18,19 +18,40 @@ enum ModelRole: String, CaseIterable, Sendable {
     var titleKey: String { "models." + rawValue }
     var hintKey: String { "models.\(rawValue)_hint" }
     var fallbackKey: String { "models.fallback_" + rawValue }
-    /// Rows whose built-in choice is a model to download, or "Not used".
+    /// The translation and voice rows: their built-in choices are models to download, and each has a
+    /// switch on its own page (`feature`).
     var hasBuiltinModels: Bool { self == .translate || self == .voice }
 
     init?(pluginKey key: ConfigKey) {
         guard key.path.count == 2, key.path[0] == "plugins", let role = ModelRole(rawValue: key.path[1]) else { return nil }
         self = role
     }
+
+    /// The switch of a translation or voice row; nil for the word rows.
+    var feature: ModelFeature? {
+        switch self {
+        case .translate: return .translate
+        case .voice: return .voice
+        case .rank, .compose, .next: return nil
+        }
+    }
 }
 
-/// The values of a row besides a plugin's id ("" in a word row is the built-in model).
+/// The two features with a switch of their own besides their row (models_util.h Feature): the
+/// Learning page's translation and the Voice page's voice input.
+enum ModelFeature: CaseIterable, Sendable {
+    case translate, voice
+
+    var role: ModelRole { self == .translate ? .translate : .voice }
+    /// plugins.<feature>_paused: the plugin kept while the feature is off.
+    var pausedKey: ConfigKey { ConfigKey("plugins.\(role.rawValue)_paused") }
+}
+
+/// The values of a row besides a plugin's id ("" in a word row is the built-in model). The
+/// translation and voice rows have no "not used" (Windows 1.8.2, models_util.h): their switches are on
+/// the Learning and Voice input pages.
 enum RoleValue {
     static let builtin = ""
-    static let off = "@off"
     static let translator = "@translator"
     static let senseVoice = "@sensevoice"
     static let qwen = "@qwen"
@@ -38,6 +59,9 @@ enum RoleValue {
     static func plugin(of value: String) -> String? { value.isEmpty || value.hasPrefix("@") ? nil : value }
 
     static func voice(_ kind: VoiceModelKind) -> String { kind == .qwen ? qwen : senseVoice }
+
+    /// One of the built-in models of the translation and voice rows (is_builtin_row_value).
+    static func isBuiltinModel(_ value: String) -> Bool { subject(of: value) != nil }
 
     /// The model a built-in row value stands for; nil for the others.
     static func subject(of value: String) -> PackSubject? {
@@ -74,16 +98,14 @@ enum ModelRules {
         return id
     }
 
-    /// What the row shows.
+    /// What the row shows (row_value): a word row's plugin as the rows show them (none with plugins
+    /// off), else its built-in model; the translation and voice rows' choice, the switch aside
+    /// (choice_value).
     static func value(_ role: ModelRole, in document: JSONValue) -> String {
-        if let plugin = plugin(role, in: document) { return plugin }
         switch role {
-        case .rank, .compose, .next: return RoleValue.builtin
-        case .translate:
-            return current(LearningKeys.translator, document) == .bool(true) ? RoleValue.translator : RoleValue.off
-        case .voice:
-            guard current(VoiceKeys.enable, document) == .bool(true) else { return RoleValue.off }
-            return RoleValue.voice(.named(current(VoiceKeys.model, document)?.stringValue))
+        case .rank, .compose, .next: return plugin(role, in: document) ?? RoleValue.builtin
+        case .translate: return choiceValue(.translate, in: document)
+        case .voice: return choiceValue(.voice, in: document)
         }
     }
 
@@ -93,37 +115,251 @@ enum ModelRules {
         ModelRole.allCases.contains { plugin($0, in: document) == id }
     }
 
-    /// The edits of choosing `value` in `role`'s row (write_row of models_util.h). `installed`:
-    /// whether the built-in model `value` names is here. Every plugins.* is written as the rows show
-    /// them (with plugins off the stored ids show as nothing and must not come back).
-    static func changes(choosing value: String, for role: ModelRole, in document: JSONValue,
-                        installed: Bool) -> [(ConfigKey, JSONValue)] {
-        var plugins: [ModelRole: String] = [:]
-        for other in ModelRole.allCases { plugins[other] = plugin(other, in: document) ?? "" }
-        plugins[role] = RoleValue.plugin(of: value) ?? ""
-        var out: [(ConfigKey, JSONValue)] = ModelRole.allCases.map { ($0.pluginKey, .string(plugins[$0] ?? "")) }
-        out.append((enable, .bool(plugins.values.contains { !$0.isEmpty })))
-        switch role {
-        case .rank, .compose, .next:
-            break
-        case .translate:
-            let on = value == RoleValue.translator && installed
-            out.append((LearningKeys.translator, .bool(on)))
-            // The input method translates only on a device it knows.
-            if on, !ConfigSchema.translatorDevices.contains(current(LearningKeys.device, document)?.stringValue ?? "") {
-                out.append((LearningKeys.device, .string(ConfigSchema.translatorDevices[0])))
+    /// The edits of choosing `value` in a word row (write_row): every scenario as the rows show
+    /// them (with plugins off the stored ids show as nothing and must not come back), the row's
+    /// plugin or none, and plugins.enable as they say. The translation and voice rows are
+    /// `writingChoice`.
+    static func wordRowChanges(choosing value: String, for role: ModelRole, in document: JSONValue) -> [(ConfigKey, JSONValue)] {
+        let before = FeatureState(document)
+        var state = before
+        state.dropHidden()
+        state.plugins[role] = RoleValue.plugin(of: value) ?? ""
+        state.deriveEnable()
+        return state.edits(from: before)
+    }
+
+    /// The edits that take the plugin `id` out of every scenario and paused choice (clear_plugin), with
+    /// plugins.enable as the rest says: a replaced plugin the person did not confirm again. The
+    /// switches stay.
+    static func clearing(_ id: String, in document: JSONValue) -> [(ConfigKey, JSONValue)] {
+        let before = FeatureState(document)
+        var state = before
+        for role in ModelRole.allCases where state.plugins[role] == id { state.plugins[role] = "" }
+        for feature in ModelFeature.allCases where state.paused[feature] == id { state.paused[feature] = "" }
+        // Plugins that were off stay off: the ids they kept are not shown anywhere.
+        if state.enable { state.deriveEnable() }
+        return state.edits(from: before)
+    }
+
+    // MARK: Switches and choices (models_util.h, Windows 1.8.3)
+    //
+    // Translation and voice each have a switch and a choice of model. Switching off keeps a chosen
+    // plugin in plugins.translate_paused / voice_paused, which the engine never reads; switching on
+    // puts it back. Choosing never touches the switch. Each function returns the edits it makes, as
+    // ConfigModel.writeModelChoice takes them: only these keys (R8): plugins.*, plugins.*_paused,
+    // plugins.enable, learning.translator, learning.translator_device, voice.enable, voice.model.
+
+    /// The keys these functions read and write, as one value.
+    struct FeatureState: Equatable {
+        var enable: Bool
+        var plugins: [ModelRole: String]
+        var paused: [ModelFeature: String]
+        var translator: Bool
+        var device: String
+        var voiceEnable: Bool
+        var voiceModel: String
+
+        init(_ document: JSONValue) {
+            func string(_ key: ConfigKey) -> String { ModelRules.current(key, document)?.stringValue ?? "" }
+            enable = ModelRules.current(ModelRules.enable, document) == .bool(true)
+            plugins = Dictionary(uniqueKeysWithValues: ModelRole.allCases.map { ($0, string($0.pluginKey)) })
+            paused = Dictionary(uniqueKeysWithValues: ModelFeature.allCases.map { ($0, string($0.pausedKey)) })
+            translator = ModelRules.current(LearningKeys.translator, document) == .bool(true)
+            device = string(LearningKeys.device)
+            voiceEnable = ModelRules.current(VoiceKeys.enable, document) == .bool(true)
+            voiceModel = string(VoiceKeys.model)
+        }
+
+        /// shown_plugins: with plugins.enable off (an old file that kept the ids) every row shows
+        /// none, and a later write does not turn a plugin on by itself.
+        mutating func dropHidden() {
+            if !enable { for role in ModelRole.allCases { plugins[role] = "" } }
+        }
+
+        /// derived_enable: any scenario with a plugin turns the plugins on, none turns them off.
+        mutating func deriveEnable() { enable = plugins.values.contains { !$0.isEmpty } }
+
+        /// R4 with the Mac rule: a device llama-server does not know (empty, or a GPU name from a
+        /// Windows backup) becomes `defaultDevice`; none is written when no default is given.
+        mutating func ensureKnownDevice(_ defaultDevice: String) {
+            if !defaultDevice.isEmpty, !ConfigSchema.translatorDevices.contains(device) { device = defaultDevice }
+        }
+
+        /// What changed from `before`, in a fixed order.
+        func edits(from before: FeatureState) -> [(ConfigKey, JSONValue)] {
+            var out: [(ConfigKey, JSONValue)] = []
+            for role in ModelRole.allCases where plugins[role] != before.plugins[role] {
+                out.append((role.pluginKey, .string(plugins[role] ?? "")))
             }
-        case .voice:
-            if RoleValue.plugin(of: value) != nil {
-                out.append((VoiceKeys.enable, .bool(true)))
-            } else if case let .voice(kind)? = RoleValue.subject(of: value) {
-                out.append((VoiceKeys.model, .string(kind.rawValue)))
-                out.append((VoiceKeys.enable, .bool(installed)))
+            for feature in ModelFeature.allCases where paused[feature] != before.paused[feature] {
+                out.append((feature.pausedKey, .string(paused[feature] ?? "")))
+            }
+            if enable != before.enable { out.append((ModelRules.enable, .bool(enable))) }
+            if translator != before.translator { out.append((LearningKeys.translator, .bool(translator))) }
+            if device != before.device { out.append((LearningKeys.device, .string(device))) }
+            if voiceEnable != before.voiceEnable { out.append((VoiceKeys.enable, .bool(voiceEnable))) }
+            if voiceModel != before.voiceModel { out.append((VoiceKeys.model, .string(voiceModel))) }
+            return out
+        }
+    }
+
+    /// The switch as the engine acts on the file (feature_on): translation = a chosen plugin, or
+    /// learning.translator with a device; voice = voice.enable.
+    static func featureOn(_ feature: ModelFeature, in document: JSONValue) -> Bool {
+        let state = FeatureState(document)
+        switch feature {
+        case .voice: return state.voiceEnable
+        case .translate:
+            // Mac: llama-server starts only on a device it knows (a GPU name from a Windows backup
+            // starts nothing), so the built-in translator counts as on only with one of those.
+            return plugin(.translate, in: document) != nil
+                || (state.translator && ConfigSchema.translatorDevices.contains(state.device))
+        }
+    }
+
+    /// The built-in model's value (builtin_choice): the translator, or the voice model voice.model names.
+    static func builtinChoice(_ feature: ModelFeature, in document: JSONValue) -> String {
+        switch feature {
+        case .translate: return RoleValue.translator
+        case .voice: return RoleValue.voice(.named(current(VoiceKeys.model, document)?.stringValue))
+        }
+    }
+
+    /// The plugin kept for a switched-off feature (plugins.<feature>_paused), when one is named.
+    static func pausedPlugin(_ feature: ModelFeature, in document: JSONValue) -> String? {
+        let id = current(feature.pausedKey, document)?.stringValue ?? ""
+        return isPluginID(id) ? id : nil
+    }
+
+    /// The current choice (choice_value): on, the plugin in use; off, the paused one (or an id left
+    /// in plugins.X); no plugin, the built-in model. Never "not used": the switch is not part of it.
+    static func choiceValue(_ feature: ModelFeature, in document: JSONValue) -> String {
+        var shown = FeatureState(document)
+        shown.dropHidden()
+        let active = shown.plugins[feature.role] ?? ""
+        if !featureOn(feature, in: document), let paused = FeatureState(document).paused[feature], !paused.isEmpty {
+            return paused
+        }
+        return active.isEmpty ? builtinChoice(feature, in: document) : active
+    }
+
+    /// The switch (set_feature_enabled): off moves a chosen plugin to the paused key (and
+    /// learning.translator / voice.enable off); on moves it back, or turns the built-in model on, with
+    /// `defaultDevice` for a translator without a device (R4). `startsTranslator`: the built-in
+    /// translator was turned on (the caller tries it on that device).
+    static func settingFeature(_ feature: ModelFeature, on: Bool, in document: JSONValue,
+                               defaultDevice: String = "") -> (edits: [(ConfigKey, JSONValue)], startsTranslator: Bool) {
+        let before = FeatureState(document)
+        var state = before
+        state.dropHidden()
+        var starts = false
+        let role = feature.role
+        if !on {
+            if let active = state.plugins[role], !active.isEmpty { state.paused[feature] = active }
+            state.plugins[role] = ""
+            if feature == .translate { state.translator = false } else { state.voiceEnable = false }
+        } else {
+            if let paused = state.paused[feature], !paused.isEmpty {
+                state.plugins[role] = paused
+                state.paused[feature] = ""
+            }
+            if feature == .voice {
+                state.voiceEnable = true
+            } else if state.plugins[role]?.isEmpty ?? true {
+                state.translator = true
+                state.ensureKnownDevice(defaultDevice)
+                starts = true
             } else {
-                out.append((VoiceKeys.enable, .bool(false)))
+                state.translator = false  // the plugin translates
             }
         }
-        return out
+        state.deriveEnable()
+        return (state.edits(from: before), starts)
+    }
+
+    /// Only the choice (write_choice, R7): a plugin goes to plugins.X while the feature is on, else to
+    /// the paused key; a built-in model clears both (voice: voice.model names it). The switch stays:
+    /// the built-in translator chosen while translation is on turns learning.translator on (with
+    /// `defaultDevice` when none is set; `startsTranslator`), a plugin then turns it off.
+    static func writingChoice(_ feature: ModelFeature, _ value: String, in document: JSONValue,
+                              defaultDevice: String = "") -> (edits: [(ConfigKey, JSONValue)], startsTranslator: Bool) {
+        let on = featureOn(feature, in: document)
+        let before = FeatureState(document)
+        var state = before
+        state.dropHidden()
+        var starts = false
+        let role = feature.role
+        if let plugin = RoleValue.plugin(of: value) {
+            if on {
+                state.plugins[role] = plugin
+                state.paused[feature] = ""
+                if feature == .translate { state.translator = false }
+            } else {
+                state.paused[feature] = plugin
+                state.plugins[role] = ""
+            }
+        } else {
+            state.plugins[role] = ""
+            state.paused[feature] = ""
+            if feature == .voice {
+                state.voiceModel = (value == RoleValue.qwen ? VoiceModelKind.qwen : .senseVoice).rawValue
+            } else if on {
+                state.translator = true
+                state.ensureKnownDevice(defaultDevice)
+                starts = true
+            }
+        }
+        state.deriveEnable()
+        return (state.edits(from: before), starts)
+    }
+
+    /// R6 (fallback_choice): a model in use deleted, or "fix" on a plugin that is gone. Another
+    /// downloaded built-in model takes over (voice: the one voice.model names first, then the other),
+    /// the switch as it was; without one the feature goes off and the choice back to the built-in
+    /// model. Never a plugin. `installed(value)`: whether that built-in model is downloaded now.
+    /// `to`: the value switched to, "" when the feature went off.
+    static func fallingBack(_ feature: ModelFeature, in document: JSONValue, defaultDevice: String = "",
+                            installed: (String) -> Bool) -> (edits: [(ConfigKey, JSONValue)], to: String) {
+        var candidates: [String]
+        if feature == .translate {
+            candidates = [RoleValue.translator]
+        } else {
+            let first = builtinChoice(.voice, in: document)
+            candidates = [first, first == RoleValue.qwen ? RoleValue.senseVoice : RoleValue.qwen]
+        }
+        let on = featureOn(feature, in: document)
+        let before = FeatureState(document)
+        for value in candidates where installed(value) {
+            var state = before
+            state.dropHidden()
+            state.plugins[feature.role] = ""
+            state.paused[feature] = ""
+            if feature == .voice {
+                state.voiceModel = (value == RoleValue.qwen ? VoiceModelKind.qwen : .senseVoice).rawValue
+            } else {
+                state.translator = on
+                // R4 (ensure_translator_device): the built-in translator taking over gets a device.
+                if on { state.ensureKnownDevice(defaultDevice) }
+            }
+            state.deriveEnable()
+            return (state.edits(from: before), value)
+        }
+        var state = before
+        state.dropHidden()
+        if let active = state.plugins[feature.role], !active.isEmpty { state.paused[feature] = active }
+        state.plugins[feature.role] = ""
+        if feature == .translate { state.translator = false } else { state.voiceEnable = false }
+        state.paused[feature] = ""
+        state.deriveEnable()
+        return (state.edits(from: before), "")
+    }
+
+    /// `id` is chosen for a scenario, or kept for a switched-off translation or voice (names_plugin):
+    /// a delete or an update must take it out of both.
+    static func names(_ id: String, in document: JSONValue) -> Bool {
+        guard !id.isEmpty else { return false }
+        let state = FeatureState(document)
+        return state.plugins.values.contains(id) || state.paused.values.contains(id)
     }
 
     // MARK: The text before the caret

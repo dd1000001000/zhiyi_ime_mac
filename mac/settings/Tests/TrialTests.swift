@@ -109,7 +109,7 @@ func registerTrialTests() {
         TestKit.expectEqual(key(bench.learning.translatorHint), "learning.translator_hint")
         TestKit.expect(!bench.model.translatorCheck())
         TestKit.expect(!bench.model.isEnabled("learning.translator_device"))
-        TestKit.expect(!bench.learning.canPressTranslator && !bench.learning.canImportTranslator
+        TestKit.expect(!bench.learning.canPressTranslator && !bench.learning.canImport
                        && !bench.learning.canRemoveTranslator)
         bench.scripted.hold(false)
         await bench.tried()
@@ -169,14 +169,28 @@ func registerTrialTests() {
         TestKit.expect(empty.scripted.translatorCalls.isEmpty && bare.scripted.translatorCalls.isEmpty)
     }
 
-    TestKit.test("trial: a downloaded translation model is turned on and tried") {
+    // Windows 1.8.2 (R5): a download does not turn the translator on, so nothing is tried then; an
+    // update of the model in use is tried on its device.
+    TestKit.test("trial: a downloaded translation model is not turned on; an update of the one in use is tried") {
         let bench = await TrialBench.make(translator: false)
-        let model = testBytes(2000, seed: 3)
-        bench.release.publish(translatorManifest(version: 6, model: packFile("m6.gguf", model)), at: "translator/translator.json")
-        bench.release.server.put("translator/m6.gguf", model)
+        @MainActor func publish(_ version: Int) {
+            let model = testBytes(2000, seed: UInt64(version))
+            bench.release.publish(translatorManifest(version: version, model: packFile("m\(version).gguf", model)),
+                                  at: "translator/translator.json")
+            bench.release.server.put("translator/m\(version).gguf", model)
+        }
+        publish(6)
         await bench.packs.press(.translator)?.value
         await bench.tried()
+        TestKit.expect(!bench.on() && bench.scripted.translatorCalls.isEmpty)
+        bench.turnOn()
+        await bench.tried()
         TestKit.expectEqual(bench.scripted.translatorCalls, [["translator", "m6.gguf", "zhiyi-mt-1", "metal"]])
+        publish(7)
+        await bench.packs.press(.translator)?.value
+        await bench.packs.press(.translator)?.value
+        await bench.tried()
+        TestKit.expectEqual(bench.scripted.translatorCalls.last, ["translator", "m7.gguf", "zhiyi-mt-1", "metal"])
         TestKit.expect(bench.on())
     }
 
@@ -197,7 +211,7 @@ func registerTrialTests() {
         TestKit.expectEqual(bench.voice.trialLine, .key("voice.device_cpu_result", args: ["", "124"]))
         TestKit.expect(!bench.voice.trialFailed && !bench.voice.testing)
         TestKit.expect(bench.model.isEnabled("voice.language") && bench.voice.canRemove(.senseVoice))
-        TestKit.expect(bench.model.bool("voice.enable"))
+        TestKit.expect(!bench.model.bool("voice.enable"), "a download does not turn voice input on (R5)")
         // The other model says nothing of it.
         _ = bench.model.request("voice.model", .string("qwen3-asr"))
         TestKit.expect(bench.voice.trialLine == nil)
@@ -221,7 +235,7 @@ func registerTrialTests() {
         await bench.packs.press(.voice(.senseVoice))?.value
         await bench.voice.trial?.value
         TestKit.expectEqual(key(bench.voice.trialLine), "voice.model_failed")
-        TestKit.expect(bench.voice.trialFailed && bench.model.bool("voice.enable"))
+        TestKit.expect(bench.voice.trialFailed && !bench.model.bool("voice.enable"))
         // Choosing a model again says the usual things (show_voice_device).
         _ = bench.model.request("voice.model", .string("qwen3-asr"))
         _ = bench.model.request("voice.model", .string("sensevoice"))

@@ -16,6 +16,7 @@
 
 #include <cxxime/key_event.h>
 #include <cxxime/logging.h>
+#include <cxxime/pinyin_typo.h>
 #include <cxxime/symbol_table.h>
 #include <cxxime/uv_mode.h>
 
@@ -216,6 +217,7 @@ void Context::reset() {
     commit_learning_plan_ = {};
     requested_candidate_index_.reset();
     requested_navigation_.reset();
+    corrected_input_.clear();
 }
 
 bool Context::commit_candidate(int index) {
@@ -237,7 +239,7 @@ bool Context::commit_entry(const CandidateEntry& entry) {
 }
 
 bool Context::commit_selection(const TextSelectionAction& action) {
-    if (!composition_.finalize_candidate(action, committed_text)) {
+    if (!composition_.finalize_candidate(action, committed_text, word_spacing_)) {
         return false;
     }
     composition_.set_scheme(ime_scheme_);
@@ -248,8 +250,8 @@ bool Context::commit_selection(const TextSelectionAction& action) {
 }
 
 bool Context::finalize_raw(CommitSource source) {
-    CommitLearningPlan learning_plan = make_raw_learning_plan(composition_);
-    if (!composition_.finalize_raw(committed_text)) {
+    CommitLearningPlan learning_plan = raw_learning_plan();
+    if (!composition_.finalize_raw(committed_text, word_spacing_)) {
         return false;
     }
     composition_.set_scheme(ime_scheme_);
@@ -287,7 +289,7 @@ std::string Context::commit() {
     return text;
 }
 
-std::pair<std::string, CommitSource> Context::commit_with_source() {
+std::pair<std::string, CommitSource> Context::commit_with_source(const CandidateEntry* chosen) {
     std::string text;
     CommitSource source = commit_source_;
     bool finalized = false;
@@ -299,15 +301,15 @@ CommitLearningPlan learning_plan;
     } else if (translation_.aux_error) {  // also uppercase letters read as an aux code
         // F1 error state: no candidate matches, so none is committed; the text as typed (with
         // the lead key and the letters), its case kept as Enter keeps it.
-        learning_plan = make_raw_learning_plan(composition_);
-        if (composition_.finalize_raw(text)) {
+        learning_plan = raw_learning_plan();
+        if (composition_.finalize_raw(text, word_spacing_)) {
             source = CommitSource::kRawCodePreserveCase;
             finalized = true;
             generated_learning_plan = true;
         }
     } else {
         bool finalized_candidate = false;
-        const CandidateEntry* entry = candidate_entry(highlighted());
+        const CandidateEntry* entry = chosen ? chosen : highlighted_entry();
         const CompositionScheme scheme = composition_scheme();
         const auto* action =
             entry ? std::get_if<TextSelectionAction>(&entry->selection) : nullptr;
@@ -316,7 +318,7 @@ CommitLearningPlan learning_plan;
                 learning_plan = make_candidate_learning_plan(composition_, *action);
             }
             if (action->consumed_input_bytes == active_input().size() &&
-                composition_.finalize_candidate(*action, text)) {
+                composition_.finalize_candidate(*action, text, word_spacing_)) {
                 source = CommitSource::kCandidate;
                 finalized_candidate = true;
                 finalized = true;
@@ -327,7 +329,7 @@ CommitLearningPlan learning_plan;
                 assert(!aux_active());
                 CompositionState next = composition_;
                 learning_plan = make_partial_raw_learning_plan(composition_, *action);
-                if (next.confirm_prefix(*action) && next.finalize_raw(text)) {
+                if (next.confirm_prefix(*action) && next.finalize_raw(text, word_spacing_)) {
                     composition_ = std::move(next);
                     source = CommitSource::kCandidate;
                     finalized_candidate = true;
@@ -337,9 +339,9 @@ CommitLearningPlan learning_plan;
             }
         }
         if (!finalized_candidate) {
-            learning_plan = make_raw_learning_plan(composition_);
+            learning_plan = raw_learning_plan();
         }
-        if (!finalized_candidate && composition_.finalize_raw(text)) {
+        if (!finalized_candidate && composition_.finalize_raw(text, word_spacing_)) {
             source = scheme == CompositionScheme::kInlineAscii
                          ? CommitSource::kRawCodePreserveCase
                          : CommitSource::kRawCode;
@@ -356,6 +358,7 @@ CommitLearningPlan learning_plan;
     committed_text.clear();
     clear_translation();
     reset_pagination();
+    close_expanded_panel();
     commit_source_ = CommitSource::kRawCode;
     composition_origin_.reset();
     if (generated_learning_plan) {
@@ -364,14 +367,30 @@ CommitLearningPlan learning_plan;
     return {std::move(text), source};
 }
 
+void Context::note_commit(std::string_view text) {
+    if (text.empty()) return;
+    // Now the character before the caret: a letter there counts as English, as a read one does.
+    word_spacing_.left = caret_edge(last_edge(text, false).ch);
+}
+
 void Context::update_candidates(CandidatePage&& page) {
     update_translation(make_translation_result(std::move(page), active_input().size()));
+}
+
+CommitLearningPlan Context::raw_learning_plan() const {
+    CommitLearningPlan plan = make_raw_learning_plan(composition_);
+    if (!corrected_input_.empty() && corrected_input_ == active_input()) plan.typo_suppression = corrected_input_;
+    return plan;
 }
 
 void Context::update_translation(TranslationResult&& result) {
     const int highlight_count = highlight_count_after_page_change_;
     highlight_count_after_page_change_ = 0;
     translation_ = std::move(result);
+    if (std::any_of(translation_.entries.begin(), translation_.entries.end(),
+                    [](const CandidateEntry& entry) { return reads_corrected(entry); })) {
+        corrected_input_ = active_input();
+    }
     const int selectable_count = selectable_candidate_count();
     const int count = candidate_count();
     if (count <= 0) {
@@ -401,6 +420,35 @@ void Context::replace_composition(CompositionState&& state, TranslationResult&& 
     visible_candidate_count = 0;
     requested_navigation_.reset();
     update_translation(std::move(result));
+}
+
+void Context::close_expanded_panel() {
+    if (!expanded_panel_.open) return;
+    const std::uint64_t revision = expanded_panel_.revision + 1;
+    expanded_panel_ = {};
+    expanded_panel_.revision = revision;
+}
+
+const CandidateEntry* Context::expanded_highlight_cell() const {
+    const ExpandedPanelState& panel = expanded_panel_;
+    if (!panel.open || panel.highlighted < panel.grid_offset || !is_composing() ||
+        panel.composition_revision != preedit_revision() || panel.caret != preedit_cursor() ||
+        panel.row0_offset != page_offset()) {
+        return nullptr;
+    }
+    const int at = panel.highlighted - panel.cells_offset;  // the highlighted row is on screen
+    if (at < 0 || at >= static_cast<int>(panel.cells.size())) return nullptr;
+    return &panel.cells[static_cast<std::size_t>(at)];
+}
+
+const CandidateEntry* Context::highlighted_entry() const {
+    const CandidateEntry* cell = expanded_highlight_cell();
+    return cell ? cell : candidate_entry(highlighted());
+}
+
+void Context::set_highlighted(int index) {
+    if (index < 0 || index >= selectable_candidate_count() || translation_.aux_error) return;
+    translation_.highlighted = index;
 }
 
 void Context::reset_pagination() {

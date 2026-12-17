@@ -30,7 +30,10 @@
 #include <cxxime/config.h>
 #include <cxxime/data_path.h>
 #include <cxxime/english_lexicon.h>
+#include <cxxime/fuzzy_pinyin.h>
 #include <cxxime/pinyin_composer.h>
+#include <cxxime/pinyin_typo.h>
+#include <cxxime/reading_penalty.h>
 #include <cxxime/segmentor.h>
 #include <cxxime/translation_result.h>
 
@@ -538,6 +541,12 @@ size_t utf8_length(const std::string& s) {
 // (head_max_len 256 tokens), which then cuts every option short.
 constexpr size_t kMaxSentenceOptions = 8;
 
+// A Latin letter of a letter word (U盘): the model writes no Latin letters (laya::kLatinLetterId).
+bool is_latin_letter(const std::string& utf8_char) {
+    return utf8_char.size() == 1 && ((utf8_char[0] >= 'A' && utf8_char[0] <= 'Z') ||
+                                     (utf8_char[0] >= 'a' && utf8_char[0] <= 'z'));
+}
+
 std::string letters_only(const std::string& code) {
     std::string out;
     for (char c : code)
@@ -556,9 +565,62 @@ std::vector<laya::Unit> pinyin_units(const laya::Reranker& model, const std::str
     return units;
 }
 
+// "zhong:guo", as Candidate::syllables.
+std::string join_syllables(const std::vector<std::string>& syllables) {
+    std::string out;
+    for (const auto& s : syllables) out += (out.empty() ? "" : ":") + s;
+    return out;
+}
+
+// The model's units of `syllables` as typed in `code` (laya::slot_units, `erhua` its 儿 slots); when the
+// code does not spell them so (shuangpin keys, a fuzzy reading): every syllable as typed in full.
+std::vector<laya::Unit> units_or_full(const std::vector<std::string>& syllables, const std::string& code,
+                                      uint32_t* erhua, char erhua_key) {
+    std::vector<laya::Unit> units = laya::slot_units(syllables, code, erhua, erhua_key);
+    if (units.empty()) {
+        for (const auto& s : syllables) units.push_back({'f', s});
+    }
+    return units;
+}
+
+// The last unit typed in full read as a prefix too (p:zu: every syllable it starts, for 座 zuo): true, and
+// `units` ends in that p: unit, when the prefix reads more than the syllable does (zhong starts no other).
+bool read_last_as_prefix(const laya::UnifiedVocab& vocab, std::vector<laya::Unit>& units) {
+    if (units.empty() || units.back().kind != 'f') return false;
+    const int64_t full = vocab.unit_id(units.back());
+    const int64_t prefix = vocab.unit_id({'p', units.back().text});
+    if (!full || !prefix || vocab.allowed(prefix) == vocab.allowed(full)) return false;
+    units.back().kind = 'p';
+    return true;
+}
+
+// Fuzzy pinyin: the penalty units of a candidate's reading of the input it covers (0: read as typed, or
+// fuzzy pinyin off).
+double fuzzy_units(const FuzzyPinyin* fuzzy, const CandidateEntry& entry, const std::string& input) {
+    const TextSelectionAction* a = text_action(entry);
+    if (!fuzzy || !a || a->consumed_input_bytes == 0 || a->consumed_input_bytes > input.size() ||
+        entry.candidate.syllables.empty() || entry.candidate.source != CandidateSource::kPinyin)
+        return 0.0;
+    // A typo correction reads its own letters (input_code: the keys with the change, perhaps one key
+    // more or less than it consumes), not the keys typed.
+    const std::string letters =
+        reads_corrected(entry) ? entry.candidate.input_code : input.substr(0, a->consumed_input_bytes);
+    return fuzzy->reading_units(letters, entry.candidate.syllables);
+}
+
+// Read as typed: no fuzzy spelling, no key changed (issue #64). The decoder writes sentences for such
+// readings only.
+bool reads_as_typed(const FuzzyPinyin* fuzzy, const CandidateEntry& entry, const std::string& input) {
+    return !(fuzzy_units(fuzzy, entry, input) > 0.0) && !reads_corrected(entry);
+}
+
 std::string continuation_key(const std::string& context, const std::vector<laya::Unit>& units) {
     std::string key = context + '\x1f';
-    for (const auto& u : units) key += u.kind + u.text + ':';
+    for (const auto& u : units) {
+        key += u.kind + u.text;
+        for (const auto& syllable : u.syllables) key += '|' + syllable;  // a set slot's
+        key += ':';
+    }
     return key;
 }
 
@@ -735,6 +797,9 @@ struct PathSentences {
     std::vector<laya::ScoredSentence> rows;
     // A decoder-composing model's: the page's other candidates on this path, on the rows' scale (NaN: cannot spell).
     std::unordered_map<std::string, double> others;
+    // A set reading's (fuzzy pinyin, ComposeScorer::read_paths): per slot the readings it may write, the syllable as
+    // typed first (alone: an ordinary slot). Empty for any other path.
+    std::vector<std::vector<FuzzyReading>> set_slots;
 };
 
 constexpr size_t kModelSentenceChars = 3;  // characters kept per slot (bench sim_free_sentences.py)
@@ -767,10 +832,7 @@ public:
         // characters being all those an expansion can start with.
         const std::string code = letters_only(path.input_code ? *path.input_code : input);
         uint32_t erhua = 0;  // the slots of a 儿 typed as r (huar)
-        std::vector<laya::Unit> units = laya::slot_units(*path.syllables, code, &erhua, erhua_key_);
-        if (units.empty()) {  // shuangpin keys, a fuzzy reading: every syllable as typed in full
-            for (const auto& s : *path.syllables) units.push_back({'f', s});
-        }
+        std::vector<laya::Unit> units = units_or_full(*path.syllables, code, &erhua, erhua_key_);
         const std::string key = continuation_key(context_, units);
         auto it = cache_.find(key);
         if (it == cache_.end()) {
@@ -821,7 +883,9 @@ public:
     bool row_ln_p(const PathSentences& ps, const std::string& text, double& ln_p) const {
         const laya::UnifiedVocab& vocab = *model_->vocab();
         std::vector<int> ids;
-        for (const auto& c : laya::utf8_chars(text)) ids.push_back(vocab.char_index(c));
+        for (const auto& c : laya::utf8_chars(text)) {
+            ids.push_back(is_latin_letter(c) ? laya::kLatinLetterId : vocab.char_index(c));
+        }
         return ps.scores && laya::sentence_ln_p(*ps.scores, ids, ln_p);
     }
 
@@ -832,8 +896,13 @@ public:
         const laya::UnifiedVocab& vocab = *model_->vocab();
         ln_p = 0.0;
         for (size_t i = 0; i < chars.size(); ++i) {
+            const std::vector<float>& row = (*current_)[start + i];
+            if (is_latin_letter(chars[i])) {
+                ln_p += laya::latin_letter_ln_p(row);
+                continue;
+            }
             const int k = vocab.char_index(chars[i]);
-            ln_p += k < 0 ? -20.0 : static_cast<double>((*current_)[start + i][static_cast<size_t>(k)]);
+            ln_p += k < 0 ? -20.0 : static_cast<double>(row[static_cast<size_t>(k)]);
         }
         return true;
     }
@@ -863,10 +932,7 @@ private:
         if (erhua) scores = only_er_child(scores, erhua);
         if (!scores) return;
         PathSentences ps;
-        for (const auto& s : *path.syllables) {
-            if (!ps.syllables.empty()) ps.syllables += ':';
-            ps.syllables += s;
-        }
+        ps.syllables = join_syllables(*path.syllables);
         ps.code = path.input_code ? *path.input_code : input;
         if (path.input_code) ps.input_code = *path.input_code;
         ps.scores = scores;
@@ -880,12 +946,7 @@ private:
     // composition (in the background as the paths'), not counted in laya.continuation_paths.
     void add_prefix_reading(const CompositionPath& path, const std::string& input, std::vector<laya::Unit> units,
                             uint32_t erhua) {
-        if (units.empty() || units.back().kind != 'f') return;
-        const laya::UnifiedVocab& vocab = *model_->vocab();
-        const int64_t full = vocab.unit_id(units.back());
-        const int64_t prefix = vocab.unit_id({'p', units.back().text});
-        if (!full || !prefix || vocab.allowed(prefix) == vocab.allowed(full)) return;  // zhong starts no other
-        units.back().kind = 'p';
+        if (!read_last_as_prefix(*model_->vocab(), units)) return;
         const std::string key = continuation_key(context_, units);
         SlotScores scores = cached_continuation(key);
         if (!scores && background_) {
@@ -974,10 +1035,7 @@ public:
             return false;
         }
         const std::string code = letters_only(path.input_code ? *path.input_code : input);
-        std::vector<laya::Unit> units = laya::slot_units(*path.syllables, code, nullptr, erhua_key_);
-        if (units.empty()) {
-            for (const auto& s : *path.syllables) units.push_back({'f', s});
-        }
+        std::vector<laya::Unit> units = units_or_full(*path.syllables, code, nullptr, erhua_key_);
         const std::string key = continuation_key(context_, units);
         auto it = cache_.find(key);
         if (it == cache_.end()) {
@@ -1026,6 +1084,10 @@ public:
 
     bool char_ln_p(size_t prefix, const std::string& utf8_char, double& ln_p) const override {
         if (prefix >= ln_p_.size()) return false;
+        if (is_latin_letter(utf8_char)) {
+            ln_p = laya::latin_letter_ln_p(ln_p_[prefix]);
+            return true;
+        }
         const int k = model_->vocab()->char_index(utf8_char);
         if (k < 0 || static_cast<size_t>(k) >= ln_p_[prefix].size()) {
             ln_p = -20.0;  // a character the model does not write
@@ -1100,11 +1162,16 @@ public:
     // The candidates covering the whole input, in page order: their readings as typed (slot_units; every
     // syllable in full when the code does not spell them: shuangpin keys, a fuzzy reading), distinct, at most
     // laya.continuation_paths; the first also with its last syllable as a prefix (as the head's
-    // add_prefix_reading), not counted, except in shuangpin.
+    // add_prefix_reading), not counted. Not in shuangpin (`model_pinyin` set): there a syllable takes its two keys,
+    // so one typed in full is finished (hx is hua; huan is hr) and that prefix would only lengthen it (浇花
+    // ...jnhx read as 交换). There the candidates' codes are their own pinyin: a path keeps a prefix only for a
+    // syllable whose keys are not all typed (d for dang), never a longer one.
     // The candidates promote_model_sentence may find first (the word choice picks among the first
     // laya_candidate_count() covering the input; pinned ones never move) are scored on the paths too, on the rows'
     // scale, when the decoder did not write them.
-    void read_paths(const std::string& input, const std::string& model_pinyin, const TranslationResult& result) {
+    // Fuzzy pinyin (`fuzzy`): see add_fuzzy_paths; a candidate read through fuzzy spellings is no path of its own.
+    void read_paths(const std::string& input, const std::string& model_pinyin, const TranslationResult& result,
+                    const FuzzyPinyin* fuzzy) {
         const size_t max_slots = static_cast<size_t>((std::max)(0, model_->vocab()->max_slots()));
         rivals_.clear();
         for (size_t i = 0; i < (std::min)(result.entries.size(), candidate_limit_); ++i) {
@@ -1117,45 +1184,60 @@ public:
         }
         std::unordered_set<std::string> seen;
         size_t paths = 0;
+        if (fuzzy) add_fuzzy_paths(input, result, *fuzzy, max_slots, seen, paths);
         for (const CandidateEntry& entry : result.entries) {
             if (paths >= max_paths_) break;
             const TextSelectionAction* a = text_action(entry);
             const Candidate& c = entry.candidate;
             if (!a || a->consumed_input_bytes != input.size() || c.text.empty() || c.syllables.empty()) continue;
+            // A fuzzy or typo reading's sentences come from the dictionary's composer.
+            if (!reads_as_typed(fuzzy, entry, input)) continue;
             const std::vector<std::string> syllables = laya::split_syllables(c.syllables);
             if (syllables.size() < min_syllables_ || syllables.size() > max_slots) continue;
             const std::string code =
                 letters_only(!c.input_code.empty() ? c.input_code : model_pinyin.empty() ? input : model_pinyin);
             uint32_t erhua = 0;  // the slots of a 儿 typed as r (huar)
-            std::vector<laya::Unit> units = laya::slot_units(syllables, code, &erhua, erhua_key_);
-            if (units.empty()) {
-                erhua = 0;
-                for (const auto& s : syllables) units.push_back({'f', s});
-            }
+            std::vector<laya::Unit> units = units_or_full(syllables, code, &erhua, erhua_key_);
             const std::string key = compose_key(context_, units, erhua, settings_);
             if (!seen.insert(key).second) continue;
             PathSentences ps;
-            for (const auto& s : syllables) {
-                if (!ps.syllables.empty()) ps.syllables += ':';
-                ps.syllables += s;
-            }
+            ps.syllables = join_syllables(syllables);
             ps.code = c.code.empty() ? input : c.code;
             ps.input_code = c.input_code;
             const bool first = paths++ == 0;
             add_path(key, units, erhua, ps);
-            // The first path's last syllable typed in full may be unfinished ("...zu" for 座 zuo).
-            const laya::UnifiedVocab& vocab = *model_->vocab();
-            // Not in shuangpin (model_pinyin given): two keys make a syllable, so a longer reading is never meant
-            // ("hx" is hua; huan is "hr").
-            if (!model_pinyin.empty()) continue;
-            if (!first || units.back().kind != 'f' || (erhua & (1u << ((units.size() - 1) & 31)))) continue;
-            const int64_t full = vocab.unit_id(units.back());
-            const int64_t prefix = vocab.unit_id({'p', units.back().text});
-            if (!full || !prefix || vocab.allowed(prefix) == vocab.allowed(full)) continue;
-            units.back().kind = 'p';
+            // The first path's last syllable typed in full may be unfinished ("...zu" for 座 zuo); in full pinyin
+            // only (above).
+            if (!first || !model_pinyin.empty() || (erhua & (1u << ((units.size() - 1) & 31))) ||
+                !read_last_as_prefix(*model_->vocab(), units)) {
+                continue;
+            }
             const std::string prefix_key = compose_key(context_, units, erhua, settings_);
             if (seen.insert(prefix_key).second) add_path(prefix_key, units, erhua, ps);
         }
+    }
+
+    // A set reading's sentence `text`: per character, the cheapest reading of its slot that writes it (a character
+    // no reading writes: one unit). Its units summed; `syllables`, when given, gets the syllables read (a:b:c).
+    double set_units(const PathSentences& ps, const std::string& text, std::string* syllables = nullptr) const {
+        const laya::UnifiedVocab& vocab = *model_->vocab();
+        const std::vector<std::string> chars = laya::utf8_chars(text);
+        double units = 0.0;
+        std::vector<std::string> read;
+        for (size_t i = 0; i < ps.set_slots.size(); ++i) {
+            const std::vector<FuzzyReading>& slot = ps.set_slots[i];
+            const int c = i < chars.size() ? vocab.char_index(chars[i]) : -1;
+            const FuzzyReading* best = nullptr;
+            for (const FuzzyReading& r : slot) {
+                const int64_t id = vocab.unit_id({'f', r.syllable});
+                if (c >= 0 && id && vocab.allowed(id)[static_cast<size_t>(c)] && (!best || r.units < best->units))
+                    best = &r;
+            }
+            if (slot.size() > 1 && c >= 0) units += best ? best->units : 1.0;
+            read.push_back(best && slot.size() > 1 ? best->syllable : slot.front().syllable);
+        }
+        if (syllables) *syllables = join_syllables(read);
+        return units;
     }
 
     const std::string& context() const { return context_; }
@@ -1177,6 +1259,67 @@ public:
     }
 
 private:
+    // Fuzzy pinyin, before the page's paths: the input's syllables as typed, when no candidate for the whole input
+    // reads them so (fuzzy sentences may fill the page; counted in laya.continuation_paths), and the set reading of
+    // them (not counted): each syllable with fuzzy readings becomes a set slot that may write any of them, so one
+    // decoder call weighs every mix of typed and fuzzy syllables.
+    void add_fuzzy_paths(const std::string& input, const TranslationResult& result, const FuzzyPinyin& fuzzy,
+                         size_t max_slots, std::unordered_set<std::string>& seen, size_t& paths) {
+        const std::string letters = letters_only(input);
+        std::vector<std::string> page_typed;  // the first candidate's for the whole input read as typed
+        for (const CandidateEntry& e : result.entries) {
+            const TextSelectionAction* a = text_action(e);
+            if (!a || a->consumed_input_bytes != input.size() || e.candidate.text.empty() ||
+                e.candidate.syllables.empty() || !reads_as_typed(&fuzzy, e, input))
+                continue;
+            page_typed = laya::split_syllables(e.candidate.syllables);
+            if (!laya::slot_units(page_typed, letters, nullptr, erhua_key_).empty()) break;
+            page_typed.clear();
+        }
+        const std::vector<std::string> typed = fuzzy.typed_syllables(letters);
+        if (page_typed.empty() && typed.size() >= min_syllables_ && typed.size() <= max_slots) {
+            uint32_t erhua = 0;
+            const std::vector<laya::Unit> units = laya::slot_units(typed, letters, &erhua, erhua_key_);
+            const std::string key = compose_key(context_, units, erhua, settings_);
+            if (!units.empty() && seen.insert(key).second) {
+                PathSentences ps;
+                ps.syllables = join_syllables(typed);
+                ps.code = input;
+                ++paths;
+                add_path(key, units, erhua, std::move(ps));
+            }
+        }
+        // The set reading.
+        const std::vector<std::string>& base = typed.empty() ? page_typed : typed;
+        if (base.size() < min_syllables_ || base.size() > max_slots) return;
+        uint32_t erhua = 0;
+        std::vector<laya::Unit> units = laya::slot_units(base, letters, &erhua, erhua_key_);
+        const laya::UnifiedVocab& vocab = *model_->vocab();
+        PathSentences ps;
+        ps.syllables = join_syllables(base);
+        ps.code = input;
+        bool any = false;
+        for (size_t i = 0; i < units.size(); ++i) {
+            std::vector<FuzzyReading> readings = {{base[i]}};
+            if (units[i].kind == 'f' && !(erhua & (1u << (i & 31)))) readings = fuzzy.readings(base[i]);
+            if (readings.size() > 1) {
+                // The encoder reads the readings' common initial (p:s for san / shan / sang / shang), else the
+                // syllable as typed.
+                const std::string initial(1, base[i][0]);
+                const bool same_initial = std::all_of(readings.begin(), readings.end(), [&](const FuzzyReading& r) {
+                    return r.syllable[0] == base[i][0];
+                });
+                units[i] = same_initial && vocab.unit_id({'p', initial}) ? laya::Unit{'p', initial}
+                                                                         : laya::Unit{'f', base[i]};
+                for (const FuzzyReading& r : readings) units[i].syllables.push_back(r.syllable);
+                any = true;
+            }
+            ps.set_slots.push_back(std::move(readings));
+        }
+        const std::string key = compose_key(context_, units, erhua, settings_);
+        if (any && seen.insert(key).second) add_path(key, units, erhua, std::move(ps));
+    }
+
     void add_path(const std::string& key, const std::vector<laya::Unit>& units, uint32_t erhua, PathSentences ps) {
         // The page's candidates of this path's length: the ones it may have to weigh.
         std::vector<std::string> texts;
@@ -1282,10 +1425,10 @@ std::unique_ptr<SpanScorer> LayaRerank::span_scorer(const Config& config, const 
 }
 
 bool LayaRerank::prepare_sentences(const Config& config, const std::string& input, const std::string& model_pinyin,
-                                   const TranslationResult& result, SpanScorer& scorer) {
+                                   const TranslationResult& result, SpanScorer& scorer, const FuzzyPinyin* fuzzy) {
     auto* composed = dynamic_cast<ComposeScorer*>(&scorer);
     if (!composed || !config.laya.enable || !laya_needs(config).sentences) return false;
-    composed->read_paths(input, model_pinyin, result);
+    composed->read_paths(input, model_pinyin, result, fuzzy);
     return true;
 }
 
@@ -1391,7 +1534,9 @@ bool LayaRerank::apply(const Config& config, const std::string& context, const s
     }
     // laya.exact_pinyin_first (issue #34): when one of them spells the input exactly, only such a
     // candidate goes first (先 for "xian", not 想 completing xiang).
-    auto exact = [&](size_t i) { return i < options.exact.size() && options.exact[i]; };
+    auto exact = [&](size_t i) {
+        return options.spells_exactly && options.spells_exactly(result.entries[i].candidate);
+    };
     bool any_exact = false;
     for (size_t i = 0; i < limit; ++i)
         if (covers_input(i) && in_group(i) && exact(i)) any_exact = true;
@@ -1439,6 +1584,12 @@ bool LayaRerank::apply(const Config& config, const std::string& context, const s
                            lead.composed_score < 0 &&
                            utf8_length(lead.text) >= static_cast<size_t>((std::max)(1, lc.sentence_min_chars));
     if (sentences && idx.size() > kMaxSentenceOptions) idx.resize(kMaxSentenceOptions);
+    // Fuzzy pinyin: each compared candidate's penalty units (0: read as typed).
+    std::vector<double> fuzzy(idx.size(), 0.0);
+    for (size_t k = 0; k < idx.size(); ++k) fuzzy[k] = fuzzy_units(options.fuzzy, result.entries[idx[k]], input);
+    // Issue #64 typo correction: a candidate read with a key changed (pinyin_typo.h).
+    std::vector<bool> corrected(idx.size(), false);
+    for (size_t k = 0; k < idx.size(); ++k) corrected[k] = reads_corrected(result.entries[idx[k]]);
 
     // 2. Score with the model (cached).
     const std::string pinyin = options.slots ? pinyin_for_model(model_pinyin.empty() ? input : model_pinyin)
@@ -1450,26 +1601,22 @@ bool LayaRerank::apply(const Config& config, const std::string& context, const s
                       (ngram ? std::to_string(lc.ngram_weight) : std::string());
     // One kind only: its own cache entries (the default key stays as it always was).
     if (!both_kinds) key += std::string("\x1d") + (options.score_sentences ? "S" : "W");
-    for (size_t i : idx) {
-        texts.push_back(result.entries[i].candidate.text);
+    for (size_t k = 0; k < idx.size(); ++k) {
+        texts.push_back(result.entries[idx[k]].candidate.text);
         key += '\x1f' + texts.back();
+        if (fuzzy[k] > 0.0) key += '\x1c' + std::to_string(fuzzy[k]);
+        if (corrected[k]) key += "\x1c~";
     }
-    // The composer's score of each candidate (ln, as composed_word_score): a sentence's own, a
-    // dictionary word's as a one-word sentence; anything else (a learned or user word) gets the
-    // best of the others, so only the model weighs it.
+    // The composer's score of each candidate (composed_reading_score); anything else (a learned or
+    // user word) gets the best of the others, so only the model weighs it.
     std::vector<double> composed(idx.size(), 0.0);
     if (sentences) {
         double best = -1e300;
         std::vector<bool> known(idx.size(), false);
         for (size_t k = 0; k < idx.size(); ++k) {
-            const Candidate& c = result.entries[idx[k]].candidate;
-            if (c.composed_score < 0) {
-                composed[k] = static_cast<double>(c.composed_score) / kComposedScoreScale;
-            } else if (c.origin == CandidateOrigin::kSystem && c.source_frequency > 0) {
-                composed[k] = static_cast<double>(composed_word_score(c.source_frequency)) / kComposedScoreScale;
-            } else {
-                continue;
-            }
+            const std::optional<double> score = composed_reading_score(result.entries[idx[k]].candidate);
+            if (!score) continue;
+            composed[k] = *score;
             known[k] = true;
             best = (std::max)(best, composed[k]);
         }
@@ -1503,9 +1650,12 @@ bool LayaRerank::apply(const Config& config, const std::string& context, const s
         try {
             auto t0 = std::chrono::steady_clock::now();
             // The typed pinyin as slots (a unified model): the leading candidate's reading,
-            // as typed. Wubi candidates (options.slots off) go without.
+            // as typed (with fuzzy pinyin: the first candidate read as typed). Wubi candidates
+            // (options.slots off) go without.
+            size_t slots_from = 0;
+            while (slots_from + 1 < idx.size() && (fuzzy[slots_from] > 0.0 || corrected[slots_from])) ++slots_from;
             const std::vector<laya::Unit> units =
-                options.slots ? pinyin_units(*model, result.entries[idx[0]].candidate.syllables,
+                options.slots ? pinyin_units(*model, result.entries[idx[slots_from]].candidate.syllables,
                                              model_pinyin.empty() ? input : model_pinyin)
                               : std::vector<laya::Unit>();
             std::vector<float> p = model->score(ctx, texts, units);
@@ -1514,11 +1664,13 @@ bool LayaRerank::apply(const Config& config, const std::string& context, const s
             // the choice logits, lam tuned on choice2 dev).
             const std::vector<double> ng = ngram ? ngram->score(ctx, texts) : std::vector<double>(texts.size(), 0.0);
             std::vector<double> mixed(p.size());
-            for (size_t i = 0; i < p.size(); ++i)
-                mixed[i] = std::log((std::max)(p[i], 1e-9f)) +
-                           lc.rank_prior_weight * rank_prior(kRankPriorZh, i) +
-                           (sentences ? lc.sentence_score_weight * composed[i] : 0.0) +
-                           (ngram ? lc.ngram_weight * ng[i] : 0.0);
+            for (size_t i = 0; i < p.size(); ++i) {
+                const double score = std::log((std::max)(p[i], 1e-9f)) +
+                                     lc.rank_prior_weight * rank_prior(kRankPriorZh, i) +
+                                     (sentences ? lc.sentence_score_weight * composed[i] : 0.0) +
+                                     (ngram ? lc.ngram_weight * ng[i] : 0.0);
+                mixed[i] = after_reading_penalty(score, fuzzy[i], corrected[i]);
+            }
             order.resize(p.size());
             std::iota(order.begin(), order.end(), size_t{0});
             std::stable_sort(order.begin(), order.end(),
@@ -1596,15 +1748,20 @@ bool LayaRerank::promote_model_sentence(const Config& config, const std::string&
     std::vector<std::string> texts;
     std::vector<double> ln_p;
     std::vector<const PathSentences*> from;
+    // Fuzzy pinyin: a set reading's sentence loses kFuzzySentenceWeight per unit of the readings it takes.
+    auto penalty = [&](const PathSentences& ps, const std::string& text) {
+        return composed && !ps.set_slots.empty() ? kFuzzySentenceWeight * composed->set_units(ps, text) : 0.0;
+    };
     for (const auto& ps : *paths) {
         for (const auto& row : ps.rows) {
+            const double v = row.ln_p - penalty(ps, row.text);
             auto it = std::find(texts.begin(), texts.end(), row.text);
             if (it == texts.end()) {
                 texts.push_back(row.text);
-                ln_p.push_back(row.ln_p);
+                ln_p.push_back(v);
                 from.push_back(&ps);
-            } else if (row.ln_p > ln_p[static_cast<size_t>(it - texts.begin())]) {
-                ln_p[static_cast<size_t>(it - texts.begin())] = row.ln_p;
+            } else if (v > ln_p[static_cast<size_t>(it - texts.begin())]) {
+                ln_p[static_cast<size_t>(it - texts.begin())] = v;
                 from[static_cast<size_t>(it - texts.begin())] = &ps;
             }
         }
@@ -1635,7 +1792,7 @@ bool LayaRerank::promote_model_sentence(const Config& config, const std::string&
         if (laya::utf8_length(lead.text) != laya::utf8_length(texts[best])) return false;
         lead_ln_p = std::numeric_limits<double>::quiet_NaN();
         for (const auto& ps : *paths) {
-            const double v = laya::path_ln_p(ps.rows, ps.others, lead.text);
+            const double v = laya::path_ln_p(ps.rows, ps.others, lead.text) - penalty(ps, lead.text);
             if (std::isfinite(v) && (std::isnan(lead_ln_p) || v > lead_ln_p)) lead_ln_p = v;
         }
     }
@@ -1656,6 +1813,7 @@ bool LayaRerank::promote_model_sentence(const Config& config, const std::string&
     pick.code = from[best]->code;
     pick.input_code = from[best]->input_code;
     pick.syllables = from[best]->syllables;
+    if (!from[best]->set_slots.empty()) composed->set_units(*from[best], pick.text, &pick.syllables);
     pick.origin = CandidateOrigin::kComposed;
     pick.source = CandidateSource::kPinyin;
     pick.frequency = lead.frequency;
@@ -1776,7 +1934,7 @@ bool LayaRerank::has_next_words() const {
 }
 
 std::vector<std::string> LayaRerank::next_words(const Config& config, const std::string& context,
-                                                const std::string& lang, size_t k) {
+                                                const std::string& lang, size_t k, bool chinese_punctuation) {
     if (!laya_needs(config).next) return {};  // a next plugin serves it, or the settings switch it off
     std::shared_ptr<laya::Reranker> model = get_model(config);
     std::shared_ptr<const laya::NextWords> next;
@@ -1790,12 +1948,17 @@ std::vector<std::string> LayaRerank::next_words(const Config& config, const std:
     }
     if (!model || !next || k == 0 || !next->has_language(lang)) return {};
     const auto& lc = config.laya;
+    // Punctuation marks as the punctuation keys type them now: full-width with Chinese punctuation, else half-width.
+    laya::MarkOptions marks;
+    marks.style = chinese_punctuation ? laya::MarkStyle::kFullWidth : laya::MarkStyle::kHalfWidth;
+    marks.per_page = static_cast<size_t>((std::max)(0, lc.next_marks_per_page));
+    marks.page_size = static_cast<size_t>((std::max)(1, config.page_size));
     std::vector<laya::NextWord> words;
     try {
         words = next->predict_mixed(context, lang, k, static_cast<size_t>((std::max)(1, lc.next_beam)), ngram.get(),
                                     lc.next_ngram_weight, k, static_cast<size_t>((std::max)(0, lc.next_ngram_pool)),
                                     lc.next_min_probability, (std::max)(1, lc.next_min_chars),
-                                    (std::max)(1, lc.next_max_chars), lc.next_relative_probability);
+                                    (std::max)(1, lc.next_max_chars), lc.next_relative_probability, marks);
     } catch (const std::exception& e) {
         laya_log(L"next words failed: " + laya::utf8_to_wide(e.what()));
         return {};

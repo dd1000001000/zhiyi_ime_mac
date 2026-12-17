@@ -50,12 +50,6 @@ final class ConfigModel: ObservableObject {
     /// How many saves have failed. Unlike `failure` it only counts saves, and dismissing the
     /// message does not change it: whoever flushes compares it before and after.
     private(set) var failedSaves = 0
-    /// How many times voice input went from on to off by an edit of voice.enable or by a change made
-    /// elsewhere; not when it goes off along with another edit (VoiceRules.implied). A model that
-    /// arrives does not undo such a switch-off (VoiceController).
-    private(set) var voiceSwitchOffs = 0
-    /// The same for learning.translator (LearningController).
-    private(set) var translatorSwitchOffs = 0
     /// (laya.model_dir, laya.onnx) -> whether the app has that model. The app looks into the input
     /// method it is inside of (InputMethodHost); where that is not known nothing is greyed out.
     var contextModelCheck: (_ modelDirectory: String?, _ wholeGraph: String?) -> Bool = { _, _ in true }
@@ -68,6 +62,10 @@ final class ConfigModel: ObservableObject {
     /// chose in it.
     var shownRole: ((ModelRole) -> String)?
     var chooseRole: ((ModelRole, String) -> Void)?
+    /// The translation and voice switches of their pages (ModelsController.setFeature), and whether
+    /// one can be used now (R3: on, or the choice can serve; ModelsController.canSwitchOn).
+    var switchFeature: ((ModelFeature, Bool) -> Void)?
+    var canSwitchOn: (ModelFeature) -> Bool = { _ in true }
     /// A plugin is being confirmed, imported or deleted: the rows wait.
     var modelsBusy: () -> Bool = { false }
     /// Called after the user changed a control (`request`, Core/PageLogic.swift): not for changes
@@ -107,12 +105,11 @@ final class ConfigModel: ObservableObject {
     }
 
     /// The patch the next save will send, nil when the window and the backend agree. The switch
-    /// keys go together (SwitchKeys.completing), and a chosen translation language says the layout
-    /// (LearningRules.completing).
+    /// keys go together (SwitchKeys.completing), and so do the numbers of the text before the caret
+    /// (ModelRules.completing).
     var pendingPatch: JSONValue? {
         MergePatch.diff(from: confirmed, to: document).map {
-            ModelRules.completing(LearningRules.completing(SwitchKeys.completing($0, from: document), from: document),
-                                  from: document)
+            ModelRules.completing(SwitchKeys.completing($0, from: document), from: document)
         }
     }
     var hasUnsavedChanges: Bool { pendingPatch != nil }
@@ -171,8 +168,6 @@ final class ConfigModel: ObservableObject {
         case .loading, .ready:
             break
         }
-        let voiceWasOn = value(VoiceKeys.enable) == .bool(true)
-        let translatorWasOn = value(LearningKeys.translator) == .bool(true)
         let local = MergePatch.diff(from: confirmed, to: document)
         // The save in flight is part of "my edits": its base moves onto the new snapshot with them.
         if let base = sentBase {
@@ -181,8 +176,6 @@ final class ConfigModel: ObservableObject {
         }
         confirmed = fresh
         document = local.map { MergePatch.apply($0, to: fresh) } ?? fresh
-        if voiceWasOn && value(VoiceKeys.enable) != .bool(true) { voiceSwitchOffs += 1 }
-        if translatorWasOn && value(LearningKeys.translator) != .bool(true) { translatorSwitchOffs += 1 }
         scheduleSave()
     }
 
@@ -197,13 +190,10 @@ final class ConfigModel: ObservableObject {
               !VoiceRules.refuses(settingKey: key, to: value, in: document, gate: voiceGate) else { return false }
         var next = document
         let changes = [(key, value)] + ConfigRules.implied(settingKey: key, to: value, in: document)
-            + VoiceRules.implied(settingKey: key, to: value, in: document, gate: voiceGate)
         for (changedKey, changedValue) in changes {
             next = next.setting(changedKey.path, to: changedValue)
         }
         guard next != document else { return true }
-        if key == VoiceKeys.enable && value == .bool(false) && self.value(key) == .bool(true) { voiceSwitchOffs += 1 }
-        if key == LearningKeys.translator && value == .bool(false) && self.value(key) == .bool(true) { translatorSwitchOffs += 1 }
         document = next
         scheduleSave()
         return true
@@ -224,23 +214,9 @@ final class ConfigModel: ObservableObject {
         return true
     }
 
-    /// Writes theme_follow_system (not a key of the schema: it has no control of its own, the
-    /// candidate box's colors write it with `theme`, setBoxLook). A file without it does not
-    /// follow the system, so false is only written over a true.
-    @discardableResult
-    func setFollowSystem(_ follow: Bool) -> Bool {
-        guard loadState == .ready else { return false }
-        if !follow && value(ConfigKey("theme_follow_system")) != .bool(true) { return true }
-        let next = document.setting(["theme_follow_system"], to: .bool(follow))
-        guard next != document else { return true }
-        document = next
-        scheduleSave()
-        return true
-    }
-
-    /// Writes what choosing a row of the Models page says (ModelRules.changes) as one edit, with
-    /// none of the rules by which single controls move other keys (the row is the one source of
-    /// them). False, and nothing changes, when a value is not one the page may write or nothing is
+    /// Writes what choosing a row of the Models page, a translation or voice switch, or a fallback
+    /// says (ModelRules) as one edit, with none of the rules by which single controls move other keys
+    /// (ModelRules is the one source of them). False, and nothing changes, when a value is not one the page may write or nothing is
     /// loaded.
     @discardableResult
     func writeModelChoice(_ changes: [(ConfigKey, JSONValue)]) -> Bool {
@@ -253,12 +229,9 @@ final class ConfigModel: ObservableObject {
             next = next.setting(key.path, to: value)
         }
         guard next != document else { return true }
-        let voiceWasOn = value(VoiceKeys.enable) == .bool(true)
         let translatorWasOn = value(LearningKeys.translator) == .bool(true)
         let deviceBefore = value(LearningKeys.device)
         document = next
-        if voiceWasOn && value(VoiceKeys.enable) != .bool(true) { voiceSwitchOffs += 1 }
-        if translatorWasOn && value(LearningKeys.translator) != .bool(true) { translatorSwitchOffs += 1 }
         scheduleSave()
         // Chosen to be used: the translator is tried.
         if (!translatorWasOn && value(LearningKeys.translator) == .bool(true)) || deviceBefore != value(LearningKeys.device) {
@@ -268,21 +241,25 @@ final class ConfigModel: ObservableObject {
     }
 
     /// Writes what choosing a skin or a built-in look says: the patch of its entry in
-    /// `zhiyi-skin list` (skin, theme, theme_follow_system), or {"skin": ""} before the skin in use
-    /// is removed. False, and nothing changes, for anything else or when nothing is loaded.
+    /// `zhiyi-skin list` (skin, theme) with theme_follow_system, the skin of a mode while following
+    /// the appearance (skin_light, skin_dark: "" for the built-in look), or "" for the keys that
+    /// name a skin before it is removed. False, and nothing changes, for anything else or when
+    /// nothing is loaded.
     @discardableResult
     func chooseSkin(_ patch: JSONValue) -> Bool {
         guard loadState == .ready, let members = patch.objectValue else { return false }
         var next = document
         for (name, chosen) in members {
             switch name {
-            case "skin":
+            case "skin", "skin_light", "skin_dark":
                 guard let id = chosen.stringValue, id.isEmpty || SchemeID.isValid(id) else { return false }
+                // A file without it has none (config.cc): "" is not added just to say so.
+                if id.isEmpty && document.value(at: [name]) == nil { continue }
             case "theme":
                 guard ConfigSchema.themes.contains(chosen.stringValue ?? "") else { return false }
             case "theme_follow_system":
                 guard let follow = chosen.boolValue else { return false }
-                // As setFollowSystem: a file without it does not follow.
+                // A file without it does not follow the system, so false is only written over a true.
                 if !follow && value(ConfigKey(name)) != .bool(true) { continue }
             default:
                 return false
@@ -305,13 +282,6 @@ final class ConfigModel: ObservableObject {
         } catch {
             report(error)
         }
-    }
-
-    /// The person called off a model that was on its way (the Models page): counted as switching it
-    /// off, so that its arrival does not turn it on.
-    func recordSwitchOff(_ role: ModelRole) {
-        if role == .voice { voiceSwitchOffs += 1 }
-        if role == .translate { translatorSwitchOffs += 1 }
     }
 
     /// Removes the user's value of `key`, so the default applies again.

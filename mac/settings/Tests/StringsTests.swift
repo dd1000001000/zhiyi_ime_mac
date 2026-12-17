@@ -196,13 +196,20 @@ func registerStringsTests() {
         let directory = URL(fileURLWithPath: TestKit.stagedStringsDirectory)
         for language in ["zh-CN", "en-US"] {
             let strings = UIStrings.load(language: language, from: directory)
-            // The translator and the voice models are on the Models page, in the named rows.
-            for (key, row) in [("offline.place_translator", "models.translate"), ("offline.place_voice", "models.voice")] {
-                TestKit.expect(strings(key).contains(strings("nav.models")), "\(language) \(key): \(strings(key))")
-                TestKit.expect(strings(key).contains(strings(row)), "\(language) \(key): \(strings(key))")
-                TestKit.expect(!strings(key).contains(strings("nav.voice")), "\(language) \(key): no such page here")
+            // Windows 1.8.2: the translator's card is on the Learning page, the voice models' on the
+            // Voice input page (offline.place_*_web, with the page's name put in).
+            for (kind, page) in [(PackImportPlace.translator, "nav.learning"), (.voice, "nav.voice"), (.glossary, "nav.learning")] {
+                let text = PackController.place(of: kind).resolve(strings)
+                TestKit.expect(text.contains(strings(page)) && !text.contains("{"), "\(language) \(kind): \(text)")
+                // The page named is that one, not the Models page.
+                TestKit.expect(!text.contains(strings("nav.models") + (language == "zh-CN" ? "”页" : " page")),
+                               "\(language) \(kind): not the Models page")
             }
-            TestKit.expect(strings("scheme.err_is_offline_pack").contains(strings("nav.models")), "\(language): \(strings("scheme.err_is_offline_pack"))")
+            // The same pages for a pack given to the scheme import (Windows 1.8.2 moved the imports).
+            let offline = strings("scheme.err_is_offline_pack")
+            TestKit.expect(offline.contains(strings("nav.learning")) && offline.contains(strings("nav.voice")), "\(language): \(offline)")
+            TestKit.expect(!offline.contains(strings("nav.models") + (language == "zh-CN" ? "”页" : " page")),
+                           "\(language): not the Models page: \(offline)")
         }
     }
 

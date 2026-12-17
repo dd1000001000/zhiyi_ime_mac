@@ -24,6 +24,7 @@ struct Config;
 struct TranslationResult;
 struct EnglishWord;
 class SpanScorer;
+class FuzzyPinyin;
 // What a translation's continuation scorer still needs from the model (laya_rerank.cc).
 struct ContinuationWork;
 
@@ -47,10 +48,10 @@ struct LayaApplyOptions {
     // goes first and is recommended, and the page is not reranked, unless
     // config.laya.continuation_rerank.
     bool lattice_scored = false;
-    // config.laya.exact_pinyin_first: which entries of the result (as passed in) spell the input
+    // config.laya.exact_pinyin_first (Engine::exact_spelling): whether a candidate spells the input
     // exactly. When any compared candidate does, the first slot goes to the model's best among
     // them. Empty: no constraint.
-    std::vector<bool> exact;
+    std::function<bool(const Candidate&)> spells_exactly;
     // When given, receives the model's score (as combined with the prior and the n-gram) of each
     // candidate it compared, by text; left alone when the model did not score them (a rank
     // plugin that adds to them, plugin_rank.h).
@@ -61,6 +62,9 @@ struct LayaApplyOptions {
     // and only the covering candidates of that kind are compared. Neither: the model does not run.
     bool score_words = true;
     bool score_sentences = true;
+    // Fuzzy pinyin on (full pinyin, fuzzy_pinyin.h): the model's slots come from the first candidate read as
+    // typed, and a candidate read through fuzzy spellings loses kFuzzyChoiceWeight per penalty unit.
+    const FuzzyPinyin* fuzzy = nullptr;
 };
 
 struct LayaRerankStats {
@@ -115,8 +119,12 @@ public:
     // cache, else noted for the background (take_continuation_work) or, not in the background, written now; the
     // same way the page's candidates covering the input that a path did not write, scored on it on the same scale
     // (DecoderComposer::score_texts). promote_model_sentence then reads them. `model_pinyin` as in apply. False when `scorer` is not such a scorer.
+    // `fuzzy` (fuzzy pinyin on, else null): the candidates read through fuzzy spellings are no paths; the input's
+    // syllables as typed are, and once more as a set reading: each syllable with fuzzy readings a set slot
+    // (laya::Unit::syllables) that may write any of them, its sentences losing kFuzzySentenceWeight per unit of
+    // the readings they take.
     bool prepare_sentences(const Config& config, const std::string& input, const std::string& model_pinyin,
-                           const TranslationResult& result, SpanScorer& scorer);
+                           const TranslationResult& result, SpanScorer& scorer, const FuzzyPinyin* fuzzy = nullptr);
 
     // In the background (the server): a key never waits for the continuation model. The
     // scorer reads its scores from a cache only and notes the syllable paths it lacks; the
@@ -151,11 +159,13 @@ public:
     // k, best first, those below min(config.laya.next_min_probability, next_relative_probability x the
     // list's best) left out (laya/next_words.h).
     // Chinese: one list of config.laya.next_min_chars..next_max_chars characters (min 1: the decoder's
-    // any mode, single characters and words ranked together).
+    // any mode, single characters and words ranked together). The model's punctuation marks join the list (a model
+    // that writes them), at most config.laya.next_marks_per_page on a page of config.page_size: full-width with
+    // `chinese_punctuation` (Chinese punctuation on), half-width otherwise (laya/next_words.h MarkStyle).
     // Blocks for the model: call it off the key path. Empty when the model has no next-word
     // decoder, is not loaded yet, or does not write `lang`.
     std::vector<std::string> next_words(const Config& config, const std::string& context, const std::string& lang,
-                                        size_t k);
+                                        size_t k, bool chinese_punctuation = false);
     bool has_next_words() const;  // the loaded model has the decoder
     // Starts loading the model in the background (no-op when already loaded or loading, or when no
     // scenario needs it: laya_needs(config).any()).

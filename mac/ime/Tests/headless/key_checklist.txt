@@ -344,3 +344,75 @@ nihao{shift}
 {alt}a
 {rctrl}a
 @config
+
+# 11. (Windows 1.8.2) A held Backspace or Delete stops where the pinyin ends: its repeats do not
+# delete the text before it; a new press does
+ni{bs*6}
+ni{left}{left}{del*6}
+ni{bs*2}{bs}
+ni{bs*2}{bs*3}
+
+# 5. (Windows 1.8.3, issue #69) The expanded candidate panel of the horizontal layout: Down opens
+# it, the keys act on its highlighted row, the first Esc closes it, key ups keep it open
+@config {"style":{"layout":"horizontal"}}
+nihao{down}
+nihao{down}{down}
+nihao{down}{down}{up}
+nihao{down*4}
+nihao{down}{pgdn}
+nihao{down}=
+nihao{down}-
+nihao{down}{right}
+nihao{down}{left}
+nihao{down}{tab}
+nihao{down}{shift+tab}
+nihao{down}2
+nihao{down}{space}
+nihao{down}{enter}
+nihao{down}{esc}
+nihao{down}{esc}{esc}
+nihao{down}!
+nihao{down},
+nihao{down}{commit}
+nihao{down}{bs}
+nihao{down}a
+@config {"style":{"layout":"horizontal"},"ascii_composer":{"switch_key":{"Shift_L":"candidate"}}}
+nihao{down}{shift}
+@config {"style":{"layout":"horizontal","expand_on_down":false}}
+nihao{down}
+nihao{down}{space}
+@config {"style":{"layout":"vertical"}}
+nihao{down}
+nihao{down}{space}
+
+# 13. (Windows 1.8.3, issue #63) Auto pair: an opening symbol types its pair with the caret between,
+# a closing one steps over the one typed, Backspace right after deletes both. The caret move is tried
+# once per application (mac/ime/README.md, Key model): in this empty field the first pair is the
+# try; while composing in an application not tried yet nothing is paired (nihao<, nihao().
+@config {"punctuation":{"auto_pair":true}}
+(
+(nihao{space}
+(nihao{space})
+({bs}
+({bs}{bs}
+nihao<
+nihao<{bs}
+[
+"
+"{bs}
+nihao{space}(
+nihao(
+@config {"punctuation":{"auto_pair":false}}
+(
+({bs}
+
+# 14. (Windows 1.8.3) The space before an English word (engine.auto_space): the letter that starts
+# a composition tells the engine the character before the caret
+@config
+nihao{space}iphone{space}
+iphone{space}nihao{space}
+nihao{space}iphone{space}nihao{space}
+nihao{space}wo{space}
+@config {"engine":{"auto_space":false}}
+nihao{space}iphone{space}
+@config

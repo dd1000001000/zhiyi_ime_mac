@@ -92,7 +92,8 @@ UTF-8，不超过 64 KB。机器可读的格式定义：
 数组整个替换，`null` 表示去掉（回到默认）。
 
 一个皮肤只有一种外观，没有浅色 / 深色版本：以前的 `variants` 键现在只给警告（“variants 已不再支持，
-已忽略”）。想要浅色和深色两种，做两个皮肤，深色的写 `"base": "moon_dark"` 并把用到的颜色给全。
+已忽略”）。想要浅色和深色两种，做两个皮肤，深色的写 `"base": "moon_dark"` 并把用到的颜色给全，再按
+“使用皮肤”一节让它们随系统切换。
 
 ### candidate
 
@@ -107,14 +108,17 @@ UTF-8，不超过 64 KB。机器可读的格式定义：
   - 框：`background`、`border`
   - 候选：`text`、`label`（序号）、`comment`（注释和翻译）
   - 选中项：`highlight_background`、`highlight_text`、`highlight_label`、`highlight_comment`
-  - 编码行：`preedit_text`、`preedit_separator`、`preedit_caret`、`preedit_active_background`、
-    `preedit_active_border`
+  - 编码行：`preedit_text`、`preedit_separator`、`preedit_caret`。旧字段 `preedit_active_background` 和
+    `preedit_active_border` 仍可读取，编码行不再画活动段底色和边框。
   - 其他：`hover_background`（鼠标悬停）、`divider`、`page_arrow`、`placeholder_text`、
     `recommend_start`、`recommend_end`（推荐项的星星、底色和渐变；请用皮肤的主色，别留默认的蓝紫）
 - `geometry`（不给的项按你的布局设置）：`corner_radius` 0–32、`border_width` 0–4、
   `padding` {x, y} 0–300、`preedit_gap` 0–40、`candidate_gap` / `row_gap` / `label_gap` 0–60、
   `highlight_padding` {x, y} 0–24、`highlight_corner_radius` 0–16、`min_width` 0–2000、
-  `max_width` 0–4000（0 为自动）。
+  `max_width` 0–4000（0 为自动）。`row_gap` 是竖排的行距，也是横排按 ↓ 展开的候选面板里各行的行距。
+- `expanded`：横排按 ↓ 展开的候选面板（#69），只有 `cell_min_width` 一项（0–400 DIP，格子的最小宽度；
+  格子总能放下序号和三个汉字，不写或 0 就是这个宽度）。竖排没有这个面板，所以写在 `layouts.horizontal` 里，例如
+  `"layouts": {"horizontal": {"expanded": {"cell_min_width": 72}}}`。面板的颜色、圆角等都跟横排候选框一样。
 - `background_image`：`{ src, scale, slice, opacity }`。`slice` 是九宫格 `[上, 右, 下, 左]`，单位是
   图片像素，相对的两边加起来不能超过图片大小（192 像素宽的图，左右各 96 是最大的合法值，各 100 会报
   “切片超出图片大小”）；**不写 `slice` 就是把整张图拉伸铺满候选框**，四个角也跟着变形（`validate` 会警告）。

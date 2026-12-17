@@ -18,13 +18,15 @@ struct GeneralPage: View {
     @EnvironmentObject var text: Localizer
     /// The schemes to pick from (the imported ones are in the data folder).
     @EnvironmentObject var schemes: SchemeCatalog
+    /// The models of the "now using" line (the installed plugins are read on this page too).
+    @EnvironmentObject var models: ModelsController
 
     var body: some View {
         PageScaffold(title: text.tr("nav.general")) {
             Section(text.tr("general.card_input")) {
                 // A picker's hint and buttons are in its row, as a toggle's are.
                 VStack(alignment: .leading, spacing: 3) {
-                    Picker(text.tr("general.chinese_input"), selection: model.choiceBinding("engine.input_style")) {
+                    Picker(text.tr("general.chinese_input"), selection: model.inputStyleBinding("engine.input_style")) {
                         ForEach(ConfigSchema.inputStyles, id: \.self) { style in
                             Text(text.tr(InputStyleChoice.titleKey(for: style))).tag(style)
                         }
@@ -42,6 +44,13 @@ struct GeneralPage: View {
                     .searchAnchor("shuangpin-scheme")
                     .disabled(!model.isEnabled("engine.shuangpin_scheme"))
                     SchemeButtons(kind: .shuangpin)
+                }
+                // The scheme's key map while shuangpin is the input style (Windows 1.8.2).
+                if model.string("engine.input_style") == "shuangpin" {
+                    ShuangpinKeyboardView(keyboard: schemes.keyboard)
+                        .task(id: model.string("engine.shuangpin_scheme")) {
+                            await schemes.loadKeyboard(model.string("engine.shuangpin_scheme"))
+                        }
                 }
                 HintedToggle(title: text.tr("general.aux_code"), hint: text.tr("general.aux_code_hint"),
                              isOn: model.boolBinding("advanced.aux_code"))
@@ -83,6 +92,9 @@ struct GeneralPage: View {
                 HintedToggle(title: text.tr("general.emoji_candidates"), hint: text.tr("general.emoji_hint"),
                              isOn: model.boolBinding("engine.emoji_candidates"))
                     .searchAnchor("emoji")
+                HintedToggle(title: text.tr("general.slash_symbols"), hint: text.tr("general.slash_symbols_hint"),
+                             isOn: model.boolBinding("engine.slash_symbols"))
+                    .searchAnchor("slash")
             }
             Section(text.tr("general.card_recommend")) {
                 HintedToggle(title: text.tr("general.laya_enable"), hint: text.tr("general.laya_hint"),
@@ -101,6 +113,7 @@ struct GeneralPage: View {
                 if !model.hasContextModel && !model.isEnabled("laya.exact_pinyin_first") && !model.isEnabled("laya.next_words") {
                     HintText(text.tr("mac.general.no_model"))
                 }
+                LayaUsingLine()
             }
             Section(text.tr("general.card_interface")) {
                 VStack(alignment: .leading, spacing: 3) {
@@ -120,8 +133,17 @@ struct GeneralPage: View {
         }
         .modifier(SchemeDialogs())
         .task { await schemes.load() }
+        .task { await models.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            Task { await schemes.load() }
+            Task {
+                await schemes.load()
+                await models.refresh()
+                // A scheme imported again under its name meanwhile.
+                schemes.forgetKeyboard()
+                if model.string("engine.input_style") == "shuangpin" {
+                    await schemes.loadKeyboard(model.string("engine.shuangpin_scheme"))
+                }
+            }
         }
     }
 }

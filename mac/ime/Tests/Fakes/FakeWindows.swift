@@ -13,6 +13,8 @@ final class FakeCandidateWindow: CandidateWindow {
 
     private(set) var isVisible = false
     private(set) var displayedCandidateCount = 0
+    /// What the window says it can draw (issue #69); a test sets it.
+    var supportsExpandedPanel = false
     private(set) var lastContent: CandidateWindowContent?
     private(set) var lastShownRect: CGRect?
     private(set) var lastMovedRect: CGRect?
@@ -26,13 +28,17 @@ final class FakeCandidateWindow: CandidateWindow {
     private(set) var handlerOwner: AnyObject?
     private var onSelected: (@MainActor (Int) -> Void)?
     private var onPage: (@MainActor (CandidatePageDirection) -> Void)?
+    private var onGlobal: (@MainActor (Int) -> Void)?
+    private var onPanel: (@MainActor (ExpandedPanelAction) -> Void)?
 
     init(log: CallLog) { self.log = log }
 
     func update(_ content: CandidateWindowContent) {
         updateCount += 1
         lastContent = content
-        displayedCandidateCount = content.page.items.count
+        // An open panel: the page's own row (row 0), as the real window counts it.
+        displayedCandidateCount = content.expanded.map { $0.open ? $0.row0Count : content.page.items.count }
+            ?? content.page.items.count
         log.record(.windowUpdate(content))
     }
 
@@ -63,10 +69,14 @@ final class FakeCandidateWindow: CandidateWindow {
 
     func setHandlers(owner: AnyObject,
                      onCandidateSelected: @escaping @MainActor (Int) -> Void,
-                     onPageRequested: @escaping @MainActor (CandidatePageDirection) -> Void) {
+                     onPageRequested: @escaping @MainActor (CandidatePageDirection) -> Void,
+                     onGlobalCandidateSelected: @escaping @MainActor (Int) -> Void,
+                     onExpandedPanelAction: @escaping @MainActor (ExpandedPanelAction) -> Void) {
         handlerOwner = owner
         onSelected = onCandidateSelected
         onPage = onPageRequested
+        onGlobal = onGlobalCandidateSelected
+        onPanel = onExpandedPanelAction
         log.record(.windowSetHandlers)
     }
 
@@ -76,11 +86,15 @@ final class FakeCandidateWindow: CandidateWindow {
         handlerOwner = nil
         onSelected = nil
         onPage = nil
+        onGlobal = nil
+        onPanel = nil
     }
 
     // The user clicks in the window: goes to whoever owns the handlers now.
     func userClicksCandidate(_ index: Int) { onSelected?(index) }
     func userClicksPageButton(_ direction: CandidatePageDirection) { onPage?(direction) }
+    func userClicksPanelCell(globalIndex: Int) { onGlobal?(globalIndex) }
+    func userUsesPanel(_ action: ExpandedPanelAction) { onPanel?(action) }
     var hasHandlers: Bool { onSelected != nil }
 }
 

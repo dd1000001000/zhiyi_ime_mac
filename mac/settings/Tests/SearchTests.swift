@@ -71,13 +71,16 @@ func registerSearchTests() {
         TestKit.expectEqual(found("zh-CN", "   "), [])
         TestKit.expectEqual(found("zh-CN", "qqqqqq"), [])
         TestKit.expect(index("zh-CN").query("e").count == SettingsSearch.mostResults)
-        // The offline packages and the voice key of the Models page (search.js).
+        // The offline packages of the Learning and Voice input pages, and the voice key (search.js,
+        // Windows 1.8.2: they moved from the Models page).
         for query in ["离线包", "offline package"] {
-            TestKit.expect(found("zh-CN", query).contains("models/translator-offline"), query)
-            TestKit.expect(found("en-US", query).contains("models/translator-offline"), query)
+            for row in ["learning/translator-offline", "voice/voice-offline"] {
+                TestKit.expect(found("zh-CN", query).contains(row), query + " " + row)
+                TestKit.expect(found("en-US", query).contains(row), query + " " + row)
+            }
         }
-        TestKit.expect(found("zh-CN", "语音键").contains("models/voice-key"))
-        TestKit.expect(found("en-US", "语音键").contains("models/voice-key"))
+        TestKit.expect(found("zh-CN", "语音键").contains("voice/voice-key"))
+        TestKit.expect(found("en-US", "语音键").contains("voice/voice-key"))
     }
 
     TestKit.test("search: what a result shows and how they rank") {

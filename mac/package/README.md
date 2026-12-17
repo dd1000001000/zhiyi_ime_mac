@@ -24,6 +24,7 @@
 | `translation_files.py`、`translation/` | `build_app.sh` 做离线翻译那一步用：按 `glossary.json` 检查语言包、从 llama.cpp 源码抄出第三方许可证；`translation/` 是翻译模型和语言包的声明文件（见“离线翻译”） |
 | `license_files.sh` | 每个 app 都必须带的许可证清单、写入和核对（`build_app.sh`、`make_pkg.sh` 都读它，清单只写在这里，见“许可证”） |
 | `dsyms.sh` | 调试符号：列出 app 里的原生二进制、按 UUID 核对 dSYM（两个脚本共用，见“调试符号”） |
+| `dictionary_inputs.sh` | 词典准备（`scripts/prepare_dictionary_bundle.py`）读的全部文件和由它们算出的戳；`build_app.sh` 在戳不变时沿用构建目录里已生成的词典，清单只写在这里 |
 | `package_common.sh` | 三个安装类脚本共用：读身份、检查名字、`--dry-run` / `DESTDIR`、登记缓存检查、结束进程 |
 | `signing.sh` | 签名时的 hardened runtime 和 entitlement，及其核对（`build_app.sh`、`make_pkg.sh` 用），见“hardened runtime” |
 | `app_processes.sh` | 按 **app 的路径**找出并结束它的进程（输入法、设置程序、`llama-server`、`zhiyi-asr-worker`），见“结束已安装 app 的进程”；`make_pkg.sh` 把它的全文放进 `preinstall`/`postinstall` |

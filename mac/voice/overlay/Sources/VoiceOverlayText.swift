@@ -50,7 +50,7 @@ struct VoiceOverlayStrings: Sendable {
         messages: [
             "没有检测到人声", "没有识别出文字", "没有找到麦克风",
             "麦克风权限已关闭（系统设置 > 隐私与安全性 > 麦克风）",
-            "麦克风无法使用", "请先在设置中下载语音模型", "语音输入未开启（设置 >“模型”页 >“语音”）",
+            "麦克风无法使用", "请先在设置中下载语音模型", "语音输入未开启（设置 >“语音输入”页）",
             "请重启这个程序后再使用语音输入", "语音识别失败",
             "语音插件还不能用，请到设置里检查", "语音插件还在加载，请稍后再说", "语音插件出错了",
             "语音插件没有及时返回", "这里不能使用语音插件（密码框，或还不知道是什么输入框）",
@@ -66,7 +66,7 @@ struct VoiceOverlayStrings: Sendable {
             "No speech detected", "No text recognized", "No microphone found",
             "Microphone access is off (System Settings > Privacy & Security > Microphone)",
             "The microphone cannot be used", "Download the voice model in Settings first",
-            "Voice input is off (Settings > Models > Voice)",
+            "Voice input is off (Settings > Voice input)",
             "Restart this program to use voice input", "Speech recognition failed",
             "The voice plugin is not ready. Check it in Settings",
             "The voice plugin is still loading. Try again shortly", "The voice plugin failed",

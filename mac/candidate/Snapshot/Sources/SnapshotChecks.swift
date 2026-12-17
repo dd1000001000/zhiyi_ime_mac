@@ -48,7 +48,6 @@ extension BuiltScene {
         result.background = glass.background.composited(over: ground)
         result.border = glass.border.composited(over: result.background)
         result.hilitedBack = glass.hilitedBack.composited(over: result.background)
-        result.preeditActiveBack = glass.preeditActiveBack.composited(over: result.background)
         return result
     }
 
@@ -98,9 +97,13 @@ enum SceneChecks {
         return problems
     }
 
-    /// Rectangles the window fills with something (rows, page buttons, the preedit part).
+    /// Rectangles the window fills with something (rows, page buttons, the expanded panel's button
+    /// and scroll bar, the preedit part).
     static func occupiedRects(_ layout: CandidateWindowLayout) -> [CGRect] {
         var rects = layout.rows.map { $0.highlightRect.grown(1.5, 1.5) }
+        for rect in [layout.expandButtonRect, layout.scrollbarTrackRect] where rect.width > 0 {
+            rects.append(rect.grown(1.5, 1.5))
+        }
         if layout.showsPageButtons {
             rects.append(layout.previousButtonRect.grown(1.5, 1.5))
             rects.append(layout.nextButtonRect.grown(1.5, 1.5))
@@ -142,9 +145,10 @@ enum SceneChecks {
         row.index == r.layout.highlighted ? r.theme.hilitedBack : r.theme.background
     }
 
-    /// The rectangles that hold text in a row.
+    /// The rectangles that hold text in a row; a hidden label (the expanded panel's rows away from
+    /// the highlight) holds none.
     static func elementRects(_ row: CandidateRow) -> [(name: String, rect: CGRect)] {
-        [("label", row.labelRect), ("text", row.textRect), ("comment", row.commentRect),
+        [("label", row.labelHidden ? .zero : row.labelRect), ("text", row.textRect), ("comment", row.commentRect),
          ("gloss", row.glossRect)].filter { $0.rect != .zero }
     }
 
@@ -217,7 +221,8 @@ enum SceneChecks {
         }
         for row in built.layout.rows {
             let elements: [(String, String, CGRect, NSFont)] = [
-                ("label", row.label, lowered(row.labelRect, label), label), ("text", row.text, row.textRect, font),
+                ("label", row.labelHidden ? "" : row.label, lowered(row.labelRect, label), label),
+                ("text", row.text, row.textRect, font),
                 ("comment", row.comment, lowered(row.commentRect, comment), comment),
                 ("gloss", row.gloss, row.glossRect, gloss),
             ]

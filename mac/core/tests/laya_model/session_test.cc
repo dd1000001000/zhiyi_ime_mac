@@ -15,13 +15,19 @@
 //                                       folder: every page is the dictionary's, typing goes on
 // Skipped (77) without the model or the dictionaries.
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <fstream>
 #include <functional>
 #include <mutex>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
+
+#include <json.hpp>
 
 #include <cxxime/laya_rerank.h>
 
@@ -369,6 +375,78 @@ void test_shuangpin_ending(const std::string& dir, const std::string& ngram) {
     world.mgr().stop_background_continuation();
 }
 
+// zhen-feather-1212 (Windows 1.8.2): the next-word decoder offers punctuation marks too, at most
+// laya.next_marks_per_page on a page (laya/next_words.h, place_marks), full-width with Chinese
+// punctuation. After a question the question mark is among them; with 0 there is no mark.
+// The marks are the model's own (next_rows.json: text_zh of the marks_zh rows, text_en of the
+// marks_en rows), so a mark the model may offer is never missed when the page is counted.
+std::set<std::string> model_marks(const std::string& dir) {
+    std::set<std::string> marks;
+    std::ifstream in(dir + "/next_rows.json", std::ios::binary);
+    const nlohmann::json rows = nlohmann::json::parse(in, nullptr, false);
+    if (!rows.is_object()) return marks;
+    for (const auto& [rows_key, text_key] : {std::pair<const char*, const char*>{"marks_zh", "text_zh"},
+                                             std::pair<const char*, const char*>{"marks_en", "text_en"}}) {
+        if (!rows.contains(rows_key) || !rows.contains(text_key)) continue;
+        const nlohmann::json& text = rows.at(text_key);
+        for (const nlohmann::json& row : rows.at(rows_key)) {
+            if (!row.is_number_integer()) continue;
+            const auto at = row.get<long long>();
+            if (at >= 0 && static_cast<size_t>(at) < text.size() && text.at(at).is_string()) {
+                const std::string mark = text.at(at).get<std::string>();
+                if (!mark.empty()) marks.insert(mark);
+            }
+        }
+    }
+    return marks;
+}
+
+void test_next_word_marks(const std::string& dir, const std::string& ngram) {
+    const std::string question_mark = "\xEF\xBC\x9F";  // ？
+    const std::set<std::string> known_marks = model_marks(dir);
+    CHECK(known_marks.size() > 15);  // 1212 has 41 Chinese and 50 English marks
+    CHECK(known_marks.count(question_mark) == 1);
+    for (const int per_page : {1, 0}) {
+        WorldOptions options = model_world(dir, ngram);
+        const auto tweak = options.tweak;
+        options.tweak = [tweak, per_page](cxxime::Config& config) {
+            tweak(config);
+            config.laya.next_marks_per_page = per_page;
+        };
+        World world(options);
+        SessionManager& mgr = world.mgr();
+        Notes notes;
+        mgr.start_background_continuation(notes.make());
+        const size_t mark = laya_model_test::LogWatch::instance().mark();
+        { Typist warm(mgr, kRefreshCapabilities); }
+        const bool loaded = laya_model_test::wait_for_model([] { return cxxime::LayaRerank::instance().stats().model_ready; }, mark);
+        CHECK(loaded);
+        if (loaded) {
+            Typist t(mgr, kNextWordsCapabilities);
+            mgr.set_context(t.id(), "", cxxime::kContextTextRead);
+            const size_t before = notes.count();
+            t.text("nichifanlema");
+            t.key(VK_SPACE);
+            CHECK(t.committed() == "\xE4\xBD\xA0\xE5\x90\x83\xE9\xA5\xAD\xE4\xBA\x86\xE5\x90\x97");  // 你吃饭了吗
+            KeyDispatchOutput page;
+            CHECK(refresh_until(notes, before, t, page, [](const KeyDispatchOutput& p) { return p.predicting; }));
+            const std::vector<std::string> words = texts(page);
+            std::printf("  next words after 你吃饭了吗 (marks per page %d): %s\n", per_page, join(words, 10).c_str());
+            CHECK(page.predicting && !words.empty());
+            const size_t marks = static_cast<size_t>(std::count_if(
+                words.begin(), words.end(), [&](const std::string& w) { return known_marks.count(w) != 0; }));
+            if (per_page == 1) {
+                CHECK(std::find(words.begin(), words.end(), question_mark) != words.end());
+                CHECK(marks == 1);
+            } else {
+                CHECK(marks == 0);
+            }
+            t.end();
+        }
+        mgr.stop_background_continuation();
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -387,6 +465,7 @@ int main() {
         });
         laya_model_test::part("with the model", [&] { test_with_model(dir, ngram, reference); });
         laya_model_test::part("shuangpin", [&] { test_shuangpin_ending(dir, ngram); });
+        laya_model_test::part("next-word punctuation marks", [&] { test_next_word_marks(dir, ngram); });
     } else {
         laya_model_test::part("no runtime, the model folder there", [&] {
             check_without_model(model_world(dir, ngram), reference);

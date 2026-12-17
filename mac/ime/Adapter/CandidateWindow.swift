@@ -21,15 +21,20 @@ struct CandidateWindowContent: Equatable {
     var letterLabels = false
     /// The aux code typed matches nothing: the candidates are greyed and none is highlighted.
     var auxError = false
+    /// Issue #69: the expanded panel of the horizontal layout as the engine describes it (the
+    /// closed bar's button too); nil when the panel is off for the session, and for next words.
+    var expanded: ExpandedPanelInput?
 
     init(page: CandidatePageInput, pageCurrent: Int = 1, pageTotal: Int = 1,
-         preedit: PreeditInput? = nil, letterLabels: Bool = false, auxError: Bool = false) {
+         preedit: PreeditInput? = nil, letterLabels: Bool = false, auxError: Bool = false,
+         expanded: ExpandedPanelInput? = nil) {
         self.page = page
         self.pageCurrent = pageCurrent
         self.pageTotal = pageTotal
         self.preedit = preedit
         self.letterLabels = letterLabels
         self.auxError = auxError
+        self.expanded = expanded
     }
 }
 
@@ -37,8 +42,15 @@ struct CandidateWindowContent: Equatable {
 protocol CandidateWindow: AnyObject {
     var isVisible: Bool { get }
     /// The number of candidates the last `update` put on the window (what the engine is told as
-    /// the visible candidate count while the window is shown).
+    /// the visible candidate count while the window is shown). While the expanded panel is open it
+    /// stays the count of row 0, the page's own row (the panel's `row0Count`), never the cells of
+    /// the grid under it.
     var displayedCandidateCount: Int { get }
+    /// Issue #69: the window draws the expanded panel of the horizontal layout (and sends its
+    /// clicks, button and wheel steps back). A fixed property of the window, not of what it shows
+    /// now: the engine is told it with every key down, the first key of a composition (window not
+    /// yet shown) included, so that the closed bar keeps the button's room from the start (#81).
+    var supportsExpandedPanel: Bool { get }
 
     /// Sets what is shown and resizes the window; moves a visible window so that it stays by the
     /// caret. Shows nothing by itself.
@@ -54,10 +66,14 @@ protocol CandidateWindow: AnyObject {
     func resetPlacement()
 
     /// The window reports a click on a candidate (its index on the page) and a click on a page
-    /// button to `owner`'s handlers. One owner at a time: a later call replaces the earlier.
+    /// button to `owner`'s handlers; with the expanded panel also a click on a cell after the page
+    /// (its global index) and the panel's button or a wheel step over the open panel. One owner at
+    /// a time: a later call replaces the earlier.
     func setHandlers(owner: AnyObject,
                      onCandidateSelected: @escaping @MainActor (Int) -> Void,
-                     onPageRequested: @escaping @MainActor (CandidatePageDirection) -> Void)
+                     onPageRequested: @escaping @MainActor (CandidatePageDirection) -> Void,
+                     onGlobalCandidateSelected: @escaping @MainActor (Int) -> Void,
+                     onExpandedPanelAction: @escaping @MainActor (ExpandedPanelAction) -> Void)
     /// Removes the handlers when `owner` is the current owner; otherwise does nothing.
     func clearHandlers(owner: AnyObject)
 }

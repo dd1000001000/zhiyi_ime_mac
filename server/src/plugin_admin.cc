@@ -709,7 +709,9 @@ struct Admin::Impl {
         const std::string folder = plugin_folder(options.paths.plugins_dir, id);
         if (!entry_exists(folder)) return fail("not_found");
         const Config::PluginsConfig before = chosen();
-        const bool in_use = models::uses_plugin(before, id);
+        // A paused translation / voice choice is not running, yet it goes from the settings too (names_plugin, as
+        // Windows' remove_plugin): switching translation or voice back on must not bring back a deleted plugin.
+        const bool in_use = models::names_plugin(before, id);
         if (in_use && !patch(models::clear_patch(before, id))) return fail("patch_failed");
         const auto put_back = [&] {
             if (in_use) patch(models::restore_patch(before, id, models::next_generation(chosen().generation)));

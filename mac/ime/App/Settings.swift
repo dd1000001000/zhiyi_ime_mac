@@ -29,6 +29,9 @@ struct AppSettings: Equatable {
            type == "composition" || type == "preview" {
             adapter.preeditType = type
         }
+        if case .bool(let inCandidates)? = root["style"]?["pinyin_in_candidates"] {
+            adapter.pinyinInCandidates = inCandidates
+        }
         // privacy.collect_input is already false in the runtime JSON unless the experience
         // programme is on (Config::to_runtime_json writes the effective value).
         if case .bool(let collect)? = root["privacy"]?["collect_input"] {

@@ -2,8 +2,9 @@
 //
 // The Models page: what a row shows and writes (Core/ModelRules.swift), the numbers of the text
 // before the caret, what the page asks of the input method for a plugin (the consent is the input
-// method's own window: nothing here can answer it), a built-in model that is downloaded first, and
-// importing, replacing and deleting plugins (Core/ModelsLogic.swift), over FakeBackend.
+// method's own window: nothing here can answer it), the rules of Windows 1.8.2 (notes 19: the rows
+// only choose, R1-R8), and importing, replacing and deleting plugins (Core/ModelsLogic.swift), over
+// FakeBackend.
 
 import Foundation
 
@@ -100,11 +101,13 @@ private func keys(_ texts: [LocalText]) -> [String] { texts.compactMap(\.key) }
 func registerModelsTests() {
     func english() -> UIStrings { UIStrings.load(language: "en-US", from: URL(fileURLWithPath: TestKit.stagedStringsDirectory)) }
 
+    // Windows 1.8.2: the translation and voice rows show the choice (choice_value), not the switch;
+    // there is no "Not used" any more.
     TestKit.test("models: what a row shows") {
         var document = ConfigSchema.defaultDocument()
         for role in [ModelRole.rank, .compose, .next] { TestKit.expectEqual(ModelRules.value(role, in: document), "") }
-        TestKit.expectEqual(ModelRules.value(.translate, in: document), RoleValue.off)
-        TestKit.expectEqual(ModelRules.value(.voice, in: document), RoleValue.off)
+        TestKit.expectEqual(ModelRules.value(.translate, in: document), RoleValue.translator, "the choice while it is off")
+        TestKit.expectEqual(ModelRules.value(.voice, in: document), RoleValue.senseVoice)
         document = document.setting(["learning", "translator"], to: .bool(true)).setting(["voice", "enable"], to: .bool(true))
         TestKit.expectEqual(ModelRules.value(.translate, in: document), RoleValue.translator)
         TestKit.expectEqual(ModelRules.value(.voice, in: document), RoleValue.senseVoice)
@@ -118,35 +121,151 @@ func registerModelsTests() {
         TestKit.expectEqual(ModelRules.value(.voice, in: document), "ear", "the plugin, not the built-in model")
         document = document.setting(["plugins", "rank"], to: .string("../x"))
         TestKit.expectEqual(ModelRules.value(.rank, in: document), "")
+        // A paused plugin is the choice while its switch is off.
+        let paused = ConfigSchema.defaultDocument().setting(["plugins", "translate_paused"], to: .string("tr"))
+        TestKit.expectEqual(ModelRules.value(.translate, in: paused), "tr")
         for id in ["a", "a.b_c-1", String(repeating: "x", count: 64)] { TestKit.expect(ModelRules.isPluginID(id), id) }
         for id in ["", "A", ".a", "a b", "é", String(repeating: "x", count: 65)] { TestKit.expect(!ModelRules.isPluginID(id), id) }
     }
 
-    TestKit.test("models: choosing writes every plugins key as the rows show them, and the built-in switches") {
+    TestKit.test("models: a word row writes every plugins key as the rows show them") {
         let off = ConfigSchema.defaultDocument().setting(["plugins", "rank"], to: .string("stale"))
-        func written(_ value: String, _ role: ModelRole, _ document: JSONValue, installed: Bool = true) -> [String: JSONValue] {
-            Dictionary(uniqueKeysWithValues: ModelRules.changes(choosing: value, for: role, in: document, installed: installed)
+        func written(_ value: String, _ role: ModelRole, _ document: JSONValue) -> [String: JSONValue] {
+            Dictionary(uniqueKeysWithValues: ModelRules.wordRowChanges(choosing: value, for: role, in: document)
                 .map { ($0.0.description, $0.1) })
         }
         let chosen = written("mine", .next, off)
         TestKit.expectEqual(chosen["plugins.next"], .string("mine"))
         TestKit.expectEqual(chosen["plugins.rank"], .string(""), "an id that showed as nothing does not come back")
         TestKit.expectEqual(chosen["plugins.enable"], .bool(true))
-        TestKit.expectEqual(written("", .next, off)["plugins.enable"], .bool(false))
-        let translator = written(RoleValue.translator, .translate, off)
-        TestKit.expectEqual(translator["learning.translator"], .bool(true))
-        TestKit.expectEqual(translator["learning.translator_device"], .string("metal"), "a device is named with it")
-        let onCPU = off.setting(["learning", "translator_device"], to: .string("cpu"))
-        TestKit.expectEqual(written(RoleValue.translator, .translate, onCPU)["learning.translator_device"], nil, "its device stays")
-        TestKit.expectEqual(written(RoleValue.translator, .translate, off, installed: false)["learning.translator"], .bool(false))
-        TestKit.expectEqual(written("tr", .translate, off)["learning.translator"], .bool(false), "a plugin translates instead")
-        let qwen = written(RoleValue.qwen, .voice, off)
-        TestKit.expectEqual(qwen["voice.model"], .string("qwen3-asr"))
-        TestKit.expectEqual(qwen["voice.enable"], .bool(true))
-        TestKit.expectEqual(written(RoleValue.off, .voice, off)["voice.enable"], .bool(false))
-        let heard = written("ear", .voice, off, installed: false)
-        TestKit.expectEqual(heard["voice.enable"], .bool(true))
-        TestKit.expectEqual(heard["voice.model"], nil)
+        TestKit.expectEqual(written("", .next, off)["plugins.enable"], nil, "nothing on: it stays off")
+        TestKit.expect(chosen.keys.allSatisfy { $0.hasPrefix("plugins.") }, "\(chosen.keys)")
+        // Taking a plugin away (a replaced one not confirmed again) clears it everywhere, the paused
+        // keys too, and leaves the switches.
+        let kept = ConfigSchema.defaultDocument().setting(["plugins", "enable"], to: .bool(true))
+            .setting(["plugins", "rank"], to: .string("mine")).setting(["plugins", "voice_paused"], to: .string("mine"))
+        let cleared = Dictionary(uniqueKeysWithValues: ModelRules.clearing("mine", in: kept).map { ($0.0.description, $0.1) })
+        TestKit.expectEqual(cleared["plugins.rank"], .string(""))
+        TestKit.expectEqual(cleared["plugins.voice_paused"], .string(""))
+        TestKit.expectEqual(cleared["plugins.enable"], .bool(false))
+        TestKit.expectEqual(cleared["voice.enable"], nil)
+    }
+
+    TestKit.test("models: the switch moves a plugin to and from the paused key, and plugins.enable follows") {
+        func apply(_ edits: [(ConfigKey, JSONValue)], to document: JSONValue) -> JSONValue {
+            edits.reduce(document) { $0.setting($1.0.path, to: $1.1) }
+        }
+        let using = ConfigSchema.defaultDocument().setting(["plugins", "enable"], to: .bool(true))
+            .setting(["plugins", "translate"], to: .string("tr"))
+        TestKit.expect(ModelRules.featureOn(.translate, in: using))
+        TestKit.expectEqual(ModelRules.choiceValue(.translate, in: using), "tr")
+        let switchedOff = ModelRules.settingFeature(.translate, on: false, in: using)
+        let off = apply(switchedOff.edits, to: using)
+        TestKit.expectEqual(off.value(at: ["plugins", "translate"]), .string(""))
+        TestKit.expectEqual(off.value(at: ["plugins", "translate_paused"]), .string("tr"))
+        TestKit.expectEqual(off.value(at: ["plugins", "enable"]), .bool(false))
+        TestKit.expect(!ModelRules.featureOn(.translate, in: off))
+        TestKit.expectEqual(ModelRules.choiceValue(.translate, in: off), "tr", "the choice is not the switch")
+        let switchedOn = ModelRules.settingFeature(.translate, on: true, in: off, defaultDevice: "metal")
+        TestKit.expect(!switchedOn.startsTranslator, "the plugin translates")
+        let on = apply(switchedOn.edits, to: off)
+        TestKit.expectEqual(on.value(at: ["plugins", "translate"]), .string("tr"))
+        TestKit.expectEqual(on.value(at: ["plugins", "translate_paused"]), .string(""))
+        TestKit.expectEqual(on.value(at: ["plugins", "enable"]), .bool(true))
+        // The built-in translator: a device is named with it (R4), and the caller tries it.
+        let builtin = ModelRules.settingFeature(.translate, on: true, in: ConfigSchema.defaultDocument(), defaultDevice: "metal")
+        TestKit.expect(builtin.startsTranslator)
+        let named = apply(builtin.edits, to: ConfigSchema.defaultDocument())
+        TestKit.expectEqual(named.value(at: ["learning", "translator"]), .bool(true))
+        TestKit.expectEqual(named.value(at: ["learning", "translator_device"]), .string("metal"))
+        // An old file kept ids under a switched-off plugins.enable: the switch does not wake them.
+        let old = ConfigSchema.defaultDocument().setting(["plugins", "voice"], to: .string("ear")).setting(["plugins", "rank"], to: .string("r"))
+        let woken = apply(ModelRules.settingFeature(.voice, on: true, in: old).edits, to: old)
+        TestKit.expectEqual(woken.value(at: ["plugins", "voice"]), .string(""))
+        TestKit.expectEqual(woken.value(at: ["plugins", "rank"]), .string(""))
+        TestKit.expectEqual(woken.value(at: ["plugins", "enable"]), .bool(false))
+        TestKit.expectEqual(woken.value(at: ["voice", "enable"]), .bool(true))
+        // Only the keys of R8.
+        let allowed = Set(ModelRole.allCases.map(\.pluginKey) + ModelFeature.allCases.map(\.pausedKey)
+            + [ModelRules.enable, LearningKeys.translator, LearningKeys.device, VoiceKeys.enable, VoiceKeys.model])
+        for edits in [switchedOff.edits, switchedOn.edits, builtin.edits] {
+            TestKit.expect(edits.allSatisfy { allowed.contains($0.0) }, "\(edits.map(\.0))")
+        }
+    }
+
+    TestKit.test("models: choosing writes only the choice, and R6 falls back to a downloaded built-in model") {
+        func apply(_ edits: [(ConfigKey, JSONValue)], to document: JSONValue) -> JSONValue {
+            edits.reduce(document) { $0.setting($1.0.path, to: $1.1) }
+        }
+        let start = ConfigSchema.defaultDocument()
+        // Off: a plugin goes to the paused key and the switch stays off.
+        let pausedChoice = apply(ModelRules.writingChoice(.voice, "ear", in: start).edits, to: start)
+        TestKit.expectEqual(pausedChoice.value(at: ["plugins", "voice_paused"]), .string("ear"))
+        TestKit.expectEqual(pausedChoice.value(at: ["plugins", "voice"]), .string(""))
+        TestKit.expect(!ModelRules.featureOn(.voice, in: pausedChoice))
+        TestKit.expectEqual(ModelRules.choiceValue(.voice, in: pausedChoice), "ear")
+        // A built-in model clears both, and names the voice model.
+        let qwen = apply(ModelRules.writingChoice(.voice, RoleValue.qwen, in: pausedChoice).edits, to: pausedChoice)
+        TestKit.expectEqual(qwen.value(at: ["plugins", "voice_paused"]), .string(""))
+        TestKit.expectEqual(qwen.value(at: ["voice", "model"]), .string("qwen3-asr"))
+        TestKit.expectEqual(ModelRules.choiceValue(.voice, in: qwen), RoleValue.qwen)
+        // On: the built-in translator chosen turns learning.translator on; a plugin turns it off.
+        let translating = apply(ModelRules.settingFeature(.translate, on: true, in: start, defaultDevice: "metal").edits, to: start)
+        let plugin = apply(ModelRules.writingChoice(.translate, "tr", in: translating).edits, to: translating)
+        TestKit.expectEqual(plugin.value(at: ["plugins", "translate"]), .string("tr"))
+        TestKit.expectEqual(plugin.value(at: ["learning", "translator"]), .bool(false))
+        TestKit.expect(ModelRules.featureOn(.translate, in: plugin))
+        let back = ModelRules.writingChoice(.translate, RoleValue.translator, in: plugin, defaultDevice: "metal")
+        TestKit.expect(back.startsTranslator)
+        TestKit.expectEqual(apply(back.edits, to: plugin).value(at: ["learning", "translator"]), .bool(true))
+        // R6, voice: the one voice.model names first, then the other; the switch as it was.
+        let voiceOn = apply(ModelRules.settingFeature(.voice, on: true, in: qwen).edits, to: qwen)
+        let toQwen = ModelRules.fallingBack(.voice, in: voiceOn) { $0 == RoleValue.qwen || $0 == RoleValue.senseVoice }
+        TestKit.expectEqual(toQwen.to, RoleValue.qwen)
+        let toOther = ModelRules.fallingBack(.voice, in: voiceOn) { $0 == RoleValue.senseVoice }
+        TestKit.expectEqual(toOther.to, RoleValue.senseVoice)
+        let other = apply(toOther.edits, to: voiceOn)
+        TestKit.expectEqual(other.value(at: ["voice", "model"]), .string("sensevoice"))
+        TestKit.expectEqual(other.value(at: ["voice", "enable"]), .bool(true))
+        let none = ModelRules.fallingBack(.voice, in: voiceOn) { _ in false }
+        TestKit.expectEqual(none.to, "")
+        TestKit.expectEqual(apply(none.edits, to: voiceOn).value(at: ["voice", "enable"]), .bool(false), "nothing to fall back to: off")
+        // A delete takes a plugin out of the paused keys too.
+        TestKit.expect(ModelRules.names("ear", in: pausedChoice))
+        TestKit.expect(!ModelRules.names("ear", in: qwen))
+    }
+
+    TestKit.test("models: the built-in translator taking over gets a device Mac knows (R4)") {
+        func apply(_ edits: [(ConfigKey, JSONValue)], to document: JSONValue) -> JSONValue {
+            edits.reduce(document) { $0.setting($1.0.path, to: $1.1) }
+        }
+        // R6, translation: a plugin in use with no device named (only a plugin ever used) is gone;
+        // the downloaded built-in translator takes over, with the default device, and is on.
+        let pluginOnly = ConfigSchema.defaultDocument().setting(["plugins", "enable"], to: .bool(true))
+            .setting(["plugins", "translate"], to: .string("tr"))
+        TestKit.expect(ModelRules.featureOn(.translate, in: pluginOnly))
+        let fixed = ModelRules.fallingBack(.translate, in: pluginOnly, defaultDevice: "metal") { $0 == RoleValue.translator }
+        TestKit.expectEqual(fixed.to, RoleValue.translator)
+        let after = apply(fixed.edits, to: pluginOnly)
+        TestKit.expectEqual(after.value(at: ["learning", "translator"]), .bool(true))
+        TestKit.expectEqual(after.value(at: ["learning", "translator_device"]), .string("metal"))
+        TestKit.expect(ModelRules.featureOn(.translate, in: after), "translation stays on")
+        // A device from a Windows backup (a GPU name) starts nothing on Mac: the switch is off,
+        // and turning it on or choosing the built-in translator writes a device Mac knows.
+        let windows = ConfigSchema.defaultDocument().setting(["learning", "translator_device"], to: .string("NVIDIA X"))
+        let windowsOn = windows.setting(["learning", "translator"], to: .bool(true))
+        TestKit.expect(!ModelRules.featureOn(.translate, in: windowsOn), "a device Mac does not know translates nothing")
+        let switched = apply(ModelRules.settingFeature(.translate, on: true, in: windows, defaultDevice: "metal").edits, to: windows)
+        TestKit.expectEqual(switched.value(at: ["learning", "translator_device"]), .string("metal"))
+        TestKit.expect(ModelRules.featureOn(.translate, in: switched))
+        let viaPlugin = windows.setting(["plugins", "enable"], to: .bool(true)).setting(["plugins", "translate"], to: .string("tr"))
+        let chosen = apply(ModelRules.writingChoice(.translate, RoleValue.translator, in: viaPlugin, defaultDevice: "metal").edits,
+                           to: viaPlugin)
+        TestKit.expectEqual(chosen.value(at: ["learning", "translator_device"]), .string("metal"))
+        // Kept when Mac knows it.
+        let cpu = ConfigSchema.defaultDocument().setting(["learning", "translator_device"], to: .string("cpu"))
+        let cpuOn = apply(ModelRules.settingFeature(.translate, on: true, in: cpu, defaultDevice: "metal").edits, to: cpu)
+        TestKit.expectEqual(cpuOn.value(at: ["learning", "translator_device"]), .string("cpu"))
     }
 
     TestKit.test("models: the number of characters before the caret") {
@@ -175,7 +294,9 @@ func registerModelsTests() {
     TestKit.test("models: a plugin is chosen after the input method confirmed it") {
         let bench = await ModelsBench.make([plugin("one"), plugin("ear", ["voice"])])
         TestKit.expectEqual(bench.titles(.rank), ["", "one"])
-        TestKit.expectEqual(bench.titles(.voice), [RoleValue.off, RoleValue.senseVoice, RoleValue.qwen, "ear"])
+        // R1: what can be used, then the chosen built-in model that is not downloaded ("Not chosen").
+        TestKit.expectEqual(bench.titles(.voice), ["ear", RoleValue.senseVoice])
+        TestKit.expect(bench.models.items(.voice).last?.placeholder == true)
         await bench.backend.changePlugins { $0.waits = 2 }
         await bench.choose(.rank, "one")
         let asked = await bench.operations()
@@ -189,14 +310,45 @@ func registerModelsTests() {
         let more = await bench.operations()
         TestKit.expectEqual(more, ["confirm", "confirm", "confirm_voice"])
         TestKit.expectEqual(bench.shown(.voice), "ear")
-        TestKit.expect(bench.bool("voice.enable"))
+        // R7: the choice only; voice input is off, so the plugin waits in plugins.voice_paused.
+        TestKit.expect(!bench.bool("voice.enable"))
+        TestKit.expectEqual(bench.string("plugins.voice_paused"), "ear")
         TestKit.expect(!bench.models.needsVoiceConfirmation)
         // Back to the built-in: written at once, nothing asked.
         await bench.choose(.rank, "")
         let after = await bench.operations()
         TestKit.expectEqual(after.count, 3)
         TestKit.expectEqual(bench.shown(.rank), "")
-        TestKit.expect(bench.bool("plugins.enable"), "the voice plugin is still chosen")
+        TestKit.expect(!bench.bool("plugins.enable"), "a paused plugin runs nothing")
+        // The switch of the Voice input page puts it back.
+        TestKit.expect(bench.models.setFeature(.voice, on: true))
+        TestKit.expect(bench.bool("voice.enable") && bench.bool("plugins.enable"))
+        TestKit.expectEqual(bench.string("plugins.voice"), "ear")
+    }
+
+    // ST04, Windows 1.8.2 (general.js): the General page says which model serves each of the three,
+    // and that a plugin ranking or composing is not covered by the switches there.
+    TestKit.test("models: the General page's now-using line and the plugin note") {
+        let bench = await ModelsBench.make([plugin("one"), plugin("two")])
+        let strings = english()
+        @MainActor func line() -> String { bench.models.usingLaya.resolve(strings) }
+        let builtin = strings("models.builtin")
+        TestKit.expectEqual(line(), strings("models.now_using_laya").replacingOccurrences(of: "{0}", with: builtin)
+            .replacingOccurrences(of: "{1}", with: builtin).replacingOccurrences(of: "{2}", with: builtin))
+        TestKit.expect(bench.models.pluginOwnsLaya == nil, "nothing to say with the built-in model")
+        await bench.choose(.next, "two")
+        TestKit.expect(line().contains("Two") && bench.models.pluginOwnsLaya == nil, "next words are not the switches' concern")
+        await bench.choose(.rank, "one")
+        await bench.choose(.compose, "one")
+        TestKit.expectEqual(bench.models.pluginOwnsLaya, .filled("models.plugin_owns_laya", [.joined([.literal("One")], separator: "")]),
+                            "one plugin named once")
+        await bench.choose(.compose, "two")
+        TestKit.expectEqual(bench.models.pluginOwnsLaya?.resolve(strings),
+                            strings("models.plugin_owns_laya").replacingOccurrences(of: "{0}", with: "One" + strings("models.name_sep") + "Two"))
+        let page = readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/GeneralPage.swift")
+        TestKit.expect(page.contains("LayaUsingLine()"))
+        let views = readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/ModelsViews.swift")
+        TestKit.expect(views.contains("router.show(.models, anchor: \"model-rank\")"))
     }
 
     TestKit.test("models: a no keeps the previous choice, and no request answers the question") {
@@ -222,7 +374,7 @@ func registerModelsTests() {
         await bench.choose(.voice, "ear")
         let asked = await bench.operations()
         TestKit.expectEqual(asked, ["confirm", "confirm_voice"])
-        TestKit.expectEqual(bench.shown(.voice), RoleValue.off)
+        TestKit.expectEqual(bench.shown(.voice), RoleValue.senseVoice)
         TestKit.expect(!bench.bool("voice.enable"))
     }
 
@@ -243,92 +395,136 @@ func registerModelsTests() {
         TestKit.expectEqual(bench.titles(.rank), ["", "one"])
     }
 
-    TestKit.test("models: a built-in model that is not downloaded is asked about, and used when it is here") {
+    // R1, R5 (notes 19): a model that is not downloaded is not offered and nothing asks to download
+    // it; a download chooses nothing and turns nothing on, and the page says what is left to do.
+    TestKit.test("models: only downloaded models are offered, and a download chooses nothing") {
         let bench = await ModelsBench.make()
-        bench.publishVoice(.qwen)
+        TestKit.expectEqual(bench.titles(.voice), [RoleValue.senseVoice])
+        let row = bench.models.row(.voice)
+        // Nothing can serve (paintRow: none before notChosen): no menu, and the way to the models.
+        TestKit.expect(row.notChosen && !row.usable && row.usableCount == 0 && row.none && !row.plain)
+        TestKit.expectEqual(bench.models.rowWarnings(.voice).map(\.text), [.key("models.none_usable_voice")])
+        TestKit.expectEqual(bench.models.rowWarnings(.voice).first?.action, .go(.voice, anchor: "voice-models"))
+        TestKit.expectEqual(bench.models.usingText(.voice),
+                            .joined([.filled("models.now_using", [.shortName(.key("models.row_sensevoice"))]),
+                                     .key("models.not_downloaded_mark")], separator: ""))
+        TestKit.expectEqual(bench.models.usingHints(.voice).map(\.text), [.key("models.need_download_voice")])
+        // R3: the switch waits for the model.
+        TestKit.expect(!bench.models.canSwitchOn(.voice) && !bench.model.isEnabled("voice.enable"))
+        TestKit.expect(!bench.models.setFeature(.voice, on: true))
+        bench.model.featureBinding("voice.enable").wrappedValue = true
+        TestKit.expect(!bench.bool("voice.enable"), "the switch of the page does the same")
         await bench.choose(.voice, RoleValue.qwen)
-        TestKit.expectEqual(bench.models.question?.kind, .download(.voice, RoleValue.qwen))
-        TestKit.expectEqual(bench.shown(.voice), RoleValue.off)
-        TestKit.expect(bench.models.answerDownload(download: false) == nil)
-        TestKit.expectEqual(bench.shown(.voice), RoleValue.off)
+        TestKit.expect(bench.models.question == nil, "no download question")
         var sent = await bench.sent()
-        TestKit.expectEqual(sent, .object([:]), "no means no change")
-        await bench.choose(.voice, RoleValue.qwen)
-        let task = bench.models.answerDownload(download: true)
-        TestKit.expectEqual(bench.shown(.voice), RoleValue.qwen, "shown while it is fetched")
-        TestKit.expectEqual(bench.voice.shownModels, [.qwen])
-        TestKit.expectEqual(bench.string("voice.model"), "sensevoice", "not written before it is here")
-        await task?.value
+        TestKit.expectEqual(sent, .object([:]))
+        // Qwen arrives: offered, not chosen; the page says to choose it and to switch on.
+        bench.publishVoice(.qwen)
+        await bench.packs.press(.voice(.qwen))?.value
         await bench.fixture.settle()
-        TestKit.expectEqual(bench.string("voice.model"), "qwen3-asr")
-        TestKit.expect(bench.bool("voice.enable") && bench.models.pending.isEmpty && bench.voice.pending == nil)
+        TestKit.expectEqual(bench.titles(.voice), [RoleValue.qwen, RoleValue.senseVoice])
+        TestKit.expectEqual(bench.shown(.voice), RoleValue.senseVoice)
+        TestKit.expect(!bench.bool("voice.enable"))
+        // Two usable entries now... one: Qwen offered, SenseVoice "Not chosen" (a menu, R1).
+        TestKit.expect(!bench.models.row(.voice).none && !bench.models.row(.voice).plain)
+        TestKit.expectEqual(bench.models.rowWarnings(.voice).map(\.text), [.key("models.builtin_not_downloaded"), .key("models.feature_off_voice")])
+        TestKit.expectEqual(bench.models.featureNotes[.voice],
+                            ModelRowNote(text: .joined([.key("models.downloaded_choose"), .key("models.downloaded_switch_on")], separator: ""),
+                                         action: .go(.models, anchor: "model-voice")))
+        sent = await bench.sent()
+        TestKit.expectEqual(sent, .object([:]), "a download writes nothing")
+        // "Use this" changes the choice only (R7); then the switch can be turned on.
+        bench.models.useVoiceModel(.qwen)
+        TestKit.expectEqual(bench.shown(.voice), RoleValue.qwen)
+        TestKit.expect(!bench.bool("voice.enable"))
+        TestKit.expect(bench.model.isEnabled("voice.enable"))
+        bench.model.featureBinding("voice.enable").wrappedValue = true
+        TestKit.expect(bench.model.featureBinding("voice.enable").wrappedValue && bench.bool("voice.enable"))
         sent = await bench.sent()
         TestKit.expectEqual(sent.value(at: ["voice"]), .object(["enable": .bool(true), "model": .string("qwen3-asr")]))
+        // The chosen model arriving while the switch is off: only "turn it on".
+        let chosen = await ModelsBench.make(settings: ["voice.model": .string("qwen3-asr")])
+        chosen.publishVoice(.qwen)
+        await chosen.packs.press(.voice(.qwen))?.value
+        TestKit.expectEqual(chosen.models.featureNotes[.voice]?.text, .key("models.downloaded_switch_on_only"))
     }
 
-    TestKit.test("models: a package picked instead of the download turns the model on when it is imported") {
-        let bench = await ModelsBench.make()
-        let files = voiceFiles(.senseVoice, size: 100)
-        let package = bench.release.package(voiceManifest(version: 2, files: files.map { packFile($0.0, $0.1) }),
-                                            name: VoiceModelKind.senseVoice.manifestName, files: files)
-        await bench.choose(.voice, RoleValue.senseVoice)
-        guard let asked = bench.models.takeDownload() else { return TestKit.fail("no question") }
-        TestKit.expect(bench.models.question == nil, "the alert is gone before the file panel")
-        let task = bench.models.fetch(asked.role, asked.value, file: package)
-        await task?.value
+    // R6 (fall_back): a chosen built-in model that is removed hands over to the other downloaded one,
+    // or turns its feature off; a plugin that is gone keeps its place with "Fix".
+    TestKit.test("models: a removed or missing choice falls back, and says so") {
+        let bench = await ModelsBench.make(settings: ["voice.enable": .bool(true), "voice.model": .string("qwen3-asr")],
+                                           voiceInstalled: [.senseVoice, .qwen])
+        TestKit.expectEqual(bench.titles(.voice), [RoleValue.senseVoice, RoleValue.qwen])
+        TestKit.expect(bench.voice.inUse(.qwen) && bench.voice.canUse(.senseVoice) && !bench.voice.canUse(.qwen))
+        bench.packs.askRemove(.voice(.qwen))
+        TestKit.expectEqual(bench.packs.question?.text,
+                            .filled("voice.remove_model_confirm", [.shortName(.key("models.row_qwen"))]))
+        await bench.packs.answer(true)?.value
         await bench.fixture.settle()
         TestKit.expectEqual(bench.shown(.voice), RoleValue.senseVoice)
-        TestKit.expect(bench.bool("voice.enable") && bench.models.pending.isEmpty)
-    }
-
-    TestKit.test("models: choosing something else while a model is fetched means it is not turned on") {
-        let bench = await ModelsBench.make()
-        bench.publishVoice(.senseVoice)
-        await bench.choose(.voice, RoleValue.senseVoice)
-        let task = bench.models.answerDownload(download: true)
-        await bench.choose(.voice, RoleValue.off)
-        await task?.value
+        TestKit.expect(bench.bool("voice.enable"))
+        TestKit.expectEqual(bench.models.featureNotes[.voice]?.text,
+                            .joined([.filled("models.switched_to", [.shortName(.key("models.row_sensevoice"))]),
+                                     .key("models.switched_no_live")], separator: ""))
+        bench.packs.askRemove(.voice(.senseVoice))
+        await bench.packs.answer(true)?.value
         await bench.fixture.settle()
-        TestKit.expectEqual(bench.shown(.voice), RoleValue.off)
-        TestKit.expect(!bench.bool("voice.enable") && bench.packs.voices[.senseVoice]?.installed != nil)
-    }
-
-    TestKit.test("models: a download that fails leaves the previous choice") {
-        let bench = await ModelsBench.make(settings: ["voice.enable": .bool(true)], voiceInstalled: [.senseVoice])
-        await bench.choose(.voice, RoleValue.qwen)  // nothing is published
-        let task = bench.models.answerDownload(download: true)
-        await task?.value
-        TestKit.expectEqual(bench.shown(.voice), RoleValue.senseVoice)
-        TestKit.expect(bench.models.pending.isEmpty)
+        TestKit.expect(!bench.bool("voice.enable"), "nothing to fall back to: off")
+        TestKit.expectEqual(bench.models.featureNotes[.voice]?.text, .key("models.fallback_off_voice"))
+        // The translator removed while translation is on: off.
+        let translating = await ModelsBench.make(settings: ["learning.translator": .bool(true),
+                                                            "learning.translator_device": .string("metal")])
+        translating.packs.events?(.removed(.translator))
+        TestKit.expect(!translating.bool("learning.translator"))
+        TestKit.expectEqual(translating.models.featureNotes[.translate]?.text, .key("models.fallback_off_translate"))
+        // A chosen plugin that is gone stays listed, marked, with "Fix".
+        let gone = await ModelsBench.make(settings: ["plugins.enable": .bool(true), "plugins.voice": .string("ear"),
+                                                     "voice.enable": .bool(true)], voiceInstalled: [.senseVoice])
+        TestKit.expect(gone.models.row(.voice).gone)
+        TestKit.expectEqual(gone.models.items(.voice).last?.gone, true)
+        TestKit.expectEqual(gone.models.rowWarnings(.voice).first, ModelRowNote(text: .key("models.gone_hint"), action: .fix))
+        gone.models.fix(.voice)
+        await gone.fixture.settle()
+        TestKit.expectEqual(gone.shown(.voice), RoleValue.senseVoice)
+        TestKit.expect(gone.bool("voice.enable"))
+        TestKit.expectEqual(gone.string("plugins.voice"), "")
     }
 
     TestKit.test("models: without the program a built-in model is not offered") {
-        let bench = await ModelsBench.make(translator: false, recognizer: false)
-        TestKit.expectEqual(bench.titles(.translate), [RoleValue.off])
-        TestKit.expectEqual(bench.titles(.voice), [RoleValue.off])
+        let bench = await ModelsBench.make(translator: false, recognizer: false, voiceInstalled: [.senseVoice])
+        TestKit.expectEqual(bench.titles(.translate), [RoleValue.translator])
+        TestKit.expect(bench.models.items(.translate)[0].placeholder, "shown, not offered")
+        TestKit.expectEqual(bench.titles(.voice), [RoleValue.senseVoice])
+        TestKit.expect(!bench.models.row(.voice).usable)
         TestKit.expect(keys(bench.models.rowNotes(.translate)).contains("mac.learning.no_translator"))
         TestKit.expect(keys(bench.models.rowNotes(.voice)).contains("mac.voice.no_recognizer"))
-        await bench.choose(.translate, RoleValue.translator)
-        TestKit.expect(bench.models.question == nil && !bench.bool("learning.translator"))
-        let stored = await ModelsBench.make(settings: ["learning.translator": .bool(true)], translator: false)
-        TestKit.expectEqual(stored.titles(.translate), [RoleValue.off, RoleValue.translator], "the stored choice stays listed")
+        TestKit.expect(!bench.models.canSwitchOn(.translate) && !bench.models.canSwitchOn(.voice))
+        // A switch that is on stays as it is: it can be turned off.
+        let stored = await ModelsBench.make(settings: ["learning.translator": .bool(true), "learning.translator_device": .string("metal")],
+                                            translator: false)
+        TestKit.expect(stored.models.canSwitchOn(.translate))
+        TestKit.expect(stored.models.setFeature(.translate, on: false) && !stored.bool("learning.translator"))
     }
 
-    TestKit.test("models: with a plugin for translation or voice the built-in model waits") {
+    // Windows 1.8.2 (translator_view, voice_model_view): the built-in models' cards are managed whatever
+    // is chosen; an arriving model changes nothing (R5).
+    TestKit.test("models: with a plugin for translation or voice the built-in models stay managed") {
         let bench = await ModelsBench.make([plugin("tr", ["translate"], recorded: true), plugin("ear", ["voice"], recorded: true)],
-                                           voiceInstalled: [.senseVoice])
+                                           settings: ["voice.enable": .bool(true)], voiceInstalled: [.senseVoice])
         await bench.choose(.translate, "tr")
         await bench.choose(.voice, "ear")
-        TestKit.expectEqual(bench.models.translateProvider?.key, "models.plugin_provides_translate")
+        TestKit.expectEqual(bench.models.translateProvider, nil, "translation is off: the plugin waits")
+        TestKit.expectEqual(bench.string("plugins.translate_paused"), "tr")
         TestKit.expectEqual(bench.models.voiceProvider?.key, "models.plugin_provides_voice")
-        TestKit.expect(!bench.learning.canPressTranslator && !bench.learning.canImportTranslator)
-        TestKit.expect(!bench.voice.canPress(.senseVoice) && !bench.voice.canRemove(.senseVoice) && !bench.voice.canImport)
-        // An arriving model changes nothing then.
+        TestKit.expect(bench.learning.canPressTranslator && bench.learning.canImport && bench.learning.translatorNotUsed)
+        TestKit.expect(bench.voice.canPress(.senseVoice) && bench.voice.canRemove(.senseVoice) && bench.voice.canImport)
+        TestKit.expect(bench.voice.canUse(.senseVoice), "the built-in model can be chosen back")
         bench.packs.events?(.installed(.translator))
         bench.packs.events?(.installed(.voice(.senseVoice)))
         TestKit.expect(!bench.bool("learning.translator"))
         TestKit.expectEqual(bench.shown(.voice), "ear")
         TestKit.expect(bench.voice.notes.isEmpty)
+        TestKit.expectEqual(bench.models.usingHints(.voice).map(\.text), [.key("models.plugin_private_voice")])
     }
 
     TestKit.test("models: the Learning page offers the translation plugin's languages, pack or not") {
@@ -340,6 +536,13 @@ func registerModelsTests() {
         TestKit.expectEqual(bench.learning.pluginTargets(of: "zh"), [], "not chosen yet")
         TestKit.expect(!bench.learning.missingPacks.isEmpty, "Japanese has no pack and no plugin yet")
         await bench.choose(.translate, "tr")
+        // Chosen while translation is off: its languages are offered, marked (learning.target_translate_off).
+        TestKit.expectEqual(bench.learning.pluginTargets(of: "zh"), ["ja", "en"])
+        let off = LearningMenus.languages(source: "zh", selected: "ja", installed: [], ready: true,
+                                          byPlugin: bench.learning.pluginTargets(of: "zh"), translationOff: true)
+        TestKit.expectEqual(off[2].title, .joined([.key("lang.ja"), .key("learning.by_plugin"), .key("learning.target_translate_off")],
+                                                  separator: ""))
+        TestKit.expect(bench.models.setFeature(.translate, on: true))
         TestKit.expectEqual(bench.learning.pluginTargets(of: "zh"), ["ja", "en"], "the manifest's, from the plugin list")
         TestKit.expectEqual(bench.learning.pluginTargets(of: "en"), [], "it does not translate English candidates")
         let menu = LearningMenus.languages(source: "zh", selected: "ja", installed: [], ready: true,
@@ -355,8 +558,9 @@ func registerModelsTests() {
         TestKit.expectEqual(bench.model.request("learning.chinese_target", .string("ko")), .done)
         bench.learning.handle(.removed(.glossary("zh-ko")))
         TestKit.expectEqual(bench.string("learning.chinese_target"), "")
-        // Back to no plugin: only installed packs.
-        await bench.choose(.translate, RoleValue.off)
+        // Back to no plugin (translation off, the plugin taken out): only installed packs.
+        TestKit.expect(bench.models.setFeature(.translate, on: false))
+        bench.model.writeModelChoice(ModelRules.clearing("tr", in: bench.model.document))
         TestKit.expectEqual(bench.learning.pluginTargets(of: "zh"), [])
     }
 
@@ -373,13 +577,13 @@ func registerModelsTests() {
         await bench.fixture.settle()
         TestKit.expect(bench.packs.voices[.senseVoice]?.installed != nil && !bench.voice.needsDetector)
         TestKit.expect(bench.voice.notes.isEmpty)
-        // With one installed the models wait for the plugin again; the plugin stays chosen.
-        TestKit.expect(!bench.voice.canPress(.senseVoice) && !bench.voice.canImport && !bench.voice.canRemove(.senseVoice))
+        // The plugin stays chosen (R5).
         TestKit.expectEqual(bench.shown(.voice), "ear")
         // Where nothing can recognize there is nothing to download.
         let without = await ModelsBench.make([plugin("ear", ["voice"], recorded: true)], recognizer: false)
         await without.choose(.voice, "ear")
-        TestKit.expect(without.voice.notes.isEmpty && !without.voice.canPress(.senseVoice) && !without.voice.canImport)
+        TestKit.expectEqual(keys(without.voice.notes), ["mac.voice.no_recognizer"])
+        TestKit.expect(!without.voice.canPress(.senseVoice) && !without.voice.canImport)
     }
 
     TestKit.test("models: the voice plugin's line says how it recognizes and how long it listens") {
@@ -545,22 +749,32 @@ func registerModelsTests() {
 
     TestKit.test("models views: the questions are the controller's, and none of them allows a plugin") {
         let views = readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/ModelsViews.swift")
-        for call in ["models.answerDownload(download: true)", "models.askDelete()", "models.reloadPlugins()", "models.confirmVoice()",
+        for call in ["models.askDelete()", "models.reloadPlugins()", "models.confirmVoice()",
                      "models.showDetails()", "models.openPluginsFolder()", "models.openDataFolder()", "models.importPlugin(url)",
                      "models.answerExists(\"replace\")", "models.answerExists(\"keep_both\")", "models.answerDelete(true)",
-                     "models.takeDownload()", "models.fetch(asked.role, asked.value, file: url)"] {
+                     "models.fix(role)", "router.show(page, anchor: anchor)"] {
             TestKit.expectEqual(views.components(separatedBy: call).count, 2, call)
         }
         for rule in [".disabled(!models.canImport)", ".disabled(!models.canDelete)", ".disabled(!models.canReload)",
                      ".disabled(!models.canInspect)", ".disabled(!models.canOpenData)"] {
             TestKit.expectEqual(views.components(separatedBy: rule).count, 2, rule)
         }
+        // Windows 1.8.2: no download question; the built-in models and the microphone are on the
+        // Learning and Voice input pages.
+        TestKit.expect(!views.contains("answerDownload") && !views.contains("takeDownload"))
         let page = readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/ModelsPage.swift")
-        for part in ["ModelsIntro()", "InstalledModels()", "MicrophoneSection()", ".modifier(ModelsDialogs())",
+        for part in ["ModelsIntro()", "InstalledModels()", "ModelRoleRow(role: .translate).searchAnchor(\"model-translate\")", ".modifier(ModelsDialogs())",
                      "await models.refresh()"] {
             TestKit.expect(page.contains(part), part)
         }
+        TestKit.expect(!page.contains("MicrophoneSection()") && !page.contains("VoiceModelRows()"))
+        let voicePage = readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/VoicePage.swift")
+        for part in ["MicrophoneSection()", "VoiceModelRows()", "model.featureBinding(\"voice.enable\")", ".disabled(!model.isEnabled(\"voice.enable\"))",
+                     "SwitchKeysCard(page: .voice)", "ModelUsingLine(role: .voice)"] {
+            TestKit.expect(voicePage.contains(part), part)
+        }
         let app = readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/RootView.swift")
         TestKit.expect(app.contains(".environmentObject(files.models)"))
+        TestKit.expect(app.contains("case .voice: VoicePage()"))
     }
 }

@@ -174,7 +174,7 @@ bool no_staging_left() {
 void test_built_in() {
     const Answer answer = run({"list"});
     CHECK(answer.status == 0 && answer.value.at("ok") == true);
-    CHECK(answer.value.at("shuangpin").size() == 5);
+    CHECK(answer.value.at("shuangpin").size() == 6);  // five and Shoudao (Windows 1.8.3, #75)
     CHECK(answer.value.at("aux").size() == 4);
     const json xiaohe = entry("shuangpin", "xiaohe_shuangpin");
     CHECK(xiaohe.at("builtin") == true && xiaohe.at("state") == "ok");

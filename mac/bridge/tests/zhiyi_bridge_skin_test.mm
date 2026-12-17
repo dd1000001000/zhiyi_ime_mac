@@ -90,7 +90,8 @@ int tool(const std::vector<std::string>& args, const std::string& socket) {
     return code;
 }
 
-ZYBService* start(NSString* data, NSString* user, const std::string& sockets) {
+ZYBService* start(NSString* data, NSString* user, const std::string& sockets,
+                  BOOL (^light_mode)(void) = nil) {
     ZYBServiceConfiguration* config = [[ZYBServiceConfiguration alloc] init];
     config.dataDirectory = data;
     config.userDataDirectory = user;
@@ -98,6 +99,7 @@ ZYBService* start(NSString* data, NSString* user, const std::string& sockets) {
     config.runsBackgroundWorkers = YES;
     config.controlChannel = @"dev";
     config.controlSocketDirectoryForTesting = [NSString stringWithUTF8String:sockets.c_str()];
+    config.lightModeForTesting = light_mode;
     ZYBService* service = [[ZYBService alloc] init];
     NSError* error = nil;
     if (![service startWithConfiguration:config error:&error]) {
@@ -124,6 +126,8 @@ void run(NSString* bundle, const std::string& sockets) {
     NSDictionary* settings = settings_when(service, ^BOOL(NSDictionary*) { return YES; });
     CHECK(settings[@"skin_look"] == nil);
     CHECK([settings[@"theme_follow_system"] isEqual:@YES]);
+    // Issue #69: the expanded panel's cell width is always there; 0 without a skin (the window's own).
+    CHECK([settings[@"layout"][@"expanded_cell_min_width"] isEqual:@0]);
 
     // A skin imported by the tool and chosen over the control socket.
     NSString* source = [g_root stringByAppendingPathComponent:@"source/fig"];
@@ -174,6 +178,84 @@ void run(NSString* bundle, const std::string& sockets) {
     [service stop];
 }
 
+// A skin template copied to `name` under the test's folder, its background `background` and, when
+// `cell_min_width` > 0, the expanded panel's cell width of the horizontal layout.
+NSString* skin_source(NSString* name, NSString* background, int cell_min_width) {
+    NSString* source = [g_root stringByAppendingPathComponent:[@"source/" stringByAppendingString:name]];
+    NSFileManager* manager = [NSFileManager defaultManager];
+    [manager createDirectoryAtPath:[source stringByDeletingLastPathComponent]
+       withIntermediateDirectories:YES
+                        attributes:nil
+                             error:nil];
+    [manager copyItemAtPath:@ZHIYI_SOURCE_DATA "/skins/templates/basic" toPath:source error:nil];
+    NSString* file = [source stringByAppendingPathComponent:@"skin.json"];
+    NSMutableDictionary* skin = [[NSJSONSerialization
+        JSONObjectWithData:[NSData dataWithContentsOfFile:file]
+                   options:NSJSONReadingMutableContainers
+                     error:nil] mutableCopy];
+    skin[@"candidate"][@"colors"][@"background"] = background;
+    if (cell_min_width > 0) {
+        skin[@"candidate"][@"layouts"][@"horizontal"] =
+            @{@"expanded" : @{@"cell_min_width" : @(cell_min_width)}};
+    }
+    [[NSJSONSerialization dataWithJSONObject:skin options:0 error:nil] writeToFile:file atomically:YES];
+    return source;
+}
+
+// Windows 1.8.2 (WM_SETTINGCHANGE): following the system's light and dark mode with a skin for
+// each (skin_light, skin_dark) and no skin of its own. The bridge reads the mode (here the test's
+// block) and loads the other skin when it changes (systemAppearanceDidChange).
+void run_follow_system(NSString* bundle, const std::string& sockets) {
+    NSString* data = make_data_dir(bundle);
+    NSString* user = fresh_dir(@"user-follow");
+    [@"{\"laya\":{\"enable\":false},\"theme_follow_system\":true,\"style\":{\"layout\":\"horizontal\"}}"
+        writeToFile:[user stringByAppendingString:@"default.json"]
+         atomically:YES
+           encoding:NSUTF8StringEncoding
+              error:nil];
+    const std::string socket = cxxime::control_socket_path(std::string("dev"), sockets);
+    __block BOOL light = YES;
+    ZYBService* service = start(data, user, sockets, ^BOOL { return light; });
+    if (!service) return;
+    CHECK(tool({"import", skin_source(@"lite", @"#FFFFFF", 120).UTF8String}, socket) == 0);
+    CHECK(tool({"import", skin_source(@"night", @"#000000", 0).UTF8String}, socket) == 0);
+    CHECK([service enqueueConfigPatch:@"{\"skin_light\":\"lite\",\"skin_dark\":\"night\"}"]);
+    NSDictionary* settings = settings_when(service, ^BOOL(NSDictionary* json) {
+        return [json[@"skin_look"][@"id"] isEqual:@"lite"];
+    });
+    CHECK([settings[@"skin_look"][@"id"] isEqual:@"lite"]);
+    CHECK([settings[@"layout"][@"expanded_cell_min_width"] isEqual:@120]);
+
+    // The system turns dark: the dark skin, its own cell width (none: 0).
+    light = NO;
+    [service systemAppearanceDidChange];
+    settings = settings_when(service, ^BOOL(NSDictionary* json) {
+        return [json[@"skin_look"][@"id"] isEqual:@"night"];
+    });
+    CHECK([settings[@"skin_look"][@"id"] isEqual:@"night"]);
+    CHECK([settings[@"layout"][@"expanded_cell_min_width"] isEqual:@0]);
+    // The same mode again: nothing to load.
+    NSString* before = service.runtimeConfigJSON;
+    [service systemAppearanceDidChange];
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.2]];
+    CHECK([service.runtimeConfigJSON isEqualToString:before]);
+
+    // A skin of its own: the mode does not choose any more.
+    CHECK(tool({"apply", "lite"}, socket) == 0);
+    settings = settings_when(service, ^BOOL(NSDictionary* json) {
+        return [json[@"skin"] isEqual:@"lite"] && [json[@"skin_look"][@"id"] isEqual:@"lite"];
+    });
+    CHECK([settings[@"skin_look"][@"id"] isEqual:@"lite"]);
+    light = YES;
+    [service systemAppearanceDidChange];
+    light = NO;
+    [service systemAppearanceDidChange];
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.2]];
+    settings = settings_when(service, ^BOOL(NSDictionary*) { return YES; });
+    CHECK([settings[@"skin_look"][@"id"] isEqual:@"lite"]);
+    [service stop];
+}
+
 }  // namespace
 
 int main() {
@@ -197,6 +279,7 @@ int main() {
         setenv("ZHIYI_HOME", buffer.data(), 1);
         setenv("HOME", buffer.data(), 1);
         run([NSString stringWithUTF8String:bundle], sockets);
+        run_follow_system([NSString stringWithUTF8String:bundle], sockets);
         [[NSFileManager defaultManager] removeItemAtPath:g_root error:nil];
         [[NSFileManager defaultManager] removeItemAtPath:[NSString stringWithUTF8String:sockets] error:nil];
     }

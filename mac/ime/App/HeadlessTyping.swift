@@ -17,7 +17,7 @@
 //   {ctrl+;} {ctrl+space} {shift+space} {ctrl+.} {alt+a} {shift+u}   a key with modifiers held
 //   {select:N}                               a click on the Nth candidate (from 1) of the window
 //   {menu:NAME}                              a choice of the input method's menu: pinyin, wubi,
-//                                            shuangpin, initials, chinese, english, englishwords,
+//                                            shuangpin, chinese, english, englishwords,
 //                                            cpunct, epunct, full, half
 //   {wait:gloss}                             waits (at most 60 s, running the main run loop, as
 //                                            the input method does between keys) until every row of
@@ -54,7 +54,11 @@
 //     glosses       the translation the engine gave with the candidate ("" none; U+001F between
 //                   a part of speech label and the text, U+001E between senses)
 //     drawn_glosses what that window layout draws after the candidate, with the style the case's
-//                   settings give (style.layout, the font)
+//                   settings give (style.layout, the font), the expanded panel included
+//   panel           only while the window draws the expanded panel open (issue #69: horizontal
+//                   layout, style.expand_on_down): "open: highlighted G TEXT, row R of K[+], bar N",
+//                   G the global index of the highlight, R its row (0 the bar), K the rows known so
+//                   far ("+": there are more), N the candidates on the bar
 //   and for a case with {wait:gloss}, of its last one:
 //     before_wait   candidates, highlighted, page and glosses as they were when it started
 //     wait_ms       how long it waited (not the same from run to run)
@@ -109,7 +113,12 @@ private final class FieldClient: TextClient {
 
     func insertText(_ text: String, replacementRange: NSRange) {
         let units = Array(text.utf16)
-        if let marked {
+        if replacementRange.location != NSNotFound, replacementRange.location >= 0,
+           NSMaxRange(replacementRange) <= document.count {
+            // A given range (the adapter deletes a pair of symbols so).
+            document.replaceSubrange(replacementRange.location..<NSMaxRange(replacementRange), with: units)
+            caret = replacementRange.location + units.count
+        } else if let marked {
             document.replaceSubrange(marked.location..<NSMaxRange(marked), with: units)
             caret = marked.location + units.count
         } else {
@@ -142,6 +151,15 @@ private final class FieldClient: TextClient {
         marked = nil
     }
 
+    var documentLength: Int? { document.count }
+
+    /// The caret moves as in a Cocoa text view (an empty insertion that replaces an empty range).
+    func moveCaret(to location: Int) -> Bool {
+        guard marked == nil, location >= 0, location <= document.count else { return false }
+        caret = location
+        return true
+    }
+
     var documentText: String { String(decoding: document, as: UTF16.self) }
     var markedText: String {
         guard let marked else { return "" }
@@ -155,10 +173,19 @@ private final class RecordingWindow: CandidateWindow {
     private(set) var content: CandidateWindowContent?
     private var selectHandler: (@MainActor (Int) -> Void)?
     private var pageHandler: (@MainActor (CandidatePageDirection) -> Void)?
+    private var globalHandler: (@MainActor (Int) -> Void)?
+    private var panelHandler: (@MainActor (ExpandedPanelAction) -> Void)?
     private weak var owner: AnyObject?
 
     var isVisible: Bool { visible }
-    var displayedCandidateCount: Int { content?.page.items.count ?? 0 }
+    /// As the real window: with the expanded panel open, the page's own row.
+    var displayedCandidateCount: Int {
+        guard let content else { return 0 }
+        if let panel = content.expanded, panel.open { return panel.row0Count }
+        return content.page.items.count
+    }
+    /// The panel is drawn by the real window (issue #69); its state is reported (`panel`).
+    var supportsExpandedPanel: Bool { true }
 
     func update(_ content: CandidateWindowContent) { self.content = content }
     func show(caretRect: CGRect, clientWindowLevel: Int) { visible = true }
@@ -167,19 +194,28 @@ private final class RecordingWindow: CandidateWindow {
     func resetPlacement() {}
 
     func setHandlers(owner: AnyObject, onCandidateSelected: @escaping @MainActor (Int) -> Void,
-                     onPageRequested: @escaping @MainActor (CandidatePageDirection) -> Void) {
+                     onPageRequested: @escaping @MainActor (CandidatePageDirection) -> Void,
+                     onGlobalCandidateSelected: @escaping @MainActor (Int) -> Void,
+                     onExpandedPanelAction: @escaping @MainActor (ExpandedPanelAction) -> Void) {
         self.owner = owner
         selectHandler = onCandidateSelected
         pageHandler = onPageRequested
+        globalHandler = onGlobalCandidateSelected
+        panelHandler = onExpandedPanelAction
     }
 
     func clearHandlers(owner: AnyObject) {
         guard self.owner === owner else { return }
         selectHandler = nil
         pageHandler = nil
+        globalHandler = nil
+        panelHandler = nil
     }
 
     func click(candidate index: Int) { selectHandler?(index) }
+    /// A click on a cell of the open panel: its global index (the page's row goes as `click`).
+    func click(globalCandidate index: Int) { globalHandler?(index) }
+    func panel(_ action: ExpandedPanelAction) { panelHandler?(action) }
 }
 
 @MainActor
@@ -227,9 +263,23 @@ private func glossReport(_ content: CandidateWindowContent?, style: CandidateSty
     let layout = calculateCandidateWindowLayout(
         CandidateWindowInput(page: content.page, pageCurrent: content.pageCurrent,
                              pageTotal: content.pageTotal, preedit: content.preedit,
-                             letterLabels: content.letterLabels),
+                             letterLabels: content.letterLabels, expanded: content.expanded),
         style: style, theme: Theme(), measurer: FixedMeasurer())
     return ["glosses": content.page.items.map(\.gloss), "drawn_glosses": layout.rows.map(\.gloss)]
+}
+
+/// The expanded panel (issue #69) when the window draws it open with the case's style (see the
+/// top of the file); nil when it is closed or there is none.
+private func panelReport(_ content: CandidateWindowContent?, style: CandidateStyle) -> String? {
+    guard let content, let view = content.expanded else { return nil }
+    let input = CandidateWindowInput(page: content.page, pageCurrent: content.pageCurrent,
+                                     pageTotal: content.pageTotal, preedit: content.preedit,
+                                     letterLabels: content.letterLabels, expanded: view)
+    guard input.expandedPanelOpens(style) else { return nil }
+    let at = view.highlighted - view.firstIndex
+    let text = at >= 0 && at < view.cells.count ? view.cells[at].text : ""
+    return "open: highlighted \(view.highlighted) \(text), row \(view.highlightRow) of \(view.knownRows)"
+        + (view.hasMore ? "+" : "") + ", bar \(view.row0Count)"
 }
 
 // MARK: - Key scripts
@@ -254,7 +304,7 @@ private enum ScriptStep {
 }
 
 private let menuCommands: [String: MenuCommand] = [
-    "pinyin": .pinyin, "wubi": .wubi, "shuangpin": .shuangpin, "initials": .pinyinInitials,
+    "pinyin": .pinyin, "wubi": .wubi, "shuangpin": .shuangpin,
     "chinese": .chinese, "english": .english, "englishwords": .englishWords,
     "cpunct": .chinesePunct, "epunct": .englishPunct, "full": .fullShape, "half": .halfShape,
 ]
@@ -632,6 +682,7 @@ enum HeadlessTyping {
         }
         for (key, value) in windowReport(window.visible ? window.content : nil) { result[key] = value }
         for (key, value) in glossReport(window.visible ? window.content : nil, style: style) { result[key] = value }
+        if let panel = panelReport(window.visible ? window.content : nil, style: style) { result["panel"] = panel }
         if let voice {
             result["voice_shown"] = adapter.shownVoiceText ?? ""
             result["voice_active"] = adapter.isVoiceActive

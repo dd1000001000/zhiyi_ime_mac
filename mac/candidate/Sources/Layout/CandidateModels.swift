@@ -16,7 +16,8 @@ struct CandidateItem: Equatable {
     /// Picked by the reranking model (a mark after the text). Off on macOS for now.
     var recommended = false
     /// Learning mode translation, encoded as in candidate_presentation.h: senses
-    /// "label\u{1F}text" joined by "\u{1E}". Only the vertical layout shows it.
+    /// "label\u{1F}text" joined by "\u{1E}". The vertical layout shows it in a column after the
+    /// candidates, the horizontal one under the candidate, wrapped onto more lines when long.
     var gloss: String = ""
 
     init(text: String, comment: String = "", recommended: Bool = false, gloss: String = "") {
@@ -129,6 +130,94 @@ func glossDisplayText(_ encoded: String, count: Int) -> String {
     return text
 }
 
+/// A learning mode translation with all its senses, as the horizontal layout shows it: a sense's
+/// label kept with its word by a no-break space, the senses joined by " · " (all_senses,
+/// ui/src/layout.cc).
+func glossAllSenses(_ encoded: String) -> String {
+    var shown = ""
+    for part in decodeCandidateGloss(encoded) {
+        if !shown.isEmpty { shown += " \u{00B7} " }
+        if !part.label.isEmpty { shown += part.label + "\u{00A0}" }
+        shown += part.text
+    }
+    return shown
+}
+
+/// Chinese characters, kana and CJK punctuation: Chinese and Japanese have no spaces, so a line
+/// may break before or after any of them.
+private func glossBreaksAround(_ character: Character) -> Bool {
+    guard let value = character.unicodeScalars.first?.value else { return false }
+    return (0x3000...0x30FF).contains(value) || (0x3400...0x9FFF).contains(value)
+        || (0xF900...0xFAFF).contains(value) || (0xFF00...0xFFEF).contains(value)
+}
+
+private func withoutTrailingSpaces(_ text: String) -> String {
+    var result = text
+    while result.last == " " { result.removeLast() }
+    return result
+}
+
+/// A learning mode translation in lines at most `width` wide (wrap_gloss_lines, ui/src/layout.cc):
+/// broken after a space or around a CJK character, inside a word only when the word alone is wider
+/// (a character, with its combining marks, stays whole). A no-break space keeps a label with its
+/// word ("v. develop"), and the " · " between senses stays with the word before it, so no line
+/// starts with the dot. Lines lose their trailing spaces. `measure` gives a text's width.
+func wrapGlossLines(_ text: String, width: CGFloat, measure: (String) -> CGFloat) -> [String] {
+    let noBreakSpace: Character = "\u{00A0}"
+    // The pieces a line may end after: a word with its space, or one CJK character.
+    var pieces: [String] = []
+    var piece = ""
+    for character in text {
+        if glossBreaksAround(character) {
+            if !piece.isEmpty && piece.last != noBreakSpace {
+                pieces.append(piece)
+                piece = ""
+            }
+            piece.append(character)
+            pieces.append(piece)
+            piece = ""
+            continue
+        }
+        piece.append(character)
+        if character == " " {
+            if (piece == " " || piece == "\u{00B7} ") && !pieces.isEmpty {
+                pieces[pieces.count - 1] += piece
+            } else {
+                pieces.append(piece)
+            }
+            piece = ""
+        }
+    }
+    if !piece.isEmpty { pieces.append(piece) }
+
+    func fits(_ line: String) -> Bool { measure(withoutTrailingSpaces(line)) <= width }
+    var lines: [String] = []
+    var line = ""
+    for next in pieces {
+        if fits(line + next) {
+            line += next
+            continue
+        }
+        if !line.isEmpty { lines.append(withoutTrailingSpaces(line)) }
+        line = ""
+        if fits(next) {
+            line = next
+            continue
+        }
+        // One word wider than a line: broken where it must be.
+        for character in next {
+            if !line.isEmpty && !fits(line + String(character)) {
+                lines.append(withoutTrailingSpaces(line))
+                line = ""
+            }
+            line.append(character)
+        }
+    }
+    line = withoutTrailingSpaces(line)
+    if !line.isEmpty { lines.append(line) }
+    return lines
+}
+
 // MARK: - Text measurement
 
 /// A font as the layout asks for it. `size` is in points of the macOS coordinate space.
@@ -193,5 +282,6 @@ extension CGRect {
 extension CGRect {
     func settingLeft(_ value: CGFloat) -> CGRect { CGRect(left: value, top: top, right: right, bottom: bottom) }
     func settingRight(_ value: CGFloat) -> CGRect { CGRect(left: left, top: top, right: value, bottom: bottom) }
+    func settingBottom(_ value: CGFloat) -> CGRect { CGRect(left: left, top: top, right: right, bottom: value) }
     func shiftedRight(_ dx: CGFloat) -> CGRect { offsetBy(dx: dx, dy: 0) }
 }

@@ -16,6 +16,7 @@ extension ImeStatus {
         chinesePunct = s.chinesePunct
         englishWords = s.englishWords
         inputMode = InputMode(rawValue: s.inputMode.rawValue) ?? .pinyin
+        // ZYBPinyinStyleInitials (retired, #79) and any style this build does not know: full.
         pinyinStyle = PinyinStyle(rawValue: s.pinyinStyle.rawValue) ?? .full
         shuangpinScheme = Int(s.shuangpinScheme)
         revision = s.revision
@@ -23,7 +24,42 @@ extension ImeStatus {
 }
 extension PreeditUnits {
     init(_ p: ZYBPreedit) {
-        self.init(text: p.text, cursor: Int(p.cursor), convertedPrefix: Int(p.convertedPrefix), focusedStart: Int(p.focusedStart), focusedEnd: Int(p.focusedEnd), auxSuffix: Int(p.auxSuffix))
+        self.init(text: p.text, cursor: Int(p.cursor), convertedPrefix: Int(p.convertedPrefix), focusedStart: Int(p.focusedStart), focusedEnd: Int(p.focusedEnd), auxSuffix: Int(p.auxSuffix),
+                  correctedStart: Int(p.correctedStart), correctedEnd: Int(p.correctedEnd))
+    }
+}
+extension CandidateItem {
+    init(_ c: ZYBCandidate) {
+        self.init(text: c.text, comment: c.comment, recommended: c.recommended, gloss: c.gloss)
+    }
+}
+extension ExpandedPanelInput {
+    init(_ p: ZYBExpandedPanel) {
+        self.init()
+        revision = p.revision
+        candidateRevision = p.candidateRevision
+        allowed = p.allowed
+        expandable = p.expandable
+        open = p.open
+        columns = p.columns
+        row0Offset = p.row0Offset
+        row0Count = p.row0Count
+        gridOffset = p.gridOffset
+        highlighted = p.highlighted
+        firstIndex = p.firstIndex
+        scrollRow = p.scrollRow
+        knownRows = p.knownRows
+        hasMore = p.hasMore
+        cells = p.cells.map { CandidateItem($0.candidate) }
+        places = p.cells.map { ExpandedCellPlace(row: $0.row, column: $0.column, span: $0.span) }
+    }
+}
+extension CaretText {
+    var bridged: ZYBCaretText {
+        var flags: ZYBCaretTextFlags = []
+        if readable { flags.insert(.read) }
+        if beforeOnly { flags.insert(.beforeOnly) }
+        return ZYBCaretText(flags: flags, before: before, after: after)
     }
 }
 extension CandidateExtentState {
@@ -53,7 +89,7 @@ extension KeyOutput {
         hasSyllableBoundaries = r.hasSyllableBoundaries
         auxError = r.auxError
         var page = CandidatePage()
-        page.input = CandidatePageInput(items: r.page.items.map { CandidateItem(text: $0.text, comment: $0.comment, recommended: $0.recommended, gloss: $0.gloss) },
+        page.input = CandidatePageInput(items: r.page.items.map { CandidateItem($0) },
             highlighted: r.page.highlighted, pageOffset: r.page.pageOffset,
             extent: CandidateExtent(knownCount: r.page.extentKnownCount, state: CandidateExtentState(r.page.extentState), complete: r.page.extentComplete))
         page.pageCurrent = Int(r.page.pageCurrent)
@@ -63,6 +99,8 @@ extension KeyOutput {
         candidateRevision = r.candidateRevision
         imeStatus = ImeStatus(r.imeStatus)
         voiceState = VoiceState(rawValue: r.voiceState.rawValue) ?? .idle
+        caretShift = r.caretShift
+        expanded = r.expandedPanel.map { ExpandedPanelInput($0) }
     }
 }
 @MainActor
@@ -79,9 +117,22 @@ final class BridgeBackedSession: BridgeSession {
         }
     }
     func processKey(_ key: EngineKey) -> KeyOutput {
-        KeyOutput(raw.processKey(code: key.virtualKey, modifiers: ZYBKeyModifiers(rawValue: key.modifiers.rawValue), isKeyUp: key.isKeyUp, candidateWindowVisible: key.candidateWindowVisible, visibleCandidateCount: UInt32(key.visibleCandidateCount), wasComposing: key.wasComposing))
+        KeyOutput(raw.processKey(code: key.virtualKey, modifiers: ZYBKeyModifiers(rawValue: key.modifiers.rawValue), isKeyUp: key.isKeyUp, candidateWindowVisible: key.candidateWindowVisible, visibleCandidateCount: UInt32(key.visibleCandidateCount), wasComposing: key.wasComposing,
+                                 caretText: key.caret.bridged, expandedPanelSupported: key.expandSupported))
     }
     func selectCandidate(index: Int, revision: UInt64) -> KeyOutput { KeyOutput(raw.selectCandidate(index: index, revision: revision)) }
+    func selectGlobalCandidate(index: Int, revision: UInt64) -> KeyOutput { KeyOutput(raw.selectGlobalCandidate(index: index, revision: revision)) }
+    func expandedPanel(_ action: ExpandedPanelAction, candidateWindowVisible: Bool, visibleCandidateCount: Int, expandSupported: Bool) -> KeyOutput {
+        // ExpandedPanelAction has the protocol's raw values, as ZYBExpandedPanelAction.
+        guard let bridged = ZYBExpandedPanelAction(rawValue: action.rawValue) else {
+            var failed = KeyOutput()
+            failed.status = .processFailed
+            return failed
+        }
+        return KeyOutput(raw.expandedPanel(bridged, candidateWindowVisible: candidateWindowVisible,
+                                           visibleCandidateCount: UInt32(max(0, visibleCandidateCount)),
+                                           expandedPanelSupported: expandSupported))
+    }
     func commitComposition() -> KeyOutput { KeyOutput(raw.commitComposition()) }
     func clearComposition() -> KeyOutput { KeyOutput(raw.clearComposition()) }
     func focusIn() -> KeyOutput { KeyOutput(raw.focusIn()) }

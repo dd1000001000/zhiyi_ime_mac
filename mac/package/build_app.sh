@@ -166,6 +166,9 @@ step() { echo; echo "== $*"; }
 . "$here/license_files.sh"
 # shellcheck source=dsyms.sh
 . "$here/dsyms.sh"
+# What the dictionary preparation reads (the stamp of the prepared dictionaries).
+# shellcheck source=dictionary_inputs.sh
+. "$here/dictionary_inputs.sh"
 # The hardened runtime and the entitlements of every signature.
 # shellcheck source=signing.sh
 . "$here/signing.sh"
@@ -1295,22 +1298,9 @@ iconutil -c icns "$icons/AppIcon.iconset" -o "$contents/Resources/AppIcon.icns"
 step "bundle: dictionaries and data"
 data_out="$contents/Resources/$DATA_SUBDIR"
 data_cache="$build.data"
-stamp=$(
-    {
-        # Everything the preparation reads: its scripts, the data files and folders it names, and
-        # the two programs it runs (zhiyi-scheme compiles the shuangpin tables from the packs).
-        for file in "$root"/data/*.dict.db.zip "$root/data/pinyin_additions.tsv" \
-                    "$root/data/symbol_catalog.json" "$root/data/symbols.json" \
-                    "$root/data/wubi_ranking_overrides.json" "$root/scripts/prepare_dictionary_bundle.py" \
-                    "$root/scripts/dictionary_bundle_layout.py" "$root/scripts/source_date.py" \
-                    "$root/engine/src/shuangpin_compiler.cc" "$root/engine/src/scheme_package.cc"; do
-            [ -f "$file" ] && stat -f '%N %z %m' "$file"
-        done
-        find "$root/data/tools" "$root/data/schemas" "$root/data/schemes" -type f -not -path '*/__pycache__/*' \
-            -exec stat -f '%N %z %m' {} + 2>/dev/null | sort
-        [ -f "$topn_builder" ] && stat -f '%z' "$topn_builder"
-        [ -f "$scheme_tool" ] && stat -f '%z' "$scheme_tool"
-    } | shasum -a 256 | cut -d' ' -f1)
+# Everything the preparation reads (dictionary_inputs.sh), and the two programs it runs
+# (zhiyi-scheme compiles the shuangpin tables from the packs).
+stamp=$(zy_dictionary_stamp "$root" "$topn_builder" "$scheme_tool")
 if [ "${REBUILD_DATA:-0}" = 1 ] || [ "$(cat "$data_cache/.complete" 2>/dev/null || true)" != "$stamp" ]; then
     echo "generating the dictionaries (about a minute)"
     rm -rf "$data_cache"
@@ -1376,6 +1366,12 @@ with open(out_path, "w", encoding="utf-8") as f:
     json.dump(merge(base, overlay), f, ensure_ascii=False, indent=4)
     f.write("\n")
 PY
+# The data checks of a release bundle (scripts/verify_dictionary_bundle.py): every file there, the
+# formats and the manifest of the dictionaries, the reverse indexes, the shuangpin and aux-code packs.
+(cd "$root" && PYTHONDONTWRITEBYTECODE=1 "$python" scripts/verify_dictionary_bundle.py --data-dir "$data_out") \
+    >"$build.data-verify.log" 2>&1 ||
+    { tail -n 30 "$build.data-verify.log" >&2; die "the data folder fails its checks (log: $build.data-verify.log)"; }
+echo "data folder checks passed (scripts/verify_dictionary_bundle.py)"
 
 # ---- 3b. the Laya model ------------------------------------------------------------------------
 step "the Laya model"
@@ -1492,9 +1488,19 @@ done
 [ "$leaks" = 0 ] || die "paths of this machine are in the bundle"
 echo "no stray absolute paths"
 
+# The built-in shuangpin schemes (scripts/dictionary_bundle_layout.py, the one list of them): each has
+# its spelling table and its pack.
+shuangpin_names=$("$python" -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from dictionary_bundle_layout import SHUANGPIN_SCHEME_NAMES as names; print(" ".join(names))' "$root/scripts") ||
+    die "the shuangpin schemes could not be read from scripts/dictionary_bundle_layout.py"
+[ -n "$shuangpin_names" ] || die "scripts/dictionary_bundle_layout.py names no shuangpin scheme"
+shuangpin_files=
+for name in $shuangpin_names; do
+    shuangpin_files="$shuangpin_files pinyin.$name-shuangpin.spellings.bin schemes/shuangpin/${name}_shuangpin/scheme.json"
+done
+# shellcheck disable=SC2086 # (the names are words of letters)
 for name in default.json themes.json punctuation.json pinyin.dict.bin pinyin.spellings.bin wubi86.dict.bin \
-    uv_chars.tsv ui.zh-CN.json \
-    schemes/shuangpin/xiaohe_shuangpin/scheme.json auxcode/components.scheme.json auxcode/components.chars.tsv \
+    uv_chars.tsv ui.zh-CN.json $shuangpin_files \
+    auxcode/components.scheme.json auxcode/components.chars.tsv \
     skins/spec/skin.v1.json-schema.json skins/templates/basic/skin.json skins/templates/figure/skin.json \
     skins/templates/basic/AGENTS.md skins/templates/figure/AGENTS.md skins/templates/figure/assets/figure.png; do
     [ -s "$data_out/$name" ] || die "the data folder lacks $name"
@@ -1529,7 +1535,9 @@ if [ "${SKIP_SELFTEST:-0}" != 1 ]; then
     # The scheme tool finds them from where it is too: the built-in schemes and the aux-code data.
     said=$(env -i PATH=/usr/bin:/bin HOME="$scratch" TMPDIR="$scratch" ZHIYI_HOME="$scratch" \
         "$app/$SCHEME_REL" list) || die "$SCHEME_REL list failed"
-    case $said in *'"xiaohe_shuangpin"'*) ;; *) die "$SCHEME_REL list names no built-in scheme: $said" ;; esac
+    for name in $shuangpin_names; do
+        case $said in *"\"${name}_shuangpin\""*) ;; *) die "$SCHEME_REL list does not name the built-in scheme ${name}_shuangpin: $said" ;; esac
+    done
     case $said in *'"no_data"'*'"no_data"'*) die "$SCHEME_REL list finds no data of the built-in schemes: $said" ;; esac
     echo "$SCHEME_REL: list"
 fi

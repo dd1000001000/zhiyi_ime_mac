@@ -12,15 +12,20 @@
 #include <iterator>
 #include <limits>
 #include <numeric>
+#include <optional>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
+#include <cxxime/fuzzy_pinyin.h>
+#include <cxxime/letter_units.h>
 #include <cxxime/pinyin_composer.h>
 #include <cxxime/pinyin_resource.h>
 #include <cxxime/query_budget.h>
 #include <cxxime/query_scratch.h>
 #include <cxxime/query_trace.h>
+#include <cxxime/reading_penalty.h>
 #include <cxxime/short_code_cache.h>
 #include <cxxime/topk_collector.h>
 
@@ -28,11 +33,13 @@
 #include "laya_trace.h"
 #include "pinyin_path_filter.h"
 #include "pinyin_partial_candidates.h"
-#include "pinyin_query_key.h"
+#include "pinyin_translator_internal.h"
 
 namespace cxxime {
 
-namespace {
+// The helpers below are this file's; the ones pinyin_aux.cc, shuangpin_bridge.cc and
+// shuangpin_source.cc also use are declared in pinyin_translator_internal.h.
+namespace pinyin_internal {
 
 constexpr int kDisabledTopnOverfetch = 16;
 // Keep the ranking aligned with scripts/build_pinyin_topn.py (key_score), as Rime ranks phrases:
@@ -60,17 +67,21 @@ constexpr float kAbbreviationCredibility = -0.6931472f;  // ln(0.5)
 // "biecuogu" and 公理会 "gonglihu", where the last syllable is only cut short.
 constexpr float kCompletionExtraCredibility = -2.3025851f;  // ln(0.1)
 constexpr int kMinCompletionFrequency = 100;
-// Fuzzy pinyin matches (xian -> 想 through an=ang): on top of the fuzzy spelling's ln(0.5), so a
-// fuzzy word counts about a tenth of its frequency and only passes a far less common exact one.
-constexpr float kFuzzyExtraCredibility = -1.6094379f;  // ln(0.2)
+// Fuzzy pinyin matches: kFuzzyExtraCredibility (reading_penalty.h).
 
-enum class PathMatchTier {
-    kNormal,
-    kFuzzy,
-    kAbbreviation,
-    kMixed,
-    kCompletion,
-};
+// Fuzzy pinyin: what the sentences of a composition path lose (kComposedScoreScale) for the fuzzy
+// spellings it reads the input by.
+int64_t fuzzy_path_penalty(const FuzzyPinyin& fuzzy, const std::string& input, const SegmentedPath& path) {
+    double units = 0.0;
+    size_t position = 0;
+    for (size_t k = 0; k < path.syllables.size() && k < path.spelling_types.size() && k < path.input_lengths.size();
+         ++k) {
+        if (path.spelling_types[k] == kFuzzySpelling)
+            units += fuzzy.syllable_units(input.substr(position, path.input_lengths[k]), path.syllables[k]);
+        position += path.input_lengths[k];
+    }
+    return static_cast<int64_t>(kFuzzyComposerWeight * kComposedScoreScale * units);
+}
 
 PathMatchTier classify_path(const SegmentedPath& path) {
     bool has_normal_or_fuzzy = false;
@@ -230,6 +241,8 @@ bool rank_fallback_candidate(Candidate& candidate, PathMatchTier tier,
 //   ln 0.1   more for a single character read by its initial alone, the weakest reading
 //            (维生素 + 把 for "wssb" must not outrank 晚上 + 上班);
 //   0        for a final 儿 typed as r (花儿 "huar"), the erhua spelling.
+// A letter unit (u of U盘): its one key, scored like an initial (ln 0.5); a letter word comes here
+// only for the keys that spell it in full (letter_units.h).
 int64_t typed_span_credibility(std::string_view typed, std::string_view syllables) {
     constexpr int64_t kInitial = -693;         // ln(0.5)
     constexpr int64_t kShadowedInitial = -2996;  // ln(0.05)
@@ -250,6 +263,10 @@ int64_t typed_span_credibility(std::string_view typed, std::string_view syllable
             }
             const std::string_view s = parts[i];
             const std::string_view rest = typed.substr(p);
+            if (is_letter_unit(s)) {
+                if (rest[0] == s[0]) walk(i + 1, p + 1, credibility + kInitial);
+                return;
+            }
             const bool typed_in_full = rest.substr(0, s.size()) == s;
             if (typed_in_full) walk(i + 1, p + s.size(), credibility);
             if (i > 0 && i + 1 == parts.size() && s == "er" && !rest.empty() && rest[0] == 'r') {
@@ -282,7 +299,8 @@ bool reads_as_syllables(const std::string& input, const std::vector<SegmentedPat
 }
 
 // Spelling credibility of reading `input` as these syllables, each in full or as its initial
-// (z / zh): ln(0.5) per initial, as build_pinyin_topn.py key_quality.
+// (z / zh): ln(0.5) per initial, as build_pinyin_topn.py key_quality. A letter unit (u of U盘) is
+// scored like an initial.
 float typed_credibility(const std::string& input, const std::string& syllables) {
     std::vector<std::string_view> parts;
     std::string_view rest(syllables);
@@ -301,6 +319,10 @@ float typed_credibility(const std::string& input, const std::string& syllables) 
             }
             const std::string_view s = parts[i];
             const std::string_view typed(input.data() + p, input.size() - p);
+            if (is_letter_unit(s)) {
+                if (typed[0] == s[0]) walk(i + 1, p + 1, credibility + kAbbreviationCredibility);
+                return;
+            }
             if (typed.substr(0, s.size()) == s) walk(i + 1, p + s.size(), credibility);
             // Its initial: the first letter, or zh / ch / sh.
             const bool retroflex =
@@ -357,14 +379,9 @@ struct CompositionPathSpec {
     uint16_t rank = 0;
 };
 
-struct IndexedShuangpinPath {
-    std::string key;
-    PathMatchTier tier = PathMatchTier::kNormal;
-    std::size_t syllable_count = 0;
-    float credibility = 0.0f;
-};
+}  // namespace pinyin_internal
 
-} // namespace
+using namespace pinyin_internal;
 
 // Linear dedup helpers — cheaper than hash set for small collections (≤128)
 static bool contains_text(const std::vector<Candidate>& items, const std::string& text) {
@@ -373,7 +390,7 @@ static bool contains_text(const std::vector<Candidate>& items, const std::string
     return false;
 }
 
-static void merge_candidate_by_score(std::vector<Candidate>& items, Candidate candidate) {
+void pinyin_internal::merge_candidate_by_score(std::vector<Candidate>& items, Candidate candidate) {
     for (auto& item : items) {
         if (item.text == candidate.text) {
             if (candidate.frequency > item.frequency)
@@ -392,7 +409,7 @@ static void insert_by_score(std::vector<Candidate>& items, Candidate candidate) 
     items.insert(position, std::move(candidate));
 }
 
-static void sort_candidates_by_score(std::vector<Candidate>& items) {
+void pinyin_internal::sort_candidates_by_score(std::vector<Candidate>& items) {
     std::sort(items.begin(), items.end(),
         [](const Candidate& a, const Candidate& b) {
             if (a.frequency != b.frequency) return a.frequency > b.frequency;
@@ -436,7 +453,7 @@ static void defer_extension_candidates(std::vector<Candidate>& candidates) {
     for (Candidate& candidate : rare) candidates.push_back(std::move(candidate));
 }
 
-static void remove_oversized_candidates(std::vector<Candidate>& candidates) {
+void pinyin_internal::remove_oversized_candidates(std::vector<Candidate>& candidates) {
     candidates.erase(std::remove_if(candidates.begin(), candidates.end(),
                                     [](const Candidate& candidate) {
                                         return !candidate_text_fits(candidate.text);
@@ -458,8 +475,8 @@ static void remove_repeated_short_extensions(std::vector<Candidate>& candidates,
         candidates.end());
 }
 
-static bool contains_ids(const std::vector<std::vector<uint32_t>>& items,
-                         const std::vector<uint32_t>& ids) {
+bool pinyin_internal::contains_ids(const std::vector<std::vector<uint32_t>>& items,
+                                   const std::vector<uint32_t>& ids) {
     for (auto& v : items)
         if (v == ids) return true;
     return false;
@@ -477,8 +494,7 @@ void PinyinTranslator::bind_pinyin(std::shared_ptr<const PinyinResourceSet> reso
                                    PinyinQueryPolicy policy) {
     if (pinyin_resources_ == resources &&
         pinyin_query_policy_.enable_fuzzy == policy.enable_fuzzy &&
-        pinyin_query_policy_.fuzzy_groups == policy.fuzzy_groups &&
-        pinyin_query_policy_.initials_only == policy.initials_only) {
+        pinyin_query_policy_.fuzzy_groups == policy.fuzzy_groups) {
         return;
     }
     pinyin_resources_ = std::move(resources);
@@ -493,6 +509,7 @@ PinyinSchemeKind PinyinTranslator::pinyin_scheme() const {
 }
 
 void PinyinTranslator::set_sentence_composition_enabled(bool enabled) {
+    if (bridge_) bridge_->set_sentence_composition_enabled(enabled);
     if (sentence_composition_enabled_ == enabled) {
         return;
     }
@@ -503,6 +520,7 @@ void PinyinTranslator::set_sentence_composition_enabled(bool enabled) {
 }
 
 void PinyinTranslator::set_candidate_learning_enabled(bool enabled) {
+    if (bridge_) bridge_->set_candidate_learning_enabled(enabled);
     if (candidate_learning_enabled_ == enabled) {
         return;
     }
@@ -599,6 +617,7 @@ PinyinTranslator::QueryCacheVersions PinyinTranslator::query_cache_versions() co
             candidate_learning_enabled_ ? dict_->candidate_preference_version() : 0;
         versions.manual_candidate_order = dict_->manual_candidate_order_version();
         versions.disabled_system_entry = dict_->disabled_system_entry_version();
+        versions.fuzzy_picks = dict_->fuzzy_picks().version();
     }
     return versions;
 }
@@ -615,10 +634,7 @@ bool PinyinTranslator::lookup_query_cache(const std::string& input, int page_ind
             entry.page_index == page_index &&
             entry.candidate_offset == candidate_offset &&
             entry.page_size == page_size &&
-            entry.user_dict_version == versions.user_dict &&
-            entry.candidate_preference_version == versions.candidate_preference &&
-            entry.manual_candidate_order_version == versions.manual_candidate_order &&
-            entry.disabled_system_entry_version == versions.disabled_system_entry) {
+            entry.versions == versions) {
             entry.sequence = ++query_cache_sequence_;
             page = entry.page;
             if (trace) {
@@ -648,25 +664,17 @@ void PinyinTranslator::store_query_cache(const std::string& input, int page_inde
                                          int candidate_offset, int page_size,
                                          const QueryCacheVersions& versions,
                                          const CandidatePage& page) {
-    if (!dict_ || span_scorer_)  // a page composed with the context model is for this context only
+    if (!dict_)
         return;
 
     const QueryCacheVersions current_versions = query_cache_versions();
-    if (current_versions.user_dict != versions.user_dict ||
-        current_versions.candidate_preference != versions.candidate_preference ||
-        current_versions.manual_candidate_order != versions.manual_candidate_order ||
-        current_versions.disabled_system_entry != versions.disabled_system_entry) {
-        return;
-    }
+    if (!(current_versions == versions)) return;
     for (auto& entry : query_cache_) {
         if (entry.input == input &&
             entry.page_index == page_index &&
             entry.candidate_offset == candidate_offset &&
             entry.page_size == page_size &&
-            entry.user_dict_version == versions.user_dict &&
-            entry.candidate_preference_version == versions.candidate_preference &&
-            entry.manual_candidate_order_version == versions.manual_candidate_order &&
-            entry.disabled_system_entry_version == versions.disabled_system_entry) {
+            entry.versions == versions) {
             entry.page = page;
             entry.sequence = ++query_cache_sequence_;
             return;
@@ -687,10 +695,7 @@ void PinyinTranslator::store_query_cache(const std::string& input, int page_inde
     entry.page_index = page_index;
     entry.candidate_offset = candidate_offset;
     entry.page_size = page_size;
-    entry.user_dict_version = versions.user_dict;
-    entry.candidate_preference_version = versions.candidate_preference;
-    entry.manual_candidate_order_version = versions.manual_candidate_order;
-    entry.disabled_system_entry_version = versions.disabled_system_entry;
+    entry.versions = versions;
     entry.sequence = ++query_cache_sequence_;
     entry.page = page;
     query_cache_.push_back(std::move(entry));
@@ -746,7 +751,7 @@ void PinyinTranslator::promote_long_words(const std::string& pinyin,
                                           std::vector<Candidate>& sorted,
                                           const QueryBudget* budget) const {
     if (sorted.size() <= kLongWordPosition || !pinyin_resources_ ||
-        pinyin_scheme() != PinyinSchemeKind::kFullPinyin || pinyin_query_policy_.initials_only ||
+        pinyin_scheme() != PinyinSchemeKind::kFullPinyin ||
         pinyin.size() > kMaxLongWordInput || (budget && budget->deadline.expired())) {
         return;
     }
@@ -806,24 +811,12 @@ void PinyinTranslator::promote_long_words(const std::string& pinyin,
     }
 }
 
-void PinyinTranslator::keep_initials_matches(const std::string& pinyin,
-                                             std::vector<Candidate>& candidates) const {
-    if (!pinyin_query_policy_.initials_only) {
-        return;
-    }
-    candidates.erase(std::remove_if(candidates.begin(), candidates.end(),
-                                    [&](const Candidate& candidate) {
-                                        return !pinyin_matches_initials(pinyin,
-                                                                        candidate.syllables);
-                                    }),
-                     candidates.end());
-}
-
 CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int page_index,
                                                int page_size, QueryTrace* trace,
                                                const QueryBudget* budget, QueryScratch* scratch,
                                                int candidate_offset,
-                                               bool require_runtime_paths) {
+                                               bool require_runtime_paths,
+                                               const PageOptions& options) {
     CandidatePage page;
     page.page_index = page_index;
     page.page_size = page_size;
@@ -834,17 +827,20 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
     int offset = candidate_offset >= 0 ? candidate_offset : page_index * page_size;
     page.page_offset = offset;
     // F1 aux state (translate_aux): two compositions, the model on the constrained one only.
-    const bool aux_on = aux_ && aux_->active && aux_->table;
+    const bool aux_on = options.aux && options.aux->on();
     // Any aux call (the pool's, the full scan's, a code's) composes as the full scan does: even when
     // the words fill the page, and at least kAuxMinSentences asked for (translator.h).
-    const bool aux_call = aux_on || aux_plain_out_ != nullptr;
+    const bool aux_call = aux_on || options.aux_plain_out != nullptr;
     int fetch_limit = page_size;
     const int need = offset + fetch_limit + 1;
     const QueryCacheVersions cache_versions = query_cache_versions();
+    // The shuangpin bridge's reading (required_bounds_): its whole letters by its syllables only,
+    // so neither the cache nor the Top-N index.
+    const bool bounded = !required_bounds_.empty() && required_bounds_.back() == pinyin.size();
 
-    // With the context model in the composer (span_scorer_) the page depends on the context:
+    // With the context model in the composer (options.span_scorer) the page depends on the context:
     // neither served from the cache nor stored.
-    if (!require_runtime_paths && !span_scorer_ &&
+    if (!require_runtime_paths && !options.span_scorer && !bounded &&
         lookup_query_cache(pinyin, page_index, offset, page_size, cache_versions, page, trace)) {
         if (laya_trace_enabled()) std::fprintf(stderr, "[trace] %s: query cache, %zu candidates\n", pinyin.c_str(), page.candidates.size());
         return page;
@@ -855,7 +851,7 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
         // A short Top-N list is not trusted even when marked complete: mixed keys such as
         // "zhongwe" can hold a single long phrase (中文歌曲) while the runtime lookup finds
         // 中文 / 中卫 / ... through terminal completion.
-        if (require_runtime_paths || !fast.complete_index_hit ||
+        if (require_runtime_paths || bounded || !fast.complete_index_hit ||
             static_cast<int>(fast.candidates.size()) < need) {
             return false;
         }
@@ -895,7 +891,6 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
     if (pinyin_scheme() == PinyinSchemeKind::kFullPinyin && is_indexable_key(pinyin)) {
         fast = lookup_indexed_fast(pinyin, need, trace);
         remove_oversized_candidates(fast.candidates);
-        keep_initials_matches(pinyin, fast.candidates);
         if (finish_complete_fast_path()) {
             if (laya_trace_enabled()) std::fprintf(stderr, "[trace] %s: fast path, %zu candidates\n", pinyin.c_str(), page.candidates.size());
             return page;
@@ -908,29 +903,10 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
     auto& id_sequences = scr.id_sequences;
     std::vector<PathMatchTier> path_tiers;
     std::vector<float> path_credibilities;
-    std::vector<std::string> path_query_keys;
+    std::vector<ShuangpinKey> path_keys;    // shuangpin: each path's key (shuangpin_source.cc)
     std::vector<uint8_t> path_abbreviated;  // the path reads some syllable by its initial
     std::vector<uint8_t> path_fuzzy;        // the path reads some syllable by a fuzzy spelling
     std::vector<uint32_t> path_erhua;       // bit i: syllable i is a 儿 typed as r
-    // The initials mode's aux calls: no longer word starting with the path's syllables can spell the
-    // input (the path's syllables over a part of it, the word's other ones over the rest), and
-    // keep_initials_matches drops every word that does not, so only the words of exactly the path's
-    // syllables are looked up (Dict::lookup_by_ids exact_only: "y" reads no yi:* entry, some 20k).
-    std::vector<uint8_t> path_exact_only;
-    const bool initials_aux = aux_call && pinyin_query_policy_.initials_only;
-    const auto longer_words_can_match = [&](const std::vector<std::string>& syllables) {
-        std::string joined;
-        for (const std::string& syllable : syllables) {
-            if (!joined.empty()) joined += ':';
-            joined += syllable;
-        }
-        const std::string_view typed(pinyin);
-        for (size_t end = 1; end < typed.size(); ++end) {
-            if (pinyin_matches_initials(typed.substr(0, end), joined)) return true;
-        }
-        return false;
-    };
-
     // The syllable starting with `letter` whose tripled word, then doubled word, is the most
     // common in the dictionary ("h": 哈哈哈 90k beats 呵呵呵 100): the reading of a repeated
     // short code.
@@ -955,7 +931,7 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
 
     auto add_path = [&](const std::vector<std::string>& syllables,
                         PathMatchTier tier, float credibility,
-                        std::string query_key = {}, bool abbreviated = false,
+                        ShuangpinKey key = {}, bool abbreviated = false,
                         bool fuzzy = false, uint32_t erhua = 0) -> size_t {
         if (syllables.empty()) return SIZE_MAX;
         std::vector<uint32_t> ids;
@@ -967,11 +943,10 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
         id_sequences.push_back(std::move(ids));
         path_tiers.push_back(tier);
         path_credibilities.push_back(credibility);
-        path_query_keys.push_back(std::move(query_key));
+        path_keys.push_back(std::move(key));
         path_abbreviated.push_back(abbreviated ? 1 : 0);
         path_fuzzy.push_back(fuzzy ? 1 : 0);
         path_erhua.push_back(erhua);
-        path_exact_only.push_back(initials_aux && !longer_words_can_match(syllables) ? 1 : 0);
         return id_sequences.size() - 1;
     };
 
@@ -982,26 +957,11 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
     // ("womenjd": j, d) have a few hundred readings, and the wanted one (jue:de) is not
     // always among the first 64.
     static constexpr size_t kMaxPaths = 128;
-    // With the context model scoring the lattice (span_scorer_), the readings of an
+    // With the context model scoring the lattice (options.span_scorer), the readings of an
     // abbreviation are the model's to choose among: many more paths are composed.
     static constexpr size_t kScoredCompositionPaths = 64;
     static constexpr size_t kPlainCompositionPaths = 8;
-    const size_t kMaxCompositionPaths = span_scorer_ ? kScoredCompositionPaths : kPlainCompositionPaths;
-    static constexpr size_t kMaxIndexedShuangpinPaths = 8;
-    auto rank_shuangpin_path = [&](const std::string& query_key,
-                                   std::vector<Candidate>& candidates) {
-        if (query_key.empty()) {
-            return;
-        }
-        if (candidate_learning_enabled_) {
-            dict_->apply_candidate_preferences(query_key, CandidateSource::kPinyin, candidates,
-                                               need);
-        }
-        dict_->filter_disabled_system_candidates(candidates);
-        for (auto& candidate : candidates) {
-            candidate.input_code = query_key;
-        }
-    };
+    const size_t kMaxCompositionPaths = options.span_scorer ? kScoredCompositionPaths : kPlainCompositionPaths;
     bool deadline_hit = false;
     bool has_normal_composition_path = false;
     SegmentResult segment_result;
@@ -1015,17 +975,30 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
             deadline_hit = true;
         } else {
             // Pass the deadline to the syllabifier for internal checks.
-            SyllabifierOptions options;
-            options.enable_fuzzy = pinyin_query_policy_.enable_fuzzy;
-            options.fuzzy_groups = pinyin_query_policy_.fuzzy_groups;
-            options.enable_terminal_completion =
+            SyllabifierOptions syllabifier;
+            syllabifier.enable_fuzzy = pinyin_query_policy_.enable_fuzzy;
+            syllabifier.fuzzy_groups = pinyin_query_policy_.fuzzy_groups;
+            syllabifier.enable_terminal_completion =
                 pinyin_scheme() == PinyinSchemeKind::kShuangpin;
-            options.collect_path_metadata = true;
+            syllabifier.collect_path_metadata = true;
             segment_result = pinyin_resources_->segment(
-                pinyin, budget ? &budget->deadline : nullptr, options);
+                pinyin, budget ? &budget->deadline : nullptr, syllabifier);
+            keep_letter_word_readings(*dict_, segment_result.paths);
+            if (bounded) {
+                // The shuangpin bridge's reading: only the paths with one syllable per token.
+                auto& paths = segment_result.paths;
+                paths.erase(std::remove_if(paths.begin(), paths.end(),
+                                           [&](const SegmentedPath& path) {
+                                               std::vector<std::size_t> ends;
+                                               std::size_t end = 0;
+                                               for (const auto length : path.input_lengths) ends.push_back(end += length);
+                                               return ends != required_bounds_;
+                                           }),
+                            paths.end());
+            }
             id_sequences.reserve(std::min(segment_result.paths.size(), kMaxPaths) + 1);
             path_tiers.reserve(std::min(segment_result.paths.size(), kMaxPaths) + 1);
-            path_query_keys.reserve(std::min(segment_result.paths.size(), kMaxPaths) + 1);
+            path_keys.reserve(std::min(segment_result.paths.size(), kMaxPaths) + 1);
             bool has_repeated_short_path = false;
             CompositionPathSpec repeated_short_spec;
             for (size_t i = 0; i < segment_result.paths.size() && i < kMaxPaths; ++i) {
@@ -1038,8 +1011,8 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
                     segmented_path.syllables, classify_path(segmented_path),
                     segmented_path.credibility,
                     pinyin_scheme() == PinyinSchemeKind::kShuangpin
-                        ? canonical_pinyin_key(segmented_path.syllables)
-                        : std::string{},
+                        ? shuangpin_key(segmented_path.syllables)
+                        : ShuangpinKey{},
                     path_uses_initial(segmented_path), path_uses_fuzzy(segmented_path),
                     erhua_mask(segmented_path));
                 if (id_index == SIZE_MAX) {
@@ -1053,10 +1026,14 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
                             return id_sequences[spec.id_sequence_index] ==
                                    id_sequences[id_index];
                         });
+                    // The shuangpin bridge (required_bounds_ set, in every call it makes, its prefixes
+                    // too) composes by the keys' own syllables only: fuzzy pinyin stays with full
+                    // pinyin typed as such.
                     const bool normal_composition_path =
                         pinyin_scheme() == PinyinSchemeKind::kShuangpin
                             ? is_complete_normal_path(pinyin, segmented_path)
-                            : is_normal_composition_path(pinyin, segmented_path);
+                            : is_normal_composition_path(pinyin, segmented_path) &&
+                                  (required_bounds_.empty() || !path_uses_fuzzy(segmented_path));
                     if (normal_composition_path) {
                         has_normal_composition_path = true;
                         if (!duplicate_composition_path &&
@@ -1121,72 +1098,7 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
     const bool input_is_syllables = reads_as_syllables(pinyin, segment_result.paths);
 
     if (pinyin_scheme() == PinyinSchemeKind::kShuangpin && !deadline_hit) {
-        std::vector<IndexedShuangpinPath> indexed_paths;
-        for (std::size_t index = 0;
-             index < segment_result.paths.size() && index < kMaxPaths; ++index) {
-            const auto& path = segment_result.paths[index];
-            if (!path_consumes_entire_input(pinyin, path)) {
-                continue;
-            }
-            const std::string key = canonical_pinyin_key(path.syllables);
-            if (key.empty() || !is_indexable_key(key)) {
-                continue;
-            }
-            const PathMatchTier tier = classify_path(path);
-            const auto existing = std::find_if(
-                indexed_paths.begin(), indexed_paths.end(),
-                [&](const auto& item) { return item.key == key; });
-            if (existing != indexed_paths.end()) {
-                if (static_cast<int>(tier) < static_cast<int>(existing->tier)) {
-                    existing->tier = tier;
-                }
-                existing->credibility = (std::max)(existing->credibility, path.credibility);
-                continue;
-            }
-            indexed_paths.push_back({key, tier, path.syllables.size(), path.credibility});
-            if (indexed_paths.size() >= kMaxIndexedShuangpinPaths) {
-                break;
-            }
-        }
-        for (const auto& path : indexed_paths) {
-            IndexedFastResult path_fast = lookup_indexed_fast(path.key, need, trace);
-            for (auto& candidate : path_fast.candidates) {
-                candidate.input_code = path.key;
-            }
-            if (path.tier != PathMatchTier::kNormal) {
-                path_fast.candidates.erase(
-                    std::remove_if(path_fast.candidates.begin(), path_fast.candidates.end(),
-                                   [&](Candidate& candidate) {
-                                       return !rank_fallback_candidate(
-                                           candidate, path.tier, path.syllable_count,
-                                           path.credibility, input_is_syllables,
-                                           path.tier == PathMatchTier::kAbbreviation ||
-                                               path.tier == PathMatchTier::kMixed,
-                                           false);
-                                   }),
-                    path_fast.candidates.end());
-            }
-            rank_shuangpin_path(path.key, path_fast.candidates);
-            for (auto& candidate : path_fast.candidates) {
-                merge_candidate_by_score(fast.candidates, std::move(candidate));
-            }
-            fast.hit = fast.hit || path_fast.hit;
-            fast.complete_index_hit = indexed_paths.size() == 1 &&
-                                      path.tier == PathMatchTier::kNormal &&
-                                      path_fast.complete_index_hit;
-        }
-        if (indexed_paths.size() != 1) {
-            fast.complete_index_hit = false;
-        }
-        remove_oversized_candidates(fast.candidates);
-        sort_candidates_by_score(fast.candidates);
-        if (static_cast<int>(fast.candidates.size()) > need) {
-            fast.candidates.resize(need);
-        }
-        for (auto it = indexed_paths.rbegin(); it != indexed_paths.rend(); ++it) {
-            dict_->apply_manual_candidate_order(it->key, CandidateSource::kPinyin,
-                                                fast.candidates, need, it->key);
-        }
+        fast = lookup_shuangpin_paths(pinyin, segment_result.paths, kMaxPaths, need, input_is_syllables, trace);
         if (finish_complete_fast_path()) {
             return page;
         }
@@ -1231,7 +1143,7 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
     // as the Top-N index completes every key it holds: the completed words rank in the
     // completion group, under the words the typed syllables spell in full (不知大) and above the
     // longer words (不知大体). The syllabifier only adds the paths that end in a completion.
-    if (pinyin_resources_ && !deadline_hit && !pinyin_query_policy_.initials_only) {
+    if (pinyin_resources_ && !deadline_hit) {
         SyllabifierOptions completion_options;
         completion_options.enable_fuzzy = pinyin_query_policy_.enable_fuzzy;
         completion_options.fuzzy_groups = pinyin_query_policy_.fuzzy_groups;
@@ -1239,6 +1151,7 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
         completion_options.collect_path_metadata = true;
         auto completion_result = pinyin_resources_->segment(
             pinyin, budget ? &budget->deadline : nullptr, completion_options);
+        keep_letter_word_readings(*dict_, completion_result.paths);
         if (completion_result.deadline_exceeded) {
             deadline_hit = true;
             if (trace) {
@@ -1263,8 +1176,8 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
                 add_path(completion_path.syllables, classify_path(completion_path),
                          completion_path.credibility,
                          pinyin_scheme() == PinyinSchemeKind::kShuangpin
-                             ? canonical_pinyin_key(completion_path.syllables)
-                             : std::string{},
+                             ? shuangpin_key(completion_path.syllables)
+                             : ShuangpinKey{},
                          path_uses_initial(completion_path), path_uses_fuzzy(completion_path),
                          erhua_mask(completion_path));
             }
@@ -1284,7 +1197,7 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
     // Capacity = offset + fetch_limit + 1 (extra one to detect next page).
     // Dict-level TopK (max_results_before_merge) limits per-path candidates.
     size_t topk_cap = (size_t)(offset + fetch_limit + 1);
-    TopKCollector merged(topk_cap, paging_);
+    TopKCollector merged(topk_cap, options.paging);
 
     // Seed the collector with fast-path candidates before fallback.
     if (fast.hit) {
@@ -1298,7 +1211,7 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
 
     // Track processed ID sequences for dedup (small N, linear scan is fine)
     std::vector<std::vector<uint32_t>> processed_ids;
-    // The page left candidates out (aux_plain_out_->cut): a lookup or the merge full, or cut below.
+    // The page left candidates out (options.aux_plain_out->cut): a lookup or the merge full, or cut below.
     bool aux_cut = false;
 
     std::chrono::steady_clock::time_point t_lookup_start, t_lookup_end;
@@ -1318,8 +1231,7 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
             }
             break;
         }
-        auto candidates = dict_->lookup_by_ids(ids, offset + fetch_limit + 1, trace, budget,
-                                               path_exact_only[live_path_index] != 0);
+        auto candidates = dict_->lookup_by_ids(ids, offset + fetch_limit + 1, trace, budget);
         if (candidates.size() >= static_cast<size_t>(offset + fetch_limit + 1)) aux_cut = true;
         if (path_erhua[live_path_index] != 0) {
             keep_erhua_characters(candidates, path_erhua[live_path_index]);
@@ -1335,7 +1247,7 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
                                         }),
                          candidates.end());
         if (pinyin_scheme() == PinyinSchemeKind::kShuangpin) {
-            rank_shuangpin_path(path_query_keys[live_path_index], candidates);
+            finish_shuangpin_path(path_keys[live_path_index].reading, path_keys[live_path_index].letters, candidates);
         }
         // A word reached through several paths keeps its best rank (exact over fuzzy).
         for (auto& c : candidates) {
@@ -1345,8 +1257,7 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
 
     // Full pinyin mixed with initials typed first ("wsyige" -> 我是一个): the words under the
     // initials ("wsyg") whose syllables fit the input, full where typed in full.
-    if (pinyin_scheme() == PinyinSchemeKind::kFullPinyin && !pinyin_query_policy_.initials_only &&
-        !deadline_hit) {
+    if (pinyin_scheme() == PinyinSchemeKind::kFullPinyin && !deadline_hit) {
         static constexpr size_t kMaxMixedKeys = 3;
         static constexpr int kMixedFetch = 64;
         std::vector<std::string> keys;
@@ -1390,7 +1301,7 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
 
     auto sorted = merged.finish();
     if (sorted.size() >= topk_cap) aux_cut = true;
-    if (paging_) {
+    if (options.paging) {
         // The paging pool (issue #57): a total order, so its pools of any size list the same.
         std::sort(sorted.begin(), sorted.end(), [](const Candidate& a, const Candidate& b) {
             if (a.frequency != b.frequency) return a.frequency > b.frequency;
@@ -1409,9 +1320,11 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
     const bool input_covered = std::any_of(sorted.begin(), sorted.end(), [](const Candidate& c) {
         return c.frequency >= kCompletionBase;
     });
+    // A letter word does not count: its letter keys also read as initials (K歌 for "kge" keeps 看个
+    // and the other typed-span sentences).
     const bool input_covered_in_full =
         std::any_of(sorted.begin(), sorted.end(), [&](const Candidate& c) {
-            if (c.frequency < kCompletionBase) {
+            if (c.frequency < kCompletionBase || has_letter_unit(c.syllables)) {
                 return false;
             }
             std::string spelled;
@@ -1425,10 +1338,13 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
         std::fprintf(stderr, "[trace] %s: composition specs %zu, sorted %zu need %d, deadline expired %d\n", pinyin.c_str(),
                      composition_specs.size(), sorted.size(), need, budget && budget->deadline.expired() ? 1 : 0);
     if (sentence_composition_enabled_ && !composition_specs.empty() &&
-        (sorted.size() < static_cast<size_t>(need) || aux_call || paging_) &&
+        (sorted.size() < static_cast<size_t>(need) || aux_call || options.paging) &&
         !(budget && budget->deadline.expired())) {
         std::vector<CompositionPath> composition_paths;
         composition_paths.reserve(composition_specs.size());
+        std::optional<FuzzyPinyin> fuzzy;
+        if (pinyin_query_policy_.enable_fuzzy && pinyin_resources_ && pinyin_scheme() == PinyinSchemeKind::kFullPinyin)
+            fuzzy.emplace(*pinyin_resources_, pinyin_query_policy_.fuzzy_groups, dict_->fuzzy_picks().units());
         for (const auto& spec : composition_specs) {
             if (spec.id_sequence_index >= id_sequences.size() ||
                 spec.segmented_path_index >= segment_result.paths.size()) {
@@ -1439,11 +1355,12 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
             path.syllables = &segment_result.paths[spec.segmented_path_index].syllables;
             // Where the typist put apostrophes (ni'anzhao: no ambiguous joint at ni|an).
             path.input_lengths = &segment_result.paths[spec.segmented_path_index].input_lengths;
-            if (!path_query_keys[spec.id_sequence_index].empty()) {
-                path.input_code = &path_query_keys[spec.id_sequence_index];
+            if (!path_keys[spec.id_sequence_index].letters.empty()) {
+                path.input_code = &path_keys[spec.id_sequence_index].letters;
             }
             path.kind = spec.kind;
             path.rank = spec.rank;
+            if (fuzzy) path.penalty = fuzzy_path_penalty(*fuzzy, pinyin, segment_result.paths[spec.segmented_path_index]);
             composition_paths.push_back(path);
         }
 
@@ -1459,10 +1376,10 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
         // eight most common. Only when the most plausible reading (the first path) is long
         // enough: the model scores no shorter path, so a longer, less likely reading ("zhijieyong"
         // as zhi:ji:e:yong) would be the only one composed and 直接用 left out.
-        SpanScorer* const model = span_scorer_ && !composition_paths.empty() &&
+        SpanScorer* const model = options.span_scorer && !composition_paths.empty() &&
                                           composition_paths.front().syllables->size() >=
-                                              span_scorer_->min_syllables()
-                                      ? span_scorer_ : nullptr;
+                                              options.span_scorer->min_syllables()
+                                      ? options.span_scorer : nullptr;
         // F1 aux state: these sentences (the tail's) are composed without the model; the model
         // scores the constrained composition below (the matching block's) only.
         SpanScorer* scorer = aux_on ? nullptr : model;
@@ -1512,27 +1429,27 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
         const size_t room = sorted.size() < static_cast<size_t>(need) ? static_cast<size_t>(need) - sorted.size() : 0;
         // The paging pool asks for as many as an aux call (the composer's max_sentences, whatever its size).
         const size_t requested_sentences = aux_call   ? (std::max)(room, kAuxMinSentences)
-                                           : paging_ ? kAuxMinSentences
+                                           : options.paging ? kAuxMinSentences
                                                      : room;
         std::vector<Candidate> composed;
         // The pool's sentences: the same paths and limits, and both asked for more than the composer
         // gives (kAuxMinSentences), so the same sentences.
-        if (aux_on && aux_plain_in_ && aux_plain_in_->valid &&
-            aux_plain_in_->requested >= kAuxMinSentences && requested_sentences >= kAuxMinSentences) {
-            composed = aux_plain_in_->sentences;  // the pool's (translate_aux)
-            composition_stats.truncated = aux_plain_in_->truncated;
+        if (aux_on && options.aux_plain_in && options.aux_plain_in->valid &&
+            options.aux_plain_in->requested >= kAuxMinSentences && requested_sentences >= kAuxMinSentences) {
+            composed = options.aux_plain_in->sentences;  // the pool's (translate_aux)
+            composition_stats.truncated = options.aux_plain_in->truncated;
         } else {
             if (aux_on) ++aux_work_.plain_compositions;
             composed = composer.compose(
                 pinyin, plain_paths, requested_sentences,
                 composition_deadline, composition_limits, composition_stats, scorer);
         }
-        if (aux_plain_out_) {  // the plain list pool's head (aux_pool): kept for the calls with a code
-            aux_plain_out_->ran = true;
-            aux_plain_out_->requested = requested_sentences;
-            aux_plain_out_->sentences = composed;
-            aux_plain_out_->truncated = composition_stats.truncated;
-            aux_plain_out_->valid = !composition_stats.deadline_exceeded;
+        if (options.aux_plain_out) {  // the plain list pool's head (aux_pool): kept for the calls with a code
+            options.aux_plain_out->ran = true;
+            options.aux_plain_out->requested = requested_sentences;
+            options.aux_plain_out->sentences = composed;
+            options.aux_plain_out->truncated = composition_stats.truncated;
+            options.aux_plain_out->valid = !composition_stats.deadline_exceeded;
         }
         if (scorer && composed.size() < kMinScoredSentences) {
             // The composer's own sentences, on a deadline of their own: instead of the model's
@@ -1594,14 +1511,14 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
                 ++appended_count;
             }
         }
-        if (aux_on && !aux_->aux.empty()) {
+        if (aux_on && !options.aux->aux.empty()) {
             // F1: the sentences whose last character matches the code (pinyin_composer.h), the
             // model's when it composes; the plain composer may have cut them. Each replaces a
             // plain sentence of its text (a dictionary word stays).
             CompositionStats aux_stats;
             auto constrained = composer.compose(pinyin, composition_paths, requested_sentences,
                                                 composition_deadline, limits_for(model != nullptr, longest_path),
-                                                aux_stats, model, aux_);
+                                                aux_stats, model, options.aux);
             if (model && constrained.size() < kMinScoredSentences) {
                 // As above: the composer's own (constrained) sentences instead of none, after a few.
                 const QueryDeadline fallback_deadline =
@@ -1610,7 +1527,7 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
                 CompositionStats plain_stats;
                 auto plain = composer.compose(pinyin, composition_paths, requested_sentences,
                                               fallback_deadline, limits_for(false, longest_path), plain_stats,
-                                              nullptr, aux_);
+                                              nullptr, options.aux);
                 if (constrained.empty()) {
                     model->discard();
                     aux_stats = plain_stats;
@@ -1681,7 +1598,7 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
         pinyin.size() >= 2 && pinyin[pinyin.size() - 1] == pinyin[pinyin.size() - 2];
     bool typed_span_composed = false;
     if (sentence_composition_enabled_ && pinyin_scheme() == PinyinSchemeKind::kFullPinyin &&
-        !pinyin_query_policy_.initials_only && !has_normal_composition_path && !deadline_hit &&
+        !has_normal_composition_path && !deadline_hit &&
         !repeated_trailing_letter && !input_covered_in_full && pinyin.size() >= 2 &&
         is_indexable_key(pinyin)) {
         const auto span_start = std::chrono::steady_clock::now();
@@ -1689,20 +1606,20 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
         // (f:chang ... p:b); a word then spans whole typed syllables.
         SpanScorer* typed_scorer = nullptr;
         std::vector<size_t> slot_offsets;
-        if (span_scorer_ && !aux_on && !segment_result.paths.empty()) {
+        if (options.span_scorer && !aux_on && !segment_result.paths.empty()) {
             const SegmentedPath& typed = segment_result.paths.front();
             CompositionPath typed_path;
             typed_path.syllables = &typed.syllables;
             if (typed.input_lengths.size() == typed.syllables.size() &&
-                typed.syllables.size() >= span_scorer_->min_syllables() &&
-                span_scorer_->prepare(typed_path, pinyin)) {
+                typed.syllables.size() >= options.span_scorer->min_syllables() &&
+                options.span_scorer->prepare(typed_path, pinyin)) {
                 size_t offset = 0;
                 for (uint16_t length : typed.input_lengths) {
                     slot_offsets.push_back(offset);
                     offset += length;
                 }
                 slot_offsets.push_back(offset);
-                if (offset == pinyin.size()) typed_scorer = span_scorer_;
+                if (offset == pinyin.size()) typed_scorer = options.span_scorer;
             }
         }
         auto sentences = compose_typed_spans(pinyin, kMaxTypedSpanSentences, budget, typed_scorer,
@@ -1750,7 +1667,7 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
         sorted.resize(need);
         aux_cut = true;
     }
-    if (aux_plain_out_) aux_plain_out_->typed_spans = typed_span_composed;
+    if (options.aux_plain_out) options.aux_plain_out->typed_spans = typed_span_composed;
 
     remove_oversized_candidates(sorted);
 
@@ -1759,8 +1676,6 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
     if (pinyin_scheme() == PinyinSchemeKind::kFullPinyin && candidate_learning_enabled_) {
         dict_->apply_candidate_preferences(learned_key, CandidateSource::kPinyin, sorted, need);
     }
-    // After the learned words and sentences too: initials mode keeps only what lines up.
-    keep_initials_matches(pinyin, sorted);
     dict_->filter_disabled_system_candidates(sorted);
     defer_extension_candidates(sorted);
     // The user's order, then the longer words below it, as on the Top-N path.
@@ -1769,7 +1684,8 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
         keep_separator_matches(pinyin, sorted);  // learned words under the letters alone
     } else {
         std::vector<std::string> query_keys;
-        for (const auto& query_key : path_query_keys) {
+        for (const auto& path_key : path_keys) {
+            const std::string& query_key = path_key.letters;
             if (!query_key.empty() &&
                 std::find(query_keys.begin(), query_keys.end(), query_key) == query_keys.end()) {
                 query_keys.push_back(query_key);
@@ -1803,7 +1719,7 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
         sorted.resize(fetch_limit);
         aux_cut = true;
     }
-    if (aux_plain_out_) aux_plain_out_->cut = aux_cut;
+    if (options.aux_plain_out) options.aux_plain_out->cut = aux_cut;
 
     page.candidates = std::move(sorted);
     for (auto& c : page.candidates)
@@ -1811,7 +1727,8 @@ CandidatePage PinyinTranslator::translate_page(const std::string& pinyin, int pa
     if (!page.candidates.empty())
         page.highlighted = 0;
 
-    if (!require_runtime_paths && page.extent.complete) {
+    // A page composed with the context model is for this context only.
+    if (!require_runtime_paths && !bounded && page.extent.complete && !options.span_scorer) {
         store_query_cache(pinyin, page_index, offset, page_size, cache_versions, page);
     }
 
@@ -2067,11 +1984,36 @@ std::vector<Candidate> PinyinTranslator::compose_typed_spans(const std::string& 
     return results;
 }
 
+bool pinyin_internal::groupable_sentence(const CandidateEntry& entry, std::size_t input_size) {
+    if (entry.candidate.origin != CandidateOrigin::kComposed) return false;
+    const auto* action = std::get_if<TextSelectionAction>(&entry.selection);
+    return action && action->consumed_input_bytes == input_size &&
+           !entry.candidate.syllables.empty() && !entry.candidate.learned &&
+           !entry.candidate.pinned;
+}
+
+int pinyin_internal::pinyin_page_end(const TranslationRequest& request,
+                                     const std::vector<CandidateEntry>& merged) {
+    const int available = static_cast<int>(merged.size());
+    int end = (std::min)(request.page_offset + request.page_size, available);
+    if (request.include_sentence_parts && request.page_offset == 0) {
+        // Keep all leading sentences for the scorer, but count at most three per reading towards
+        // the page size. This also works for a three-slot page with no model enabled.
+        std::unordered_map<std::string_view, int> seen;
+        for (int i = 0; i < end && end < available; ++i) {
+            if (!groupable_sentence(merged[i], request.input.size())) continue;
+            if (++seen[merged[i].candidate.syllables] > kSentencesPerReading) ++end;
+        }
+    }
+    return end;
+}
+
 // Keeps a fixed number of leading full-span choices (kLeadingFullSpanCandidateCount), then groups
 // all partials before the lower-ranked full-span choices. The order is independent of page size.
 // After them (user, 2026-12-08; defer_extension_candidates): the extension words past the first few,
 // then the rare characters, whole-input ones first; none of these counts among the leading choices.
-static void group_parts_after_leading_wholes(std::size_t input_size, std::vector<CandidateEntry>& merged) {
+void pinyin_internal::group_parts_after_leading_wholes(std::size_t input_size,
+                                                       std::vector<CandidateEntry>& merged) {
     const auto is_partial_entry = [&](const CandidateEntry& entry) {
         const auto* action = std::get_if<TextSelectionAction>(&entry.selection);
         return action && action->consumed_input_bytes < input_size;
@@ -2116,7 +2058,7 @@ static void group_parts_after_leading_wholes(std::size_t input_size, std::vector
 bool PinyinTranslator::insert_unfinished_sentence(const TranslationRequest& request, std::size_t full_count,
                                                   std::vector<CandidateEntry>& merged) {
     if (full_count != 0 || !sentence_composition_enabled_ || pinyin_scheme() != PinyinSchemeKind::kFullPinyin ||
-        pinyin_query_policy_.initials_only || request.input.size() < kMinLeadingSentenceInput) {
+        request.input.size() < kMinLeadingSentenceInput) {
         return false;
     }
     for (std::size_t cut = 1;
@@ -2125,7 +2067,10 @@ bool PinyinTranslator::insert_unfinished_sentence(const TranslationRequest& requ
             break;
         }
         const std::string prefix = request.input.substr(0, request.input.size() - cut);
-        CandidatePage page = translate_page(prefix, 0, kLeadingSentenceFetch, nullptr, request.budget, nullptr, 0, false);
+        PageOptions options;
+        options.span_scorer = request.span_scorer;
+        CandidatePage page =
+            translate_page(prefix, 0, kLeadingSentenceFetch, nullptr, request.budget, nullptr, 0, false, options);
         const auto sentence =
             std::find_if(page.candidates.begin(), page.candidates.end(), [&](const Candidate& candidate) {
                 return candidate_syllable_count(candidate) >= 2 && spells_input(prefix, candidate.syllables);
@@ -2141,36 +2086,46 @@ bool PinyinTranslator::insert_unfinished_sentence(const TranslationRequest& requ
 }
 
 TranslationResult PinyinTranslator::translate(const TranslationRequest& request) {
+    // Shuangpin: its reading gate and the full-pinyin bridge (shuangpin_source.cc).
+    if (pinyin_scheme() == PinyinSchemeKind::kShuangpin) return translate_shuangpin(request);
+    // Full pinyin that does not read as pinyin: the typo readings too (issue #64 step 1, pinyin_typo.h).
+    TranslationResult corrected;
+    if (typo_translate(request, corrected)) return corrected;
+    TranslationResult result = translate_scheme(request);
+    // Full pinyin that reads as typed: perhaps a correction for the 2nd place (step 2), searched only
+    // after the list (its time never cuts the list's own work).
+    add_typo_correction(request, result);
+    return result;
+}
+
+TranslationResult PinyinTranslator::translate_scheme(const TranslationRequest& request) {
     TranslationResult result;
     if (!dict_ || !dict_->is_open() || request.input.empty() || request.page_size <= 0) {
         result.status = dict_ && dict_->is_open() ? TranslationStatus::kSuccess
                                                   : TranslationStatus::kFailed;
         return result;
     }
-    struct ScorerForCall {  // the request's model, for this call only
-        SpanScorer*& slot;
-        ~ScorerForCall() { slot = nullptr; }
-    } scorer_for_call{span_scorer_};
-    span_scorer_ = request.span_scorer;
     if (laya_trace_enabled())
         std::fprintf(stderr, "[trace] translate(%s) partial %d scorer %d page %d/%d\n", request.input.c_str(),
-                     request.policy.allow_partial_selection ? 1 : 0, span_scorer_ ? 1 : 0, request.page_index,
+                     request.policy.allow_partial_selection ? 1 : 0, request.span_scorer ? 1 : 0, request.page_index,
                      request.page_size);
 
     // F1 auxiliary codes: the aux state has a list of its own.
-    if (request.aux.active && request.aux.table) {
+    if (request.aux.on()) {
         return translate_aux(request);
     }
     if (request.paging > 0) {
         return translate_paging(request);
     }
+    PageOptions options;
+    options.span_scorer = request.span_scorer;
 
     if (!request.policy.allow_partial_selection) {
         const bool fuzzy_paths = pinyin_resources_ && pinyin_query_policy_.enable_fuzzy &&
                                  pinyin_resources_->has_fuzzy_path(request.input, fuzzy_options());
         CandidatePage page = translate_page(
             request.input, request.page_index, request.page_size, request.trace,
-            request.budget, request.scratch, request.page_offset, fuzzy_paths);
+            request.budget, request.scratch, request.page_offset, fuzzy_paths, options);
         result = make_translation_result(std::move(page), request.input.size());
         annotate_fuzzy_matches(request.input, result.entries, 0,
                                static_cast<int>(result.entries.size()));
@@ -2207,7 +2162,7 @@ TranslationResult PinyinTranslator::translate(const TranslationRequest& request)
         pinyin_resources_->has_fuzzy_path(request.input, fuzzy_options());
     CandidatePage full = translate_page(request.input, 0, fetch_count, effective_request.trace,
                                         request.budget, request.scratch, 0,
-                                        require_runtime_paths);
+                                        require_runtime_paths, options);
     if (laya_trace_enabled()) {
         std::fprintf(stderr, "[trace] translate %s: %zu full candidates\n", request.input.c_str(), full.candidates.size());
         for (size_t i = 0; i < full.candidates.size() && i < 5; ++i) {
@@ -2270,11 +2225,9 @@ TranslationResult PinyinTranslator::translate(const TranslationRequest& request)
     result.page_offset = request.page_offset;
     result.page_size = request.page_size;
     const int available = static_cast<int>(merged.size());
-    const int page_begin = (std::min)(request.page_offset, available);
-    const int page_end = (std::min)(page_begin + request.page_size, available);
-    annotate_fuzzy_matches(request.input, merged, page_begin, page_end);
     const int begin = (std::min)(request.page_offset, available);
-    const int end = (std::min)(begin + request.page_size, available);
+    const int end = pinyin_page_end(request, merged);
+    annotate_fuzzy_matches(request.input, merged, begin, end);
     const int known_count = (std::max)(
         available, full.extent.known_count + static_cast<int>(added_partial_count));
     const bool incomplete = result.status != TranslationStatus::kSuccess ||
@@ -2289,11 +2242,11 @@ TranslationResult PinyinTranslator::translate(const TranslationRequest& request)
 }
 
 // The paging pool's scan budget (issue #57 §3.2b): no exact or user scan limit and no cap, so its
-// candidates do not depend on its size; the prefix scan (extension words, and the initials mode's
-// matches) the first page's, doubled `effort` times; the caller's deadline.
-// The initials style's prefix scan finds real matches: its pool takes the most effort at once
+// candidates do not depend on its size. The prefix scan starts with the first page's
+// budget, doubled `effort` times, and respects the caller's deadline.
+// An abbreviation's prefix scan finds real matches: its pool takes the most effort at once
 // (the ordinary lists' largest budget, so it holds what they list, T3), one build however it is cut.
-static constexpr uint32_t kInitialsPagingEffort = 5;
+static constexpr uint32_t kAbbreviationPagingEffort = 5;
 static QueryBudget paging_budget(const std::string& input, uint32_t effort, const QueryDeadline& deadline) {
     constexpr uint32_t kNoLimit = (std::numeric_limits<uint32_t>::max)();
     QueryBudget budget = make_budget(static_cast<int>(input.size()), 1);
@@ -2314,21 +2267,22 @@ TranslationResult PinyinTranslator::translate_paging(const TranslationRequest& r
     trace->topk_truncated = false;
     trace->composition_truncated = false;
     const std::string& input = request.input;
-    const QueryBudget budget = paging_budget(input, pinyin_query_policy_.initials_only ? kInitialsPagingEffort : 0,
+    // Only the user's full-pinyin abbreviations get the deeper scan. The shuangpin
+    // bridge also runs a full-pinyin translator, with required token boundaries.
+    const bool abbreviated =
+        pinyin_scheme() == PinyinSchemeKind::kFullPinyin && required_bounds_.empty() &&
+        input.find_first_not_of("'") != std::string::npos &&
+        input.find_first_not_of("bcdfghjklmnpqrstwxyz'") == std::string::npos;
+    const QueryBudget budget = paging_budget(input, abbreviated ? kAbbreviationPagingEffort : 0,
                                              request.budget ? request.budget->deadline : QueryDeadline{});
     TranslationRequest pool_request = request;
     pool_request.budget = &budget;
     pool_request.trace = trace;
 
-    CandidatePage full;
-    {
-        struct ForCall {
-            bool& paging;
-            ~ForCall() { paging = false; }
-        } for_call{paging_};
-        paging_ = true;
-        full = translate_page(input, 0, kPagingPoolMax, trace, &budget, request.scratch, 0, true);
-    }
+    PageOptions options;
+    options.span_scorer = request.span_scorer;
+    options.paging = true;
+    CandidatePage full = translate_page(input, 0, kPagingPoolMax, trace, &budget, request.scratch, 0, true, options);
     std::vector<CandidateEntry> merged;
     merged.reserve(full.candidates.size());
     for (auto& candidate : full.candidates) {
@@ -2371,418 +2325,6 @@ TranslationResult PinyinTranslator::translate_paging(const TranslationRequest& r
     }
     if (!result.entries.empty()) result.highlighted = 0;
     return result;
-}
-
-// The scan budget of the pool's head (translate_page for `head` candidates): a page's of that size,
-// however the caller scaled its own, so a page and the next one's query share the pool; the caller's
-// deadline. The whole list's calls take aux_full_scan_budget.
-static QueryBudget aux_head_budget(const std::string& input, int head, const QueryBudget& caller) {
-    QueryBudget budget = make_budget(static_cast<int>(input.size()), head);
-    budget.max_results_before_merge =
-        (std::max)(budget.max_results_before_merge, static_cast<uint32_t>(head + 1));
-    budget.deadline = caller.deadline;
-    return budget;
-}
-
-// The scan budget of an aux call for the whole list (the full-scan pool, the constrained list): the
-// full scan's (translate_aux_full_scan: no budget, so no scan limit and no cap), only the caller's
-// deadline. An input-length budget would cut a reading's words (1 letter: 128 + 512 entries) that
-// the full scan lists. The initials mode reads no prefix entry for the paths no longer word can
-// spell the input by (translate_page, exact_only: "y", "jx"); the others ("zh": zhi:hui spells z h)
-// keep the input length's prefix limit, and a scan cut there leaves the list incomplete (scan_cut:
-// not cached, kStableDegraded) rather than reading every zhi:* word.
-static QueryBudget aux_full_scan_budget(const std::string& input, const QueryBudget& caller,
-                                        bool initials_only) {
-    constexpr uint32_t kNoLimit = (std::numeric_limits<uint32_t>::max)();
-    QueryBudget budget;
-    budget.max_exact_scan = kNoLimit;
-    budget.max_prefix_scan =
-        initials_only ? make_budget(static_cast<int>(input.size()), 1).max_prefix_scan : kNoLimit;
-    budget.max_results_before_merge = 0;  // no cap: the page's own limit
-    budget.topk = 0;
-    budget.max_user_scan = kNoLimit;
-    budget.deadline = caller.deadline;
-    return budget;
-}
-
-TranslationResult PinyinTranslator::translate_aux(const TranslationRequest& request) {
-    const AuxConstraint& aux = request.aux;
-    QueryTrace local_trace;
-    QueryTrace* trace = request.trace ? request.trace : &local_trace;
-    trace->deadline_exceeded = false;
-    trace->scan_budget_truncated = false;
-    trace->topk_truncated = false;
-    trace->composition_truncated = false;
-    bool from_cache = false;
-    const AuxPool* pool = aux_pool(request.input, request.budget, trace, &from_cache);
-    bool complete = pool->complete;
-    // Letters typed and an input that composes (only a pool that is the whole list: a pool of
-    // homophones reads the input as one syllable, which composes no sentence): the whole list
-    // again, with the composer's sentences constrained to the code beside the plain ones
-    // (translate_page with the code for as many candidates as the full scan; the plain sentences
-    // from the pool), kept by the code when composed without the model. Otherwise the pool alone.
-    const std::vector<Candidate>* head = &pool->head;
-    std::vector<Candidate> constrained;
-    if (!aux.aux.empty() && pool->whole && pool->plain.ran) {
-        const std::uint64_t table_version = aux.table_version();
-        AuxCacheEntry* cached = nullptr;
-        if (!span_scorer_) {
-            for (auto& entry : aux_cache_) {
-                if (entry.input == request.input && entry.aux == aux.aux && entry.scheme == aux.scheme &&
-                    entry.mode == aux.mode && entry.table_version == table_version &&
-                    entry.versions.user_dict == pool->versions.user_dict &&
-                    entry.versions.candidate_preference == pool->versions.candidate_preference &&
-                    entry.versions.manual_candidate_order == pool->versions.manual_candidate_order &&
-                    entry.versions.disabled_system_entry == pool->versions.disabled_system_entry) {
-                    cached = &entry;
-                    break;
-                }
-            }
-        }
-        if (cached) {
-            cached->sequence = ++aux_cache_sequence_;
-            head = &cached->head;
-        } else {
-            from_cache = false;
-            QueryBudget budget;
-            if (request.budget) {
-                budget = aux_full_scan_budget(request.input, *request.budget,
-                                              pinyin_query_policy_.initials_only);
-            }
-            trace->scan_budget_truncated = false;
-            {
-                struct ForCall {
-                    const AuxConstraint*& aux;
-                    const AuxPlainComposition*& plain;
-                    ~ForCall() {
-                        aux = nullptr;
-                        plain = nullptr;
-                    }
-                } for_call{aux_, aux_plain_in_};
-                aux_ = &aux;
-                aux_plain_in_ = &pool->plain;
-                CandidatePage page = translate_page(request.input, 0, kAuxFullScanPool, trace,
-                                                    request.budget ? &budget : nullptr, request.scratch, 0,
-                                                    true);
-                constrained = std::move(page.candidates);
-            }
-            // A scan cut short (the initials mode's prefix limit, aux_full_scan_budget) leaves the
-            // list incomplete, as a deadline does: not cached, kStableDegraded.
-            complete = complete && !trace->deadline_exceeded && !trace->scan_budget_truncated;
-            head = &constrained;
-            if (!span_scorer_ && complete) {
-                if (aux_cache_.size() >= kMaxAuxCacheEntries) {
-                    auto oldest = std::min_element(aux_cache_.begin(), aux_cache_.end(),
-                                                   [](const AuxCacheEntry& a, const AuxCacheEntry& b) {
-                                                       return a.sequence < b.sequence;
-                                                   });
-                    aux_cache_.erase(oldest);
-                }
-                AuxCacheEntry entry;
-                entry.input = request.input;
-                entry.aux = aux.aux;
-                entry.scheme = aux.scheme;
-                entry.mode = aux.mode;
-                entry.table_version = table_version;
-                entry.versions = pool->versions;
-                entry.sequence = ++aux_cache_sequence_;
-                entry.head = constrained;
-                aux_cache_.push_back(std::move(entry));
-            }
-        }
-    }
-    // The constrained list is the whole list (its pool has no rest).
-    std::vector<const Candidate*> list;
-    list.reserve(head->size() + pool->rest.size());
-    for (const Candidate& candidate : *head) list.push_back(&candidate);
-    if (head == &pool->head) {
-        for (const Candidate& candidate : pool->rest) list.push_back(&candidate);
-    }
-    TranslationResult result = aux_page(request, list, complete);
-    // The pool's bounds are by design (its head's scan budget and size): only a deadline leaves
-    // the list incomplete.
-    trace->truncated = !complete;
-    trace->scan_budget_truncated = false;
-    trace->topk_truncated = false;
-    trace->page_truncated = false;
-    trace->cache_hit = from_cache;
-    return result;
-}
-
-TranslationResult PinyinTranslator::translate_aux_full_scan(const TranslationRequest& request) {
-    if (!dict_ || !dict_->is_open() || request.input.empty() || request.page_size <= 0 ||
-        !request.aux.active || !request.aux.table) {
-        return {};
-    }
-    struct ForCall {
-        SpanScorer*& scorer;
-        const AuxConstraint*& aux;
-        ~ForCall() {
-            scorer = nullptr;
-            aux = nullptr;
-        }
-    } for_call{span_scorer_, aux_};
-    span_scorer_ = request.span_scorer;
-    aux_ = &request.aux;
-    QueryTrace trace;
-    CandidatePage page = translate_page(request.input, 0, kAuxFullScanPool, &trace, nullptr, nullptr, 0, true);
-    std::vector<const Candidate*> list;
-    list.reserve(page.candidates.size());
-    for (const Candidate& candidate : page.candidates) list.push_back(&candidate);
-    return aux_page(request, list, !trace.deadline_exceeded);
-}
-
-TranslationResult PinyinTranslator::aux_page(const TranslationRequest& request,
-                                             std::vector<const Candidate*>& list,
-                                             bool complete) const {
-    const AuxConstraint& aux = request.aux;
-    TranslationResult result;
-    result.page_index = request.page_index;
-    result.page_offset = request.page_offset;
-    result.page_size = request.page_size;
-    const std::size_t block = aux_partition(
-        list, aux.table.get(), aux.aux, aux.scheme, aux.mode,
-        [](const Candidate* candidate) -> const std::string& { return candidate->text; },
-        AuxPartitionOrder::kByTier);
-    const int available = static_cast<int>(list.size());
-    const int begin = (std::min)(request.page_offset, available);
-    const int end = (std::min)(begin + request.page_size, available);
-    result.aux_block_size = (std::max)(0, (std::min)(static_cast<int>(block) - begin, end - begin));
-    for (int index = begin; index < end; ++index) {
-        result.entries.push_back(
-            make_text_candidate_entry(*list[static_cast<std::size_t>(index)], request.input.size()));
-    }
-    annotate_fuzzy_matches(request.input, result.entries, 0, static_cast<int>(result.entries.size()));
-    result.extent = make_candidate_extent(available, end, !complete);
-    if (!complete) {
-        result.status = result.entries.empty() ? TranslationStatus::kFailed
-                                               : TranslationStatus::kStableDegraded;
-    }
-    if (!result.entries.empty()) {
-        result.highlighted = 0;
-    }
-    return result;
-}
-
-const PinyinTranslator::AuxPool* PinyinTranslator::aux_pool(const std::string& input,
-                                                            const QueryBudget* budget,
-                                                            QueryTrace* trace, bool* from_cache) {
-    const QueryCacheVersions versions = query_cache_versions();
-    for (auto& pool : aux_pool_cache_) {
-        if (pool.input == input && pool.versions.user_dict == versions.user_dict &&
-            pool.versions.candidate_preference == versions.candidate_preference &&
-            pool.versions.manual_candidate_order == versions.manual_candidate_order &&
-            pool.versions.disabled_system_entry == versions.disabled_system_entry) {
-            pool.sequence = ++aux_pool_sequence_;
-            *from_cache = true;
-            return &pool;
-        }
-    }
-    *from_cache = false;
-    ++aux_work_.pool_builds;
-    QueryTrace local_trace;
-    if (!trace) trace = &local_trace;
-    AuxPool pool;
-    pool.input = input;
-    pool.versions = versions;
-    // The ordinary list's first `size` candidates: no code, no model, the runtime paths (as the
-    // full scan: neither the Top-N index nor the query cache); its plain sentences kept for the codes.
-    // The head under a page's scan budget; the full-scan pool (kAuxFullScanPool) under the full
-    // scan's. `scan_cut`: a dictionary scan stopped at its budget.
-    bool scan_cut = false;
-    const auto plain_page = [&](int size) {
-        struct ForCall {
-            SpanScorer*& scorer;
-            const AuxConstraint*& aux;
-            AuxPlainComposition*& plain;
-            SpanScorer* saved_scorer;
-            const AuxConstraint* saved_aux;
-            ~ForCall() {
-                scorer = saved_scorer;
-                aux = saved_aux;
-                plain = nullptr;
-            }
-        } for_call{span_scorer_, aux_, aux_plain_out_, span_scorer_, aux_};
-        span_scorer_ = nullptr;
-        aux_ = nullptr;
-        pool.plain = AuxPlainComposition{};
-        aux_plain_out_ = &pool.plain;
-        QueryBudget page_budget;
-        if (budget) {
-            page_budget = size >= kAuxFullScanPool
-                              ? aux_full_scan_budget(input, *budget, pinyin_query_policy_.initials_only)
-                              : aux_head_budget(input, size, *budget);
-        }
-        const bool truncated_before = trace->scan_budget_truncated;
-        trace->scan_budget_truncated = false;
-        std::vector<Candidate> candidates =
-            translate_page(input, 0, size, trace, budget ? &page_budget : nullptr, nullptr, 0, true).candidates;
-        scan_cut = trace->scan_budget_truncated;
-        trace->scan_budget_truncated = truncated_before || scan_cut;
-        return candidates;
-    };
-    pool.head = plain_page(kAuxPoolHead);
-    // A head whose scan stopped at its budget left words out, however few it found: not the list.
-    if (scan_cut) pool.plain.cut = true;
-    // Nothing left out (a long input's few words and sentences): the head is the list. Else the
-    // homophones of the one-syllable readings, or the full scan when they cannot stand for it.
-    bool complete = !trace->deadline_exceeded;
-    bool full_scan = false;
-    if (complete && !pool.plain.cut) {
-        pool.whole = true;
-    } else if (complete) {
-        const QueryDeadline no_deadline;
-        switch (add_aux_homophones(input, budget ? budget->deadline : no_deadline, pool)) {
-        case AuxRest::kCovered:
-            break;
-        case AuxRest::kUncovered:
-            full_scan = true;
-            break;
-        case AuxRest::kDeadline:
-            complete = false;
-            break;
-        }
-    }
-    if (full_scan) {
-        ++aux_work_.full_scan_pools;
-        pool.rest.clear();
-        pool.head = plain_page(kAuxFullScanPool);
-        pool.whole = true;
-        // A scan cut short (the initials mode's prefix limit, aux_full_scan_budget): incomplete, as
-        // after a deadline (not cached, kStableDegraded).
-        complete = !trace->deadline_exceeded && !scan_cut;
-    }
-    pool.complete = complete;
-    if (!pool.complete) {
-        aux_pool_uncached_ = std::move(pool);
-        return &aux_pool_uncached_;
-    }
-    if (aux_pool_cache_.size() >= kMaxAuxPoolEntries) {
-        aux_pool_cache_.erase(std::min_element(aux_pool_cache_.begin(), aux_pool_cache_.end(),
-                                               [](const AuxPool& a, const AuxPool& b) {
-                                                   return a.sequence < b.sequence;
-                                               }));
-    }
-    pool.sequence = ++aux_pool_sequence_;
-    aux_pool_cache_.push_back(std::move(pool));
-    return &aux_pool_cache_.back();
-}
-
-PinyinTranslator::AuxRest PinyinTranslator::add_aux_homophones(const std::string& input,
-                                                               const QueryDeadline& deadline,
-                                                               AuxPool& pool) {
-    // Not for the homophones to stand for: the initials mode (keep_initials_matches drops words),
-    // sentences (composed, or over the typed letters).
-    if (!dict_ || !pinyin_resources_ || pinyin_query_policy_.initials_only || pool.plain.typed_spans ||
-        !pool.plain.sentences.empty()) {
-        return AuxRest::kUncovered;
-    }
-    static constexpr std::size_t kMaxReadings = 32;     // "x" and its completions
-    static constexpr std::size_t kMaxPaths = 128;       // translate_page's
-    static constexpr uint32_t kMaxHomophones = 2048;  // a reading's words ("yi": 822)
-    const bool shuangpin = pinyin_scheme() == PinyinSchemeKind::kShuangpin;
-    // The readings as translate_page reads the input: the paths it segments the input into, the
-    // segmentor's best (full pinyin), then the paths that complete the last syllable.
-    SyllabifierOptions options;
-    options.enable_fuzzy = pinyin_query_policy_.enable_fuzzy;
-    options.fuzzy_groups = pinyin_query_policy_.fuzzy_groups;
-    options.enable_terminal_completion = shuangpin;
-    options.collect_path_metadata = true;
-    const QueryDeadline* segment_deadline = deadline.enabled ? &deadline : nullptr;
-    const SegmentResult typed = pinyin_resources_->segment(input, segment_deadline, options);
-    options.enable_terminal_completion = true;
-    const SegmentResult completed = pinyin_resources_->segment(input, segment_deadline, options);
-    if (typed.deadline_exceeded || completed.deadline_exceeded) return AuxRest::kDeadline;
-    if (typed.paths.size() > kMaxPaths || completed.paths.size() > kMaxPaths) return AuxRest::kUncovered;
-    const bool input_is_syllables = reads_as_syllables(input, typed.paths);
-    std::vector<Candidate> words;
-    std::vector<std::vector<uint32_t>> readings;
-    // A reading's words, ranked as translate_page ranks the words of its path. kCovered: go on.
-    const auto add_reading = [&](const std::vector<std::string>& syllables, PathMatchTier tier,
-                                 float credibility, bool abbreviated, bool fuzzy, uint32_t erhua) {
-        std::vector<uint32_t> ids;
-        for (const std::string& syllable : syllables) ids.push_back(dict_->syllable_to_id(syllable));
-        if (ids.empty() || std::find(ids.begin(), ids.end(), UINT32_MAX) != ids.end()) {
-            return AuxRest::kCovered;  // no reading (translate_page's add_path drops it too)
-        }
-        // Two syllables or more: their longer words and sentences are the full scan's.
-        if (ids.size() != 1) return AuxRest::kUncovered;
-        if (contains_ids(readings, ids)) return AuxRest::kCovered;  // its first path's rank, as there
-        if (readings.size() >= kMaxReadings) return AuxRest::kUncovered;
-        readings.push_back(ids);
-        SpanLookupLimits limits;
-        limits.max_range_queries = 1;
-        limits.max_entry_scans = kMaxHomophones;
-        limits.max_results = kMaxHomophones;
-        limits.max_candidates_per_range = kMaxHomophones;
-        SpanLookupStats stats;
-        std::vector<Candidate> found;
-        dict_->lookup_exact_span(ids, 0, ids.size(), limits, deadline, found, stats);
-        if (stats.deadline_exceeded) return AuxRest::kDeadline;
-        if (found.size() >= kMaxHomophones || stats.truncated) return AuxRest::kUncovered;
-        if (erhua != 0) keep_erhua_characters(found, erhua);
-        const std::string key = shuangpin ? canonical_pinyin_key(syllables) : std::string();
-        for (Candidate& word : found) {
-            if (!rank_fallback_candidate(word, tier, ids.size(), credibility, input_is_syllables, abbreviated,
-                                         fuzzy)) {
-                continue;
-            }
-            word.source = CandidateSource::kPinyin;
-            if (!key.empty()) word.input_code = key;
-            words.push_back(std::move(word));
-        }
-        return AuxRest::kCovered;
-    };
-    const auto add_path = [&](const SegmentedPath& path) {
-        if (!path_consumes_entire_input(input, path)) {
-            // Shuangpin: translate_page reads no such path; full pinyin looks its words up too.
-            return shuangpin ? AuxRest::kCovered : AuxRest::kUncovered;
-        }
-        return add_reading(path.syllables, classify_path(path), path.credibility, path_uses_initial(path),
-                           path_uses_fuzzy(path), erhua_mask(path));
-    };
-    for (const SegmentedPath& path : typed.paths) {
-        const AuxRest added = add_path(path);
-        if (added != AuxRest::kCovered) return added;
-    }
-    if (!shuangpin) {
-        const AuxRest added =
-            add_reading(segmentor_.segment_best(input), PathMatchTier::kNormal, 0.0f, false, false, 0);
-        if (added != AuxRest::kCovered) return added;
-    }
-    for (const SegmentedPath& path : completed.paths) {
-        if (path.spelling_types.empty() || path.spelling_types.back() != kCompletionSpelling) {
-            continue;  // read above without completion
-        }
-        const AuxRest added = add_path(path);
-        if (added != AuxRest::kCovered) return added;
-    }
-    remove_oversized_candidates(words);
-    dict_->filter_disabled_system_candidates(words);
-    if (!shuangpin) keep_separator_matches(input, words);
-    std::stable_sort(words.begin(), words.end(),
-                     [](const Candidate& a, const Candidate& b) { return a.frequency > b.frequency; });
-    std::unordered_set<std::string> seen;
-    for (const Candidate& candidate : pool.head) seen.insert(candidate.text);
-    for (Candidate& word : words) {
-        if (seen.insert(word.text).second) pool.rest.push_back(std::move(word));
-    }
-    // The rare characters last, as the full list has them (defer_extension_candidates): a common character of a
-    // low frequency (俩 read lia, 99: candidate_tiers.h is_common_character) comes before every rare one; the
-    // head's rare ones (its end, the higher scores) before the rest's.
-    if (!pool.rest.empty()) {
-        std::vector<Candidate> rare;
-        const auto take_rare = [&rare](std::vector<Candidate>& from) {
-            const auto common_end = std::stable_partition(
-                from.begin(), from.end(), [](const Candidate& c) { return !is_rare_character(c); });
-            for (auto it = common_end; it != from.end(); ++it) rare.push_back(std::move(*it));
-            from.erase(common_end, from.end());
-        };
-        take_rare(pool.head);
-        take_rare(pool.rest);
-        for (Candidate& candidate : rare) pool.rest.push_back(std::move(candidate));
-    }
-    return AuxRest::kCovered;
 }
 
 } // namespace cxxime

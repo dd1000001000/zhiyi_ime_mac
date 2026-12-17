@@ -20,12 +20,15 @@ struct MarkedText: Equatable, Sendable {
     /// How a part of the marked text is drawn. Chromium keeps only the thickness and colour of
     /// the underline, so the focused part is the thick one:
     /// `.plain` thin underline, `.converted` thin underline (the words already picked),
-    /// `.focused` thick underline, `.error` dotted red underline (aux codes that match nothing).
+    /// `.focused` thick underline, `.error` dotted red underline (aux codes that match nothing),
+    /// `.corrected` the thick underline of the focused part with greyed text (issue #64: keys the
+    /// highlighted candidate reads as other letters; Windows draws them in COLOR_GRAYTEXT).
     enum Style: Equatable, Sendable {
         case plain
         case converted
         case focused
         case error
+        case corrected
     }
 
     struct Segment: Equatable, Sendable {
@@ -88,6 +91,9 @@ protocol TextClient: AnyObject {
     /// a zero or non-finite rectangle is also "none" (the adapter asks again for earlier
     /// characters with resolveCaretRect).
     func lineRect(forCharacterIndex index: Int) -> CGRect?
+    /// The length of the whole text in UTF-16 units (IMKTextInput's length), nil when the
+    /// application does not tell.
+    var documentLength: Int? { get }
 
     /// insertText:replacementRange:. With `textRangeNotFound` it replaces the marked text if
     /// there is any and ends the marking; a given range replaces that range.
@@ -97,4 +103,8 @@ protocol TextClient: AnyObject {
     func setMarkedText(_ text: MarkedText, replacementRange: NSRange)
     /// Removes the marked text without inserting anything.
     func clearMarkedText()
+    /// Issue #63: puts the caret (an empty selection) at `location`, with no marked text open, and
+    /// asks the selection again: true only when the application then reports the caret there.
+    /// IMKTextInput has no call that only sets the selection; see IMKTextClient for how it is done.
+    func moveCaret(to location: Int) -> Bool
 }

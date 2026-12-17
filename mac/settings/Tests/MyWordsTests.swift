@@ -665,4 +665,145 @@ func registerMyWordsTests() {
         guard case let .add(second)? = s.lists.myWordsDialog else { return TestKit.fail("no second dialog") }
         TestKit.expect(second.text.isEmpty && !second.finished)
     }
+
+    // MARK: To a file and back (Windows 1.8.2, lists_view_model.cc my_words_*; Core/MyWordsFile.swift)
+
+    TestKit.test("mywords file: Export writes the header as comments, CRLF, Chinese then English, oldest first") {
+        // As query_words gives them: newest first.
+        let words = [MyWord(language: "en", text: "new"), MyWord(language: "zh", text: "中国", syllables: "zhong guo"),
+                     MyWord(language: "zh", text: "桂", wubi: "sffg"), MyWord(language: "en", text: "old one"),
+                     MyWordsTest.bank, MyWord(language: "zh", text: "")]
+        let text = MyWordsFile.exportText(words, header: "Zhiyi\n\nline two\r")
+        TestKit.expectEqual(text, "# Zhiyi\r\n#\r\n# line two\r\n行长 hang zhang\r\n桂\r\n中国 zhong guo\r\nold one\r\nnew\r\n")
+        TestKit.expectEqual(MyWordsFile.exportText([], header: ""), "")
+        // The header of the strings, read back, is all comments.
+        let header = MyWordsTest.strings("zh-CN")("words.export_header")
+        let read = MyWordsFile.boxes(MyWordsFile.text(of: Data(MyWordsFile.exportText(words, header: header).utf8)))
+        TestKit.expectEqual(read.boxes, ["行长 hang zhang\n桂\n中国 zhong guo\nold one\nnew\n"])
+        TestKit.expectEqual(read.tooLong, 0)
+    }
+
+    TestKit.test("mywords file: UTF-16 by its BOM, UTF-8 with or without one, else GBK") {
+        let words = "中国 zhong guo\r\nword\n"
+        let expected = "中国 zhong guo\nword\n"
+        var little: [UInt8] = [0xFF, 0xFE], big: [UInt8] = [0xFE, 0xFF]
+        for unit in words.utf16 {
+            little += [UInt8(unit & 0xFF), UInt8(unit >> 8)]
+            big += [UInt8(unit >> 8), UInt8(unit & 0xFF)]
+        }
+        TestKit.expectEqual(MyWordsFile.text(of: Data(little)), expected, "UTF-16 LE")
+        TestKit.expectEqual(MyWordsFile.text(of: Data(big)), expected, "UTF-16 BE")
+        TestKit.expectEqual(MyWordsFile.text(of: Data([0xEF, 0xBB, 0xBF] + Array(words.utf8))), expected, "UTF-8, BOM dropped")
+        TestKit.expectEqual(MyWordsFile.text(of: Data(words.utf8)), expected)
+        // 中国 in GBK, as an older Notepad saves "ANSI".
+        TestKit.expectEqual(MyWordsFile.text(of: Data([0xD6, 0xD0, 0xB9, 0xFA, 0x0D, 0x0A, 0x61])), "中国\na")
+        TestKit.expectEqual(MyWordsFile.text(of: Data()), "")
+        // An odd last byte of UTF-16 is left out, as on Windows.
+        TestKit.expectEqual(MyWordsFile.text(of: Data([0xFF, 0xFE, 0x61, 0x00, 0x62])), "a")
+    }
+
+    TestKit.test("mywords file: boxes of at most 100 lines and 32 KiB, comments and long lines left out") {
+        let lines = (0..<101).map { String(format: "w%03d", $0) }
+        let text = "# a comment\n\n  \n" + lines.joined(separator: "\n") + "\n"
+        let split = MyWordsFile.boxes(text)
+        TestKit.expectEqual(split.boxes.count, 2)
+        TestKit.expectEqual(MyWordOps.wordLineCount(split.boxes[0]), MyWordOps.maxLines)
+        TestKit.expectEqual(split.boxes[1], "w100\n", "the 101st line starts the next box")
+        TestKit.expectEqual(split.tooLong, 0)
+        // A line longer than a box is counted and left out; the bytes start a new box.
+        let long = String(repeating: "a", count: MyWordOps.maxTextBytes)
+        let half = String(repeating: "b", count: MyWordOps.maxTextBytes / 2)
+        let sized = MyWordsFile.boxes("x\n" + long + "\n" + half + "\n" + half + "\n")
+        TestKit.expectEqual(sized.tooLong, 1)
+        TestKit.expectEqual(sized.boxes, ["x\n" + half + "\n", half + "\n"])
+        TestKit.expect(sized.boxes.allSatisfy { $0.utf8.count <= MyWordOps.maxTextBytes })
+        TestKit.expectEqual(MyWordsFile.boxes("# only\n\n").boxes, [])
+    }
+
+    TestKit.test("mywords file: Export reads every page and writes the file, or says why not") {
+        let s = await FilesTest.setup()
+        let file = s.documents.appendingPathComponent("mine.txt")
+        await s.lists.exportMyWords(to: file, header: "H")
+        TestKit.expectEqual(s.lists.prompt, .failed(.key("words.export_empty")))
+        TestKit.expect(!FileManager.default.fileExists(atPath: file.path))
+        await s.fake.setMyWords(MyWordsTest.english(450) + [MyWordsTest.bank])
+        await s.lists.exportMyWords(to: file, header: "H")
+        let queries = await s.fake.requests.compactMap { $0.value.value(at: ["operation"])?.stringValue == "query_words" ? $0.value : nil }
+        TestKit.expectEqual(queries.map { $0.value(at: ["offset"])?.intValue ?? -1 }, [0, 0, 200, 400], "a page at a time")
+        TestKit.expect(queries.allSatisfy { $0.value(at: ["limit"])?.intValue == MyWordOps.maxPage })
+        TestKit.expectEqual(s.lists.prompt, .notice(.key("words.exported", named: ["count": .literal("451"), "path": .literal(file.path)])))
+        let written = (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+        TestKit.expect(written.hasPrefix("# H\r\n行长 hang zhang\r\nw000\r\nw001\r\n"), String(written.prefix(40)))
+        TestKit.expect(written.hasSuffix("w449\r\n") && !written.contains("\u{FEFF}"))
+        // A folder that cannot be written.
+        await s.lists.exportMyWords(to: s.documents.appendingPathComponent("no/such/folder/x.txt"), header: "H")
+        TestKit.expectEqual(s.lists.prompt, .failed(.key("words.export_failed")))
+        // A page that cannot be read.
+        await s.fake.failNextRequests([.serverError(EIO)])
+        await s.lists.exportMyWords(to: file, header: "H")
+        if case .failed? = s.lists.prompt {} else { TestKit.fail("a failed page: \(String(describing: s.lists.prompt))") }
+    }
+
+    TestKit.test("mywords file: Import asks with the count, adds a box at a time and says what was added") {
+        let s = await FilesTest.setup()
+        let file = s.documents.appendingPathComponent("words.txt")
+        let lines = ["# header", "阿里", "word"] + (0..<120).map { String(format: "e%03d", $0) }
+        try? Data(lines.joined(separator: "\r\n").utf8).write(to: file)
+        await s.lists.beginMyWordsImport(from: file)
+        TestKit.expectEqual(s.lists.prompt, .confirmMyWordsImport(.key("words.import_confirm", named: [
+            "name": .literal("words.txt"), "count": .literal("122")])))
+        // Cancel sends nothing.
+        let before = await MyWordsTest.count(s.fake)
+        s.lists.cancelMyWordsImport()
+        TestKit.expect(s.lists.prompt == nil && s.lists.pendingMyWords.map(\.boxes) == nil)
+        await s.lists.confirmMyWordsImport()
+        TestKit.expectEqual(await MyWordsTest.count(s.fake), before)
+        // Add: two boxes, then the lists again.
+        await s.lists.beginMyWordsImport(from: file)
+        await s.lists.confirmMyWordsImport()
+        let adds = await s.fake.requests.filter { $0.value.value(at: ["operation"])?.stringValue == "add_words" }
+        TestKit.expectEqual(adds.count, 2)
+        TestKit.expectEqual(s.lists.prompt, .notice(.key("words.imported", named: ["added": .literal("122"), "skipped": .literal("0")])))
+        TestKit.expectEqual(s.lists.myWords.map(\.id).sorted(), ["my-en", "my-zh"], "the lists are read again")
+        TestKit.expect(s.lists.myWordsHasWords)
+        // Again: every box has nothing new.
+        await s.lists.beginMyWordsImport(from: file)
+        await s.lists.confirmMyWordsImport()
+        TestKit.expectEqual(s.lists.prompt, .notice(.key("words.import_nothing_new", named: ["added": .literal("0"), "skipped": .literal("122")])))
+    }
+
+    TestKit.test("mywords file: Import refuses a file without words or over 64 MB, and stops at an error") {
+        let s = await FilesTest.setup()
+        let empty = s.documents.appendingPathComponent("empty.txt")
+        try? Data("# nothing\n\n".utf8).write(to: empty)
+        await s.lists.beginMyWordsImport(from: empty)
+        TestKit.expectEqual(s.lists.prompt, .failed(.key("words.import_empty")))
+        await s.lists.beginMyWordsImport(from: s.documents.appendingPathComponent("missing.txt"))
+        TestKit.expectEqual(s.lists.prompt, .failed(.key("wordlists.error_open")))
+        let large = s.documents.appendingPathComponent("large.txt")
+        FileManager.default.createFile(atPath: large.path, contents: nil)
+        if let handle = try? FileHandle(forWritingTo: large) {
+            try? handle.truncate(atOffset: UInt64(MyWordsFile.maxFileBytes + 1))
+            try? handle.close()
+        }
+        await s.lists.beginMyWordsImport(from: large)
+        TestKit.expectEqual(s.lists.prompt, .failed(.key("wordlists.error_too_large")))
+        // The second box fails: what was added is said, the rest is not sent.
+        let file = s.documents.appendingPathComponent("three.txt")
+        try? Data((0..<250).map { "w\($0)" }.joined(separator: "\n").utf8).write(to: file)
+        await s.lists.beginMyWordsImport(from: file)
+        let added = MyWordsTest.answer("add_words", #""lines":[{"line":1,"text":"w0","language":"en","status":"added"},{"line":2,"text":"w1","language":"en","status":"existing"}]"#)
+        await s.fake.scriptAnswer(.wordList, added)
+        await s.fake.scriptAnswer(.wordList, MyWordsTest.answer("add_words", ok: false, code: WordListOps.errorStorage))
+        await s.lists.confirmMyWordsImport()
+        let adds = await s.fake.requests.filter { $0.value.value(at: ["operation"])?.stringValue == "add_words" }
+        TestKit.expectEqual(adds.count, 2, "the third box is not sent")
+        TestKit.expectEqual(s.lists.prompt, .notice(.key("words.import_stopped", named: ["added": .literal("1"), "skipped": .literal("1")])))
+        // Failing at the first box: nothing added, the reason.
+        await s.lists.beginMyWordsImport(from: file)
+        await s.fake.scriptAnswer(.wordList, MyWordsTest.answer("add_words", ok: false, code: WordListOps.errorStorage))
+        await s.lists.confirmMyWordsImport()
+        TestKit.expectEqual(s.lists.prompt, .failed(.key("wordlists.error_storage")))
+    }
+
 }

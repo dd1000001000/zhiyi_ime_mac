@@ -42,6 +42,10 @@ final class FakeTextClient: TextClient {
     var bundleIdentifierValue: String? = "com.example.Editor"
     var clientIdentifierValue: String?
     var windowLevelValue = 25
+    /// false: documentLength answers nil.
+    var tellsLength = true
+    /// false: moveCaret leaves the selection where it is.
+    var caretMovable = true
     /// The rectangle for a character index; nil, .zero and non-finite rectangles are "none".
     var lineRectProvider: (Int) -> CGRect? = { FakeTextClient.defaultRect($0) }
 
@@ -142,6 +146,17 @@ final class FakeTextClient: TextClient {
         // While there is marked text InputMethodKit counts from its start (measured in Notes and
         // TextEdit); the provider is keyed by the document index.
         return lineRectProvider((marked?.location).map { $0 + index } ?? index)
+    }
+
+    var documentLength: Int? { tellsLength ? units.count : nil }
+
+    func moveCaret(to location: Int) -> Bool {
+        trace.add(.moveCaret(client: name, to: location))
+        if caretMovable, marked == nil, location >= 0, location <= units.count {
+            selection = NSRange(location: location, length: 0)
+        }
+        let now = selectedRange()
+        return now.location == location && now.length == 0
     }
 
     func insertText(_ text: String, replacementRange: NSRange) {

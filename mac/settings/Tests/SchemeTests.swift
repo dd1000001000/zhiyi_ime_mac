@@ -10,6 +10,22 @@ private struct MovingFolder: PhraseFolderLocator {
     func dataFolder() async throws -> URL { throw PhraseError.moving }
 }
 
+/// zhiyi-scheme answering `view shuangpin <ref>` with the key map given for the ref (any other ref
+/// is not found), and keeping the refs asked for.
+private actor KeyMapTool: HelperTool {
+    let maps: [String: String]
+    var asked: [String] = []
+
+    init(_ maps: [String: String]) { self.maps = maps }
+
+    func run(_ arguments: [String]) async -> HelperOutput? {
+        guard arguments.count == 3, arguments[0] == "view", arguments[1] == "shuangpin" else { return nil }
+        asked.append(arguments[2])
+        let answer = maps[arguments[2]] ?? #"{"ok":false,"error":"scheme.err_not_found"}"#
+        return HelperOutput(status: 0, output: Data(answer.utf8), message: "")
+    }
+}
+
 /// The folders the catalog asked to have opened, and the answer to the next request.
 @MainActor private final class Opener {
     var opened: [URL] = []
@@ -228,46 +244,30 @@ func registerSchemeTests() {
         TestKit.expectEqual(moving.openFailure?.key, "general.data_moving")
     }
 
-    TestKit.test("candidate box colors: follow the system, light or dark, as the Windows Skins page writes them") {
+    // Windows 1.8.3 took the "candidate box colors" choice off the Skins page: the built-in light
+    // and dark are rows of the skin list, and following the appearance is the list's switch
+    // (SkinTests). What is left of the old choice is how choosing writes the two keys.
+    TestKit.test("candidate box colors: no control of their own; choosing a look writes them, as the Windows Skins page") {
+        TestKit.expect(!ControlRules.canBeGreyed(ConfigKey("theme")), "nothing greys a control that is gone")
+        TestKit.expectEqual(PageRegistry.page(editing: ConfigKey("theme")), .skin, "its list writes it")
         let others: JSONValue = .object(["context": .object(["rank": .int(64)]), "future": .string("kept")])
         let initial = MergePatch.apply(others, to: ConfigSchema.defaultDocument())
         let f = await Fixture.make(initial: initial)
-        TestKit.expectEqual(f.model.boxLook, .light)
-        TestKit.expect(f.model.setBoxLook(.dark))
+        TestKit.expect(f.model.chooseSkin(.object(["skin": .string(""), "theme": .string("moon_dark"),
+                                                   "theme_follow_system": .bool(false)])))
         await f.settle()
         TestKit.expectEqual(await f.patches(), [#"{"theme":"moon_dark"}"#], "nothing about following: it never did")
-        TestKit.expect(f.model.setBoxLook(.system))
+        TestKit.expect(f.model.chooseSkin(.object(["theme_follow_system": .bool(true), "skin": .string("")])))
         await f.settle()
-        TestKit.expectEqual(f.model.boxLook, .system)
         TestKit.expectEqual(f.model.string("theme"), "moon_dark", "kept for when following ends")
         TestKit.expectEqual(await f.patches().last, #"{"theme_follow_system":true}"#)
-        TestKit.expect(f.model.setBoxLook(.dark), "the same theme as before")
+        TestKit.expect(f.model.chooseSkin(.object(["theme": .string("moon_dark"), "theme_follow_system": .bool(false)])))
         await f.settle()
-        TestKit.expectEqual(f.model.boxLook, .dark)
         TestKit.expectEqual(await f.patches().last, #"{"theme_follow_system":false}"#, "picking one ends following")
-        TestKit.expect(f.model.setBoxLook(.system))
-        TestKit.expect(f.model.setBoxLook(.light))
-        await f.settle()
-        TestKit.expectEqual(await f.patches().last, #"{"theme":"moon_light"}"#,
-                            "following was turned on and off again before the save: nothing to say about it")
         TestKit.expectEqual(f.model.document.value(at: ["future"]), .string("kept"), "what the window does not know stays")
         TestKit.expectEqual(f.model.document.value(at: ["context", "rank"]), .int(64))
         let unloaded = await Fixture.make(load: false)
-        TestKit.expect(!unloaded.model.setBoxLook(.system), "nothing loaded")
-    }
-
-    TestKit.test("candidate box colors: greyed out while a skin decides them") {
-        let withSkin = ConfigSchema.defaultDocument().setting(["skin"], to: .string("paper"))
-        let f = await Fixture.make(initial: withSkin)
-        TestKit.expect(!f.model.isEnabled("theme"))
-        f.model.boxLookBinding("theme").wrappedValue = .dark
-        await f.settle()
-        TestKit.expectEqual(await f.patchCount(), 0)
-        f.model.receive(external: ConfigSchema.defaultDocument().setting(["skin"], to: .string("")))
-        TestKit.expect(f.model.isEnabled("theme"), "no skin")
-        f.model.boxLookBinding("theme").wrappedValue = .dark
-        await f.settle()
-        TestKit.expectEqual(await f.patches(), [#"{"theme":"moon_dark"}"#])
+        TestKit.expect(!unloaded.model.chooseSkin(.object(["theme_follow_system": .bool(true)])), "nothing loaded")
     }
 
     TestKit.test("window look: a file that never chose follows the system, and a choice is written") {
@@ -303,4 +303,74 @@ func registerSchemeTests() {
         // With the model and the switch off, the plugin's switch is still usable.
         TestKit.expectEqual(usable(await model(["enable": .bool(true), "next": .string("x")], hasModel: true)), [true, false, true])
     }
+
+    // ST03, Windows 1.8.2 (scheme_keyboard_json, general.js): the General page's shuangpin keyboard.
+    TestKit.test("shuangpin keyboard: a key's own letter is left out, ü for v, and the zero-initial key") {
+        func map(_ cells: String, zero: String = "[]") -> JSONValue {
+            (try? JSONValue.parse(#"{"ok":true,"error":"","keys":["# + cells + #"],"zero_initials":"# + zero + "}")) ?? .object([:])
+        }
+        // b types the initial b (its own letter: no legend) and the final in; v types zh, ui and üe.
+        let keyboard = SchemeKeyboard(keyMap: map(#"""
+            {"key":"b","initials":["b"],"finals":["in"]},{"key":"v","initials":["zh"],"finals":["ui","v","ve"]},
+            {"key":"l","initials":["l"],"finals":["uai","vai"]},{"key":"a","initials":[],"finals":["a"]},
+            {"key":"x","initials":["x"],"finals":["ie"]},{"key":"o","initials":[],"finals":["o","uo"]}
+            """#, zero: #"[["a",["oa"]],["ai",["ol"]],["e",["oe"]],["o",["oo"]],["i",["i"]]]"#))
+        TestKit.expectEqual(keyboard?.keys["b"], .init(initials: [], finals: ["in"]))
+        TestKit.expectEqual(keyboard?.keys["v"], .init(initials: ["zh"], finals: ["ui", "üe"]), "v itself is the key's own letter")
+        TestKit.expectEqual(keyboard?.keys["l"], .init(initials: [], finals: ["uai"]), "the ü form beside its u form is left out")
+        TestKit.expect(keyboard?.keys["a"] == nil, "nothing but its own letter")
+        TestKit.expectEqual(keyboard?.keys["o"], .init(initials: [], finals: ["uo"]))
+        // Every zero-initial syllable with a, e or o is typed with o, and not only o: the zero key.
+        TestKit.expectEqual(keyboard?.zeroKey, "o")
+        // Xiaohe: a, e, o are typed doubled or with their own key: no zero-initial key.
+        let xiaohe = SchemeKeyboard(keyMap: map(#"{"key":"a","initials":[],"finals":["a"]}"#,
+                                                zero: #"[["a",["aa"]],["ai",["ai"]],["e",["ee"]],["o",["oo"]]]"#))
+        TestKit.expectEqual(xiaohe?.zeroKey, "")
+        TestKit.expectEqual(SchemeKeyboard(keyMap: map(#"{"key":"a","initials":[],"finals":["a"]}"#))?.zeroKey, "", "no zero initials")
+        TestKit.expect(SchemeKeyboard(keyMap: .object(["ok": .bool(false)])) == nil)
+        // The rows: a MacBook's main block, each 14.5 keys wide; every letter and ; is a key.
+        for row in SchemeKeyboard.rows {
+            let width = row.reduce(0.0) { sum, key in
+                if case let .other(_, width) = key { return sum + width }
+                return sum + 1
+            }
+            TestKit.expectEqual(width, 14.5)
+        }
+        let characters = SchemeKeyboard.rows.joined().compactMap { key -> String? in
+            if case let .character(c) = key { return c }
+            return nil
+        }
+        TestKit.expect("abcdefghijklmnopqrstuvwxyz;".allSatisfy { characters.contains(String($0)) })
+    }
+
+    TestKit.test("shuangpin keyboard: asked once per scheme, Xiaohe's when the scheme cannot be read") {
+        let cell = #"{"ok":true,"keys":[{"key":"q","initials":["q"],"finals":["iu"]}],"zero_initials":[]}"#
+        let other = #"{"ok":true,"keys":[{"key":"w","initials":["w"],"finals":["ei"]}],"zero_initials":[]}"#
+        let tool = KeyMapTool(["xiaohe_shuangpin": cell, "custom:mine": other])
+        let data = makeFolder("keyboard")
+        let catalog = SchemeCatalog(locator: FixedPhraseFolder(folder: data), builtInAuxFolder: nil, tool: tool) { _ in true }
+        TestKit.expectEqual(catalog.keyboard, SchemeKeyboard(), "plain keys at first")
+        await catalog.loadKeyboard("custom:mine")
+        TestKit.expectEqual(catalog.keyboard.keys["w"]?.finals, ["ei"])
+        await catalog.loadKeyboard("custom:mine")
+        TestKit.expectEqual(await tool.asked, ["custom:mine"], "once per scheme")
+        await catalog.loadKeyboard("custom:gone")
+        TestKit.expectEqual(catalog.keyboard.keys["q"]?.finals, ["iu"], "Xiaohe's, as the input method uses it then")
+        TestKit.expectEqual(await tool.asked, ["custom:mine", "custom:gone", "xiaohe_shuangpin"])
+        catalog.forgetKeyboard()
+        await catalog.loadKeyboard("custom:gone")
+        TestKit.expectEqual(await tool.asked.count, 5, "asked again after forgetKeyboard")
+        // Without the tool: plain keys.
+        let alone = SchemeCatalog(locator: FixedPhraseFolder(folder: data), builtInAuxFolder: nil) { _ in true }
+        await alone.loadKeyboard("microsoft_shuangpin")
+        TestKit.expectEqual(alone.keyboard, SchemeKeyboard())
+        // The page shows it under the scheme while shuangpin is chosen, and asks per scheme.
+        let page = readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/GeneralPage.swift")
+        TestKit.expect(page.contains(#"if model.string("engine.input_style") == "shuangpin" {"#))
+        TestKit.expect(page.contains("ShuangpinKeyboardView(keyboard: schemes.keyboard)"))
+        TestKit.expect(page.contains(#".task(id: model.string("engine.shuangpin_scheme"))"#))
+        let view = readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/ShuangpinKeyboardView.swift")
+        TestKit.expect(view.contains(#"text.tr("general.shuangpin_zero_key")"#) && view.contains(#"text.tr("general.shuangpin_keyboard")"#))
+    }
+
 }

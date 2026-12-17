@@ -99,6 +99,7 @@ bool is_state_command(cxxime::ImeMenuCommand command) {
     BOOL (^_failApplyForTesting)(void);
     void (^_exitStepHookForTesting)(const char*);
     BOOL (^_trashForTesting)(NSString*);
+    BOOL (^_lightModeForTesting)(void);
 }
 
 @synthesize nextWordsSourceForTesting = _nextWordsSourceForTesting;
@@ -107,6 +108,7 @@ bool is_state_command(cxxime::ImeMenuCommand command) {
 @synthesize failApplyForTesting = _failApplyForTesting;
 @synthesize exitStepHookForTesting = _exitStepHookForTesting;
 @synthesize trashForTesting = _trashForTesting;
+@synthesize lightModeForTesting = _lightModeForTesting;
 
 - (instancetype)init {
     self = [super init];
@@ -240,6 +242,9 @@ bool is_state_command(cxxime::ImeMenuCommand command) {
         }
         if (BOOL (^trash)(NSString*) = configuration.trashForTesting) {
             params.trash_for_testing = [trash](const std::string& path) { return trash(zyb::ns_from_utf8(path)) == YES; };
+        }
+        if (BOOL (^light)(void) = configuration.lightModeForTesting) {
+            params.light_mode_for_testing = [light]() { return light() == YES; };
         }
         if (NSArray<NSString*>* (^source)(NSString*) = configuration.nextWordsSourceForTesting) {
             params.next_words_source = [source](const std::string&, const std::string& language,
@@ -665,9 +670,29 @@ bool is_state_command(cxxime::ImeMenuCommand command) {
            (config->laya.enable || cxxime::plugin_chosen(*config, cxxime::ModelScenario::kNext));
 }
 
+- (BOOL)autoPairWanted {
+    const std::shared_ptr<const cxxime::Config> config = [self runningConfig];
+    return config && config->punctuation_auto_pair;
+}
+
+- (BOOL)caretBeforeWanted {
+    const std::shared_ptr<const cxxime::Config> config = [self runningConfig];
+    return config && config->english_spaced();
+}
+
 - (BOOL)voicePluginChosen {
     const std::shared_ptr<const cxxime::Config> config = [self runningConfig];
     return config && cxxime::voice_plugin_chosen(*config);
+}
+
+- (void)systemAppearanceDidChange {
+    std::shared_ptr<zyb::Core> core = [self currentCore];
+    if (!core) return;
+    try {
+        core->appearance_changed();
+    } catch (...) {
+        zyb::log_error("systemAppearanceDidChange failed: exception");
+    }
 }
 
 - (BOOL)enqueueConfigPatch:(NSString*)mergePatchJSON {

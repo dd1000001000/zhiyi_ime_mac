@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 
 #include <cxxime/extension_lexicon.h>
+#include <cxxime/letter_units.h>
 
 #include <algorithm>
 #include <cmath>
@@ -135,6 +136,12 @@ bool key_quality(const std::string& key, const std::vector<std::string>& syllabl
                 }
                 if (i == n) continue;
                 const std::string& s = syllables[i];
+                // A letter unit (u of U盘): its one key, scored like an initial (ln 0.5). The key
+                // index lists a letter word under its full key only (letter_units.h).
+                if (is_letter_unit(s)) {
+                    if (key[p] == s[0]) offer(p + 1, false, credibility + kAbbreviationCredibility);
+                    continue;
+                }
                 if (key.compare(p, s.size(), s) == 0) offer(p + s.size(), false, credibility);
                 // Initials: zh / ch / sh, and the first letter.
                 const bool retroflex = is_retroflex(s) && s.size() > 2;
@@ -271,10 +278,12 @@ void ExtensionLexicon::build_key_index() {
         const Word& word = words_[index];
         const std::vector<std::string>& s = word.syllables;
         std::vector<std::string> complete{word.compact};
+        // A letter word only under its full key, no initials or prefixes of it (letter_units.h).
+        const bool letter_word = has_letter_unit(word.code);
         std::string abbr;
         for (const std::string& x : s) abbr += x[0];
-        if (abbr != word.compact) complete.push_back(abbr);
-        if (s.size() > 1) {
+        if (abbr != word.compact && !letter_word) complete.push_back(abbr);
+        if (s.size() > 1 && !letter_word) {
             std::vector<std::string> mixed = mixed_keys(s);
             if (mixed.size() > kMaxMixedKeysPerEntry) mixed.resize(kMaxMixedKeysPerEntry);
             for (const std::string& m : mixed) {
@@ -300,7 +309,8 @@ void ExtensionLexicon::build_key_index() {
         // The short keys this word answers: the first letters of its complete keys.
         std::vector<std::string> prefixes;
         for (const std::string& k : complete) {
-            for (std::size_t length = 1; length <= k.size() && length <= kShortKeyLength; ++length) {
+            for (std::size_t length = letter_word ? k.size() : 1; length <= k.size() && length <= kShortKeyLength;
+                 ++length) {
                 prefixes.push_back(k.substr(0, length));
             }
         }
@@ -371,7 +381,10 @@ bool ExtensionLexicon::reads_as_syllables(const std::string& key) const {
     for (std::size_t i = 0; i < key.size(); ++i) {
         if (!ok[i]) continue;
         for (std::size_t j = i + 1; j <= key.size() && j <= i + 6; ++j) {
-            if (syllables_.count(key.substr(i, j - i))) ok[j] = true;
+            // The syllabary is the whole dictionary's, letter units included; they are no
+            // syllables here ("bj" does not read as b + j, so 北京 stays a complete match).
+            const std::string part = key.substr(i, j - i);
+            if (syllables_.count(part) && !is_letter_unit(part)) ok[j] = true;
         }
         if (i > 0 && key[i] == 'r') ok[i + 1] = true;  // erhua
     }
@@ -456,7 +469,9 @@ std::vector<Candidate> ExtensionLexicon::lookup_key(const std::string& key, int 
         std::unordered_set<std::uint32_t> seen;
         for (; it != keys_.end() && seen.size() < kMaxKeyScan; ++it) {
             if (it->length < key.size() || key_chars_.compare(it->offset, key.size(), key) != 0) break;
-            if (!prefixes && it->length != key.size()) continue;
+            // A letter word only under its full key (letter_units.h), not a longer one.
+            const bool exact_only = !prefixes || has_letter_unit(words_[it->word].code);
+            if (exact_only && it->length != key.size()) continue;
             if (!seen.insert(it->word).second) continue;
             int score = 0;
             if (key_score(key, words_[it->word], key_is_syllables, &score) && score >= min_score) {

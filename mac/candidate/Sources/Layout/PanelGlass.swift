@@ -77,8 +77,6 @@ enum PanelGlass {
     static let lightHairlineAlpha = 0.12
     static let darkHairlineAlpha = 0.18
     static let dividerAlpha = 0.18
-    /// The preedit's active part keeps its colour, drawn lighter so that the material shows.
-    static let preeditActiveAlpha = 0.55
     /// How far the grey of a comment or gloss on the selected row goes toward the text colour: the
     /// veil of the selection lowers the contrast of the grey, which on a light desktop under the dark
     /// theme (and on a dark one under the light theme) fell below 3:1 in the measurements.
@@ -167,7 +165,6 @@ extension Theme {
             result.hilitedText = text
             result.selectedCommentText = commentText.mixed(with: text, targetPercent: PanelGlass.selectedCommentMixPercent)
         }
-        result.preeditActiveBack = preeditActiveBack.withAlpha(PanelGlass.byte(PanelGlass.preeditActiveAlpha))
         return result
     }
 }

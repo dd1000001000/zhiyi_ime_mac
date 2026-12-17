@@ -110,7 +110,38 @@ typedef NS_OPTIONS(uint64_t, ZYBClientCapabilities) {
     ZYBClientCapabilityAuxCode = 1ULL << 6,
     // Context longer than the pipe's 256 units (only recorded: in this process there is no pipe).
     ZYBClientCapabilityLongContext = 1ULL << 7,
+    // Issue #69, the expanded candidate panel of the horizontal layout: set only when the shell's
+    // candidate window draws the panel (ZYBKeyResult.expandedPanel) and sends its clicks
+    // (-selectGlobalCandidateAtIndex:revision:), its button and its wheel steps
+    // (-expandedPanelAction:...). Without it Down stays "next candidate".
+    ZYBClientCapabilityExpandedPanel = 1ULL << 8,
 };
+
+// Issue #69: cxxime::ExpandedPanelAction, what the panel's button or the wheel on it asks.
+typedef NS_ENUM(uint32_t, ZYBExpandedPanelAction) {
+    ZYBExpandedPanelActionOpen = 1,
+    ZYBExpandedPanelActionClose = 2,
+    ZYBExpandedPanelActionStepNext = 3,      // the highlight one candidate on (wheel down)
+    ZYBExpandedPanelActionStepPrevious = 4,  // one back (wheel up)
+};
+
+// Issue #63: what the shell read of the text around the caret with a key (cxxime::CaretText).
+typedef NS_OPTIONS(uint32_t, ZYBCaretTextFlags) {
+    // Both neighbours were read (`before` and `after`): the engine may pair a symbol
+    // (punctuation.auto_pair). Only where the shell can then move the caret back between the
+    // pair, and never in secure input, a terminal or with text selected.
+    ZYBCaretTextRead = 1u << 0,
+    // Only `before` is known (engine.auto_space: a space before an English word); never pairs.
+    ZYBCaretTextBeforeOnly = 1u << 1,
+};
+// The characters on either side of the caret (or of the marked text while composing): a UTF-16
+// unit, or a whole code point taken from the text before the caret; 0 for the start or the end of
+// the text. All zero (flags 0): nothing read.
+typedef struct ZYBCaretText {
+    ZYBCaretTextFlags flags;
+    uint32_t before;
+    uint32_t after;
+} ZYBCaretText;
 
 // The modifier bits of cxxime::KeyEvent::modifiers. There is no Command bit: the engine does not
 // know Command, the shell never sends a key that has it down.
@@ -164,6 +195,8 @@ typedef NS_ENUM(NSInteger, ZYBInputMode) {
 
 typedef NS_ENUM(NSInteger, ZYBPinyinStyle) {
     ZYBPinyinStyleFull = 0,
+    // Legacy: the initials style was removed in 1.8.3 (#79). The engine never reports it, and
+    // -setPinyinStyle: with it sets full pinyin.
     ZYBPinyinStyleInitials = 1,
     ZYBPinyinStyleShuangpin = 2,
 };
@@ -184,7 +217,7 @@ typedef NS_ENUM(NSInteger, ZYBMenuCommand) {
     ZYBMenuCommandAbout = 7,          // not a state command
     ZYBMenuCommandChinese = 8,
     ZYBMenuCommandEnglish = 9,
-    ZYBMenuCommandPinyinInitials = 10,
+    ZYBMenuCommandPinyinInitials = 10,  // retired (#79): no longer in the menu
     ZYBMenuCommandEnglishWords = 11,  // not in the menu
     ZYBMenuCommandChinesePunct = 12,
     ZYBMenuCommandFullShape = 13,
@@ -227,7 +260,7 @@ NS_SWIFT_SENDABLE
 @property (nonatomic, readonly) BOOL englishWords;
 @property (nonatomic, readonly) ZYBInputMode inputMode;
 @property (nonatomic, readonly) ZYBPinyinStyle pinyinStyle;
-// 0 Microsoft, 1 Xiaohe, 2 Ziranma, 3 Sogou, 4 Smart ABC, 7 an imported scheme.
+// 0 Microsoft, 1 Xiaohe, 2 Ziranma, 3 Sogou, 4 Smart ABC, 5 Shoudao, 7 an imported scheme.
 @property (nonatomic, readonly) NSUInteger shuangpinScheme;
 @property (nonatomic, readonly) uint64_t revision;
 @property (nonatomic, readonly) uint32_t rawFlags;  // cxxime::ImeStatus::flags, for logs only
@@ -284,6 +317,57 @@ NS_SWIFT_SENDABLE
 @property (nonatomic, readonly) NSUInteger focusedEnd;
 // Aux codes: units at the end of `text` that are the lead key and letters; 0 when there are none.
 @property (nonatomic, readonly) NSUInteger auxSuffix;
+// Issue #64: the keys the highlighted candidate reads as other letters (a typo it corrects),
+// drawn faded; equal: none. When set, convertedPrefix <= correctedStart < correctedEnd <=
+// text.length - auxSuffix (a range that is not is dropped by the decoding).
+@property (nonatomic, readonly) NSUInteger correctedStart;
+@property (nonatomic, readonly) NSUInteger correctedEnd;
+- (instancetype)init NS_UNAVAILABLE;
+@end
+
+// Issue #69: one cell of the expanded panel: a candidate and where it goes (its row, 0 being the
+// page's row on top; its first column and the columns it takes).
+NS_SWIFT_SENDABLE
+@interface ZYBExpandedCell : NSObject
+// text, comment (as the bar shows it), recommended and learned; gloss only for the cells of the
+// highlighted row in learning mode.
+@property (nonatomic, readonly) ZYBCandidate *candidate;
+@property (nonatomic, readonly) NSInteger row;
+@property (nonatomic, readonly) NSInteger column;
+@property (nonatomic, readonly) NSInteger span;
+- (instancetype)init NS_UNAVAILABLE;
+@end
+
+// Issue #69: the expanded candidate panel of the horizontal layout as the window draws it
+// (cxxime::ExpandedCandidateView). Candidates are numbered by their global index: the page shown
+// is row0Offset .. gridOffset - 1, the candidates after it follow, rows flow from row0Offset on.
+NS_SWIFT_SENDABLE
+@interface ZYBExpandedPanel : NSObject
+// The engine's panel revision: equal revisions, equal panels.
+@property (nonatomic, readonly) uint64_t revision;
+// The page the panel was made with (ZYBKeyResult.candidateRevision); send it back with a click.
+@property (nonatomic, readonly) uint64_t candidateRevision;
+// The panel is on for this session: the closed bar keeps the button's room, so its width does
+// not change when `expandable` does (#81).
+@property (nonatomic, readonly) BOOL allowed;
+// Closed: Down (or the button) would open it; the button is shown.
+@property (nonatomic, readonly) BOOL expandable;
+@property (nonatomic, readonly) BOOL open;
+@property (nonatomic, readonly) NSInteger columns;       // cells per row
+@property (nonatomic, readonly) NSInteger row0Offset;    // global index of row 0's first candidate
+@property (nonatomic, readonly) NSInteger row0Count;     // the candidates of row 0 (the page)
+@property (nonatomic, readonly) NSInteger gridOffset;    // the first candidate after the page
+@property (nonatomic, readonly) NSInteger highlighted;   // global index of the highlight, -1: none
+@property (nonatomic, readonly) NSInteger firstIndex;    // global index of cells[0]
+// The first row the engine wants on screen (0: row 0 on top); the panel shows
+// a fixed number of rows (cxxime::kExpandedVisibleRows) from it.
+@property (nonatomic, readonly) NSInteger scrollRow;
+@property (nonatomic, readonly) NSInteger knownRows;     // rows known so far (the scroll bar)
+@property (nonatomic, readonly) BOOL hasMore;            // rows may follow knownRows
+// The row of the highlight, -1 when the panel is closed or the highlight is not among the cells.
+@property (nonatomic, readonly) NSInteger highlightRow;
+// At most 50, from firstIndex on.
+@property (nonatomic, copy, readonly) NSArray<ZYBExpandedCell *> *cells;
 - (instancetype)init NS_UNAVAILABLE;
 @end
 
@@ -327,6 +411,15 @@ NS_SWIFT_SENDABLE
 // Voice input of the session after this key (always idle without voice input): while it is not,
 // the shell asks with -takeVoiceStatus every 100 ms until it is idle or done.
 @property (nonatomic, readonly) ZYBVoiceState voiceState;
+// Issue #63: where the caret goes after `commitText` is inserted, in UTF-16 units: -1 between a
+// pair of symbols just committed; 1 over a closing symbol right after the caret (with an empty
+// `commitText`: the key typed that symbol again). Already checked as the Windows text service
+// checks it: 0 while composing, otherwise 1 or -commitText.length <= caretShift < 0, else 0.
+@property (nonatomic, readonly) NSInteger caretShift;
+// Issue #69: the session's expanded panel after this request; nil when the panel is off for the
+// session (style.expand_on_down off, the vertical layout, no ZYBClientCapabilityExpandedPanel)
+// or nothing is composed. Every answer carries it, for the window to draw with the page.
+@property (nonatomic, readonly, nullable) ZYBExpandedPanel *expandedPanel;
 - (instancetype)init NS_UNAVAILABLE;
 @end
 
@@ -396,9 +489,25 @@ NS_SWIFT_UI_ACTOR
 // shows that many candidates (a count of 0 with the window shown means one; with the window
 // hidden the engine is told no candidate is visible). `wasComposing`: the shell has marked text
 // open for this client now.
+// `caretText`: what the shell read around the caret with this key (issue #63: pairing symbols with
+// ZYBCaretTextRead, a space before an English word with ZYBCaretTextBeforeOnly; ZYBService's
+// autoPairWanted and caretBeforeWanted say when to read). `expandedPanelSupported` (issue #69):
+// the shell's window draws the expanded panel for this session, so Down may open it; YES on every
+// key down of a session made with ZYBClientCapabilityExpandedPanel, NO otherwise (the engine
+// also checks the layout and style.expand_on_down).
 // Order inside (see mac/core): visible count, SessionManager::process_key, handled decision,
 // decoding, eaten decision. Caps Lock (VK_CAPITAL): down is sent to the engine and eaten; up is
 // not sent and eaten.
+- (ZYBKeyResult *)processKeyCode:(uint32_t)keyCode
+                       modifiers:(ZYBKeyModifiers)modifiers
+                         isKeyUp:(BOOL)isKeyUp
+          candidateWindowVisible:(BOOL)candidateWindowVisible
+           visibleCandidateCount:(uint32_t)visibleCandidateCount
+                    wasComposing:(BOOL)wasComposing
+                       caretText:(ZYBCaretText)caretText
+          expandedPanelSupported:(BOOL)expandedPanelSupported
+    NS_SWIFT_NAME(processKey(code:modifiers:isKeyUp:candidateWindowVisible:visibleCandidateCount:wasComposing:caretText:expandedPanelSupported:));
+// The same with nothing read around the caret and no expanded panel (the call of 1.8.0).
 - (ZYBKeyResult *)processKeyCode:(uint32_t)keyCode
                        modifiers:(ZYBKeyModifiers)modifiers
                          isKeyUp:(BOOL)isKeyUp
@@ -414,6 +523,21 @@ NS_SWIFT_UI_ACTOR
 - (ZYBKeyResult *)selectCandidateAtIndex:(NSInteger)index
                                 revision:(uint64_t)revision
     NS_SWIFT_NAME(selectCandidate(index:revision:));
+
+// Issue #69: a click on a cell of the expanded panel. `globalIndex` is the cell's global index
+// (ZYBExpandedPanel.firstIndex + its position in `cells`), `revision` the panel's
+// candidateRevision. A cell of row 0 (the page) may also be sent with -selectCandidateAtIndex:.
+- (ZYBKeyResult *)selectGlobalCandidateAtIndex:(NSInteger)globalIndex
+                                      revision:(uint64_t)revision
+    NS_SWIFT_NAME(selectGlobalCandidate(index:revision:));
+// Issue #69: the panel's button or a wheel step on it. The window's state as for a key; with the
+// window hidden the engine keeps the count it opened the panel with. ZYBStatusProcessFailed and
+// nothing changes when nothing is composed or the action is unknown.
+- (ZYBKeyResult *)expandedPanelAction:(ZYBExpandedPanelAction)action
+               candidateWindowVisible:(BOOL)candidateWindowVisible
+                visibleCandidateCount:(uint32_t)visibleCandidateCount
+               expandedPanelSupported:(BOOL)expandedPanelSupported
+    NS_SWIFT_NAME(expandedPanel(_:candidateWindowVisible:visibleCandidateCount:expandedPanelSupported:));
 
 // Page up and down are keys (VK_PRIOR / VK_NEXT sent through processKey while the window is
 // visible; the engine takes them as page keys): there is no separate call.
@@ -444,7 +568,8 @@ NS_SWIFT_UI_ACTOR
 - (ZYBStatusResult *)toggleFullShape;
 - (ZYBStatusResult *)togglePunctuation;
 - (ZYBStatusResult *)switchInputMode:(ZYBInputMode)mode NS_SWIFT_NAME(switchInputMode(_:));
-// The pinyin style (SET_INPUT_STYLE): full pinyin, initials or shuangpin. The scheme of the
+// The pinyin style (SET_INPUT_STYLE): full pinyin or shuangpin (the legacy initials style sets
+// full pinyin, as the Windows server does since 1.8.3). The scheme of the
 // shuangpin is chosen in the settings (engine.shuangpin_scheme), not here. Queues a settings
 // patch (saved by the writer thread) like the style key.
 - (ZYBStatusResult *)setPinyinStyle:(ZYBPinyinStyle)style NS_SWIFT_NAME(setPinyinStyle(_:));
@@ -725,6 +850,12 @@ NS_SWIFT_UI_ACTOR
 // build can run (cxxime::voice_plugin_chosen): only then does a voice key press need the box.
 // `nextWordsWanted`: a commit may be answered with next words (laya.next_words, and the built-in
 // model is on or a plugin is chosen for them). NO and 0 when the service is not running. Any thread.
+// `autoPairWanted` (issue #63, punctuation.auto_pair): read both neighbours of the caret for a key
+// that types a symbol (ZYBCaretTextRead). `caretBeforeWanted` (engine.auto_space with "en" among
+// learning.space_languages, Config::english_spaced): read the character before the caret for a
+// letter that starts a composition (ZYBCaretTextBeforeOnly). As the Windows text service decides.
+@property (nonatomic, readonly) BOOL autoPairWanted NS_SWIFT_NONISOLATED;
+@property (nonatomic, readonly) BOOL caretBeforeWanted NS_SWIFT_NONISOLATED;
 @property (nonatomic, readonly) BOOL contextWanted NS_SWIFT_NONISOLATED;
 @property (nonatomic, readonly) NSInteger contextReadUnits NS_SWIFT_NONISOLATED;
 @property (nonatomic, readonly) BOOL voicePluginChosen NS_SWIFT_NONISOLATED;
@@ -740,6 +871,12 @@ NS_SWIFT_UI_ACTOR
 // is called, on the main queue, when the question shown is not waiting any more: close it.
 @property (nonatomic, copy, nullable) void (^pluginQuestionHandler)(ZYBPluginQuestion *question, void (^answer)(BOOL yes));
 @property (nonatomic, copy, nullable) void (^pluginQuestionWithdrawn)(void);
+// The system appearance (light / dark) changed. The service observes the system's notification
+// itself (AppleInterfaceThemeChangedNotification); a shell that learns of the change first may
+// call this too. When the skin in force was chosen by the appearance (skin_light / skin_dark, with
+// no skin set) and no longer fits, the settings are built again and `configDidChange` brings the
+// other skin. Any thread.
+- (void)systemAppearanceDidChange NS_SWIFT_NONISOLATED;
 // Merges a JSON merge patch ("{\"style\":{\"font_point\":16}}") into the user's default.json: queues
 // it on the writer thread and returns at once (the settings are applied some milliseconds later,
 // then `configDidChange` fires). Any thread. NO when the service is not running or the text is
@@ -753,7 +890,7 @@ NS_SWIFT_UI_ACTOR
 // ---- Menu ----
 
 // The input method's menu for `status`, in the interface language (ime_menu.h): Chinese,
-// English, full pinyin, initials, Wubi, shuangpin (with the scheme in the title), Chinese and
+// English, full pinyin, Wubi, shuangpin (with the scheme in the title), Chinese and
 // English punctuation, half and full width, Settings, About, Exit. The Settings item is included
 // only when `includeSettings` is YES.
 - (NSArray<ZYBMenuItem *> *)menuItemsForStatus:(ZYBImeStatus *)status

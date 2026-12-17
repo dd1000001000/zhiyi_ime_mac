@@ -31,6 +31,8 @@ class CandidatePreference;
 struct CandidatePreferenceReceipt;
 class DisabledSystemLexicon;
 class ExtensionLexicon;
+class FuzzyPicks;
+class TypoSuppressions;
 struct ExtensionWord;
 class ManualCandidateOrder;
 class UserLexicon;
@@ -95,8 +97,7 @@ public:
     // Budget-aware versions (hot path — with deadline and scan limits)
     std::vector<Candidate> lookup(const std::string& code_prefix, int limit, const QueryBudget& budget, QueryTrace* trace = nullptr);
     std::vector<Candidate> lookup_by_syllables(const std::vector<std::string>& syllables, int limit, const QueryBudget& budget, QueryTrace* trace = nullptr);
-    // `exact_only`: the words of exactly these syllables, no longer ones (no prefix entry read; for
-    // the initials mode's aux calls, where no longer word can spell the input).
+    // `exact_only`: the words of exactly these syllables, no longer ones (no prefix entry read).
     std::vector<Candidate> lookup_by_ids(const std::vector<uint32_t>& ids, int limit = 10,
                                          QueryTrace* trace = nullptr, const QueryBudget* budget = nullptr,
                                          bool exact_only = false);
@@ -141,8 +142,15 @@ public:
     bool save_user_dict();
     bool load_candidate_preferences(const std::string& path);
     // For a dictionary that is to replace `from` (a reload), before anything else uses it: the two share one
-    // store of learned preferences (and `from`'s file), so that what is learned through either is in both.
-    void share_candidate_preferences(const Dict& from) { candidate_preference_ = from.candidate_preference_; }
+    // store of learned preferences (and `from`'s file), so that what is learned through either is in both. The
+    // fuzzy pinyin picks and the typo suppressions kept with them are shared the same way.
+    void share_candidate_preferences(const Dict& from) {
+        candidate_preference_ = from.candidate_preference_;
+        fuzzy_picks_ = from.fuzzy_picks_;
+        typo_suppressions_ = from.typo_suppressions_;
+    }
+    // With the fuzzy pinyin picks (fuzzy_picks()) and the typo suppressions (typo_suppressions())
+    // when they changed.
     bool save_candidate_preferences();
     bool merge_candidate_preference_contents(const std::string& imported,
                                              UserDataMergeResult* result);
@@ -167,6 +175,10 @@ public:
     bool clear_candidate_preferences_for_code_and_save(const std::string& code);
     size_t candidate_preference_count() const;
     uint64_t candidate_preference_version() const;
+    // Fuzzy pinyin: the user's picks per fuzzy group (fuzzy_pinyin.h), kept with the learning above.
+    FuzzyPicks& fuzzy_picks() const { return *fuzzy_picks_; }
+    // Issue #64: the inputs not to correct again (typo_suppressions.h), kept with the learning above.
+    TypoSuppressions& typo_suppressions() const { return *typo_suppressions_; }
     bool load_manual_candidate_order(const std::string& path);
     bool merge_manual_candidate_order_contents(const std::string& imported,
                                                UserDataMergeResult* result);
@@ -292,6 +304,8 @@ private:
     std::shared_ptr<CandidatePreference> candidate_preference_;  // shared across a reload (above)
     std::unique_ptr<ManualCandidateOrder> manual_candidate_order_;
     std::unique_ptr<DisabledSystemLexicon> disabled_system_lexicon_;
+    std::shared_ptr<FuzzyPicks> fuzzy_picks_;              // shared across a reload, as above
+    std::shared_ptr<TypoSuppressions> typo_suppressions_;  // shared across a reload, as above
 
     // Read with std::atomic_load, replaced with std::atomic_store (set_extension).
     std::shared_ptr<const ExtensionLexicon> extension_;

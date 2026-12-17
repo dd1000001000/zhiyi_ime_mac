@@ -256,6 +256,28 @@ func registerFixTests() {
         T.expectEqual(r.session.count(of: .clearComposition), 1)
     }
 
+    T.test("fix stale: a relative selection that grows with each marked update does not drop the composition") {
+        let r = Rig(model: true)
+        r.client.setText("ab", caret: 2)
+        // First letter: selection sits at marked range {2, 1}; subsequent updates: editor reports
+        // relative selection {0, len} while markedRange stays at {2, len} (observed in macOS QQ).
+        r.client.onSetMarkedText = { [weak client = r.client] marked in
+            let len = marked.text.utf16.count
+            client?.pinnedSelection = len == 1
+                ? NSRange(location: 2, length: 1)
+                : NSRange(location: 0, length: len)
+        }
+        r.type("yij")
+        T.expect(r.adapter.isComposing)
+        T.expectEqual(r.client.markedString, "yij")
+        T.expectEqual(r.session.count(of: .clearComposition), 0)
+        // A real click elsewhere still invalidates the composition.
+        r.client.pinnedSelection = NSRange(location: 1, length: 0)
+        r.key(KC.i)
+        T.expectEqual(r.session.count(of: .clearComposition), 1)
+        T.expectEqual(r.client.markedString, "i")
+    }
+
     T.test("fix stale: an application that cannot tell its marked range does not drop every key") {
         let r = Rig(model: true)
         r.client.setText("abc", caret: 3)
@@ -307,8 +329,8 @@ func registerFixTests() {
 
     T.test("fix menu: an input mode, pinyin style or English word choice commits the composition first") {
         let cases: [(MenuCommand, String)] = [
-            (.wubi, "wubi"), (.shuangpin, "shuangpin"), (.pinyinInitials, "initials"),
-            (.englishWords, "englishwords"),
+            // (Windows 1.8.3 retired the initials-only style, #79.)
+            (.wubi, "wubi"), (.shuangpin, "shuangpin"), (.englishWords, "englishwords"),
         ]
         for (command, name) in cases {
             let r = Rig()

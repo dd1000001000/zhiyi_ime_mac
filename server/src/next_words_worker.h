@@ -35,6 +35,7 @@ public:
         std::string context;
         std::string lang;  // "zh", "en"
         std::size_t count = 0;
+        bool chinese_punctuation = false;  // Chinese punctuation is on: the model's marks full-width, else half-width
         std::shared_ptr<const cxxime::EngineRuntimeState> runtime;
         bool plugin = false;  // a next-words model plugin may be asked
         bool builtin = true;  // else, or when it has no answer, the built-in model

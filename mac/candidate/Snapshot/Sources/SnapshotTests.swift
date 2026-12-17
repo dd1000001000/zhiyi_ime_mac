@@ -31,6 +31,7 @@ enum SceneCache {
     /// the system colours.
     static func goldenScenes() -> [SnapshotScene] {
         SceneFactory.matrix() + SceneFactory.specialScenes() + SceneFactory.glassScenes() + SceneFactory.auxScenes()
+            + SceneFactory.preeditScenes() + SceneFactory.panelScenes()
     }
 }
 
@@ -252,14 +253,23 @@ func registerSnapshotTests() {
         T.expect(!still.isSparkling && still.sparkleTime == nil, "reduced motion: at rest at once")
     }
 
-    T.test("snapshot: the preedit line has its highlight, cursor and divider") {
+    // Windows 1.8.3 (note 28 §2) draws no box around the focused part: the background shows
+    // around and between its letters, and its ink is checked against the background.
+    T.test("snapshot: the preedit line has no box, its cursor and divider") {
         for scene in SceneFactory.matrix() where scene.content == .preedit {
             let r = SceneCache.scene(scene)
             guard let preedit = r.layout.preedit else { T.expect(false, "\(scene.name): no preedit"); continue }
-            let activeShare = r.pixels.count(in: preedit.activeRect, near: r.theme.preeditActiveBack)
-            T.expect(activeShare > 40, "\(scene.name): \(activeShare) pixels of the active colour in \(preedit.activeRect)")
+            guard let focused = preedit.runs.first(where: \.focused) else {
+                T.expect(false, "\(scene.name): no focused run"); continue
+            }
+            let around = focused.rect.grown(2, 0)
+            let total = r.pixels.pixelRange(around)
+            let pixels = total.x.count * total.y.count
+            let background = r.pixels.count(in: around, near: r.theme.background)
+            T.expect(background * 2 > pixels, "\(scene.name): \(background) of \(pixels) pixels around the focused part are background")
             T.expect(preedit.cursorRect.width > 0, "\(scene.name): cursor rectangle")
-            let expected = preedit.cursorInFocus ? r.theme.preeditCursorIdle : r.theme.preeditCursor
+            let idle = preedit.cursorInFocus && r.theme.highContrast == false
+            let expected = idle ? r.theme.preeditCursorIdle : r.theme.preeditCursor
             let cursor = r.pixels.color(atX: preedit.cursorRect.midX, y: preedit.cursorRect.midY)
             T.expect(WindowPixels.near(cursor, expected, tolerance: 3), "\(scene.name): cursor \(cursor) vs \(expected)")
             let dividerY = preedit.rect.bottom + (r.layout.config.spacing / 3).rounded(.down) + 0.5
@@ -269,8 +279,8 @@ func registerSnapshotTests() {
             T.expect(r.layout.rows.first.map { $0.highlightRect.top >= dividerY } ?? false, "\(scene.name): rows below the divider")
             // The preedit text is ink inside the preedit line, above the divider.
             for run in preedit.runs where !run.text.isEmpty {
-                let bg = run.kind == .active ? r.theme.preeditActiveBack : r.theme.background
-                T.expect(r.pixels.ink(in: run.rect, background: bg) != nil, "\(scene.name): no ink for run \"\(run.text)\"")
+                T.expect(r.pixels.ink(in: run.rect, background: r.theme.background) != nil,
+                         "\(scene.name): no ink for run \"\(run.text)\"")
             }
         }
     }
@@ -369,5 +379,136 @@ func registerSnapshotTests() {
         T.expectEqual(decoded.width, r.image.width)
         T.expectEqual(decoded.height, r.image.height)
         T.expect(data.starts(with: [0x89, 0x50, 0x4E, 0x47]), "PNG signature")
+    }
+
+    T.test("snapshot: corrected keys and a scrolled preedit line keep the window's checks") {
+        for scene in SceneFactory.preeditScenes() {
+            let r = SceneCache.scene(scene)
+            report(scene, SceneChecks.windowProblems(r))
+            report(scene, SceneChecks.rowProblems(r))
+            report(scene, SceneChecks.freeZoneProblems(r))
+            report(scene, SceneChecks.clipProblems(r))
+            guard let preedit = r.layout.preedit else { T.expect(false, "\(scene.name): no preedit"); continue }
+            for run in preedit.runs where !run.text.isEmpty {
+                T.expect(r.pixels.ink(in: run.rect, background: r.theme.background, threshold: 30) != nil,
+                         "\(scene.name): no ink for run \"\(run.text)\"")
+            }
+            switch scene.preedit {
+            case .corrected:
+                // Windows 1.8.3 (#64): the corrected keys are faded (not in high contrast, where every
+                // key is the preedit colour) and struck through; the keys beside them are not faded.
+                let corrected = preedit.runs.filter { $0.kind == .corrected }
+                T.expectEqual(corrected.map(\.text).joined(), "gn", scene.name)
+                guard let mark = corrected.first, let plain = preedit.runs.first(where: { $0.kind == .active }) else {
+                    T.expect(false, "\(scene.name): runs \(preedit.runs.map(\.text))"); continue
+                }
+                let full = r.pixels.count(in: plain.rect, near: r.theme.preeditText, tolerance: 30)
+                let fadedFull = r.pixels.count(in: mark.rect, near: r.theme.preeditText, tolerance: 30)
+                if scene.theme == .highContrast {
+                    T.expect(fadedFull > 0, "\(scene.name): the corrected keys in the preedit colour")
+                } else {
+                    // A few pixels where a neighbour's antialiased edge reaches in are allowed.
+                    T.expect(full > 40 && fadedFull * 8 < full,
+                             "\(scene.name): \(full) full-colour pixels beside, \(fadedFull) on the corrected keys")
+                }
+                // The stroke: one unbroken line of ink across both letters; the letters alone have
+                // a gap between them on every row.
+                guard let ink = r.pixels.ink(in: mark.rect, background: r.theme.background, threshold: 30) else {
+                    T.expect(false, "\(scene.name): no ink for the corrected keys"); continue
+                }
+                let range = r.pixels.pixelRange(ink.bounds)
+                var longest = 0
+                for y in range.y {
+                    var n = 0
+                    for x in range.x {
+                        let p = r.image.pixel(x, y)
+                        n = WindowPixels.distance(PixelColor(r: p.r, g: p.g, b: p.b, a: p.a), r.theme.background) > 30 ? n + 1 : 0
+                        longest = max(longest, n)
+                    }
+                }
+                T.expect(Double(longest) > Double(range.x.count) * 0.75,
+                         "\(scene.name): the longest line of ink is \(longest) of \(range.x.count) pixels")
+            case .scrolled:
+                T.expect(preedit.scrolled, "\(scene.name): scrolled")
+                T.expectEqual(preedit.runs.first?.text, "\u{2026}", scene.name)
+                // The end of the text shows, inside the margin.
+                let right = r.layout.size.width - r.layout.config.borderWidth * 2 - r.layout.config.marginX
+                T.expect((preedit.runs.last?.rect.right ?? 0) <= right + 0.5, "\(scene.name): runs end at \(preedit.runs.last?.rect.right ?? 0)")
+                T.expectEqual(preedit.runs.last?.text.hasSuffix("min"), true, scene.name)
+            case .plain:
+                break
+            }
+        }
+    }
+
+    T.test("snapshot: the expanded panel's scenes keep the window's checks; its button and bar are drawn") {
+        for scene in SceneFactory.panelScenes() {
+            let r = SceneCache.scene(scene)
+            report(scene, SceneChecks.windowProblems(r))
+            if scene.backdrop != .busy {
+                report(scene, SceneChecks.rowProblems(r))
+                report(scene, SceneChecks.freeZoneProblems(r))
+            }
+            report(scene, SceneChecks.referenceInkProblems(r.built))
+            report(scene, SceneChecks.clipProblems(r))
+            let open = scene.panel != .closed
+            T.expectEqual(r.layout.expandedOpen, open, scene.name)
+            let button = r.layout.expandButtonRect
+            guard button.width > 0, let ink = r.pixels.ink(in: button, background: r.theme.background, threshold: 30) else {
+                T.expect(false, "\(scene.name): no button or no chevron in \(button)"); continue
+            }
+            T.expect(button.contains(ink.bounds), "\(scene.name): chevron \(ink.bounds) inside \(button)")
+            // A "v" while closed, a "^" while open: the row of ink nearer the point is the narrower.
+            @MainActor func spread(_ y: CGFloat) -> Int {
+                let row = r.pixels.row(y)
+                var xs: [Int] = []
+                for x in r.pixels.pixelRange(ink.bounds).x {
+                    let p = r.image.pixel(x, row)
+                    if WindowPixels.distance(PixelColor(r: p.r, g: p.g, b: p.b, a: p.a), r.theme.background) > 60 { xs.append(x) }
+                }
+                return (xs.max() ?? 0) - (xs.min() ?? 0)
+            }
+            let upper = spread(ink.bounds.minY + 1), lower = spread(ink.bounds.maxY - 1)
+            T.expect(open ? upper < lower : upper > lower, "\(scene.name): chevron rows \(upper) / \(lower)")
+            if scene.theme != .highContrast && scene.backdrop == nil {
+                T.expect(r.pixels.count(in: ink.bounds, near: r.theme.nextPage, tolerance: 40) > 4,
+                         "\(scene.name): the chevron in the page arrow colour")
+            }
+            let track = r.layout.scrollbarTrackRect
+            // Every open scene has more rows than show: a bar, its thumb at the top unless scrolled.
+            T.expectEqual(track.height > 0, open, scene.name)
+            if track.height > 0 {
+                let thumb = r.layout.scrollbarThumbRect
+                T.expect(track.contains(thumb), "\(scene.name): thumb \(thumb) in \(track)")
+                T.expectEqual(thumb.top > track.top, scene.panel == .scrolled, "\(scene.name): thumb \(thumb) in \(track)")
+                T.expect(r.pixels.ink(in: thumb.insetBy(dx: 0, dy: 2), background: r.theme.background, threshold: 20) != nil,
+                         "\(scene.name): no thumb")
+                // The track is fainter than the thumb (none at all in high contrast).
+                let free = thumb.top - track.top > track.bottom - thumb.bottom
+                    ? CGPoint(x: track.midX, y: track.top + 3) : CGPoint(x: track.midX, y: track.bottom - 3)
+                let trackInk = WindowPixels.distance(r.pixels.color(atX: free.x, y: free.y), r.theme.background)
+                let thumbInk = WindowPixels.distance(r.pixels.color(atX: thumb.midX, y: thumb.midY), r.theme.background)
+                T.expect(trackInk * 2 < thumbInk, "\(scene.name): track \(trackInk), thumb \(thumbInk) from the background")
+            }
+            switch scene.panel {
+            case .closed?:
+                T.expect(!r.layout.expandButtonOpen && r.layout.rows.count == 5, scene.name)
+                T.expect(r.layout.rows.allSatisfy { !$0.labelHidden }, scene.name)
+            case .open?, .scrolled?, .learning?:
+                T.expect(r.layout.expandButtonOpen, scene.name)
+                T.expect(r.layout.rows.count > 10, scene.name)
+                let hl = r.layout.highlighted
+                T.expect(hl >= 0 && hl < r.layout.rows.count, "\(scene.name): highlight \(hl)")
+                // Labels on the highlight's row only.
+                let top = r.layout.rows[max(0, hl)].highlightRect.top
+                for row in r.layout.rows { T.expectEqual(row.labelHidden, row.highlightRect.top != top, "\(scene.name) row \(row.index)") }
+                if scene.panel == .learning {
+                    T.expect(r.layout.rows.contains { !$0.gloss.isEmpty }, "\(scene.name): the band")
+                    T.expect(r.layout.rows.allSatisfy { $0.gloss.isEmpty || $0.highlightRect.top == top }, scene.name)
+                }
+            case nil:
+                break
+            }
+        }
     }
 }

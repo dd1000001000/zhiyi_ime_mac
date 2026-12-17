@@ -56,6 +56,9 @@
 # laya_model tests). No disk image is mounted
 # and nothing else is changed outside the scratch folder: the two-volume guard of dev_install.sh
 # is checked on device numbers (stat -f %d) of paths that exist anyway.
+#
+# It also checks the stamp of the prepared dictionaries (dictionary_inputs.sh) on a tree of small
+# files in the scratch folder: a change of any input gives another stamp, with mutants.
 
 set -uo pipefail
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
@@ -817,6 +820,95 @@ rel_pkg make_pkg.sh
 expect "release channel with SOURCE_URL and the debug symbols' folder: a package (this stand-in app has no native binary)" test "$rel_status" -eq 0 -a -f "$scratch/outrel/$rel_name-v1.0.0.pkg"
 /bin/cp "$pkg/product.env.orig" "$pkg/product.env"
 /bin/rm -f "$pkg/make_pkg.nosource.sh"
+
+echo "== the dictionaries' stamp follows every input (dictionary_inputs.sh)"
+# build_app.sh keeps the prepared dictionaries while zy_dictionary_stamp is the same. A tree in the
+# scratch folder holds a small file for each input the repository has (the same paths, other bytes:
+# only names, sizes and times count), and the three inputs 1.8.2-1.8.3 added to the preparation:
+# the letter words, the Top-N script and the Shoudao shuangpin pack. A change of any of them must
+# give another stamp; nothing changed gives the same one.
+dict_root="$scratch/dictroot"
+bash -c '. "$1"; zy_dictionary_inputs "$2"' _ "$pkg/dictionary_inputs.sh" "$src_root" >"$scratch/dict-inputs.txt"
+expect "the repository's inputs are listed (more than the scripts: the dictionaries and data/tools)" test "$(/usr/bin/wc -l <"$scratch/dict-inputs.txt")" -gt 20
+while IFS= read -r file; do
+    rel=${file#"$src_root"/}
+    /bin/mkdir -p "$dict_root/$(/usr/bin/dirname "$rel")"
+    printf '%s\n' "$rel" >"$dict_root/$rel"
+done <"$scratch/dict-inputs.txt"
+dict_watched=(data/pinyin_letter_words.tsv scripts/build_pinyin_topn.py data/schemes/shuangpin/shoudao_shuangpin/scheme.json)
+for rel in "${dict_watched[@]}"; do
+    expect "$rel is one of the repository's inputs" /usr/bin/grep -q -x -F -- "$src_root/$rel" "$scratch/dict-inputs.txt"
+done
+dict_programs=("$scratch/dictprog/topn_builder" "$scratch/dictprog/zhiyi-scheme")
+/bin/mkdir -p "$scratch/dictprog"
+printf 'topn\n' >"${dict_programs[0]}"
+printf 'scheme\n' >"${dict_programs[1]}"
+dict_stamp() { bash -c '. "$1"; shift; zy_dictionary_stamp "$@"' _ "$pkg/$1" "$dict_root" "${dict_programs[@]}"; }
+# dict_stamp_follows SCRIPT REL: yes when a byte added to REL changes the stamp SCRIPT computes.
+dict_stamp_follows() {
+    local before after
+    before=$(dict_stamp "$1")
+    printf 'changed by check_scripts.sh\n' >>"$dict_root/$2"
+    after=$(dict_stamp "$1")
+    [ -n "$before" ] && [ "$before" != "$after" ] && echo yes
+}
+s1=$(dict_stamp dictionary_inputs.sh)
+s2=$(dict_stamp dictionary_inputs.sh)
+expect "unchanged inputs: the same stamp" test -n "$s1" -a "$s1" = "$s2"
+for rel in "${dict_watched[@]}" data/pinyin_additions.tsv data/tools/dict_builder/runtime_dictionary.py; do
+    expect "a change of $rel gives another stamp" test "$(dict_stamp_follows dictionary_inputs.sh "$rel")" = yes
+done
+printf 'bigger\n' >>"${dict_programs[1]}"
+expect "another zhiyi-scheme gives another stamp" test "$(dict_stamp dictionary_inputs.sh)" != "$s1"
+expect "build_app.sh stamps its prepared dictionaries with zy_dictionary_stamp" \
+    /usr/bin/grep -q -x -F 'stamp=$(zy_dictionary_stamp "$root" "$topn_builder" "$scheme_tool")' "$pkg/build_app.sh"
+make_mutant dictionary_inputs.sh dictionary_inputs.noletters.sh -e 's# "\$root/data/pinyin_letter_words.tsv"##'
+expect "mutant (the letter words not an input): their change keeps the stamp, so the check above can fail" \
+    test "$(dict_stamp_follows dictionary_inputs.noletters.sh data/pinyin_letter_words.tsv)" != yes
+make_mutant dictionary_inputs.sh dictionary_inputs.notopn.sh -e 's# "\$root/scripts/build_pinyin_topn.py"##'
+expect "mutant (build_pinyin_topn.py not an input): its change keeps the stamp, so the check above can fail" \
+    test "$(dict_stamp_follows dictionary_inputs.notopn.sh scripts/build_pinyin_topn.py)" != yes
+/bin/rm -rf "$dict_root" "$scratch/dictprog" "$pkg"/dictionary_inputs.*.sh
+
+echo "== build_app.sh checks the data folder it made (verify_dictionary_bundle.py, the shuangpin packs)"
+# A cached or freshly made data folder goes through scripts/verify_dictionary_bundle.py (formats,
+# the manifest, the reverse indexes, the shuangpin and aux-code packs), and the 'data folder
+# complete' list names the spelling table and the pack of every built-in shuangpin scheme, from
+# the one list in scripts/dictionary_bundle_layout.py. Both are lines of build_app.sh: each check
+# has a mutant without the line, which it must catch.
+verify_line='(cd "$root" && PYTHONDONTWRITEBYTECODE=1 "$python" scripts/verify_dictionary_bundle.py --data-dir "$data_out") \'
+runs_verifier() { # build_app.sh copy: the verifier runs, and its failure stops the build
+    /usr/bin/grep -q -x -F -- "$verify_line" "$1" &&
+        /usr/bin/grep -A 2 -x -F -- "$verify_line" "$1" | /usr/bin/grep -q -F 'die "the data folder fails its checks'
+}
+lists_shuangpin_packs() { # build_app.sh copy: every scheme's two files are in the complete list
+    /usr/bin/grep -q -x -F 'for name in $shuangpin_names; do' "$1" &&
+        /usr/bin/grep -q -F 'shuangpin_files="$shuangpin_files pinyin.$name-shuangpin.spellings.bin schemes/shuangpin/${name}_shuangpin/scheme.json"' "$1" &&
+        /usr/bin/grep -q -x -F '    uv_chars.tsv ui.zh-CN.json $shuangpin_files \' "$1"
+}
+expect "build_app.sh runs verify_dictionary_bundle.py on the data folder and stops when it fails" runs_verifier "$pkg/build_app.sh"
+expect "build_app.sh lists every shuangpin scheme's spelling table and pack as required" lists_shuangpin_packs "$pkg/build_app.sh"
+make_mutant build_app.sh build_app.noverify.sh -e '/scripts\/verify_dictionary_bundle.py --data-dir/d'
+expect_fail "mutant (no verify_dictionary_bundle.py step): the check above fails" runs_verifier "$pkg/build_app.noverify.sh"
+make_mutant build_app.sh build_app.noshuangpin.sh -e 's# \$shuangpin_files \\$# \\#'
+expect_fail "mutant (the shuangpin packs not in the list): the check above fails" lists_shuangpin_packs "$pkg/build_app.noshuangpin.sh"
+/bin/rm -f "$pkg"/build_app.noverify.sh "$pkg"/build_app.noshuangpin.sh
+# The verifier and the build read the same schemes, and the verifier's own modules are tracked (a
+# fresh checkout imports them: .gitignore keeps the Windows-only package checks out).
+same_shuangpin_schemes() {
+    (cd "$src_root/scripts" && /usr/bin/python3 -I -c '
+import sys
+sys.path.insert(0, ".")
+from dictionary_bundle_layout import SHUANGPIN_SCHEME_NAMES
+import verify_dictionary_bundle as v
+sys.exit(0 if tuple(n + "_shuangpin" for n in SHUANGPIN_SCHEME_NAMES) == tuple(v.SHUANGPIN_SCHEME_IDS) else 1)')
+}
+expect "verify_dictionary_bundle.py checks the shuangpin schemes of dictionary_bundle_layout.py" same_shuangpin_schemes
+if /usr/bin/git -C "$src_root" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    for rel in scripts/package_checks/__init__.py scripts/package_checks/reverse_index.py; do
+        expect "$rel is tracked (the verifier imports it)" test -n "$(/usr/bin/git -C "$src_root" ls-files -- "$rel")"
+    done
+fi
 
 echo "== a mapped dictionary survives an upgrade (the SIGBUS case)"
 # mapped_probe plays the running input method: it maps data/dict.bin (64 KB, MAP_SHARED, read

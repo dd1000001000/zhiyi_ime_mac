@@ -15,6 +15,9 @@ extension ConfigSchema {
     /// from Windows may hold a graphics card's name. "" is only the default: the page never writes it.
     static let translatorDevices = ["metal", "cpu"]
 
+    /// The Learning page's keys: the languages, the number keys, the translator.
+    static var learningPageSpecs: [ConfigKeySpec] { learningSpecs + translatorSpecs }
+
     static let learningSpecs: [ConfigKeySpec] = [
         .init("learning.chinese_target", .choice(chineseTargets), default: .string(""), from: .defaultsFile),
         .init("learning.english_target", .choice(englishTargets), default: .string(""), from: .defaultsFile),
@@ -22,7 +25,7 @@ extension ConfigSchema {
               from: .engineCode(structName: nil, member: "digits_type_translation")),
     ]
 
-    /// The offline translator's keys: the Models page.
+    /// The built-in translator's keys: the Learning page's switch and device (Windows 1.8.2).
     static let translatorSpecs: [ConfigKeySpec] = [
         .init("learning.translator", .bool, default: .bool(false), from: .engineCode(structName: nil, member: "mt_enable")),
         .init("learning.translator_device", .choice([""] + translatorDevices), default: .string(""),
@@ -36,7 +39,6 @@ enum LearningKeys {
     static let digits = ConfigKey("learning.digits_type_translation")
     static let translator = ConfigKey("learning.translator")
     static let device = ConfigKey("learning.translator_device")
-    static let layout = ConfigKey("style.layout")
 
     /// The key of the language shown after the candidates of `source` ("zh" or "en").
     static func target(of source: String) -> ConfigKey { source == "en" ? englishTarget : chineseTarget }
@@ -45,15 +47,15 @@ enum LearningKeys {
 enum LearningRules {
     /// What choosing a value on the page also changes (handle_learning_command and read_learning
     /// of editor_learning_panel.cc, read_translator of editor_translator.cc). Only a change does:
-    /// choosing what is already chosen changes nothing else.
+    /// choosing what is already chosen changes nothing else. Since Windows 1.8.2 a language no longer
+    /// makes the candidate window vertical: the horizontal one shows translations under the
+    /// candidates (learning_page.cc, docs/learning-mode.md).
     static func implied(settingKey key: ConfigKey, to value: JSONValue, in document: JSONValue) -> [(ConfigKey, JSONValue)] {
         func current(_ other: ConfigKey) -> JSONValue? {
             document.value(at: other.path) ?? ConfigSchema.spec(for: other)?.defaultValue
         }
         guard current(key) != value else { return [] }
-        if key == LearningKeys.chineseTarget || key == LearningKeys.englishTarget {
-            // Translations show in the vertical layout only.
-            if value != .string("") { return [(LearningKeys.layout, .string("vertical"))] }
+        if (key == LearningKeys.chineseTarget || key == LearningKeys.englishTarget) && value == .string("") {
             // Neither translated: the number keys have nothing to type.
             let other = key == LearningKeys.chineseTarget ? LearningKeys.englishTarget : LearningKeys.chineseTarget
             if current(other) == .string(""), current(LearningKeys.digits) == .bool(true) {
@@ -67,20 +69,5 @@ enum LearningRules {
             return [(LearningKeys.device, .string(ConfigSchema.translatorDevices[0]))]
         }
         return []
-    }
-
-    /// A patch that chooses a translation language says the layout too, even when the window already
-    /// showed the vertical one, so that the file says what the window shows to every reader:
-    /// Config::load_user_json ignores the style.layout of a settings file without a "learning"
-    /// section. The Mac input method reads a file of this program with one added
-    /// (ConfigStore::engine_user_json); Windows, reading a backup of it, and the Mac versions up to
-    /// 1.8.0 do not, and there the section this patch adds would bring back a horizontal layout
-    /// nobody saw. (Windows writes the whole configuration.)
-    static func completing(_ patch: JSONValue, from document: JSONValue) -> JSONValue {
-        let chooses = [LearningKeys.chineseTarget, LearningKeys.englishTarget].contains {
-            !(patch.value(at: $0.path)?.stringValue ?? "").isEmpty
-        }
-        guard chooses, let layout = document.value(at: LearningKeys.layout.path) else { return patch }
-        return patch.setting(LearningKeys.layout.path, to: layout)
     }
 }

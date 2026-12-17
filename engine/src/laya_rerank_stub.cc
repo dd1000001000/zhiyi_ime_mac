@@ -28,7 +28,7 @@ std::unique_ptr<SpanScorer> LayaRerank::span_scorer(const Config&, const std::st
 }
 
 bool LayaRerank::prepare_sentences(const Config&, const std::string&, const std::string&, const TranslationResult&,
-                                   SpanScorer&) {
+                                   SpanScorer&, const FuzzyPinyin*) {
     return false;
 }
 
@@ -60,7 +60,7 @@ bool LayaRerank::compute_continuation(const Config&, const ContinuationWork&, co
 void LayaRerank::set_capture(CaptureFn) {}
 
 std::vector<std::string> LayaRerank::next_words(const Config&, const std::string&, const std::string&,
-                                                size_t) {
+                                                size_t, bool) {
     return {};
 }
 

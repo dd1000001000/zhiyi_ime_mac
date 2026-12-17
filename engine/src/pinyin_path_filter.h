@@ -11,8 +11,26 @@
 
 namespace cxxime {
 
+class Dict;
+
 bool path_consumes_entire_input(const std::string& input, const SegmentedPath& path);
+// Whether a reading has a letter unit (U盘's u, letter_units.h), in a letter word or not.
+bool path_has_letter_unit(const SegmentedPath& path);
+// THE letter-word rule's dictionary half (letter_units.h): a letter unit is a reading only inside a
+// letter word. The syllabifier reads a letter by its key wherever every unit is typed in full, and
+// keeps the readings without letters as well when the letters read farther (they end earlier).
+// This keeps the readings whose every letter unit lies in a run of syllables that is a letter word
+// (U盘 in wo:yong:u:pan, TV版 in t:v:ban); when one is kept, the readings that end earlier go (TV版
+// for "tvban", not 他). The other readings with a letter go: the input reads as it did before letter
+// words (了 for "leu", 都 for "doi", 主机 / 珠海 for "zhuhi": no reading le:u, d:o:i, zhu:h:i).
+// Call it on every segmentation the dictionary is looked up with.
+void keep_letter_word_readings(Dict& dict, std::vector<SegmentedPath>& paths);
 bool is_normal_composition_path(const std::string& input, const SegmentedPath& path);
+// Shuangpin composition: two or more whole syllables, every one a normal spelling. No letter unit
+// (U盘's u, letter_units.h), as in full pinyin's is_normal_composition_path: a letter takes one key
+// and would shift the pairs after it (xiaohe "djiuggc" D级升高, "deybytkbchj" 的音乐K宝汉). A
+// letter key is a key alone, and the bridge reads those (shuangpin_bridge_readings: 我用U盘 for
+// "woysupj", after the key's initials: 股市收盘 before 股市U盘 for "guuiupj").
 bool is_complete_normal_path(const std::string& input, const SegmentedPath& path);
 bool is_repeated_short_code_path(const std::string& input, const SegmentedPath& path);
 // The input without its syllable separators ("xi'an" -> "xian"): the code the learned words, the

@@ -51,7 +51,7 @@ struct SegmentResult {
     bool deadline_exceeded = false;
 };
 
-// Initials mode: true when `syllables` ("zhong:guo:ren") has exactly one syllable per typed
+// Initials only: true when `syllables` ("zhong:guo:ren") has exactly one syllable per typed
 // initial, each typed as its first letter or, for zh/ch/sh, as the two letters ("zgr" and
 // "zhgr" both match zhong:guo:ren).
 bool pinyin_matches_initials(std::string_view input, std::string_view syllables);
@@ -62,8 +62,6 @@ bool pinyin_matches_mixed(std::string_view input, std::string_view syllables);
 struct SyllabifierOptions {
     bool enable_fuzzy = true;
     uint16_t fuzzy_groups = kAllFuzzyGroups;  // enabled FuzzyGroup bits
-    // Initials mode: only one-letter spans (and zh/ch/sh) are syllables, as initials.
-    bool initials_only = false;
     bool enable_terminal_completion = false;
     bool collect_path_metadata = false;
 };
@@ -91,11 +89,7 @@ public:
     // (full syllables, initials, the last syllable unfinished; syllables after the end of the
     // input are a dictionary continuation).
     bool matches_without_fuzzy(const std::string& input, const std::string& syllables) const;
-    // True when `input` spells exactly `syllables`, every syllable in full: normal spellings,
-    // and fuzzy ones when `enable_fuzzy` allows them (issue #34). An initial, an unfinished last
-    // syllable or a word going on past the input does not match.
-    bool matches_in_full(const std::string& input, const std::string& syllables,
-                         bool enable_fuzzy, uint16_t fuzzy_groups) const;
+    // Whether the keys spell a reading in full: TypedReadingMatcher (engine/src/reading_match.h).
 
 private:
     friend class PinyinResourceSet;

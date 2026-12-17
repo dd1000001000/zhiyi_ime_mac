@@ -183,5 +183,53 @@ func registerSchemaTests() {
         TestKit.expect(spec("ui.language").accepts(.string("auto")) && spec("ui.language").accepts(.string("zh-CN")))
         TestKit.expect(!spec("ui.language").accepts(.string("")) && !spec("ui.language").accepts(.string("../x")))
         TestKit.expect(spec("style.font_point").accepts(.int(8)) && !spec("style.font_point").accepts(.int(7)))
+        TestKit.expect(spec("plugins.voice_paused").accepts(.string("")) && spec("plugins.voice_paused").accepts(.string("asr-x")))
+        TestKit.expect(!spec("plugins.translate_paused").accepts(.string("@translator")), "a built-in value is no plugin id")
+    }
+
+    TestKit.test("schema: the initials style is retired, Shoudao is a built-in scheme (Windows 1.8.3)") {
+        TestKit.expectEqual(ConfigSchema.inputStyles, ["full", "wubi", "shuangpin"])
+        TestKit.expect(!ConfigSchema.spec(for: ConfigKey("engine.input_style"))!.accepts(.string("initials")),
+                       "the page never writes the retired style")
+        TestKit.expectEqual(InputStyleChoice.shown("initials"), "full", "an old file's initials shows as full pinyin")
+        TestKit.expectEqual(InputStyleChoice.shown("wubi"), "wubi")
+        TestKit.expectEqual(ConfigSchema.shuangpinSchemes.last, "shoudao_shuangpin", "after ABC, as kShuangpinLabels")
+        // The engine reads the old value as full pinyin (config.cc).
+        let loader = readText(repoPath("engine/src/config.cc"))
+        TestKit.expect(loader.contains(#"style == "full" || style == "initials" || style == "shuangpin""#),
+                       "config.cc still reads initials as a pinyin style")
+    }
+
+    TestKit.test("schema: fuzzy presets follow the engine's rules (config.h, config.cc)") {
+        let header = readText(repoPath("engine/include/cxxime/config.h"))
+        TestKit.expect(header.contains("inline constexpr size_t kMaxFuzzyPresets = \(ConfigSchema.maxFuzzyPresets);"), "kMaxFuzzyPresets")
+        TestKit.expect(header.contains("inline constexpr size_t kMaxFuzzyPresetNameChars = \(ConfigSchema.maxFuzzyPresetNameChars);"),
+                       "kMaxFuzzyPresetNameChars")
+        let loader = readText(repoPath("engine/src/config.cc"))
+        TestKit.expect(loader.contains(#"const std::string space = "\xE3\x80\x80";"#), "the name trims U+3000 too")
+        TestKit.expect(loader.contains("if (trimmed.empty() || groups == 0 || presets.size() >= kMaxFuzzyPresets) return false;"),
+                       "an empty preset or a full list is refused")
+        TestKit.expect(loader.contains("if (preset.name == trimmed) return false;"), "names are distinct")
+
+        TestKit.expectEqual(FuzzyPreset.savedName("\u{3000}Home \t"), "Home")
+        TestKit.expectEqual(FuzzyPreset.savedName("   "), nil)
+        TestKit.expectEqual(FuzzyPreset.savedName(String(repeating: "川", count: 20)), String(repeating: "川", count: 20))
+        TestKit.expectEqual(FuzzyPreset.savedName(String(repeating: "川", count: 21)), nil, "21 characters")
+        let spec = ConfigSchema.spec(for: ConfigKey("engine.fuzzy_presets"))!
+        func preset(_ name: String, _ groups: [String]) -> JSONValue {
+            .object(["name": .string(name), "groups": .array(groups.map(JSONValue.string))])
+        }
+        TestKit.expect(spec.accepts(.array([])))
+        TestKit.expect(spec.accepts(.array([preset("A", ["z_zh"]), preset("B", ["n_l", "f_h"])])))
+        TestKit.expect(!spec.accepts(.array([preset("A", ["z_zh"]), preset("A", ["n_l"])])), "a name twice")
+        TestKit.expect(!spec.accepts(.array([preset("A", [])])), "no pair")
+        TestKit.expect(!spec.accepts(.array([preset("A", ["x_y"])])), "an unknown pair")
+        TestKit.expect(!spec.accepts(.array([preset("A", ["z_zh", "z_zh"])])), "a pair twice")
+        TestKit.expect(!spec.accepts(.array([preset(" A", ["z_zh"])])), "a name that is not trimmed")
+        TestKit.expect(!spec.accepts(.array([preset(String(repeating: "x", count: 21), ["z_zh"])])), "a long name")
+        TestKit.expect(!spec.accepts(.array((0...20).map { preset("p\($0)", ["z_zh"]) })), "21 presets")
+        TestKit.expect(spec.accepts(.array((0..<20).map { preset("p\($0)", ["z_zh"]) })), "20 presets")
+        TestKit.expectEqual(FuzzyPreset.list(.array([preset("A", ["n_l", "z_zh"]), preset("A", ["f_h"]), .string("x")])),
+                            [FuzzyPreset(name: "A", groups: ["z_zh", "n_l"])], "a repeated or bad entry is skipped, pairs in order")
     }
 }

@@ -188,6 +188,56 @@ static uint16_t fuzzy_group_bit(const std::string& name) {
     return 0;
 }
 
+// ["z_zh", "n_l", ...] <-> FuzzyGroup bits; unknown names are skipped.
+static uint16_t fuzzy_groups_of(const nlohmann::json& names) {
+    uint16_t groups = 0;
+    for (const auto& name : names) {
+        if (name.is_string()) groups |= fuzzy_group_bit(name.get<std::string>());
+    }
+    return groups;
+}
+
+static nlohmann::json fuzzy_group_names(uint16_t groups) {
+    nlohmann::json names = nlohmann::json::array();
+    for (const auto& [bit, name] : kFuzzyGroupNames) {
+        if (groups & bit) names.push_back(name);
+    }
+    return names;
+}
+
+std::string fuzzy_preset_name(const std::string& text) {
+    // Spaces, tabs, line breaks and the ideographic space U+3000 (as JavaScript's trim()).
+    const std::string space = "\xE3\x80\x80";
+    std::string name = text;
+    auto ascii_space = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+    auto ends_with_space = [&] {
+        return name.size() >= space.size() &&
+               name.compare(name.size() - space.size(), space.size(), space) == 0;
+    };
+    while (!name.empty() && (ascii_space(name.front()) || name.rfind(space, 0) == 0)) {
+        name.erase(0, ascii_space(name.front()) ? 1 : space.size());
+    }
+    while (!name.empty() && (ascii_space(name.back()) || ends_with_space())) {
+        name.erase(name.size() - (ascii_space(name.back()) ? 1 : space.size()));
+    }
+    if (name.empty()) return {};
+    // Characters, not bytes: count the bytes that start a UTF-8 character.
+    const auto starts_char = [](char c) { return (static_cast<unsigned char>(c) & 0xC0) != 0x80; };
+    const auto chars = std::count_if(name.begin(), name.end(), starts_char);
+    return static_cast<size_t>(chars) <= kMaxFuzzyPresetNameChars ? name : std::string();
+}
+
+bool add_fuzzy_preset(std::vector<FuzzyPreset>& presets, const std::string& name, uint16_t groups) {
+    const std::string trimmed = fuzzy_preset_name(name);
+    groups &= 0x3FF;  // the ten pairs
+    if (trimmed.empty() || groups == 0 || presets.size() >= kMaxFuzzyPresets) return false;
+    for (const FuzzyPreset& preset : presets) {
+        if (preset.name == trimmed) return false;
+    }
+    presets.push_back({trimmed, groups});
+    return true;
+}
+
 static int muted_text_color(int foreground, int background) {
     constexpr int foreground_weight = 3;
     constexpr int background_weight = 2;
@@ -285,20 +335,6 @@ static int default_preedit_cursor_color(const Config::SchemeColors& colors) {
     return alternate;
 }
 
-static int default_preedit_active_back_color(const Config::SchemeColors& colors, bool dark) {
-    constexpr double minimum_contrast = 4.5;
-    double amount = dark ? 0.20 : 0.12;
-    while (amount > 0.0) {
-        const int candidate =
-            blend_color(colors.back_color, colors.hilited_candidate_back_color, amount);
-        if (contrast_ratio(candidate, colors.hilited_text_color) >= minimum_contrast) {
-            return candidate;
-        }
-        amount -= 0.02;
-    }
-    return colors.back_color;
-}
-
 // True when the file's schema.version ("major.minor") is older than major.minor, or when the file has no
 // readable version (files from before versions were written). Compared as numbers: "1.10" is after "1.2".
 static bool config_schema_before(const nlohmann::json& j, int major, int minor) {
@@ -393,37 +429,42 @@ static void apply_config_json(Config& config, nlohmann::json& j) {
         load_bool(e, "wubi_auto_commit", config.wubi_auto_commit);
         load_bool(e, "auto_space", config.auto_space);
         load_bool(e, "emoji_candidates", config.emoji_candidates);
+        load_bool(e, "slash_symbols", config.slash_symbols);
         load_bool(e, "wubi_commit_first_on_fifth_key",
                   config.wubi_commit_first_on_fifth_key);
         load_bool(e, "wubi_restart_on_fifth_after_miss",
                   config.wubi_restart_on_fifth_after_miss);
         load_bool(e, "wubi_code_hint", config.wubi_code_hint);
         load_bool(e, "candidate_learning", config.candidate_learning);
-        // Older configs: engine.input_mode (read above) and engine.pinyin_initials.
-        bool initials = config.pinyin_style == PinyinStyle::kInitials;
-        load_bool(e, "pinyin_initials", initials);
-        if (e.contains("pinyin_initials")) {
-            config.pinyin_style = initials ? PinyinStyle::kInitials : PinyinStyle::kFull;
-        }
+        // Retired initials mode is part of full pinyin. Explicit input_style wins.
+        if (e.contains("pinyin_initials")) config.pinyin_style = PinyinStyle::kFull;
         std::string style;
         load_string(e, "input_style", style);
         if (style == "wubi") {
             config.input_mode = 1;
         } else if (style == "full" || style == "initials" || style == "shuangpin") {
             config.input_mode = 0;
-            config.pinyin_style = style == "initials"    ? PinyinStyle::kInitials
-                                  : style == "shuangpin" ? PinyinStyle::kShuangpin
+            config.pinyin_style = style == "shuangpin" ? PinyinStyle::kShuangpin
                                                          : PinyinStyle::kFull;
         }
         load_bool(e, "fuzzy_pinyin", config.fuzzy_pinyin);
         if (e.contains("fuzzy_groups") && e["fuzzy_groups"].is_array()) {
-            config.fuzzy_groups = 0;
-            for (const auto& name : e["fuzzy_groups"]) {
-                if (name.is_string()) {
-                    config.fuzzy_groups |= fuzzy_group_bit(name.get<std::string>());
+            config.fuzzy_groups = fuzzy_groups_of(e["fuzzy_groups"]);
+        }
+        // [{"name": "...", "groups": ["z_zh", ...]}]: a bad, unnamed or repeated entry is skipped.
+        if (e.contains("fuzzy_presets") && e["fuzzy_presets"].is_array()) {
+            config.fuzzy_presets.clear();
+            for (const auto& item : e["fuzzy_presets"]) {
+                if (!item.is_object() || !item.contains("name") || !item["name"].is_string() ||
+                    !item.contains("groups") || !item["groups"].is_array()) {
+                    continue;
                 }
+                add_fuzzy_preset(config.fuzzy_presets, item["name"].get<std::string>(),
+                                 fuzzy_groups_of(item["groups"]));
             }
         }
+        load_double(e, "typo_composer_weight", config.typo_composer_weight);
+        config.typo_composer_weight = std::clamp(config.typo_composer_weight, 0.0, 100.0);
     }
 
     if (j.contains("initial_state") && j["initial_state"].is_object()) {
@@ -458,6 +499,7 @@ static void apply_config_json(Config& config, nlohmann::json& j) {
         load_double(l, "next_relative_probability", config.laya.next_relative_probability);
         load_double(l, "next_ngram_weight", config.laya.next_ngram_weight);
         load_int(l, "next_ngram_pool", config.laya.next_ngram_pool);
+        load_int(l, "next_marks_per_page", config.laya.next_marks_per_page);
         load_int(l, "next_beam", config.laya.next_beam);
         load_int(l, "next_min_chars", config.laya.next_min_chars);
         load_int(l, "next_max_chars", config.laya.next_max_chars);
@@ -482,6 +524,11 @@ static void apply_config_json(Config& config, nlohmann::json& j) {
                 CXXIME_LOG(L"Config: laya.next_relative_probability %g not in 0..1, using %g",
                            lc.next_relative_probability, d.next_relative_probability);
                 lc.next_relative_probability = d.next_relative_probability;
+            }
+            if (lc.next_marks_per_page < 0 || lc.next_marks_per_page > 10) {
+                CXXIME_LOG(L"Config: laya.next_marks_per_page %d not in 0..10, using %d", lc.next_marks_per_page,
+                           d.next_marks_per_page);
+                lc.next_marks_per_page = d.next_marks_per_page;
             }
         }
         load_bool(l, "english", config.laya.english);
@@ -576,9 +623,12 @@ static void apply_config_json(Config& config, nlohmann::json& j) {
             config.advanced.aux_code_match = defaults.aux_code_match;
     }
 
-    if (j.contains("punctuation") && j["punctuation"].is_object() &&
-        j["punctuation"].contains("keys") && j["punctuation"]["keys"].is_array()) {
-        load_punctuation(j["punctuation"]["keys"], config.punctuation);
+    if (j.contains("punctuation") && j["punctuation"].is_object()) {
+        auto& punctuation = j["punctuation"];
+        if (punctuation.contains("keys") && punctuation["keys"].is_array()) {
+            load_punctuation(punctuation["keys"], config.punctuation);
+        }
+        load_bool(punctuation, "auto_pair", config.punctuation_auto_pair);
     }
 
     if (j.contains("english") && j["english"].is_object()) {
@@ -611,11 +661,13 @@ static void apply_config_json(Config& config, nlohmann::json& j) {
         if (config.font_size < 8) config.font_size = 8;
         if (config.font_size > 72) config.font_size = 72;
         load_string(s, "layout", config.layout);
+        load_bool(s, "expand_on_down", config.expand_on_down);
         load_string(s, "render_backend", config.render_backend);
         load_string(s, "candidate_backdrop", config.candidate_backdrop);
         load_string(s, "preedit_type", config.preedit_type);
         if (config.preedit_type != "composition" && config.preedit_type != "preview")
             config.preedit_type = "composition";
+        load_bool(s, "pinyin_in_candidates", config.pinyin_in_candidates);
     }
 
     if (j.contains("layout") && j["layout"].is_object()) {
@@ -635,15 +687,8 @@ static void apply_config_json(Config& config, nlohmann::json& j) {
         load_int(l, "round_corner_ex", config.layout_config.round_corner_ex);
         load_int(l, "label_font_point", config.layout_config.label_font_point);
         load_int(l, "border_width", config.layout_config.border_width);
-        load_int(l, "preedit_highlight_padding_x",
-                 config.layout_config.preedit_highlight_padding_x);
-        load_int(l, "preedit_highlight_padding_y",
-                 config.layout_config.preedit_highlight_padding_y);
         load_int(l, "preedit_confirmed_gap", config.layout_config.preedit_confirmed_gap);
         load_int(l, "preedit_boundary_gap", config.layout_config.preedit_boundary_gap);
-        load_int(l, "preedit_highlight_corner", config.layout_config.preedit_highlight_corner);
-        load_int(l, "preedit_highlight_border_width",
-                    config.layout_config.preedit_highlight_border_width);
     }
 
     {
@@ -657,6 +702,8 @@ static void apply_config_json(Config& config, nlohmann::json& j) {
     }
     load_bool(j, "theme_follow_system", config.theme_follow_system);
     load_string(j, "skin", config.skin);
+    load_string(j, "skin_light", config.skin_light);
+    load_string(j, "skin_dark", config.skin_dark);
     if (j.contains("plugins") && j["plugins"].is_object()) {
         auto& p = j["plugins"];
         load_bool(p, "enable", config.plugins.enable);
@@ -665,6 +712,8 @@ static void apply_config_json(Config& config, nlohmann::json& j) {
         load_string(p, "compose", config.plugins.compose);
         load_string(p, "translate", config.plugins.translate);  // F3
         load_string(p, "voice", config.plugins.voice);
+        load_string(p, "translate_paused", config.plugins.translate_paused);  // Settings only (2026-12-10)
+        load_string(p, "voice_paused", config.plugins.voice_paused);
         // F4: a migration input only (legacy_context); the numbers per role are the "context" section.
         load_int(p, "context_chars", config.legacy_context.plugin_chars);
         config.legacy_context.plugin_chars = std::clamp(config.legacy_context.plugin_chars, 0, 256);
@@ -816,8 +865,6 @@ static bool apply_color_schemes(Config& config, Json& schemes) {
         load_int(sc, "comment_text_color", c.comment_text_color);
         load_int(sc, "prevpage_color", c.prevpage_color);
         load_int(sc, "nextpage_color", c.nextpage_color);
-        load_int(sc, "preedit_active_back_color", c.preedit_active_back_color);
-        load_int(sc, "preedit_active_border_color", c.preedit_active_border_color);
         // Weasel-style fallback chain (resolved at load time, not render time)
         if (c.text_color == -1) c.text_color = 0xff000000; // black
         if (c.back_color == -1) c.back_color = 0xffffffff; // white
@@ -836,20 +883,17 @@ static bool apply_color_schemes(Config& config, Json& schemes) {
             c.preedit_cursor_color = default_preedit_cursor_color(c);
         if (c.prevpage_color == -1) c.prevpage_color = c.text_color;
         if (c.nextpage_color == -1) c.nextpage_color = c.text_color;
-        const bool dark = relative_luminance(c.back_color) < 0.5;
-        if (c.preedit_active_back_color == -1) {
-            c.preedit_active_back_color = default_preedit_active_back_color(c, dark);
-        }
-        if (c.preedit_active_border_color == -1) {
-            c.preedit_active_border_color = blend_color(
-                c.back_color, c.hilited_candidate_back_color, dark ? 0.40 : 0.30);
-        }
         parsed_schemes[name] = c;
         parsed_order.push_back(name);
     }
     config.preset_color_schemes = std::move(parsed_schemes);
     config.preset_color_scheme_order = std::move(parsed_order);
     return true;
+}
+
+bool Config::english_spaced() const {
+    return auto_space && std::find(translation_space_languages.begin(), translation_space_languages.end(), "en") !=
+                             translation_space_languages.end();
 }
 
 bool Config::load(const std::string& path) {
@@ -981,6 +1025,7 @@ static nlohmann::json build_config_json(const Config& config, bool include_diagn
     j["engine"]["wubi_auto_commit"] = config.wubi_auto_commit;
     j["engine"]["auto_space"] = config.auto_space;
     j["engine"]["emoji_candidates"] = config.emoji_candidates;
+    j["engine"]["slash_symbols"] = config.slash_symbols;
     j["engine"]["wubi_commit_first_on_fifth_key"] =
         config.wubi_commit_first_on_fifth_key;
     j["engine"]["wubi_restart_on_fifth_after_miss"] =
@@ -989,13 +1034,13 @@ static nlohmann::json build_config_json(const Config& config, bool include_diagn
     j["engine"]["candidate_learning"] = config.candidate_learning;
     j["engine"]["shuangpin_scheme"] = normalize_shuangpin_scheme_ref(config.shuangpin_scheme);
     j["engine"]["fuzzy_pinyin"] = config.fuzzy_pinyin;
-    nlohmann::json groups = nlohmann::json::array();
-    for (const auto& [bit, name] : kFuzzyGroupNames) {
-        if (config.fuzzy_groups & bit) {
-            groups.push_back(name);
-        }
+    j["engine"]["fuzzy_groups"] = fuzzy_group_names(config.fuzzy_groups);
+    j["engine"]["fuzzy_presets"] = nlohmann::json::array();
+    for (const FuzzyPreset& preset : config.fuzzy_presets) {
+        j["engine"]["fuzzy_presets"].push_back(
+            {{"name", preset.name}, {"groups", fuzzy_group_names(preset.groups)}});
     }
-    j["engine"]["fuzzy_groups"] = groups;
+    j["engine"]["typo_composer_weight"] = config.typo_composer_weight;
     j["engine"]["max_pinyin_length"] = kMaxInputCodeLength;
 
     j["laya"]["enable"] = config.laya.enable;
@@ -1017,6 +1062,7 @@ static nlohmann::json build_config_json(const Config& config, bool include_diagn
     j["laya"]["next_relative_probability"] = config.laya.next_relative_probability;
     j["laya"]["next_ngram_weight"] = config.laya.next_ngram_weight;
     j["laya"]["next_ngram_pool"] = config.laya.next_ngram_pool;
+    j["laya"]["next_marks_per_page"] = config.laya.next_marks_per_page;
     j["laya"]["next_beam"] = config.laya.next_beam;
     j["laya"]["next_min_chars"] = config.laya.next_min_chars;
     j["laya"]["next_max_chars"] = config.laya.next_max_chars;
@@ -1065,6 +1111,7 @@ static nlohmann::json build_config_json(const Config& config, bool include_diagn
         if (custom.join_code) item["join_code"] = *custom.join_code;
         j["punctuation"]["keys"].push_back(std::move(item));
     }
+    j["punctuation"]["auto_pair"] = config.punctuation_auto_pair;
 
     j["english"]["mixed_in_chinese"] = config.english.mixed_in_chinese;
     j["english"]["min_input"] = config.english.min_input;
@@ -1079,11 +1126,13 @@ static nlohmann::json build_config_json(const Config& config, bool include_diagn
     j["style"]["font_face"] = config.font_name;
     j["style"]["font_point"] = config.font_size;
     j["style"]["layout"] = config.layout;
+    j["style"]["expand_on_down"] = config.expand_on_down;
     j["style"]["render_backend"] = config.render_backend;
     if (config.candidate_backdrop != "auto") {
         j["style"]["candidate_backdrop"] = config.candidate_backdrop;
     }
     j["style"]["preedit_type"] = config.preedit_type;
+    j["style"]["pinyin_in_candidates"] = config.pinyin_in_candidates;
 
     j["layout"]["min_width"] = config.layout_config.min_width;
     j["layout"]["max_width"] = config.layout_config.max_width;
@@ -1100,25 +1149,22 @@ static nlohmann::json build_config_json(const Config& config, bool include_diagn
     j["layout"]["round_corner_ex"] = config.layout_config.round_corner_ex;
     j["layout"]["label_font_point"] = config.layout_config.label_font_point;
     j["layout"]["border_width"] = config.layout_config.border_width;
-    j["layout"]["preedit_highlight_padding_x"] =
-        config.layout_config.preedit_highlight_padding_x;
-    j["layout"]["preedit_highlight_padding_y"] =
-        config.layout_config.preedit_highlight_padding_y;
     j["layout"]["preedit_confirmed_gap"] = config.layout_config.preedit_confirmed_gap;
     j["layout"]["preedit_boundary_gap"] = config.layout_config.preedit_boundary_gap;
-    j["layout"]["preedit_highlight_corner"] = config.layout_config.preedit_highlight_corner;
-    j["layout"]["preedit_highlight_border_width"] =
-        config.layout_config.preedit_highlight_border_width;
 
     j["theme"] = config.theme;
     j["theme_follow_system"] = config.theme_follow_system;
     j["skin"] = config.skin;
+    j["skin_light"] = config.skin_light;
+    j["skin_dark"] = config.skin_dark;
     j["plugins"]["enable"] = config.plugins.enable;
     j["plugins"]["next"] = config.plugins.next;
     j["plugins"]["rank"] = config.plugins.rank;
     j["plugins"]["compose"] = config.plugins.compose;
     j["plugins"]["translate"] = config.plugins.translate;  // F3
     j["plugins"]["voice"] = config.plugins.voice;
+    j["plugins"]["translate_paused"] = config.plugins.translate_paused;
+    j["plugins"]["voice_paused"] = config.plugins.voice_paused;
     // F4: the numbers per role, and the old keys as a mirror for a downgrade: an older version reads
     // plugins.context_chars for every plugin, so the smallest of the plugin roles (it never sends more
     // than the user set); learning.translator_context_chars the translator's cap.
@@ -1216,8 +1262,6 @@ std::string Config::to_runtime_json() const {
         scheme["comment_text_color"] = colors.comment_text_color;
         scheme["prevpage_color"] = colors.prevpage_color;
         scheme["nextpage_color"] = colors.nextpage_color;
-        scheme["preedit_active_back_color"] = colors.preedit_active_back_color;
-        scheme["preedit_active_border_color"] = colors.preedit_active_border_color;
     }
     return j.dump(4);
 }

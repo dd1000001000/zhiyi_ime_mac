@@ -2,6 +2,7 @@ project(cxxime-engine CXX)
 
 add_library(cxxime-engine STATIC
     src/composition_state.cc
+    src/word_gap.cc
     src/commit_learning.cc
     src/composition_presentation.cc
     src/context.cc
@@ -28,11 +29,18 @@ add_library(cxxime-engine STATIC
     src/manual_candidate_order.cc
     src/wubi_prefix_index.cc
     src/spellings_index.cc
+    src/fuzzy_pinyin.cc
+    src/typo_suppressions.cc
     src/syllabifier.cc
+    src/reading_match.cc
     src/pinyin_composer.cc
     src/pinyin_path_filter.cc
     src/pinyin_partial_candidates.cc
     src/pinyin_translator.cc
+    src/pinyin_aux.cc
+    src/shuangpin_bridge.cc
+    src/shuangpin_source.cc
+    src/pinyin_typo.cc
     src/page_key.cc
     src/pinyin_processor.cc
     src/wubi_translator.cc
@@ -42,6 +50,7 @@ add_library(cxxime-engine STATIC
     src/config_skin.cc
     src/glossary.cc
     src/candidate_placement.cc
+    src/method_traits.cc
     src/custom_phrases.cc
     src/aux_code.cc
     src/scheme_package.cc
@@ -56,6 +65,7 @@ add_library(cxxime-engine STATIC
     src/uv_mode_processor.cc
     src/v_mode.cc
     src/engine.cc
+    src/engine_diagnostics.cc
     src/candidate_tiers.cc
     src/later_pages.cc
     src/engine_runtime.cc
@@ -63,6 +73,7 @@ add_library(cxxime-engine STATIC
     src/short_code_cache.cc
     src/output_composer.cc
     src/punctuation.cc
+    src/auto_pair.cc
     src/symbol_processor.cc
     src/symbol_table.cc
 )

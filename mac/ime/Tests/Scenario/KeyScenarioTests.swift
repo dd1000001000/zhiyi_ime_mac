@@ -256,4 +256,30 @@ func registerKeyScenarioTests() {
         T.expectEqual(other.markedString, "n")
         T.expectEqual(rig.client.text, "")
     }
+    T.test("key: a key down says the window draws the expanded panel, its key up never (issue #69)") {
+        let rig = ScenarioRig()
+        rig.window.supportsExpandedPanel = true
+        let mark = rig.trace.count
+        rig.key(KC.n)
+        rig.key(KC.n, repeat: true)
+        let keys = rig.trace.keys(since: mark)
+        T.expectEqual(keys.map(\.isKeyUp), [true, false, false])
+        T.expectEqual(keys.map(\.expandSupported), [false, true, true])
+        rig.window.supportsExpandedPanel = false
+        rig.key(KC.i)
+        T.expect(rig.trace.keys(since: mark).suffix(2).allSatisfy { !$0.expandSupported })
+    }
+
+    T.test("key: only a symbol key carries the caret's neighbours for auto pair (issue #63)") {
+        let rig = ScenarioRig()
+        rig.settings.autoPairWanted = true
+        rig.client.typeDirectly("ab")
+        let mark = rig.trace.count
+        rig.key(43)  // ,
+        rig.key(KC.n)
+        let downs = rig.trace.keys(since: mark).filter { !$0.isKeyUp }
+        T.expectEqual(downs.map(\.caret.readable), [true, false])
+        T.expectEqual(downs.first?.caret.before, UInt32(UInt8(ascii: "b")))
+        T.expect(rig.trace.keys(since: mark).filter(\.isKeyUp).allSatisfy { $0.caret == CaretText() })
+    }
 }

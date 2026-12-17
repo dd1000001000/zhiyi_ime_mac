@@ -74,8 +74,6 @@ struct SettingsRootView: View {
     private func hiddenRows() -> Set<String> {
         var hidden: Set<String> = []
         if !model.bool("advanced.aux_code") { hidden.insert("aux-scheme") }
-        if !files.models.showsModel(.translate) { hidden.insert("translator-device") }
-        if !files.models.showsModel(.voice) { hidden.formUnion(["voice-language", "voice-itn"]) }
         return hidden
     }
 
@@ -89,6 +87,7 @@ struct SettingsRootView: View {
         case .dictionary: DictionaryPage()
         case .wordlists: WordListsPage()
         case .phrases: PhrasesPage()
+        case .voice: VoicePage()
         case .learning: LearningPage()
         case .models: ModelsPage()
         case .advanced: AdvancedPage()

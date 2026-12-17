@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
-// The voice parts of the Models page that are not one configuration value: what keeps voice input
-// from working, the voice key (set on the Keys page), the chosen model's download, and where the
-// microphone is allowed. What they show and do is Core/PackLogic.swift and Core/VoiceLogic.swift.
+// The parts of the Voice input page that are not one configuration value: what keeps voice input
+// from working, the two built-in models with their buttons, and where the microphone is allowed.
+// What they show and do is Core/PackLogic.swift, Core/VoiceLogic.swift and Core/ModelsLogic.swift.
 // Nothing here touches the microphone: it is the input method's.
 
 import SwiftUI
@@ -23,24 +23,8 @@ struct VoiceNotes: View {
     }
 }
 
-/// The key as the Keys page has it, and the way there.
-struct VoiceKeyLine: View {
-    @EnvironmentObject var model: ConfigModel
-    @EnvironmentObject var text: Localizer
-    @EnvironmentObject var voice: VoiceController
-    @EnvironmentObject var router: Router
-
-    var body: some View {
-        LabeledContent(text.tr("voice.key")) {
-            HStack(spacing: 12) {
-                Text(voice.keyName(text.strings))
-                Button(text.tr("voice.key_set")) { router.select(.keys) }
-            }
-        }
-    }
-}
-
-/// The chosen model: what is installed, its buttons, import, and what the model is.
+/// The two built-in models (voice_model_view): what is installed, their buttons ("Use this" only
+/// changes the choice), import, and what the models are.
 struct VoiceModelRows: View {
     @EnvironmentObject var model: ConfigModel
     @EnvironmentObject var text: Localizer
@@ -61,8 +45,7 @@ struct VoiceModelRows: View {
             }
             .disabled(!packs.ready || !voice.canImport)
         }
-        // What the built-in model is and where it recognizes: not so while a plugin does.
-        if voice.plugin == nil { HintText(text.tr(voice.hintKey)) }
+        .searchAnchor("voice-offline")
         if let line = voice.trialLine {
             if voice.trialFailed {
                 Text(line.resolve(text.strings))
@@ -78,30 +61,38 @@ struct VoiceModelRows: View {
 
 struct VoiceModelRow: View {
     let kind: VoiceModelKind
+    @EnvironmentObject var model: ConfigModel
     @EnvironmentObject var text: Localizer
     @EnvironmentObject var packs: PackController
     @EnvironmentObject var voice: VoiceController
+    @EnvironmentObject var models: ModelsController
 
     var body: some View {
         if let card = packs.voices[kind] {
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    if let name = voice.rowName(kind) {
-                        Text(name.resolve(text.strings)).fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(voice.rowName(kind).resolve(text.strings)).fixedSize(horizontal: false, vertical: true)
+                        Text(card.status.resolve(text.strings))
+                            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        ProgressLine(activity: card.activity)
                     }
-                    Text(card.status.resolve(text.strings)).fixedSize(horizontal: false, vertical: true)
-                    ProgressLine(activity: card.activity)
+                    Spacer()
+                    if voice.canUse(kind) {
+                        Button(text.tr("voice.use_this")) { models.useVoiceModel(kind) }
+                    }
+                    // Neither button while the model is tried (show_voice_state).
+                    if !voice.testing {
+                        ActionButton(button: card.button) { packs.press(.voice(kind)) }
+                            .disabled(!voice.canPress(kind))
+                    }
+                    if card.canRemove && !voice.testing {
+                        Button(text.tr("learning.remove")) { packs.askRemove(.voice(kind)) }
+                            .disabled(!voice.canRemove(kind))
+                    }
                 }
-                Spacer()
-                // Neither button while the model is tried (show_voice_state).
-                if !voice.testing {
-                    ActionButton(button: card.button) { packs.press(.voice(kind)) }
-                        .disabled(!voice.canPress(kind))
-                }
-                if card.canRemove && !voice.testing {
-                    Button(text.tr("learning.remove")) { packs.askRemove(.voice(kind)) }
-                        .disabled(!voice.canRemove(kind))
-                }
+                HintText(voice.otherBusy(kind) ? text.tr(voice.hintKey(kind)) + " " + text.tr("voice.other_busy")
+                                               : text.tr(voice.hintKey(kind)))
             }
         }
     }

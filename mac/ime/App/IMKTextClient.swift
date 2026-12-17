@@ -93,6 +93,12 @@ final class IMKTextClient: TextClient {
         return rect
     }
 
+    /// IMKTextInput's length(): NSNotFound or a negative value is "does not tell".
+    var documentLength: Int? {
+        let length = input.length()
+        return length >= 0 && length != NSNotFound ? length : nil
+    }
+
     // MARK: Changes
 
     func insertText(_ text: String, replacementRange: NSRange) {
@@ -111,20 +117,33 @@ final class IMKTextClient: TextClient {
                             replacementRange: textRangeNotFound)
     }
 
+    /// No IMKTextInput call only sets the selection. An empty insertion that replaces the empty
+    /// range at `location` does, in a client that follows NSTextInputClient (the caret goes after
+    /// what was inserted, which is nothing). Whether this client did is asked right away; a client
+    /// that ignores the range or answers late reports another selection, and the adapter then
+    /// stops pairing symbols in it.
+    func moveCaret(to location: Int) -> Bool {
+        guard Self.isCharacterIndex(location) else { return false }
+        input.insertText("", replacementRange: NSRange(location: location, length: 0))
+        let now = input.selectedRange()
+        return now.location == location && now.length == 0
+    }
+
     // MARK: Attributed marked text
 
     /// The underline of each part: thin for the plain and the converted part, thick for the focused
-    /// one (Chromium keeps only the thickness and the colour of an underline). Every run carries
-    /// its clause number so that applications that draw the clauses themselves can tell them
-    /// apart. The part in error has a dotted red one; what an application makes of the pattern and
-    /// the colour is its own affair.
+    /// one and the corrected keys (Chromium keeps only the thickness and the colour of an
+    /// underline). Every run carries its clause number so that applications that draw the clauses
+    /// themselves can tell them apart. The part in error has a dotted red one; what an application
+    /// makes of the pattern and the colour is its own affair. The corrected keys are greyed.
     static func attributedString(for marked: MarkedText) -> NSAttributedString {
         let result = NSMutableAttributedString(string: marked.text)
         let length = (marked.text as NSString).length
         for (clause, segment) in marked.segments.enumerated() {
             let range = segment.range
             guard range.location >= 0, range.length > 0, NSMaxRange(range) <= length else { continue }
-            var underline: NSUnderlineStyle = segment.style == .focused ? .thick : .single
+            let thick = segment.style == .focused || segment.style == .corrected
+            var underline: NSUnderlineStyle = thick ? .thick : .single
             if segment.style == .error { underline.insert(.patternDot) }
             result.addAttributes([
                 .underlineStyle: underline.rawValue,
@@ -132,6 +151,11 @@ final class IMKTextClient: TextClient {
             ], range: range)
             if segment.style == .error {
                 result.addAttribute(.underlineColor, value: NSColor.systemRed, range: range)
+            }
+            // Issue #64: keys read as other letters, in the grey of disabled text (Windows
+            // COLOR_GRAYTEXT).
+            if segment.style == .corrected {
+                result.addAttribute(.foregroundColor, value: NSColor.disabledControlTextColor, range: range)
             }
         }
         return result

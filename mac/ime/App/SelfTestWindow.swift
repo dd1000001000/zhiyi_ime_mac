@@ -29,6 +29,26 @@ enum SelfTestWindow {
         window.update(CandidateWindowContent(page: CandidatePageInput(),
                                              preedit: PreeditInput(text: "zz", cursor: 2)))
         check(window.displayedCandidateCount == 0, "a page without candidates holds none")
+        check(window.supportsExpandedPanel, "the window draws the expanded panel")
+        // The open panel lays out the grid's cells as rows too; the engine is still told the
+        // page's own row.
+        var horizontal = CandidateStyle()
+        horizontal.orientation = .horizontal
+        window.configure(style: horizontal, catalog: ThemeCatalog())
+        var panel = ExpandedPanelInput()
+        panel.allowed = true
+        panel.open = true
+        panel.columns = 3
+        panel.row0Count = 3
+        panel.gridOffset = 3
+        panel.highlighted = 4
+        panel.knownRows = 3
+        panel.cells = (items + ["泥", "腻", "尼", "逆"].map { CandidateItem(text: $0) })
+        panel.places = (0..<7).map { ExpandedCellPlace(row: $0 / 3, column: $0 % 3) }
+        window.update(CandidateWindowContent(page: page, expanded: panel))
+        check(CandidatePanel.shared.layout.expandedOpen && window.displayedCandidateCount == 3,
+              "with the expanded panel open the window reports the page's row")
+        window.configure(style: CandidateStyle(), catalog: ThemeCatalog())
 
         // A newly recommended word plays its star's animation, unless the system asks for less motion.
         window.update(CandidateWindowContent(page: page))
@@ -46,19 +66,28 @@ enum SelfTestWindow {
         let second = Owner()
         var picked: [String] = []
         window.setHandlers(owner: first, onCandidateSelected: { picked.append("first:\($0)") },
-                           onPageRequested: { _ in picked.append("first:page") })
+                           onPageRequested: { _ in picked.append("first:page") },
+                           onGlobalCandidateSelected: { picked.append("first:global:\($0)") },
+                           onExpandedPanelAction: { picked.append("first:panel:\($0.rawValue)") })
         CandidatePanel.shared.onCandidateSelected?(1)
         check(picked == ["first:1"], "the first owner gets the click")
         window.setHandlers(owner: second, onCandidateSelected: { picked.append("second:\($0)") },
-                           onPageRequested: { _ in picked.append("second:page") })
+                           onPageRequested: { _ in picked.append("second:page") },
+                           onGlobalCandidateSelected: { picked.append("second:global:\($0)") },
+                           onExpandedPanelAction: { picked.append("second:panel:\($0.rawValue)") })
         CandidatePanel.shared.onCandidateSelected?(2)
         CandidatePanel.shared.onPageRequested?(.next)
-        check(picked == ["first:1", "second:2", "second:page"], "a new owner replaces the old one")
+        CandidatePanel.shared.onGlobalCandidateSelected?(12)
+        CandidatePanel.shared.onExpandedPanelAction?(.open)
+        check(picked == ["first:1", "second:2", "second:page", "second:global:12", "second:panel:1"],
+              "a new owner replaces the old one, the expanded panel's handlers too")
         window.clearHandlers(owner: first)
         CandidatePanel.shared.onCandidateSelected?(0)
         check(picked.last == "second:0", "the old owner cannot clear the new owner's handlers")
         window.clearHandlers(owner: second)
-        check(CandidatePanel.shared.onCandidateSelected == nil && CandidatePanel.shared.onPageRequested == nil,
+        check(CandidatePanel.shared.onCandidateSelected == nil && CandidatePanel.shared.onPageRequested == nil
+                  && CandidatePanel.shared.onGlobalCandidateSelected == nil
+                  && CandidatePanel.shared.onExpandedPanelAction == nil,
               "the owner clears its own handlers")
 
         // A caret rectangle the application did not give is replaced by the pointer.

@@ -236,4 +236,54 @@ func registerCandidateClickTests() {
         T.expectEqual(rig.window.lastContent?.page.items.map(\.text), ["拟", "逆", "腻"])
         T.expectEqual(rig.window.lastContent?.pageCurrent, 2)
     }
+    /// A composing answer with an open expanded panel (issue #69): three cells on the bar, two more.
+    func withPanel(_ revision: UInt64) -> KeyOutput {
+        var out = Reply.composing("ni", candidates: ["你", "尼", "泥"], revision: revision)
+        var view = ExpandedPanelInput()
+        view.candidateRevision = revision
+        view.allowed = true
+        view.expandable = true
+        view.open = true
+        view.columns = 3
+        view.row0Count = 3
+        view.highlighted = 3
+        view.cells = ["你", "尼", "泥", "呢", "妮"].map { CandidateItem(text: $0) }
+        view.places = (0..<5).map { ExpandedCellPlace(row: $0 / 3, column: $0 % 3) }
+        out.expanded = view
+        return out
+    }
+
+    T.test("panel: a cell click goes to the adapter that claimed the window last, with its revision") {
+        let rig = ScenarioRig()
+        rig.type(KC.n, answer: withPanel(3))
+        let a = rig.session
+        let factory = FakeSessionFactory(trace: rig.trace)
+        let otherAdapter = rig.makeAdapter(factory: factory)
+        let otherClient = rig.makeClient("B")
+        factory.pendingKeyScript = [withPanel(8)]
+        _ = otherAdapter.handleKeyDown(KeyInput(keyCode: KC.a), client: otherClient)
+        let b = factory.last!
+        let mark = rig.trace.count
+        T.expect(rig.window.userClicksPanelCell(globalIndex: 4))
+        T.expect(rig.trace.calls(of: b.sessionID, since: mark).contains(.selectGlobal(index: 4, revision: 8)))
+        T.expect(!rig.trace.calls(of: a.sessionID, since: mark).contains { if case .selectGlobal = $0 { return true } else { return false } })
+        T.expectEqual(otherClient.text, "妮")
+        T.expect(!rig.window.isVisible)
+    }
+
+    T.test("panel: the button goes to the engine with the bar's count, and its answer is drawn") {
+        let rig = ScenarioRig()
+        rig.window.supportsExpandedPanel = true
+        rig.type(KC.n, answer: withPanel(2))
+        var closed = withPanel(2)
+        closed.expanded?.open = false
+        rig.session.onPanelAction = { action in action == .close ? closed : nil }
+        let mark = rig.trace.count
+        T.expect(rig.window.userUsesPanel(.close))
+        T.expect(rig.trace.calls(of: rig.session.sessionID, since: mark)
+            .contains(.expandedPanel(.close, visible: true, count: 3, supported: true)))
+        T.expectEqual(rig.window.lastContent?.expanded?.open, false)
+        T.expectEqual(rig.client.markedString, "ni", "the composition stays")
+    }
 }
+

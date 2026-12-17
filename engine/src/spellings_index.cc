@@ -190,6 +190,7 @@ static std::vector<SpellingMatch> trie_prefix_search(
             m.type = type;
             m.credibility = ZHIYI_LOAD(float, sp + 11);
             m.input_key_len = prefix_pos;
+            m.fuzzy_groups = *(const uint16_t*)(sp + 9);
             results.push_back(std::move(m));
             sp += SPELLING_SIZE;
         }
@@ -251,6 +252,7 @@ static void append_trie_completions(
                 match.type = type;
                 match.credibility = ZHIYI_LOAD(float, spelling + 11);
                 match.input_key_len = current.key_length;
+                match.fuzzy_groups = *(const uint16_t*)(spelling + 9);
                 results->push_back(std::move(match));
                 spelling += SPELLING_SIZE;
             }

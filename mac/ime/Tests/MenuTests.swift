@@ -42,9 +42,10 @@ func registerMenuTests() {
         T.expectEqual(run(r, .pinyin), [.setPinyinStyle(.full)])
     }
 
-    T.test("menu: initials and shuangpin set their style, switching the mode when needed") {
+    // Windows 1.8.3 retired the initials-only item (#79): shuangpin is the other pinyin style.
+    T.test("menu: shuangpin sets its style, switching the mode when needed") {
         let a = rig { $0.inputMode = .pinyin }
-        T.expectEqual(run(a, .pinyinInitials), [.setPinyinStyle(.initials)])
+        T.expectEqual(run(a, .shuangpin), [.setPinyinStyle(.shuangpin)])
         let b = rig { $0.inputMode = .mixed }
         T.expectEqual(run(b, .shuangpin), [.switchInputMode(.pinyin), .setPinyinStyle(.shuangpin)])
     }

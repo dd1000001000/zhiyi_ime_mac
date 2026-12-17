@@ -20,6 +20,8 @@
 // Objective-C but through on_config_changed / on_candidates_changed, which hop to the main queue.
 #import "ZYBInternal.h"
 
+#import <CoreFoundation/CoreFoundation.h>
+#import <Foundation/Foundation.h>
 #import <os/log.h>
 
 #include <cerrno>
@@ -72,6 +74,19 @@ std::uint64_t usable_capabilities(std::uint64_t requested, bool background_refre
 }
 
 }  // namespace
+
+bool system_appearance_is_light() {
+    // The global domain as the other processes wrote it (the system writes it when the appearance
+    // changes); "Dark" or nothing (light, also the light phase of "Auto").
+    CFPreferencesAppSynchronize(kCFPreferencesAnyApplication);
+    CFPropertyListRef value =
+        CFPreferencesCopyAppValue(CFSTR("AppleInterfaceStyle"), kCFPreferencesAnyApplication);
+    const bool dark = value && CFGetTypeID(value) == CFStringGetTypeID() &&
+                      CFStringCompare(static_cast<CFStringRef>(value), CFSTR("Dark"),
+                                      kCFCompareCaseInsensitive) == kCFCompareEqualTo;
+    if (value) CFRelease(value);
+    return !dark;
+}
 
 bool laya_model_built() { return ZYB_LAYA_MODEL_BUILT != 0; }
 bool laya_enable_needs_log(bool laya_enable) { return laya_enable && !laya_model_built(); }
@@ -152,6 +167,10 @@ bool Core::start(const StartParams& params, StartFailure* failure) {
     ConfigStoreFailure config_failure = ConfigStoreFailure::kNone;
     // The parser reads only a skin's picture headers; here they are decoded (server_app.cc).
     store_.set_skin_image_check(check_skin_images);
+    // skin_light / skin_dark follow the system appearance (server_app.cc: Windows' app mode). Read
+    // on the writer's thread when it applies settings, and on any thread by appearance_changed.
+    store_.set_skin_light_mode(params.light_mode_for_testing ? params.light_mode_for_testing
+                                                             : SkinLoader::LightMode(system_appearance_is_light));
     if (!store_.initialize(cxxime::data_path("default.json"), cxxime::user_data_path("default.json"),
                            cxxime::data_path("themes.json"), &initial_config, &config_error,
                            &config_failure) ||
@@ -290,6 +309,17 @@ bool Core::start(const StartParams& params, StartFailure* failure) {
     patch_handler_set_ = true;
     mgr_.drop_legacy_initial_state();
 
+    // The WM_SETTINGCHANGE "ImmersiveColorSet" of the Windows server: the system tells every
+    // process when the appearance changes. Delivered on this (the main) thread's run loop, which is
+    // also where exit_sequence removes it, so none arrives after that.
+    appearance_observer_ = [[NSDistributedNotificationCenter defaultCenter]
+        addObserverForName:@"AppleInterfaceThemeChangedNotification"
+                    object:nil
+                     queue:nil
+                usingBlock:^(NSNotification*) {
+                  appearance_changed();
+                }];
+
     if (params.next_words_source) mgr_.set_next_words_source(params.next_words_source);
     if (background_refresh_) {
         // Called on a worker thread with no lock held: it only decides and queues to the main
@@ -366,6 +396,11 @@ void Core::stop() {
 // ServerApp::finalize and prepare_user_data_shutdown, for what this port has: the order of the
 // header (ZhiyiBridge.h, -stop). Each step only for what was started.
 void Core::exit_sequence() {
+    // Not a step: no appearance change may queue settings from here on.
+    if (appearance_observer_) {
+        [[NSDistributedNotificationCenter defaultCenter] removeObserver:appearance_observer_];
+        appearance_observer_ = nil;
+    }
     // First: no control request may run while the rest is taken down. stop() waits for the
     // handlers that run; they use the SessionManager and the settings writer, both running still
     // (a backup import or a mutation waits for the writer, which is stopped last).
@@ -514,6 +549,13 @@ bool Core::enqueue_patch(const std::string& merge_patch_json) {
     const nlohmann::json patch = nlohmann::json::parse(merge_patch_json, nullptr, false);
     if (!patch.is_object()) return false;
     return writer_.enqueue_patch(merge_patch_json);
+}
+
+void Core::appearance_changed() {
+    if (!running() || !store_.skin_mode_outdated()) return;
+    // An empty patch: the writer reads the settings again, and the skin loader takes the other
+    // skin (configDidChange follows).
+    if (!writer_.enqueue_patch("{}")) log_error("appearance change not queued");
 }
 
 std::string Core::runtime_json() const {

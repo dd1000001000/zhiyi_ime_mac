@@ -1,20 +1,21 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
-// What the Learning page does besides the downloads (PackLogic.swift) and the configuration rules
-// (SchemaLearning.swift): the entries of its menus, the preview, what a downloaded or removed pack
-// changes in the configuration; and the offline translator's part of the Models page: what a
-// downloaded or removed model changes and what its controls may do (settings/editor_translator.cc,
-// web_api_models.cc). The views are App/LearningPage.swift, App/LearningViews.swift and
-// App/ModelsViews.swift.
+// What the Learning page does besides the downloads (PackLogic.swift), the translation switch and
+// choice (ModelsController.setFeature; ModelRules) and the configuration rules (SchemaLearning.swift):
+// the entries of its menus, the preview, what a removed pack changes in the configuration, and the
+// built-in translator's card, which Windows 1.8.2 moved here from the Models page
+// (settings/web/pages/learning.js, web_api_models.cc translator_view). The views are
+// App/LearningPage.swift and App/LearningViews.swift.
 //
-// As Windows does (editor_translator.cc), the model is tried after the user turned it on or chose
-// another device, and after it was downloaded or imported: a model that does not translate is turned
-// off with a message, and on the graphics processor a few pages are timed there and on the CPU
-// (ModelTrials.swift). A change made elsewhere tries nothing.
+// As Windows does (R4), the model is tried after the translator was turned on (the switch, the
+// built-in model chosen while translation is on, a fallback to it) or another device was chosen, and
+// after an update of the model in use: a model that does not translate is turned off with a message
+// (never moved to the CPU), and on the graphics processor a few pages are timed there and on the CPU
+// (ModelTrials.swift). A change made elsewhere tries nothing. A download never turns the translator
+// on (R5).
 //
 // Not like Windows: the setting is saved at once, so it is on in the input method while the trial
-// runs. A translator switched off (elsewhere) while its model is on its way stays off when it
-// arrives, and is not tried.
+// runs.
 
 import Combine
 import Foundation
@@ -54,16 +55,19 @@ enum LearningMenus {
     /// whatever it is: Windows shows Off for a language without its pack and saves that; here the
     /// setting is only changed by a choice, so the menu shows what is set.
     /// `byPlugin`: the languages the chosen translation plugin's manifest lists for `source`
-    /// (models::target_offered).
+    /// (models::target_offered), also while translation is off (`translationOff`: they are marked
+    /// so, learning.target_translate_off).
     static func languages(source: String, selected: String, installed: [String], ready: Bool,
-                          byPlugin: [String] = []) -> [LanguageChoice] {
+                          byPlugin: [String] = [], translationOff: Bool = false) -> [LanguageChoice] {
         var out = [LanguageChoice(code: "", title: .key("learning.off"), enabled: true)]
         for target in GlossaryCatalog.targets(of: source) {
             let here = ready && installed.contains(target)
             let plugin = byPlugin.contains(target)
             var title = LocalText.key("lang." + target)
             if ready && !here {
-                title = .joined([title, .key(plugin ? "learning.by_plugin" : "learning.not_downloaded")], separator: "")
+                var mark: [LocalText] = [.key(plugin ? "learning.by_plugin" : "learning.not_downloaded")]
+                if plugin && translationOff { mark.append(.key("learning.target_translate_off")) }
+                title = .joined([title] + mark, separator: "")
             }
             out.append(LanguageChoice(code: target, title: title, enabled: here || plugin))
         }
@@ -98,6 +102,16 @@ struct GlossPreview: Equatable, Sendable {
 
     /// What was typed.
     var typed: String { source == "en" ? "light" : "shijian" }
+
+    /// A gloss as the horizontal preview wraps it (learning.js keepTogether, as the candidate window
+    /// does): a part of speech stays with its word, and " · " with the word before it.
+    static func keptTogether(_ gloss: String) -> String {
+        var out = gloss.replacingOccurrences(of: " \u{00B7} ", with: "\u{00A0}\u{00B7} ")
+        // "n. word": the part of speech at the start or after "· " is held to what follows.
+        out = out.replacingOccurrences(of: #"(^|\x{00B7} )([a-z]+\.) "#, with: "$1$2\u{00A0}",
+                                       options: .regularExpression)
+        return out
+    }
 
     private static func samples(_ source: String) -> [(text: String, syllables: String)] {
         source == "en" ? [("light", ""), ("lights", ""), ("lighting", "")]
@@ -134,8 +148,6 @@ final class LearningController: ObservableObject {
 
     /// The pack the preview read last, and which file that was.
     private var cached: (identity: String, glossary: GlossaryReader?)?
-    /// model.translatorSwitchOffs as it was when the download or import of the model was started.
-    private var switchOffsAtStart: Int?
 
     /// Whether the input method around the program has the translator. A program that is not inside
     /// an input method (a build directory) cannot tell and leaves it usable, as the recommendation
@@ -158,10 +170,6 @@ final class LearningController: ObservableObject {
             if key == LearningKeys.translator || key == LearningKeys.device { self?.tryTranslator() }
         }
         packs.events = { [weak self] in self?.handle($0) }
-        packs.translatorInstallStarted = { [weak self] in
-            guard let self else { return }
-            switchOffsAtStart = self.model.translatorSwitchOffs
-        }
     }
 
     // MARK: The translation plugin's languages
@@ -172,7 +180,8 @@ final class LearningController: ObservableObject {
     }
 
     /// The languages the chosen translation plugin's manifest lists for the candidates of `source`;
-    /// none without such a plugin (models_translate_targets of editor_models_panel.cc).
+    /// none without such a plugin. A plugin kept while translation is off counts too
+    /// (models_translate_targets of editor_models_panel.cc, Windows 1.8.2).
     func pluginTargets(of source: String) -> [String] {
         guard let id = translationPlugin,
               let row = plugins.first(where: { $0.id == id && $0.valid && $0.declares.contains("translate") }),
@@ -190,18 +199,8 @@ final class LearningController: ObservableObject {
     func handle(_ event: PackEvent) {
         switch event {
         case .installed(.translator):
-            // Downloaded to be used: on, and on a device this Mac knows (kMtInstalledMessage). Not
-            // while a plugin translates (web_api_models.cc: the row keeps its plugin).
-            guard hasTranslator, translationPlugin == nil else { return }
-            // Switched off while the model was on its way: it stays off.
-            if let atStart = switchOffsAtStart, atStart != model.translatorSwitchOffs { return }
-            model.set(LearningKeys.translator, .bool(true))
-            if !ConfigSchema.translatorDevices.contains(model.string("learning.translator_device")) {
-                model.set(LearningKeys.device, .string(ConfigSchema.translatorDevices[0]))
-            }
-            tryTranslator()
-        case .removed(.translator):
-            if model.bool("learning.translator") { model.set(LearningKeys.translator, .bool(false)) }
+            // Nothing is turned on (R5); an update of the model in use must run there.
+            if inUse { tryTranslator() }
         case let .removed(.glossary(id)):
             // A removed language falls back to Off, unless the translation plugin still has it.
             for source in GlossaryCatalog.sources {
@@ -212,8 +211,8 @@ final class LearningController: ObservableObject {
                     model.set(key, .string(""))
                 }
             }
-        case .installed, .removed, .voicePackageChosen:
-            break  // a new language changes no setting; the voice models are VoiceController's
+        case .installed, .removed:
+            break  // a new language changes no setting; a removed translator is ModelsController's (R6)
         }
     }
 
@@ -250,8 +249,16 @@ final class LearningController: ObservableObject {
 
     // MARK: What the page says
 
-    /// The plugin that translates instead of the built-in model; the model's controls wait then.
-    var translationPlugin: String? { ModelRules.plugin(.translate, in: model.document) }
+    /// The chosen translation plugin, translating now or kept while translation is off.
+    var translationPlugin: String? { RoleValue.plugin(of: ModelRules.choiceValue(.translate, in: model.document)) }
+
+    /// Translation is on (feature_on): a chosen plugin, or the translator with a device.
+    var translationOn: Bool { ModelRules.featureOn(.translate, in: model.document) }
+
+    /// The built-in translator translates now: chosen, and translation on.
+    private var inUse: Bool {
+        translationOn && ModelRules.choiceValue(.translate, in: model.document) == RoleValue.translator
+    }
 
     /// The card's line: while the model is tried it says only that.
     var translatorStatus: LocalText { testing ? .key("learning.translator_testing") : packs.translator.status }
@@ -303,10 +310,19 @@ final class LearningController: ObservableObject {
         return out
     }
 
-    /// A language is chosen and the candidate window is horizontal, where translations are not shown.
-    var layoutHidesTranslations: Bool {
-        model.string("style.layout") == "horizontal" && GlossaryCatalog.sources.contains { !chosen($0).isEmpty }
+    /// What the translation card needs first (renderTranslator of learning.js): a language pack (a
+    /// translation model alone offers no language), or a language chosen while translation is on.
+    var targetHint: LocalText? {
+        guard packs.ready else { return nil }
+        let anyPack = GlossaryCatalog.sources.contains { !packs.installedTargets(of: $0).isEmpty }
+        if !anyPack && translationPlugin == nil { return .key("learning.need_lang_pack") }
+        if GlossaryCatalog.sources.allSatisfy({ chosen($0).isEmpty }) && translationOn { return .key("learning.need_target") }
+        return nil
     }
+
+    /// The built-in translator's card while a plugin is chosen: it does not run then
+    /// (learning.translator_not_used); its buttons still work.
+    var translatorNotUsed: Bool { translationPlugin != nil }
 
     // MARK: The offline translator's card
 
@@ -321,23 +337,25 @@ final class LearningController: ObservableObject {
     }
 
     /// Download, Check, Update, or Cancel. Without the program only Cancel does anything useful; and
-    /// while a package of the model is being opened, which may bring the same. Windows shows no
-    /// button while the model is tried (nor Remove, and the import waits).
+    /// while a package that may bring the model is being opened. Windows shows no button while the
+    /// model is tried (nor Remove, and the import waits). A chosen plugin greys none of them: the card
+    /// manages the download whatever translates (translator_view).
     var canPressTranslator: Bool {
         if testing { return false }
         switch packs.translator.button {
         case .cancel: return true
         case .checking: return false
         case .download, .check, .update:
-            return hasTranslator && translationPlugin == nil && !packs.importing.contains(.translator)
+            return hasTranslator && !packs.importing.contains(.translator) && !packs.importing.contains(.learning)
         }
     }
 
-    var canImportTranslator: Bool { hasTranslator && translationPlugin == nil && !testing && packs.canImport(.translator) }
+    /// The Learning page's one "Import from file…" (a language pack or the translation model).
+    var canImport: Bool { !testing && packs.canImport(.learning) }
 
-    /// Also without the program (what was downloaded can be deleted), but not while a package of
-    /// this model is being opened: its question would replace this one.
+    /// Also without the program (what was downloaded can be deleted), but not while a package that
+    /// may bring the model is being opened: its question would replace this one.
     var canRemoveTranslator: Bool {
-        packs.translator.canRemove && translationPlugin == nil && !testing && !packs.importing.contains(.translator)
+        packs.translator.canRemove && !testing && !packs.importing.contains(.translator) && !packs.importing.contains(.learning)
     }
 }

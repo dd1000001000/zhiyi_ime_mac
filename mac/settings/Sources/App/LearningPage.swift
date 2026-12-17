@@ -1,9 +1,11 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
-// The Learning page (settings/editor_learning_panel.cc, editor_translator.cc;
-// docs/learning-mode.md). The configuration controls are here; the preview, the language pack rows
-// and the alerts are LearningViews.swift, what they do Core/PackLogic.swift and
-// Core/LearningLogic.swift. The offline translator is on the Models page, as on Windows.
+// The Learning page (settings/web/pages/learning.js, Windows 1.8.2; docs/learning-mode.md): the
+// translation languages, the translation switch and what translates now, the preview, the language
+// packs, and the built-in translator's card, which Windows 1.8.2 moved here from the Models page. One
+// "Import from file…" takes a language pack or the translation model, whichever the package is. The
+// preview, the language pack rows, the translator's rows and the alerts are LearningViews.swift; what
+// they do Core/PackLogic.swift, Core/LearningLogic.swift and Core/ModelsLogic.swift.
 
 import AppKit
 import SwiftUI
@@ -19,7 +21,7 @@ struct LearningPage: View {
         PageScaffold(title: text.tr("nav.learning")) {
             Section(text.tr("learning.card_translation")) {
                 // A language without a pack is greyed in its menu, unless the chosen translation
-                // plugin has it. Choosing one makes the candidate window vertical (LearningRules).
+                // plugin has it (also while translation is off).
                 LanguagePicker(title: text.tr("learning.chinese"), source: "zh",
                                selection: model.choiceBinding("learning.chinese_target"))
                     .searchAnchor("chinese-target")
@@ -28,6 +30,12 @@ struct LearningPage: View {
                     .searchAnchor("english-target")
                 HintText(text.tr("learning.hint"))
                 LearningNotes()
+                // R3: off while the choice cannot serve, the switch waits (download the model first).
+                HintedToggle(title: text.tr("learning.translator_switch"), hint: text.tr("learning.translator_switch_desc"),
+                             isOn: model.featureBinding("learning.translator"))
+                    .disabled(!model.isEnabled("learning.translator"))
+                    .searchAnchor("translator-switch")
+                ModelUsingLine(role: .translate)
                 GlossPreviewView()
                 HintedToggle(title: text.tr("learning.digits_translation"), hint: text.tr("learning.keys_hint"),
                              isOn: model.boolBinding("learning.digits_type_translation"))
@@ -36,8 +44,16 @@ struct LearningPage: View {
                 HintText(text.tr("mac.learning.control_digits"))
             }
             LanguagePackSection()
+            Section {
+                TranslatorModelRows()
+            } header: {
+                Text(text.tr("learning.card_translator_builtin"))
+            } footer: {
+                HintText(text.tr("learning.card_translator_builtin_hint"))
+            }
         }
         .modifier(LearningAlerts())
+        .modifier(ModelsDialogs())
         .task { await packs.load() }
         // The translation plugin's languages are in the list of installed plugins; a plugin may
         // have changed while away.

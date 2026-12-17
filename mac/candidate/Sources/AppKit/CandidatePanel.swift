@@ -21,6 +21,12 @@ final class CandidatePanel: NSPanel {
     var onCandidateHovered: ((Int?) -> Void)?
     /// A page button was clicked.
     var onPageRequested: ((CandidatePageDirection) -> Void)?
+    /// Issue #69: a cell of the expanded panel after the page was clicked (its global index; the
+    /// page's own candidates come through `onCandidateSelected`).
+    var onGlobalCandidateSelected: ((Int) -> Void)?
+    /// Issue #69: the panel's button was clicked (open / close), or the wheel stepped over the open
+    /// panel (step next / previous).
+    var onExpandedPanelAction: ((ExpandedPanelAction) -> Void)?
 
     private let panelView = CandidatePanelView(frame: .zero)
     /// The content view of the window: the material behind `panelView`, made once.
@@ -48,6 +54,8 @@ final class CandidatePanel: NSPanel {
     private(set) var layout = CandidateWindowLayout()
 
     private var input = CandidateWindowInput(page: CandidatePageInput())
+    /// What the window keeps between frames: the translations' lines, the open panel's size.
+    private var memory = CandidateWindowMemory()
     private var placement = CandidatePlacementTracker()
     /// Where the caret was when the window was last shown or moved, in screen coordinates.
     private var lastCaretRect: CGRect?
@@ -80,6 +88,8 @@ final class CandidatePanel: NSPanel {
         self.contentView = backdrop
         panelView.onCandidateClicked = { [weak self] index in self?.onCandidateSelected?(index) }
         panelView.onPageRequested = { [weak self] direction in self?.onPageRequested?(direction) }
+        panelView.onGlobalCandidateClicked = { [weak self] index in self?.onGlobalCandidateSelected?(index) }
+        panelView.onExpandedPanelAction = { [weak self] action in self?.onExpandedPanelAction?(action) }
         panelView.onHoverChanged = { [weak self] index in self?.onCandidateHovered?(index) }
         // "Reduce transparency" and "Increase contrast" change the window while it shows, without a restart.
         displayObserver = DisplayOptionsObserver { [weak self] _ in self?.relayout() }
@@ -125,8 +135,10 @@ final class CandidatePanel: NSPanel {
     /// that it stays by the caret. Nothing is shown until `show(caretRect:clientWindowLevel:)`.
     ///
     /// `pageCurrent` / `pageTotal` are the page numbers of the engine (1 and 1 when unknown).
+    /// `expanded`: the expanded panel as the engine describes it (issue #69); nil without one.
     func update(page: CandidatePageInput, pageCurrent: Int = 1, pageTotal: Int = 1,
-                preedit: PreeditInput? = nil, letterLabels: Bool = false, auxError: Bool = false) {
+                preedit: PreeditInput? = nil, letterLabels: Bool = false, auxError: Bool = false,
+                expanded: ExpandedPanelInput? = nil) {
         // A cursor that moved inside an unchanged preedit shows in its accent colour for a moment.
         if let preedit, let previous = previousPreedit, previous.text == preedit.text,
            previous.cursor != preedit.cursor {
@@ -139,7 +151,8 @@ final class CandidatePanel: NSPanel {
 
         panelView.updateSparkle(items: page.items)
         input = CandidateWindowInput(page: page, pageCurrent: pageCurrent, pageTotal: pageTotal,
-                                     preedit: preedit, letterLabels: letterLabels, auxError: auxError)
+                                     preedit: preedit, letterLabels: letterLabels, auxError: auxError,
+                                     expanded: expanded)
         relayout()
     }
 
@@ -174,8 +187,17 @@ final class CandidatePanel: NSPanel {
         let palette = options.increaseContrast
             ? HighContrastPalette.systemColors(appearance: effectiveAppearance) : nil
         let theme = configuredTheme.forRendering(highContrast: palette)
+        memory.prepare(&effectiveInput, style: style)
         layout = calculateCandidateWindowLayout(effectiveInput, style: style, theme: theme,
                                                 measurer: measurer)
+        // The expanded panel just opened: as many grid rows as fit by the caret (at least two),
+        // then laid out again with them. Its width stays from now on.
+        if memory.record(layout, fitGridRows: { [self] in fittedGridRows($0) }) {
+            memory.prepare(&effectiveInput, style: style)
+            layout = calculateCandidateWindowLayout(effectiveInput, style: style, theme: theme,
+                                                    measurer: measurer)
+            _ = memory.record(layout, fitGridRows: { $0.gridRows })
+        }
         backdrop.apply(surface: surface,
                        radius: style.skinApplied ? layout.config.roundCornerEx : PanelGlass.cornerRadius)
         panelView.surface = surface
@@ -199,8 +221,10 @@ final class CandidatePanel: NSPanel {
             skinOverlays.hide()
             return
         }
+        // Decorations under the Dock or the menu bar are not shown (Windows 1.8.2: the work area).
         skinOverlays.show(around: self, skin: skin, pictures: pictures,
-                          scale: NSScreen.screens[index].backingScaleFactor, monitor: frames[index],
+                          scale: NSScreen.screens[index].backingScaleFactor,
+                          monitor: NSScreen.screens[index].visibleFrame,
                           aboveCaret: placement.side == .above, caret: lastCaretRect,
                           cornerRadius: layout.config.roundCornerEx)
     }
@@ -238,6 +262,7 @@ final class CandidatePanel: NSPanel {
     func hide() {
         skinOverlays.hide()
         orderOut(nil)
+        memory.hidden()
     }
 
     /// Forgets above / below, for a new input context. Hiding the window does not do this: the
@@ -255,12 +280,21 @@ final class CandidatePanel: NSPanel {
     /// are drawn above a floating panel.
     private func usableAreas() -> [CGRect] { NSScreen.screens.map(\.visibleFrame) }
 
-    /// The width of the screen the caret is on (the main screen without a caret), for the width
-    /// limit of the layout.
+    /// The width of the visible area of the screen the caret is on (the main screen without a
+    /// caret), for the width limit of the layout.
     private func currentScreenWidth() -> CGFloat {
-        let fallback = NSScreen.main?.frame.width ?? screens().first?.width ?? 0
+        let fallback = NSScreen.main?.visibleFrame.width ?? usableAreas().first?.width ?? 0
         guard let caret = lastCaretRect else { return fallback }
-        return layoutScreenWidth(caretRect: caret, screens: screens(), fallback: fallback)
+        return layoutScreenWidth(caretRect: caret, screens: screens(), usable: usableAreas(), fallback: fallback)
+    }
+
+    /// The grid rows of a panel that just opened that fit by the caret (`fitExpandedPanel`); the
+    /// rows laid out when there is no caret yet.
+    private func fittedGridRows(_ layout: CandidateWindowLayout) -> Int {
+        guard let caret = lastCaretRect else { return layout.gridRows }
+        return placement.fitExpandedRows(caretRect: caret, fullHeight: layout.size.height,
+                                         rowPitch: layout.gridRowPitch, wanted: layout.gridRows,
+                                         screens: screens(), usable: usableAreas()) ?? layout.gridRows
     }
 
     /// The caret moved to a screen of another width: the width limit of the layout changes.
@@ -271,7 +305,8 @@ final class CandidatePanel: NSPanel {
     private func placementOrigin(for caretRect: CGRect, size: CGSize) -> CGPoint? {
         let frames = screens()
         let scale = screenIndex(for: caretRect, in: frames).map { NSScreen.screens[$0].backingScaleFactor } ?? 1
+        // The open expanded panel keeps its side: it grows away from the caret instead.
         return placement.place(caretRect: caretRect, size: size, screens: frames, usable: usableAreas(),
-                               pixelScale: scale)?.origin
+                               pixelScale: scale, keepSide: layout.expandedOpen)?.origin
     }
 }

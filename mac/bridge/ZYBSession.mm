@@ -133,6 +133,24 @@ NSString* context_tail(NSString* text) {
          candidateWindowVisible:(BOOL)candidateWindowVisible
           visibleCandidateCount:(uint32_t)visibleCandidateCount
                    wasComposing:(BOOL)wasComposing {
+    return [self processKeyCode:keyCode
+                      modifiers:modifiers
+                        isKeyUp:isKeyUp
+         candidateWindowVisible:candidateWindowVisible
+          visibleCandidateCount:visibleCandidateCount
+                   wasComposing:wasComposing
+                      caretText:ZYBCaretText{}
+         expandedPanelSupported:NO];
+}
+
+- (ZYBKeyResult*)processKeyCode:(uint32_t)keyCode
+                      modifiers:(ZYBKeyModifiers)modifiers
+                        isKeyUp:(BOOL)isKeyUp
+         candidateWindowVisible:(BOOL)candidateWindowVisible
+          visibleCandidateCount:(uint32_t)visibleCandidateCount
+                   wasComposing:(BOOL)wasComposing
+                      caretText:(ZYBCaretText)caretText
+         expandedPanelSupported:(BOOL)expandedPanelSupported {
     zhiyi::mac::KeyDispatchInput input;
     input.session_id = _sessionID;
     input.event.keycode = keyCode;
@@ -143,6 +161,12 @@ NSString* context_tail(NSString* text) {
     input.candidate_panel_visible = candidateWindowVisible;
     input.shell_visible_count = visibleCandidateCount;
     input.was_composing = wasComposing;
+    // cxxime::caret_text's reading of the request's fields: "read" wins over "before only".
+    input.caret.readable = (caretText.flags & ZYBCaretTextRead) != 0;
+    input.caret.before_only = !input.caret.readable && (caretText.flags & ZYBCaretTextBeforeOnly) != 0;
+    input.caret.before = input.caret.before_known() ? caretText.before : 0;
+    input.caret.after = input.caret.readable ? caretText.after : 0;
+    input.expand_supported = expandedPanelSupported;
     zhiyi::mac::VoiceHooks* voice = [self voiceInput];
     return [self keyResultFrom:[input, voice](SessionManager& sessions) {
       return zhiyi::mac::dispatch_process_key(sessions, input, voice);
@@ -153,6 +177,27 @@ NSString* context_tail(NSString* text) {
     const uint32_t id = _sessionID;
     return [self keyResultFrom:[id, index, revision](SessionManager& sessions) {
       return zhiyi::mac::dispatch_select_candidate(sessions, id, static_cast<int>(index), revision);
+    }];
+}
+
+- (ZYBKeyResult*)selectGlobalCandidateAtIndex:(NSInteger)globalIndex revision:(uint64_t)revision {
+    const uint32_t id = _sessionID;
+    // An index the engine cannot have is refused there (out of the panel's range).
+    const int index = static_cast<int>(std::clamp<NSInteger>(globalIndex, -1, INT32_MAX));
+    return [self keyResultFrom:[id, index, revision](SessionManager& sessions) {
+      return zhiyi::mac::dispatch_select_global_candidate(sessions, id, index, revision);
+    }];
+}
+
+- (ZYBKeyResult*)expandedPanelAction:(ZYBExpandedPanelAction)action
+              candidateWindowVisible:(BOOL)candidateWindowVisible
+               visibleCandidateCount:(uint32_t)visibleCandidateCount
+              expandedPanelSupported:(BOOL)expandedPanelSupported {
+    const uint32_t id = _sessionID;
+    const auto engine_action = static_cast<cxxime::ExpandedPanelAction>(action);
+    return [self keyResultFrom:[=](SessionManager& sessions) {
+      return zhiyi::mac::dispatch_expanded_panel(sessions, id, engine_action, candidateWindowVisible,
+                                                 visibleCandidateCount, expandedPanelSupported);
     }];
 }
 
@@ -243,8 +288,9 @@ NSString* context_tail(NSString* text) {
 }
 
 - (ZYBStatusResult*)setPinyinStyle:(ZYBPinyinStyle)style {
-    // SET_INPUT_STYLE bits: none full pinyin, bit 1 initials, bit 2 shuangpin.
-    const uint32_t bits = style == ZYBPinyinStyleShuangpin ? 4u : style == ZYBPinyinStyleInitials ? 2u : 0u;
+    // SET_INPUT_STYLE bits: none full pinyin, bit 2 shuangpin. The initials style is gone (#79):
+    // it is full pinyin.
+    const uint32_t bits = style == ZYBPinyinStyleShuangpin ? 4u : 0u;
     const uint32_t id = _sessionID;
     return [self statusResultFrom:[id, bits](SessionManager& sessions) {
       return zhiyi::mac::dispatch_set_input_style(sessions, id, bits);

@@ -47,7 +47,8 @@ func registerMenuTests() {
         T.expectEqual(menu(.pinyin, prepare: { $0.imeStatus.inputMode = .wubi }).calls,
                       [.switchInputMode(.pinyin), .setPinyinStyle(.full)])
         T.expectEqual(menu(.pinyin).calls, [.setPinyinStyle(.full)], "already pinyin: only the style")
-        T.expectEqual(menu(.pinyinInitials).calls, [.setPinyinStyle(.initials)])
+        // Windows 1.8.3 retired the initials-only item (#79).
+        T.expectEqual(menu(.shuangpin).calls, [.setPinyinStyle(.shuangpin)], "already pinyin: only the style")
         T.expectEqual(menu(.shuangpin, prepare: { $0.imeStatus.inputMode = .wubi }).calls,
                       [.switchInputMode(.pinyin), .setPinyinStyle(.shuangpin)])
         T.expectEqual(menu(.wubi).calls, [.switchInputMode(.wubi)])
