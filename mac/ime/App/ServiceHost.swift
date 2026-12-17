@@ -39,7 +39,7 @@ final class ServiceHost {
     /// and wheel steps (PanelCandidateWindow.supportsExpandedPanel).
     static let clientCapabilities: ZYBClientCapabilities = [
         .segmentedSelection, .segmentedPreeditPresentation, .candidateRefresh, .nextWords,
-        .auxCode, .longContext, .expandedPanel,
+        .auxCode, .longContext, .expandedPanel, .nextWordKeys,
     ]
 
     let identity: ProductIdentity

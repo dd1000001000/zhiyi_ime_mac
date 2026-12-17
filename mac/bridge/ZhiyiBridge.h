@@ -115,6 +115,10 @@ typedef NS_OPTIONS(uint64_t, ZYBClientCapabilities) {
     // (-selectGlobalCandidateAtIndex:revision:), its button and its wheel steps
     // (-expandedPanelAction:...). Without it Down stays "next candidate".
     ZYBClientCapabilityExpandedPanel = 1ULL << 8,
+    // Issue #87: the arrow keys move a highlight over shown next words and Space types it. The
+    // shell then tells with every key whether its window shows them (candidateWindowVisible) and
+    // draws a next-word page with ZYBCandidatePage.highlighted -1 without a highlight.
+    ZYBClientCapabilityNextWordKeys = 1ULL << 9,
 };
 
 // Issue #69: cxxime::ExpandedPanelAction, what the panel's button or the wheel on it asks.

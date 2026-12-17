@@ -373,9 +373,12 @@ func registerKeyDownTests() {
         T.expectEqual(told?.modifiers, [.capsLock], "or the engine would take the lock for off")
     }
 
-    T.test("passed key: not before a digit or Esc for next words that are shown") {
-        // The key of "a key passed" would close them, and the digit would pick nothing.
-        for (keyCode, virtualKey) in [(UInt16(18), UInt32(0x31)), (UInt16(53), VK.escape), (KC.delete, VK.back)] {
+    T.test("passed key: not before a digit, Esc, an arrow key or Space for next words that are shown") {
+        // The key of "a key passed" would close them, and the digit would pick nothing; an arrow
+        // key moves the highlight over them and Space types it (issue #87).
+        for (keyCode, virtualKey) in [(UInt16(18), UInt32(0x31)), (UInt16(53), VK.escape), (KC.delete, VK.back),
+                                      (UInt16(123), VK.left), (UInt16(126), VK.up), (UInt16(124), VK.right),
+                                      (UInt16(125), VK.down), (UInt16(49), VK.space)] {
             let world = World()
             world.settings.showsNextWords = true
             let r = Rig(world: world)

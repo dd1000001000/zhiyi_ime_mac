@@ -331,7 +331,11 @@ final class InputAdapter {
         else { return false }
         // A digit that picked no next word went on to the engine and the application: the engine
         // has seen a key since the shortcut (`tellEngineAKeyPassed`).
-        if !down.eaten, (0x30...0x39).contains(virtualKey) { keyPassedEngine = false }
+        // The same for an arrow key or Space the next words left to the application (issue #87).
+        if !down.eaten, (0x30...0x39).contains(virtualKey)
+            || [VK.left, VK.up, VK.right, VK.down, VK.space].contains(virtualKey) {
+            keyPassedEngine = false
+        }
         // The engine could not use the key, or there is no engine. The engine's own "rejected
         // while composing" answer is eaten already (`down.eaten`). A failure of the bridge (an
         // exception it swallowed) is not: while marked text is open the key is eaten all the same,
@@ -1480,6 +1484,9 @@ final class InputAdapter {
         // engine seeing it (SessionManager::process_key): the shortcut is still to be told,
         // before the key after. Words that are only awaited were already dropped above.
         if isPredicting, virtualKey == VK.escape || (0x30...0x39).contains(virtualKey) { return }
+        // Issue #87: nor before an arrow key or Space, which move the highlight over the shown
+        // words or type the highlighted one (the engine closes them itself for those it leaves).
+        if isPredicting, [VK.left, VK.up, VK.right, VK.down, VK.space].contains(virtualKey) { return }
         keyPassedEngine = false
         guard !isComposing, let session = currentSession else { return }
         // The lock as it is: the engine takes the state of the Caps Lock from every key down.

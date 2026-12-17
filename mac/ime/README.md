@@ -228,7 +228,9 @@ gives the engine every shortcut, so Ctrl+A, then Backspace, keeps what was learn
 remembers a key of steps 4 and 5, and a press of Command (a shortcut of the application's menu
 sends no `keyDown` to IMK), and before the next key it sends one key down of `VK.noKey` with the
 state of the lock. Nothing is called at the shortcut itself. Not sent while composing. Before a
-digit or Esc while next words are up it waits for the key after: the session may answer those
+digit, Esc, an arrow key or Space while next words are up (issue #87: the arrow keys move a
+highlight over them, Space types it, while the window shows them) it waits for the key after: the
+session may answer those
 without the engine (a pick, Esc closing the words), which would then still not know of the shortcut;
 a digit that was not taken did reach the engine, so nothing is sent after it. A later commit forgets
 it. One difference follows: Command

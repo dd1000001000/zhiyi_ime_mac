@@ -93,7 +93,7 @@ enum SelfTest {
         // window draws the expanded panel (issue #69).
         report.check(ServiceHost.clientCapabilities.contains([.segmentedSelection, .segmentedPreeditPresentation,
                                                               .candidateRefresh, .nextWords,
-                                                              .auxCode, .longContext, .expandedPanel]),
+                                                              .auxCode, .longContext, .expandedPanel, .nextWordKeys]),
                      "the sessions ask for the refresh and the next words, and draw the expanded panel")
         // ... and the service runs the workers that answer them: without `backgroundRefresh` the
         // bridge drops both bits of every session (usable_capabilities), and next words never come.

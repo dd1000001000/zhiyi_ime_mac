@@ -16,6 +16,7 @@
 #include <cxxime/config.h>
 #include <cxxime/context_budget.h>
 #include <cxxime/ime_menu.h>
+#include <cxxime/ipc_protocol.h>
 #include <cxxime/model_provider.h>
 
 #include <zhiyi/paths.h>
@@ -91,6 +92,13 @@ bool is_state_command(cxxime::ImeMenuCommand command) {
 }  // namespace
 
 // ---------------------------------------------------------------------------------------------
+
+// The shell's capability bits are the engine's (shared/include/cxxime/ipc_protocol.h).
+static_assert(static_cast<std::uint64_t>(ZYBClientCapabilityExpandedPanel) ==
+                  cxxime::kClientCapabilityExpandedPanel &&
+              static_cast<std::uint64_t>(ZYBClientCapabilityNextWordKeys) ==
+                  cxxime::kClientCapabilityNextWordKeys,
+              "ZYBClientCapabilities follows ipc_protocol.h");
 
 @implementation ZYBServiceConfiguration {
     NSArray<NSString*>* (^_nextWordsSourceForTesting)(NSString*);

@@ -140,7 +140,7 @@ void test_invalid_answers() {
     CHECK(fails(r));
 
     r = composing_answer("nihao");
-    r.preedit_presentation_flags = 16;  // a flag nobody knows
+    r.preedit_presentation_flags = 1u << 5;  // a flag nobody knows (1 << 4 is NoHighlight, #87)
     CHECK(fails(r));
 
     // The aux-code suffix: its flag and its length together, the error flag only with them.
@@ -327,6 +327,15 @@ void test_eaten() {
     CHECK(!words.eaten);
     CHECK(words.presentation.candidates.items.size() == 2);
     CHECK(decode_process_key_result(r, true, false).eaten);
+    CHECK(words.presentation.candidates.highlighted == 0);
+    // Issue #87: next words before an arrow key have no highlight (NoHighlight).
+    r.preedit_presentation_flags = cxxime::preedit_presentation_flag(cxxime::PreeditPresentationFlag::NoHighlight);
+    r.presentation.highlighted = -1;
+    words = decode_process_key_result(r, false, false);
+    CHECK(words.status == cxxime::IPCStatus::OK && words.predicting);
+    CHECK(words.presentation.candidates.highlighted == -1);
+    r.preedit_presentation_flags = 0;
+    r.presentation.highlighted = 0;
     // predicting while composing is not next words.
     r.composing = true;
     CHECK(!decode_process_key_result(r, false, false).predicting);

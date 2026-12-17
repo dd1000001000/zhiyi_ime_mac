@@ -76,11 +76,14 @@ bool decode_presentation(const ProcessKeyResult& result, DecodedPresentation* ou
         cxxime::preedit_presentation_flag(cxxime::PreeditPresentationFlag::AuxSuffix);
     constexpr std::uint32_t kAuxErrorFlag =
         cxxime::preedit_presentation_flag(cxxime::PreeditPresentationFlag::AuxError);
+    constexpr std::uint32_t kNoHighlightFlag =
+        cxxime::preedit_presentation_flag(cxxime::PreeditPresentationFlag::NoHighlight);
     if (result.converted_prefix_bytes > result.preedit_cursor || focused_start > focused_end ||
         focused_start < result.converted_prefix_bytes || focused_end > preedit.size() ||
         !valid_text(preedit) || preedit.size() >= kPreeditFieldSize ||
         (result.preedit_presentation_flags &
-         ~(kSyllableBoundaryFlag | kLetterLabelsFlag | kAuxSuffixFlag | kAuxErrorFlag)) != 0) {
+         ~(kSyllableBoundaryFlag | kLetterLabelsFlag | kAuxSuffixFlag | kAuxErrorFlag |
+           kNoHighlightFlag)) != 0) {
         return false;
     }
     // The aux suffix, as engine_response.cpp checks it: flag and length together (AuxError only
@@ -190,7 +193,10 @@ bool decode_presentation(const ProcessKeyResult& result, DecodedPresentation* ou
     page.extent.complete = source.extent.complete;
     const int highlighted = source.highlighted >= 0 ? source.highlighted : 0;
     // Aux codes matching nothing: no candidate is chosen (Space and the digits do nothing).
-    page.highlighted = count > 0 && !out->aux_error ? highlighted : -1;
+    // Issue #87: next words before an arrow key have no highlight (NoHighlight; engine_response.cpp
+    // makes it -1 the same way).
+    const bool no_highlight = (result.preedit_presentation_flags & kNoHighlightFlag) != 0;
+    page.highlighted = count > 0 && !out->aux_error && !no_highlight ? highlighted : -1;
     page.items.reserve(count);
     for (std::size_t index = 0; index < count; ++index) {
         cxxime::CandidatePresentationItem item = source.items[index];
@@ -387,9 +393,12 @@ KeyDispatchOutput dispatch_process_key(SessionManager& sessions, const KeyDispat
     ui.local_visible_candidate_count = input.shell_visible_count;
     const std::uint32_t visible_candidate_count = cxxime::candidate_ui_visible_count(ui, 0);
 
+    // Issue #87: the arrow keys and Space work on next words only when the shell shows them (the
+    // server's page_shown = presenter != NONE).
     const ProcessKeyResult r = sessions.process_key(input.session_id, input.event,
                                                     visible_candidate_count, input.caret,
-                                                    input.expand_supported);
+                                                    input.expand_supported,
+                                                    input.candidate_panel_visible);
 
     const bool key_handled = is_key_handled_result(r);
     // Voice (voice_service.h): the voice key starts or stops recording; Esc while recording drops

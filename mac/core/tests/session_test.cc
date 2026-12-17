@@ -1869,6 +1869,119 @@ void test_next_words_through_the_notifier() {
 }
 
 
+// Issue #87: a session with kClientCapabilityNextWordKeys moves a highlight over shown next words
+// with the arrow keys (none before the first one: NoHighlight gives -1) and Space types the
+// highlighted word; only while the shell says its window shows them. A session without the bit
+// keeps the old page: the first word highlighted, an arrow key closes the words.
+void test_next_word_arrow_keys() {
+    World world(true);
+    SessionManager& mgr = world.mgr();
+    const std::string world_word = "\xE4\xB8\x96\xE7\x95\x8C";   // 世界
+    const std::string friend_word = "\xE6\x9C\x8B\xE5\x8F\x8B";  // 朋友
+    mgr.set_next_words_source([&](const std::string&, const std::string& lang, std::size_t) {
+        return lang == "zh" ? std::vector<std::string>{world_word, friend_word}
+                            : std::vector<std::string>();
+    });
+    std::mutex queue_mutex;
+    std::condition_variable queue_signal;
+    std::vector<std::uint32_t> queue;
+    mgr.start_background_continuation([&](std::uint32_t id) -> std::function<void()> {
+        return [&, id] {
+            std::lock_guard<std::mutex> lock(queue_mutex);
+            queue.push_back(id);
+            queue_signal.notify_all();
+        };
+    });
+    const std::uint64_t base = kMacCapabilities | cxxime::kClientCapabilityCandidateRefresh |
+                               cxxime::kClientCapabilityNextWords;
+    // Waits for the next words of the last commit (one notification each) and asks for the page,
+    // as the shell does.
+    const auto next_page = [&](Typist& t) {
+        {
+            std::unique_lock<std::mutex> lock(queue_mutex);
+            CHECK(queue_signal.wait_for(lock, std::chrono::seconds(10), [&] { return !queue.empty(); }));
+            queue.clear();
+        }
+        return dispatch_refresh_candidates(mgr, t.id());
+    };
+    const auto words_after_nihao = [&](Typist& t) {
+        t.text("nihao");
+        t.key(VK_SPACE);
+        return next_page(t);
+    };
+    const auto key = [&](Typist& t, std::uint32_t vk, bool shown, bool up = false,
+                         std::uint32_t modifiers = 0) {
+        KeyDispatchInput input;
+        input.session_id = t.id();
+        input.event.keycode = vk;
+        input.event.modifiers = modifiers;
+        input.event.is_key_up = up;
+        input.candidate_panel_visible = shown;
+        input.shell_visible_count = shown ? 2 : 0;
+        return dispatch_process_key(mgr, input);
+    };
+
+    Typist t(mgr, base | cxxime::kClientCapabilityNextWordKeys);
+    CHECK(mgr.client_capabilities(t.id()) & cxxime::kClientCapabilityNextWordKeys);
+    KeyDispatchOutput page = words_after_nihao(t);
+    CHECK(page.status == cxxime::IPCStatus::OK && page.predicting);
+    CHECK(page.presentation.candidates.items.size() == 2);
+    CHECK(page.presentation.candidates.highlighted == -1);  // nothing before an arrow key
+    // The first arrow key (any of the four) highlights the first word; the others move and stop.
+    KeyDispatchOutput moved = key(t, VK_LEFT, true);
+    CHECK(moved.eaten && moved.predicting && moved.commit_text.empty());
+    CHECK(moved.presentation.candidates.highlighted == 0);
+    CHECK(key(t, VK_LEFT, true, true).eaten);  // its key up is the words' too
+    moved = key(t, VK_DOWN, true);
+    CHECK(moved.eaten && moved.presentation.candidates.highlighted == 1);
+    moved = key(t, VK_RIGHT, true);
+    CHECK(moved.eaten && moved.presentation.candidates.highlighted == 1);  // the last one: stays
+    moved = key(t, VK_UP, true);
+    CHECK(moved.eaten && moved.presentation.candidates.highlighted == 0);
+    moved = key(t, VK_DOWN, true);
+    // Space types the highlighted word, like its digit.
+    const KeyDispatchOutput typed = key(t, VK_SPACE, true);
+    CHECK(typed.eaten && typed.commit_text == friend_word);
+    // The words after it come with no highlight again.
+    page = next_page(t);
+    CHECK(page.predicting && page.presentation.candidates.highlighted == -1);
+    // The key up of an arrow key comes first from the shell (before its key down): with no
+    // highlight yet it leaves the words open.
+    const KeyDispatchOutput first_up = key(t, VK_DOWN, true, true);
+    CHECK(first_up.predicting);
+    moved = key(t, VK_DOWN, true);
+    CHECK(moved.eaten && moved.presentation.candidates.highlighted == 0);
+    // Enter closes them and goes to the application, highlight or not.
+    const KeyDispatchOutput enter = key(t, VK_RETURN, true);
+    CHECK(!enter.eaten && enter.commit_text.empty() && !enter.predicting);
+
+    // Space before any arrow key is a space: the words close and the key goes to the application.
+    page = words_after_nihao(t);
+    CHECK(page.predicting && page.presentation.candidates.highlighted == -1);
+    const KeyDispatchOutput space = key(t, VK_SPACE, true);
+    CHECK(!space.eaten && space.commit_text.empty() && !space.predicting);
+
+    // Words the window does not show: an arrow key goes to the application and closes them.
+    page = words_after_nihao(t);
+    CHECK(page.predicting);
+    const KeyDispatchOutput hidden = key(t, VK_DOWN, false);
+    CHECK(!hidden.eaten && !hidden.predicting);
+
+    // Shift with an arrow key is the application's (selecting text): the words close.
+    page = words_after_nihao(t);
+    CHECK(page.predicting);
+    const KeyDispatchOutput shifted = key(t, VK_DOWN, true, false, cxxime::kKeyModifierShift);
+    CHECK(!shifted.eaten && !shifted.predicting);
+
+    // A session without the bit: the first word highlighted, an arrow key closes the words.
+    Typist old(mgr, base);
+    page = words_after_nihao(old);
+    CHECK(page.predicting && page.presentation.candidates.highlighted == 0);
+    const KeyDispatchOutput closed = key(old, VK_DOWN, true);
+    CHECK(!closed.eaten && !closed.predicting);
+    mgr.stop_background_continuation();
+}
+
 // ---------------------------------------------------------------------------------------------
 
 // What keys learn while the dictionaries are reloaded is in the new dictionaries afterwards, every
@@ -3104,6 +3217,7 @@ int main() {
         {"reload without the Wubi dictionary", test_reload_without_the_wubi_dictionary},
         {"reload: deadline cuts the page", test_reload_deadline_cuts_the_first_page},
         {"next words through the notifier", test_next_words_through_the_notifier},
+        {"next words: the arrow keys and Space (#87)", test_next_word_arrow_keys},
         {"reload keeps learning", test_reload_keeps_learning},
         {"word list import during a reload", test_word_list_import_during_reload},
         {"shared state updates are not lost", test_shared_state_updates_are_not_lost},
