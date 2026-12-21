@@ -1,10 +1,10 @@
-"""Downloads the Laya model used by 知意输入法 into models/laya/, and the word n-gram next to it into
-models/ngram/.
+"""Downloads the Laya model used by 知意输入法 into models/laya/, and the word n-grams next to it into
+models/ngram/: zh.ngram, and zh-Hant-free.ngram for Traditional Chinese.
 
   python scripts/fetch_model.py            # download the release assets and verify them
   python scripts/fetch_model.py --pack     # maintainers: zip models/laya/ and models/ngram/ for release uploads
 
-The model (laya.feather.onnx, ~37 MB) and the n-gram (zh.ngram ~79 MB) are too large for git. The model comes from
+The model (laya.feather.onnx, ~37 MB) and the n-grams (zh.ngram ~79 MB, zh-Hant.ngram ~79 MB) are too large for git. The model comes from
 its Hugging Face repository (huggingface.co/zhiyi-ime/zhiyi-zhen-feather-E25M, at a fixed commit), the n-gram from a
 release asset of github.com/dd1000001000/zhiyi_models. The training code and data are not published.
 """
@@ -14,6 +14,7 @@ import http.client
 import io
 import os
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -78,6 +79,16 @@ NGRAM_ASSET = "zhiyi-ngram-zh-1017.zip"
 NGRAM_URL = f"https://github.com/dd1000001000/zhiyi_models/releases/download/ngram-zh-1017/{NGRAM_ASSET}"
 NGRAM_SHA256 = "0a9e5c151d7dc90665358b3f6ab10436520457a26e9cfe1fa2054d6c046f72cd"
 
+# Traditional Chinese's word n-gram (laya.ngram_hant, issue #62), ngram-ml-1024: Apache-2.0, all Taiwan forms. The
+# archive and its member are both pinned, with the SHA-256 of Windows' scripts/deps.lock.json (item ngram-hant). It is
+# kept as zh-Hant-free.ngram (Windows' name for it) and goes into the app as ngram/zh-Hant.ngram with the model.
+HANT_NGRAM_FILE = "zh-Hant-free.ngram"
+HANT_NGRAM_MEMBER = "zh-Hant.ngram"
+HANT_NGRAM_ASSET = "zhiyi-ngram-zh-Hant-1024.zip"
+HANT_NGRAM_URL = f"https://github.com/dd1000001000/zhiyi_models/releases/download/ngram-ml-1024/{HANT_NGRAM_ASSET}"
+HANT_NGRAM_ZIP_SHA256 = "c3e26b75450e5374accebb42162926db3b6af6b235c08ef1bb8c354a6ba3d5ca"
+HANT_NGRAM_SHA256 = "d13f8840572599855cd8778fe3c7b6754a87908a22198baace25f9c35c6b1fb8"
+
 
 def sha256(path):
     h = hashlib.sha256()
@@ -122,6 +133,24 @@ def download(url):
         time.sleep(delays[attempt])
 
 
+def put_checked(path, data, sha):
+    """Writes data to path only when its SHA-256 is sha: into a temporary file beside path first, then
+    moved into place, so that nothing unchecked is ever under the name a build reads."""
+    if hashlib.sha256(data).hexdigest() != sha:
+        return False
+    fd, temp = tempfile.mkstemp(prefix=".fetch-", dir=os.path.dirname(path))
+    try:
+        with os.fdopen(fd, "wb") as dst:
+            dst.write(data)
+        os.chmod(temp, 0o644)
+        os.replace(temp, path)
+    except BaseException:
+        if os.path.exists(temp):
+            os.remove(temp)
+        raise
+    return True
+
+
 def fetch_ngram():
     path = os.path.join(NGRAM_DEST, NGRAM_FILE)
     if os.path.exists(path) and sha256(path) == NGRAM_SHA256:
@@ -131,12 +160,31 @@ def fetch_ngram():
     data = download(NGRAM_URL)
     os.makedirs(NGRAM_DEST, exist_ok=True)
     with zipfile.ZipFile(io.BytesIO(data)) as z:
-        with open(path, "wb") as dst:
-            dst.write(z.read(NGRAM_FILE))
-    if sha256(path) != NGRAM_SHA256:
+        member = z.read(NGRAM_FILE)
+    if not put_checked(path, member, NGRAM_SHA256):
         print("checksum mismatch for the n-gram", file=sys.stderr)
         return 1
     print(f"n-gram -> {NGRAM_DEST}")
+    return 0
+
+
+def fetch_hant_ngram():
+    path = os.path.join(NGRAM_DEST, HANT_NGRAM_FILE)
+    if os.path.exists(path) and sha256(path) == HANT_NGRAM_SHA256:
+        print(f"Traditional n-gram already in {NGRAM_DEST}")
+        return 0
+    print(f"downloading {HANT_NGRAM_URL}")
+    data = download(HANT_NGRAM_URL)
+    if hashlib.sha256(data).hexdigest() != HANT_NGRAM_ZIP_SHA256:
+        print(f"checksum mismatch for {HANT_NGRAM_ASSET}", file=sys.stderr)
+        return 1
+    os.makedirs(NGRAM_DEST, exist_ok=True)
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        member = z.read(HANT_NGRAM_MEMBER)
+    if not put_checked(path, member, HANT_NGRAM_SHA256):
+        print("checksum mismatch for the Traditional n-gram", file=sys.stderr)
+        return 1
+    print(f"Traditional n-gram -> {NGRAM_DEST}")
     return 0
 
 
@@ -156,7 +204,7 @@ def fetch():
             print(f"checksum mismatch for {f}", file=sys.stderr)
             return 1
     print(f"model in {DEST}")
-    return fetch_ngram()
+    return fetch_ngram() or fetch_hant_ngram()
 
 
 def main():

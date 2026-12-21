@@ -90,7 +90,7 @@ bool entry_exists(const std::string& path) {
 
 // Never over anything, an empty folder included.
 bool move_into_place(const std::string& from, const std::string& to) {
-    return renamex_np(from.c_str(), to.c_str(), RENAME_EXCL) == 0;
+    return platform::rename_exclusive(from, to);
 }
 
 void remove_entry(const std::string& folder, const std::string& name) {
@@ -127,9 +127,12 @@ void remove_stale(const std::string& folder, const std::string& prefix, const st
     close(base);
 }
 
+}  // namespace
+
 // A program the command names inside the package, packed without its x bit (a zip made on Windows
 // holds none): given it when it is a program of this system.
 void make_program_executable(const std::string& staging, const std::string& id, const Manifest& manifest) {
+    namespace platform = zhiyi::platform;
     if (manifest.command.empty()) return;
     std::string name = manifest.command.front();
     while (name.rfind("./", 0) == 0) name.erase(0, 2);
@@ -146,6 +149,8 @@ void make_program_executable(const std::string& staging, const std::string& id, 
     }
     close(file);
 }
+
+namespace {
 
 // ---- Looking at one plugin ----
 

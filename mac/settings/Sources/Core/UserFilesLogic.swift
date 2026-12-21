@@ -7,7 +7,8 @@
 // state here, so a test sees every question the user would be asked.
 //
 // Backup (editor_backup.cc):
-//   Export…  save what is not saved yet (`ConfigModel.flush`: the backup holds what is saved; there
+//   Export…  over 50 MB of model plugins, ask whether to take them (with / without / cancel,
+//            dictionary.js choosePlugins), then save what is not saved yet (`ConfigModel.flush`: the backup holds what is saved; there
 //            is no "apply first" question on macOS, the window saves by itself; a save that fails
 //            stops the export, as on Windows), ask where (NSSavePanel: the last folder used,
 //            else Documents; the name <backup.file_prefix><YYYYMMDD-HHMM>.zhiyi-backup, " (2)" and
@@ -16,8 +17,10 @@
 //            "exported to <path>" with Show in Finder.
 //   Import…  pick the file (NSOpenPanel, the last folder), copy it to the staging area, inspect it
 //            (version, time, size in the question), ask; then "back up first?" (Back Up First… is
-//            the export above, and a cancelled or failed export cancels the import), import, read
-//            the configuration again, "imported". Errors: ENOENT missing, EADDRINUSE hotkey taken,
+//            the export above, without the plugins, and a cancelled or failed export cancels the
+//            import), import, read the configuration and the lists of the other pages again,
+//            "imported" (with the count of same-name items kept, that plugins wait to be allowed
+//            here, and macOS: which imported plugins have no command_macos). Errors: ENOENT missing, EADDRINUSE hotkey taken,
 //            EILSEQ invalid, anything else failed (as editor_backup.cc maps the Win32 codes).
 // Word lists (editor_word_list_panel.cc): list, enable/disable (the switch goes back on failure),
 //   remove (asked first), the readings worked out, import (extension checked here first, copied to
@@ -227,9 +230,54 @@ func detachedWork<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async
 
 // MARK: - Backup
 
+/// The model plugins of the data folder, as the backup questions need them.
+enum BackupPlugins {
+    /// The size of every regular file under `folder` (data_services.cc plugins_size); 0 when it
+    /// cannot be read. Links are not followed.
+    static func size(of folder: URL) -> Int {
+        guard let walker = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
+                                                          options: [], errorHandler: { _, _ in true }) else { return 0 }
+        var total = 0
+        for case let url as URL in walker {
+            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  values.isRegularFile == true else { continue }
+            total += values.fileSize ?? 0
+        }
+        return total
+    }
+
+    struct Plugin: Equatable, Sendable {
+        var name: String
+        /// plugin.json says how to start it on macOS (plugin_manifest.cc "command_macos").
+        var runsOnMac: Bool
+    }
+
+    /// The plugins in `folder`: each sub-folder with a plugin.json, by folder name.
+    static func list(in folder: URL) -> [String: Plugin] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+        var out: [String: Plugin] = [:]
+        for id in names where !id.hasPrefix(".") {
+            let manifest = folder.appendingPathComponent(id, isDirectory: true).appendingPathComponent("plugin.json")
+            guard let data = FileManager.default.contents(atPath: manifest.path) else { continue }
+            let json = (try? JSONValue.parse(data)) ?? .null
+            let name = json.value(at: ["name"])?.stringValue ?? ""
+            out[id] = Plugin(name: name.isEmpty ? id : name, runsOnMac: json.value(at: ["command_macos"]) != nil)
+        }
+        return out
+    }
+
+    /// The plugins a backup brought that cannot start on this Mac: new since `before`, and without
+    /// "command_macos" (a Windows plugin names an .exe).
+    static func notForMac(before: [String: Plugin], after: [String: Plugin]) -> [String] {
+        after.filter { before[$0.key] == nil && !$0.value.runsOnMac }.map(\.value.name).sorted()
+    }
+}
+
 @MainActor
 final class BackupController: ObservableObject {
     enum Prompt: Equatable {
+        /// Over 50 MB of model plugins: take them? (backup.plugins_size: with / without / cancel)
+        case askPlugins(size: String)
         /// The inspected backup: import it? (backup.import_confirm)
         case confirmImport(LocalText)
         /// Back up the current data first? (Back Up First… / Import Without Backup / Cancel)
@@ -244,8 +292,19 @@ final class BackupController: ObservableObject {
 
     @Published var prompt: Prompt?
     @Published private(set) var busy = false
+    /// What "imported" says (backup.imported, or with the items kept and the plugins' notes).
+    @Published private(set) var importedMessage: LocalText = .key("backup.imported")
     /// Asked which language packs are installed (UserFiles sets it); nil: nothing is asked.
     weak var packs: PackController?
+    /// The model plugins' folder of the data folder (UserFiles sets it); nil: nothing to measure,
+    /// the export takes the plugins without asking.
+    var pluginsFolder: (@Sendable () async throws -> URL)?
+    /// After an import: the other pages read their lists again (skins, schemes, plugins).
+    var afterImport: (@MainActor () async -> Void)?
+    /// The answer to the plugins question for the export under way.
+    private(set) var exportsPlugins = true
+    /// The plugins are big: the export may take longer than `timeout`.
+    private var largeExport = false
     /// The question about missing packs being prepared (the tests wait for it).
     private(set) var packsCheck: Task<Void, Never>?
 
@@ -260,8 +319,9 @@ final class BackupController: ObservableObject {
     /// The folder of the first export (Documents).
     var defaultFolder: URL
 
-    /// The backup to import, copied to the staging area, between the questions.
+    /// The backup to import, copied to the staging area, between the questions, and its size.
     private(set) var pending: StagingArea.Item?
+    private var pendingSize = 0
 
     init(requester: any ControlRequester, staging: StagingArea, folders: FolderMemory, model: ConfigModel,
          defaultFolder: URL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
@@ -291,12 +351,37 @@ final class BackupController: ObservableObject {
         }
     }
 
+    /// Export…, before the save dialog: true when the dialog comes next; false when the plugins
+    /// question is asked first (its answer is `choosePlugins`) or something else is under way.
+    func beginExport() async -> Bool {
+        guard !busy else { return false }
+        exportsPlugins = true
+        largeExport = false
+        guard let pluginsFolder else { return true }
+        busy = true
+        var bytes = 0
+        if let folder = try? await pluginsFolder() {
+            bytes = (try? await detachedWork { BackupPlugins.size(of: folder) }) ?? 0
+        }
+        busy = false
+        guard bytes > BackupOps.askPluginsBytes else { return true }
+        prompt = .askPlugins(size: BackupText.size(bytes))
+        return false
+    }
+
+    /// The plugins question answered with or without (the save dialog comes next).
+    func choosePlugins(_ withPlugins: Bool) {
+        exportsPlugins = withPlugins
+        largeExport = withPlugins
+        prompt = nil
+    }
+
     /// Export…: the user chose `destination` in the save dialog.
     func export(to destination: URL) async {
         guard !busy else { return }
         busy = true
         defer { busy = false }
-        switch await exportFile(to: destination) {
+        switch await exportFile(to: destination, withPlugins: exportsPlugins) {
         case .done: prompt = .exported(path: destination.path)
         case .cancelled: prompt = nil
         case let .failed(text): prompt = .failed(text)
@@ -305,8 +390,8 @@ final class BackupController: ObservableObject {
 
     private enum Outcome { case done, cancelled, failed(LocalText) }
 
-    /// The export itself (Export…, and Back Up First… of an import).
-    private func exportFile(to destination: URL) async -> Outcome {
+    /// The export itself (Export…, and Back Up First… of an import, which never takes the plugins).
+    private func exportFile(to destination: URL, withPlugins: Bool) async -> Outcome {
         // The backup holds what is saved: what the window has not saved yet goes first. When that
         // save fails nothing is exported (editor_backup.cc stops when save_config fails): the
         // backup would not hold what the window shows. The save's failure is shown by the page.
@@ -325,7 +410,9 @@ final class BackupController: ObservableObject {
             return .failed(UserFileMessages.exportFailure(error))
         }
         do {
-            _ = try await requester.exportBackup(path: slot.path, timeout: timeout)
+            _ = try await requester.exportBackup(path: slot.path,
+                                                 components: withPlugins ? BackupOps.portableComponents : BackupOps.withoutPlugins,
+                                                 timeout: withPlugins && largeExport ? max(timeout, BackupOps.largeTimeout) : timeout)
             try await detachedWork { try staging.deliver(slot, to: destination) }
             return .done
         } catch {
@@ -353,6 +440,7 @@ final class BackupController: ObservableObject {
         do {
             let summary = try await requester.inspectBackup(path: item.path, timeout: timeout)
             pending = item
+            pendingSize = summary.totalSize
             prompt = .confirmImport(.key("backup.import_confirm", named: [
                 "version": .literal(summary.appVersion),
                 "time": .literal(BackupText.localTime(summary.createdAtUTC, timeZone: timeZone)),
@@ -387,7 +475,7 @@ final class BackupController: ObservableObject {
         guard !busy, pending != nil else { return }
         busy = true
         defer { busy = false }
-        switch await exportFile(to: destination) {
+        switch await exportFile(to: destination, withPlugins: false) {
         case .done:
             await performImport()
         case .cancelled:
@@ -403,15 +491,41 @@ final class BackupController: ObservableObject {
         guard let item = pending else { return }
         pending = nil
         defer { staging.discard(item) }
+        let plugins = await (try? pluginsFolder?())
+        let before = await pluginList(plugins)
+        let result: BackupImportResult
         do {
-            _ = try await requester.importBackup(path: item.path, timeout: timeout)
+            result = try await requester.importBackup(
+                path: item.path, timeout: pendingSize > BackupOps.askPluginsBytes ? max(timeout, BackupOps.largeTimeout) : timeout)
         } catch {
             prompt = error is CancellationError ? nil : .failed(UserFileMessages.importFailure(error))
             return
         }
-        // Show the imported settings (and their interface language).
+        importedMessage = Self.importedMessage(result, notForMac: result.plugins
+            ? BackupPlugins.notForMac(before: before, after: await pluginList(plugins)) : [])
+        // Show the imported settings (and their interface language), and what came with them.
         await model.reload()
+        await afterImport?()
         prompt = .imported
+    }
+
+    private func pluginList(_ folder: URL?) async -> [String: BackupPlugins.Plugin] {
+        guard let folder else { return [:] }
+        return (try? await detachedWork { BackupPlugins.list(in: folder) }) ?? [:]
+    }
+
+    /// "imported" (dictionary.js imported): items this computer had under the same name were kept;
+    /// plugins wait to be allowed here; macOS: the ones that cannot start on a Mac are named.
+    static func importedMessage(_ result: BackupImportResult, notForMac: [String]) -> LocalText {
+        let done: LocalText = result.skippedCount > 0
+            ? .key("backup.imported_skipped", named: ["count": .literal(String(result.skippedCount))])
+            : .key("backup.imported")
+        guard result.plugins else { return done }
+        var notes: [LocalText] = [.key("backup.plugins_reconsent")]
+        if !notForMac.isEmpty {
+            notes.append(.key("mac.backup.plugins_not_mac", named: ["names": .literal(notForMac.joined(separator: "、"))]))
+        }
+        return .joined([done, .joined(notes, separator: " ")], separator: "\n\n")
     }
 
     /// OK of "the backup was imported": translations need their language packs on this computer
@@ -821,6 +935,14 @@ final class UserFiles {
     /// not given: nothing to ask the system and nothing to collect.
     let guide: GuideController
     let diagnostics: DiagnosticsController
+    /// The Languages & input page (Core/InputLogic.swift): what the input method has of Traditional,
+    /// and the language and method in use (input_state.json in the same data folder).
+    let input: InputController
+    /// The shape-code tables of that page, through the input method's zhiyi-table (Core/TableLogic.swift).
+    let tables: TableController
+    /// The Profile page (Core/ProfileController.swift): profile_stats.json of the same data folder;
+    /// the made-up year with the fake backend.
+    let profile: ProfileController
 
     /// `phraseFolder` nil: a requester that can say where the data is (the control socket) is
     /// asked; any other (the fake backend) gets a folder of its own, never the user's.
@@ -829,7 +951,9 @@ final class UserFiles {
          packApplication: PackApplication = PackApplication(), appVersion: String = "", hasTranslator: Bool = true,
          hasRecognizer: Bool = true, openPane: @escaping @MainActor (URL) -> Bool = { _ in false },
          updates: UpdateController? = nil, guide: GuideController? = nil, diagnostics: DiagnosticsController? = nil,
-         trials: ModelTrials = .none, skinTool: (any HelperTool)? = nil, schemeTool: (any HelperTool)? = nil) {
+         trials: ModelTrials = .none, skinTool: (any HelperTool)? = nil, schemeTool: (any HelperTool)? = nil,
+         inputData: (@Sendable () -> InputDataAvailability)? = nil, tableTool: (any HelperTool)? = nil,
+         zhuyinLayouts: URL? = nil) {
         self.staging = staging
         self.guide = guide ?? GuideController()
         self.diagnostics = diagnostics ?? DiagnosticsController()
@@ -849,6 +973,13 @@ final class UserFiles {
         schemeManager = SchemeController(model: model, catalog: schemes, tool: schemeTool, staging: staging,
                                          openFolder: openPane)
         backup.packs = packs
+        // The plugins of the same data folder; none with the fake backend (its folder is made up).
+        if phraseFolder != nil || asked != nil {
+            backup.pluginsFolder = { try await locator.dataFolder().appendingPathComponent("plugins", isDirectory: true) }
+        }
+        input = InputController(model: model, availability: inputData, locator: locator, zhuyinLayouts: zhuyinLayouts)
+        schemeManager.input = input
+        tables = TableController(model: model, input: input, tool: tableTool.map { TableTool(tool: $0) })
         learning = LearningController(model: model, packs: packs, hasTranslator: hasTranslator, trials: trials)
         // After `learning`: it passes the events on.
         voice = VoiceController(model: model, packs: packs, available: hasRecognizer, openPane: openPane,
@@ -861,5 +992,16 @@ final class UserFiles {
         skins = SkinController(model: model, tool: skinTool, staging: staging, locator: locator, openFolder: openPane,
                                systemIsDark: { SkinRules.systemIsDark() })
         search = SearchController(readings: packApplication.characterReadings)
+        // An import brings skins, schemes and plugins too: their pages read them again.
+        backup.afterImport = { [skins, schemes, models] in
+            await skins.load()
+            await schemes.load()
+            await models.refresh()
+        }
+        if phraseFolder == nil && asked == nil {
+            profile = ProfileController.sample()
+        } else {
+            profile = ProfileController(source: { try await ProfileFile.load(from: locator) })
+        }
     }
 }

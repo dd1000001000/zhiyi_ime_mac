@@ -150,10 +150,25 @@ enum MarkedTextBuilder {
     /// the application and the preedit line in the window; anything else is "composition".
     /// `pinyinInCandidates` is style.pinyin_in_candidates: the window shows the preedit line above
     /// the candidates in Chinese mode too (the marked text is the same; Windows popup_shows_preedit).
+    ///
+    /// Zhuyin (issue #62) always uses "composition": its sentence, the syllable being typed, the
+    /// words picked in place and the caret inside the sentence are only seen in the marked text,
+    /// and "preview" would put a candidate there instead. PR #88 `compositionOnly` (English begun
+    /// by Shift+letter; Zhuyin while its list is shut): no window while the marked text shows what
+    /// is typed (tsf/src/preedit_mode.h composition_only_hides_window). `drawsMarkedText`: false
+    /// when the application does not show marked text (it gives no marked range back, as Windows'
+    /// ui_element_only programs draw no composition): the window then stays, the only place the
+    /// typing is seen.
+    ///
+    /// Zhuyin forced to "composition" in the preview style is a deliberate Mac difference: the
+    /// Windows 1.9.0 text service applies style.preedit_type to Zhuyin as to any method
+    /// (tsf/src/preedit_mode.h has no Zhuyin case); on macOS the marked text is the one place its
+    /// sentence and the caret inside it are seen and edited.
     static func present(_ output: KeyOutput, preeditType: String,
-                        pinyinInCandidates: Bool = false) -> Presentation {
+                        pinyinInCandidates: Bool = false,
+                        drawsMarkedText: Bool = true) -> Presentation {
         let items = output.page.input.items
-        let preview = preeditType == "preview"
+        let preview = preeditType == "preview" && !output.imeStatus.zhuyin
 
         let markedText: MarkedText
         if preview, output.auxError {
@@ -181,6 +196,12 @@ enum MarkedTextBuilder {
                                                                   : placeholder()
         } else {
             markedText = marked(from: output.displayPreedit, auxError: output.auxError)
+        }
+        // Where the application shows the typing itself, a composition-only answer has no window.
+        // With the placeholder (the preview style's empty inline text), or in an application that
+        // shows no marked text, the window is the only place it is seen, and stays.
+        if output.compositionOnly, drawsMarkedText, markedText.text != MarkedText.placeholder {
+            return Presentation(marked: markedText, window: nil)
         }
 
         // Without candidates the window still shows what is being typed (English typed inline,

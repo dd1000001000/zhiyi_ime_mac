@@ -101,36 +101,58 @@ func registerGeneralPrivacyTests() {
 
     // MARK: General page
 
-    TestKit.test("general: the recommendation switches grey out as on Windows, and without a model all three") {
-        let windows = source("settings/editor_general_panel.cc")
-        TestKit.expect(windows.contains("EnableWindow(hExactPinyin_, get_check(hLaya_));")
-                       && windows.contains("EnableWindow(hNextWords_, get_check(hLaya_));"), "the Windows rule is the one ported")
-        TestKit.expect(!windows.contains("EnableWindow(hLaya_"), "Windows never greys the switch itself")
-        let keys = ["laya.enable", "laya.exact_pinyin_first", "laya.next_words"]
+    TestKit.test("general: the recommendation controls grey out as on Windows 1.9.1, and without a model all of them") {
+        // settings_view_model.h is v1.9.1's, byte for byte (build_settings.sh, the input oracle).
+        let windows = source("settings/settings_view_model.h")
+        TestKit.expect(windows.contains("laya.exact_pinyin_first needs laya.rank or laya.compose,")
+                       && windows.contains("laya.promote_position needs laya.rank. The three switches themselves never gray"),
+                       "the Windows rule is the one ported")
+        let switches = ["laya.rank", "laya.compose", "laya.next_words"]
+        let keys = switches + ["laya.promote_position", "laya.exact_pinyin_first"]
         for key in keys {
             TestKit.expectEqual(PageRegistry.page(editing: ConfigKey(key)), .general, key)
             TestKit.expect(ControlRules.needsContextModel(ConfigKey(key)) && ControlRules.canBeGreyed(ConfigKey(key)), key)
         }
         TestKit.expect(!ControlRules.needsContextModel(ConfigKey("engine.emoji_candidates")))
-        let on = ConfigSchema.defaultDocument().setting(["laya", "enable"], to: .bool(true))
+        TestKit.expect(ConfigSchema.spec(for: ConfigKey("laya.enable")) == nil, "the master switch of before 1.9.1 is gone")
+        var on = ConfigSchema.defaultDocument()
+        for key in switches { on = on.setting(ConfigKey(key).path, to: .bool(true)) }
         let f = await Fixture.make(initial: on)
         TestKit.expect(f.model.hasContextModel, "unknown counts as there: nothing is greyed out")
-        for key in keys { TestKit.expect(f.model.isEnabled(key), "\(key) usable with the model and the switch on") }
-        TestKit.expect(f.model.set("laya.next_words", .bool(false)))
+        for key in keys { TestKit.expect(f.model.isEnabled(key), "\(key) usable with the model and the switches on") }
         TestKit.expect(f.model.set("laya.exact_pinyin_first", .bool(true)))
-        TestKit.expect(f.model.set("laya.enable", .bool(false)))
-        TestKit.expect(f.model.isEnabled("laya.enable"), "the switch itself stays usable")
-        TestKit.expect(!f.model.isEnabled("laya.exact_pinyin_first") && !f.model.isEnabled("laya.next_words"))
-        TestKit.expect(!f.model.bool("laya.next_words") && f.model.bool("laya.exact_pinyin_first"), "greyed, the marks are kept")
+        TestKit.expect(f.model.set("laya.promote_position", .int(2)))
+        // Word choice off: where its pick goes greys, the rest stays.
+        TestKit.expect(f.model.set("laya.rank", .bool(false)))
+        TestKit.expect(!f.model.isEnabled("laya.promote_position"))
+        TestKit.expectEqual(f.model.int("laya.promote_position"), 2, "greyed, the value is kept")
+        for key in switches + ["laya.exact_pinyin_first"] { TestKit.expect(f.model.isEnabled(key), "\(key) with word choice off") }
+        // Sentences off too: exact pinyin first greys; next words never depends on them.
+        TestKit.expect(f.model.set("laya.compose", .bool(false)))
+        TestKit.expect(!f.model.isEnabled("laya.exact_pinyin_first") && f.model.bool("laya.exact_pinyin_first"), "greyed, kept")
+        TestKit.expect(f.model.isEnabled("laya.next_words"))
+        TestKit.expect(f.model.set("laya.next_words", .bool(false)))
+        for key in switches { TestKit.expect(f.model.isEnabled(key), "\(key): no switch greys another") }
+        TestKit.expect(f.model.set("laya.compose", .bool(true)))
+        TestKit.expect(f.model.isEnabled("laya.exact_pinyin_first") && !f.model.isEnabled("laya.promote_position"),
+                       "sentences alone are enough for exact pinyin first")
+        // Where the pick goes is 1 or 2 (settings_view_model.cc Kind::kPosition).
+        for bad in [JSONValue.int(0), .int(3), .string("2"), .bool(true)] {
+            TestKit.expect(!f.model.set("laya.promote_position", bad), "\(bad)")
+        }
         await f.settle()
         let saved = await f.backend.config
-        TestKit.expectEqual(saved.value(at: ["laya", "enable"]), .bool(false))
+        TestKit.expectEqual(saved.value(at: ["laya", "rank"]), .bool(false))
+        TestKit.expectEqual(saved.value(at: ["laya", "compose"]), .bool(true))
         TestKit.expectEqual(saved.value(at: ["laya", "next_words"]), .bool(false))
+        TestKit.expectEqual(saved.value(at: ["laya", "promote_position"]), .int(2))
         TestKit.expectEqual(saved.value(at: ["laya", "exact_pinyin_first"]), .bool(true))
+        TestKit.expectEqual(saved.value(at: ["laya", "enable"]), nil, "the old key is never written")
+        TestKit.expect(!(await f.patches()).contains { $0.contains("\"enable\"") && $0.contains("laya") }, "nor sent")
 
         var asked: [[String?]] = []
         f.model.contextModelCheck = { asked.append([$0, $1]); return false }
-        TestKit.expect(f.model.set("laya.enable", .bool(true)))
+        TestKit.expect(f.model.set("laya.rank", .bool(true)))
         for key in keys { TestKit.expect(!f.model.isEnabled(key), "\(key) greyed out without a model") }
         TestKit.expect(f.model.isEnabled("engine.emoji_candidates"), "and nothing else")
         let named = await Fixture.make(initial: on.setting(["laya", "model_dir"], to: .string("m"))

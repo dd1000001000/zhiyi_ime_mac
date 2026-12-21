@@ -103,6 +103,24 @@ func registerStringsTests() {
         TestKit.expectEqual(resolve("ja-JP", ["zh-Hans-CN"]), "zh-CN", "a code without a file is like auto")
         TestKit.expectEqual(resolve("auto", ["zh-CN"], [UILanguage(code: "en-US", name: "b")]), "en-US")
         TestKit.expectEqual(resolve("ZH-cn", ["en-US"]), "en-US", "codes are matched exactly, as the Windows program does")
+        // With Traditional Chinese: by script or region, as the Windows program's ui_table_for_locale.
+        let three = both + [UILanguage(code: "zh-TW", name: "c")]
+        TestKit.expectEqual(resolve("auto", ["zh-Hant-TW"], three), "zh-TW")
+        TestKit.expectEqual(resolve("auto", ["zh-Hant-HK"], three), "zh-TW")
+        TestKit.expectEqual(resolve("auto", ["zh-HK"], three), "zh-TW")
+        TestKit.expectEqual(resolve("auto", ["zh-MO"], three), "zh-TW")
+        TestKit.expectEqual(resolve("auto", ["zh-TW"], three), "zh-TW")
+        TestKit.expectEqual(resolve("auto", ["zh-Hans-CN"], three), "zh-CN")
+        TestKit.expectEqual(resolve("auto", ["zh-SG"], three), "zh-CN", "Singapore writes Simplified")
+        TestKit.expectEqual(resolve("auto", ["zh-Hans-SG"], three), "zh-CN")
+        TestKit.expectEqual(resolve("auto", ["zh"], three), "zh-CN")
+        TestKit.expectEqual(resolve("auto", ["yue-Hant-HK"], three), "zh-TW", "Cantonese reads Traditional")
+        TestKit.expectEqual(resolve("auto", ["yue-Hans-CN"], three), "zh-CN")
+        TestKit.expectEqual(resolve("auto", ["yue-Hant-HK"]), "en-US", "no Traditional file: not guessed as Simplified")
+        TestKit.expectEqual(resolve("auto", ["zh-Hant-TW"]), "zh-CN", "no Traditional file: the same language")
+        TestKit.expectEqual(resolve("zh-TW", ["en-US"], three), "zh-TW")
+        TestKit.expectEqual(UIStrings.chineseTable(for: "en-US"), nil)
+        TestKit.expectEqual(UIStrings.chineseTable(for: "zhx"), nil)
     }
 
     TestKit.test("strings: placeholders are replaced in one pass") {
@@ -134,19 +152,20 @@ func registerStringsTests() {
     }
 
     TestKit.test("strings: the staged folder has the Windows files and the overlays") {
-        for name in ["ui.zh-CN.json", "ui.en-US.json", "ui.mac.zh-CN.json", "ui.mac.en-US.json"] {
+        for name in ["ui.zh-CN.json", "ui.en-US.json", "ui.zh-TW.json", "ui.mac.zh-CN.json", "ui.mac.en-US.json", "ui.mac.zh-TW.json"] {
             TestKit.expect(!realTable(name).isEmpty, "\(name) is missing or empty in \(TestKit.stagedStringsDirectory)")
         }
         // The files read are the ones of the repository, not stale copies.
-        for code in ["zh-CN", "en-US"] {
+        for code in ["zh-CN", "en-US", "zh-TW"] {
             let original = UIStrings.readTable(at: URL(fileURLWithPath: TestKit.repositoryRoot + "/data/ui.\(code).json"))
             TestKit.expectEqual(realTable("ui.\(code).json"), original)
             let overlay = UIStrings.readTable(at: URL(fileURLWithPath: TestKit.repositoryRoot + "/mac/settings/Resources/ui.mac.\(code).json"))
             TestKit.expectEqual(realTable("ui.mac.\(code).json"), overlay)
         }
         let languages = UIStrings.availableLanguages(in: URL(fileURLWithPath: TestKit.stagedStringsDirectory))
-        TestKit.expectEqual(languages.map(\.code), ["zh-CN", "en-US"], "overlays are not languages")
-        TestKit.expectEqual(languages.map(\.name), ["简体中文", "English"])
+        // The default first, then by code, as the Windows settings list them.
+        TestKit.expectEqual(languages.map(\.code), ["zh-CN", "en-US", "zh-TW"], "overlays are not languages")
+        TestKit.expectEqual(languages.map(\.name), ["简体中文", "English", "繁體中文"])
     }
 
     TestKit.test("strings: the overlay replaces existing keys or adds mac.* keys, in both languages alike") {
@@ -173,10 +192,35 @@ func registerStringsTests() {
         }
     }
 
+    TestKit.test("strings: the Traditional overlay has the keys of the others, converted and checked") {
+        let baseTw = realTable("ui.zh-TW.json"), baseEn = realTable("ui.en-US.json")
+        let overlayTw = realTable("ui.mac.zh-TW.json"), overlayZh = realTable("ui.mac.zh-CN.json")
+        TestKit.expectEqual(Set(overlayTw.keys), Set(overlayZh.keys), "the same keys as the Simplified overlay")
+        // Windows 1.9.0 dropped a few keys no page uses any more from its Traditional file.
+        TestKit.expect(Set(baseTw.keys).isSubset(of: Set(baseEn.keys)), "the Windows Traditional file has no keys of its own")
+        for key in overlayTw.keys.sorted() {
+            guard let textTw = overlayTw[key], let textZh = overlayZh[key] else { continue }
+            if let baseText = baseTw[key] {
+                TestKit.expect(baseText != textTw, "\(key): the Traditional overlay is the same as the Windows text")
+                TestKit.expectEqual(placeholders(of: textTw), placeholders(of: baseText), "placeholders of \(key) (zh-TW)")
+            }
+            TestKit.expectEqual(placeholders(of: textTw), placeholders(of: textZh), "\(key): same placeholders as Simplified")
+            // Written in Taiwan's terms (ui.zh-TW.json), not converted character by character.
+            for (mainland, taiwan) in [("设置", "設定"), ("設置", "設定"), ("導入", "匯入"), ("導出", "匯出"), ("文件夾", "資料夾"),
+                                       ("插件", "外掛"), ("快捷鍵", "快速鍵"), ("短語", "片語"), ("“", "「"), ("”", "」"),
+                                       ("數據", "資料"), ("程序", "程式"), ("默認", "預設"), ("用戶", "使用者"), ("界面", "介面")] {
+                TestKit.expect(!textTw.contains(mainland), "\(key): \(mainland) is written \(taiwan) in Taiwan: \(textTw)")
+            }
+            // Nothing is left in Simplified characters (they differ from the Traditional ones).
+            TestKit.expect(textTw == textZh || textTw.unicodeScalars.contains { $0.value > 0x2E80 } || !textZh.unicodeScalars.contains { $0.value > 0x2E80 },
+                           "\(key) is not converted")
+        }
+    }
+
     TestKit.test("strings: the documents opened from the app are the Mac repository's") {
         let directory = URL(fileURLWithPath: TestKit.stagedStringsDirectory)
         let base = "https://github.com/dd1000001000/zhiyi_ime_mac/blob/main/"
-        for (language, suffix) in [("zh-CN", ".md"), ("en-US", ".en.md")] {
+        for (language, suffix) in [("zh-CN", ".md"), ("en-US", ".en.md"), ("zh-TW", ".md")] {
             let strings = UIStrings.load(language: language, from: directory)
             for (key, document) in [("privacy.doc_url", "docs/privacy"), ("plugins.doc_url", "docs/model-plugins")] {
                 TestKit.expectEqual(strings(key), base + document + suffix, "\(key) (\(language))")
@@ -186,7 +230,7 @@ func registerStringsTests() {
         }
         // Any other *.doc_url key must be replaced the same way.
         for key in realTable("ui.en-US.json").keys where key.hasSuffix(".doc_url") {
-            for overlay in ["ui.mac.zh-CN.json", "ui.mac.en-US.json"] {
+            for overlay in ["ui.mac.zh-CN.json", "ui.mac.en-US.json", "ui.mac.zh-TW.json"] {
                 TestKit.expect(realTable(overlay)[key]?.hasPrefix(base) == true, "\(key) in \(overlay)")
             }
         }
@@ -194,21 +238,22 @@ func registerStringsTests() {
 
     TestKit.test("strings: a package of the wrong kind sends people to pages this app has") {
         let directory = URL(fileURLWithPath: TestKit.stagedStringsDirectory)
-        for language in ["zh-CN", "en-US"] {
+        for language in ["zh-CN", "en-US", "zh-TW"] {
             let strings = UIStrings.load(language: language, from: directory)
+            let pageSuffix = ["zh-CN": "”页", "zh-TW": "」頁"][language] ?? " page"
             // Windows 1.8.2: the translator's card is on the Learning page, the voice models' on the
             // Voice input page (offline.place_*_web, with the page's name put in).
             for (kind, page) in [(PackImportPlace.translator, "nav.learning"), (.voice, "nav.voice"), (.glossary, "nav.learning")] {
                 let text = PackController.place(of: kind).resolve(strings)
                 TestKit.expect(text.contains(strings(page)) && !text.contains("{"), "\(language) \(kind): \(text)")
                 // The page named is that one, not the Models page.
-                TestKit.expect(!text.contains(strings("nav.models") + (language == "zh-CN" ? "”页" : " page")),
+                TestKit.expect(!text.contains(strings("nav.models") + pageSuffix),
                                "\(language) \(kind): not the Models page")
             }
             // The same pages for a pack given to the scheme import (Windows 1.8.2 moved the imports).
             let offline = strings("scheme.err_is_offline_pack")
             TestKit.expect(offline.contains(strings("nav.learning")) && offline.contains(strings("nav.voice")), "\(language): \(offline)")
-            TestKit.expect(!offline.contains(strings("nav.models") + (language == "zh-CN" ? "”页" : " page")),
+            TestKit.expect(!offline.contains(strings("nav.models") + pageSuffix),
                            "\(language): not the Models page: \(offline)")
         }
     }
@@ -236,7 +281,7 @@ func registerStringsTests() {
         let directory = URL(fileURLWithPath: TestKit.stagedStringsDirectory)
         let used = keysUsedBySources()
         TestKit.expect(used.count > 60, "the scan found only \(used.count) keys: the pattern is wrong?")
-        for language in ["zh-CN", "en-US"] {
+        for language in ["zh-CN", "en-US", "zh-TW"] {
             let strings = UIStrings.load(language: language, from: directory)
             for key in used.sorted() {
                 TestKit.expect(strings.resolution(of: key).layer != nil, "\(key) has no text in \(language)")
@@ -249,8 +294,15 @@ func registerStringsTests() {
         }
     }
 
+    TestKit.test("strings: no text the sources use falls back to English in Traditional Chinese") {
+        let baseEn = realTable("ui.en-US.json"), baseTw = realTable("ui.zh-TW.json"), overlayTw = realTable("ui.mac.zh-TW.json")
+        for key in keysUsedBySources().sorted() where baseEn[key] != nil {
+            TestKit.expect(baseTw[key] != nil || overlayTw[key] != nil, "\(key) would be shown in English in Traditional Chinese")
+        }
+    }
+
     // What only makes sense on Windows. Case-insensitive; `\\` is a path separator.
-    let windowsisms = #"Windows|\.exe\b|tray|托盘|taskbar|任务栏|Explorer|资源管理器|registry|注册表|\\|\bCtrl\b|\bAlt\b|开机|sign in|重启电脑|after a restart|Start menu|开始菜单|AppData|C:|\bWin\b|PageUp|PageDown|OK or Apply|not applied yet|未应用|回收站|Recycle Bin"#
+    let windowsisms = #"資源回收筒|工作列|系統匣|登錄檔|開始功能表|未套用|重新啟動電腦|Windows|\.exe\b|tray|托盘|taskbar|任务栏|Explorer|资源管理器|registry|注册表|\\|\bCtrl\b|\bAlt\b|开机|sign in|重启电脑|after a restart|Start menu|开始菜单|AppData|C:|\bWin\b|PageUp|PageDown|OK or Apply|not applied yet|未应用|回收站|Recycle Bin"#
     /// Keys the pages never show on macOS and that still carry Windows wording. Each one is
     /// here with the reason; anything else with such wording must be replaced by the overlay.
     let notShownOnMac: [String: String] = [
@@ -265,7 +317,7 @@ func registerStringsTests() {
                          "skin", "scheme", "models", "plugins"])
         let regex = try! NSRegularExpression(pattern: windowsisms, options: [.caseInsensitive])
         var checked = 0
-        for language in ["zh-CN", "en-US"] {
+        for language in ["zh-CN", "en-US", "zh-TW"] {
             let strings = UIStrings.load(language: language, from: directory)
             for key in Set(realTable("ui.en-US.json").keys).union(realTable("ui.mac.en-US.json").keys).sorted()
             where pages.contains(String(key.split(separator: ".")[0])) {
@@ -277,7 +329,7 @@ func registerStringsTests() {
                 }
             }
         }
-        TestKit.expect(checked > 500, "checked \(checked) texts")
+        TestKit.expect(checked > 750, "checked \(checked) texts")
         // The allowlist is not a place to forget things: every entry must really need it.
         let english = UIStrings.load(language: "en-US", from: directory)
         let chinese = UIStrings.load(language: "zh-CN", from: directory)

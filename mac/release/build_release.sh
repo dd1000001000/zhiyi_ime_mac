@@ -1,8 +1,9 @@
 #!/bin/bash
 # Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 #
-# Builds the macOS installer package with every optional part (recommendation model and n-gram,
-# offline translation, voice input) from the sources and the pinned public inputs. A person and
+# Builds the macOS installer package with every optional part (recommendation model and n-grams,
+# offline translation, voice input) and all of the Traditional Chinese data from the sources and the
+# pinned public inputs. A person and
 # the release workflow (.github/workflows/macos-release.yml) run exactly this.
 #
 #   mac/release/build_release.sh [--channel dev|release] [--work DIR] [--cache DIR]
@@ -56,7 +57,7 @@ step() { echo; echo "==== $*"; }
 unset ZHIYI_CHANNEL ZHIYI_APP_DIR ZHIYI_BUILD_DIR ZHIYI_OVERLAY ZHIYI_PRODUCT_ENV_SH ZHIYI_VERSION
 unset ZHIYI_PRODUCT_ENV
 unset ZHIYI_SWIFT_WERROR SKIP_SELFTEST SKIP_MENU_TESTS REBUILD_DATA ZHIYI_VOICE
-unset LAYA_ORT_DIR ZHIYI_LAYA_MODEL_DIR ZHIYI_NGRAM_PATH
+unset LAYA_ORT_DIR ZHIYI_LAYA_MODEL_DIR ZHIYI_NGRAM_PATH ZHIYI_NGRAM_HANT_PATH ZHIYI_TABLE_SOURCES ZHIYI_REQUIRE_HANT
 unset ZHIYI_LLAMA_SERVER ZHIYI_LLAMA_DIR ZHIYI_GLOSSARY_DIR ZHIYI_GLOSSARY_MANIFEST
 unset ZHIYI_TRANSLATOR_SERVER ZHIYI_TRANSLATOR_MODEL LAYA_SMOKE_CASES ZHIYI_PINS ZHIYI_CURL
 unset CFLAGS CXXFLAGS CPPFLAGS LDFLAGS OBJCFLAGS OBJCXXFLAGS SDKROOT DESTDIR BASH_ENV
@@ -123,6 +124,8 @@ fi
 product_env="$root/mac/package/product_env.sh"
 name=$("$product_env" get PRODUCT_NAME) || die "product.env has no PRODUCT_NAME"
 [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "PRODUCT_NAME is not a plain name"
+data_subdir=$("$product_env" get DATA_SUBDIR) || die "product.env has no DATA_SUBDIR"
+[[ $data_subdir =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "DATA_SUBDIR is not a plain name"
 channel=$("$product_env" channel) || die "product.env has no channel"
 # make_pkg.sh refuses this too, but only after the whole build.
 if [ "$channel" = release ] && ! "$product_env" get SOURCE_URL >/dev/null 2>&1; then
@@ -160,6 +163,7 @@ fi
 echo "updates    $updates"
 
 step "1. inputs"
+# All parts, the sources of the Traditional shape tables (hant) among them.
 "$here/fetch_inputs.sh" "$cache"
 
 step "2. llama-server (b11480 and the patch)"
@@ -180,6 +184,9 @@ mkdir -p "$work/app"
 LAYA_ORT_DIR="$cache/onnxruntime" \
     ZHIYI_LAYA_MODEL_DIR="$root/models/laya" \
     ZHIYI_NGRAM_PATH="$root/models/ngram/zh.ngram" \
+    ZHIYI_NGRAM_HANT_PATH="$root/models/ngram/zh-Hant-free.ngram" \
+    ZHIYI_TABLE_SOURCES="$cache/tables" \
+    ZHIYI_REQUIRE_HANT=1 \
     ZHIYI_LLAMA_SERVER="$llama_server" \
     ZHIYI_LLAMA_DIR="$llama_src" \
     ZHIYI_GLOSSARY_DIR="$cache/glossary" \
@@ -190,9 +197,12 @@ LAYA_ORT_DIR="$cache/onnxruntime" \
     "$root/mac/package/build_app.sh"
 [ -d "$app" ] || die "build_app.sh left no $app"
 for part in Contents/Resources/laya/laya.feather.onnx Contents/Resources/ngram/zh.ngram \
+    Contents/Resources/ngram/zh-Hant.ngram Contents/Resources/$data_subdir/pinyin-hant.dict.bin \
+    Contents/Resources/$data_subdir/tables/cangjie5.dict.bin Contents/Resources/$data_subdir/jyutping.dict.bin \
+    Contents/Resources/$data_subdir/zhuyin-tones.bin Contents/Resources/$data_subdir/opencc/STPhrases.txt \
     Contents/Frameworks/libonnxruntime.dylib Contents/Helpers/llama-server \
     Contents/Helpers/zhiyi-asr-worker Contents/Helpers/zhiyi-plugin-guard Contents/Helpers/zhiyi-skin \
-    Contents/Helpers/zhiyi-scheme \
+    Contents/Helpers/zhiyi-scheme Contents/Helpers/zhiyi-table \
     Contents/Helpers/ZhiyiSettings.app; do
     [ -e "$app/$part" ] || die "the app lacks $part"
 done
@@ -281,7 +291,8 @@ step "7. build information and checksums"
     echo "inputs (SHA-256, name):"
     awk '!/^#/ && NF == 4 { print "  " $2 "  " $1 }' "$here/inputs.pins"
     for file in "$root"/models/laya/laya.feather.onnx "$root"/models/laya/next_rows.json \
-        "$root"/models/laya/tokenizer.json "$root"/models/laya/unified_vocab.json "$root"/models/ngram/zh.ngram; do
+        "$root"/models/laya/tokenizer.json "$root"/models/laya/unified_vocab.json "$root"/models/ngram/zh.ngram \
+        "$root"/models/ngram/zh-Hant-free.ngram; do
         echo "  $(shasum -a 256 <"$file" | cut -d' ' -f1)  ${file#"$root"/}"
     done
     echo "built llama-server (before the app signs it):"

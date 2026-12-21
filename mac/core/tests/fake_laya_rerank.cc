@@ -228,8 +228,9 @@ bool LayaRerank::promote_model_sentence(const Config&, const std::string&, Trans
 }
 
 std::unique_ptr<SpanScorer> LayaRerank::span_scorer(const Config& config,
-                                                    const std::string& context, char) {
-    if (!config.laya.enable || !config.laya.continuation) return nullptr;
+                                                    const std::string& context, char,
+                                                    const LayaTyped&) {
+    if (!config.laya.continuation || !laya_needs(config).sentences) return nullptr;  // as the real one
     auto& s = fake_laya::state();
     bool background = false;
     {
@@ -248,7 +249,7 @@ bool LayaRerank::prepare_sentences(const Config&, const std::string&, const std:
 }
 
 bool LayaRerank::apply_english(const Config&, const std::string&, const std::string&,
-                               std::vector<EnglishWord>&) {
+                               std::vector<EnglishWord>&, bool) {
     return false;
 }
 
@@ -282,7 +283,7 @@ std::shared_ptr<const ContinuationWork> LayaRerank::take_continuation_work(SpanS
 }
 
 bool LayaRerank::compute_continuation(const Config&, const ContinuationWork& work,
-                                      const std::function<bool()>& stale) {
+                                      const std::function<bool()>& stale, bool) {
     auto& s = fake_laya::state();
     std::function<void(const ContinuationWork&)> hook;
     {

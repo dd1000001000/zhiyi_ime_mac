@@ -85,6 +85,9 @@ func registerUserFilesViewTests() {
 
     TestKit.test("views: each backup question's buttons make its own controller call") {
         check("BackupViews.swift", [
+            "askPlugins": [("backup.plugins_with", "exportChoosing(plugins: true)"),
+                           ("backup.plugins_without", "exportChoosing(plugins: false)"),
+                           ("button.cancel", "backup.prompt = nil")],
             "confirmImport": [("mac.backup.import_button", "backup.confirmImport()"), ("button.cancel", "backup.cancelImport()")],
             "backupFirst": [("mac.backup.backup_first_button", "chooseBackupBeforeImport()"),
                             ("mac.backup.import_without_button", "backup.importWithoutBackup()"),
@@ -105,6 +108,12 @@ func registerUserFilesViewTests() {
                                   in: text) != nil, "Back Up First… backs up to the chosen file, a cancelled dialog cancels")
         TestKit.expect(firstMatch(#"func showExported\(\).*?activateFileViewerSelecting.*?backup\.prompt = nil"#, in: text) != nil)
         TestKit.expect(firstMatch(#"func chooseExportFile\(\).*?backup\.export\(to: url\)"#, in: text) != nil)
+        // Export… asks about big plugins before the save dialog; an answer leaves the question first.
+        TestKit.expect(firstMatch(#"Button\(text\.tr\("backup\.export"\)\) \{ startExport\(\) \}"#, in: text) != nil)
+        TestKit.expect(firstMatch(#"func startExport\(\).*?if await backup\.beginExport\(\) \{ chooseExportFile\(\) \}"#, in: text) != nil)
+        TestKit.expect(firstMatch(#"func exportChoosing\(plugins: Bool\)\s*\{\s*backup\.choosePlugins\(plugins\).*?chooseExportFile\(\)"#,
+                                  in: text) != nil)
+        TestKit.expect(text.contains("backup.importedMessage.resolve(text.strings)"), "imported says what the import said")
         TestKit.expect(firstMatch(#"func chooseBackupToImport\(\).*?backup\.beginImport\(from: url\)"#, in: text) != nil)
         // The save dialog proposes the controller's name with the backup prefix, in the remembered folder.
         TestKit.expect(firstMatch(#"proposedName\(prefix: text\.tr\("backup\.file_prefix"\), in: folder\)"#, in: text) != nil)

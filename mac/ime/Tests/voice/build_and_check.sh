@@ -88,7 +88,7 @@ users="$(grep -l 'ZYBSystemVoiceDevices()' "$root"/mac/ime/App/*.swift "$root"/m
 # folder of this run, as check.sh does for the cases.
 home="$(mktemp -d "$out/tmp/wiring.XXXXXX")"
 mkdir -p "$home/Library/Application Support/ZhiyiVoiceTest"
-printf '%s\n' '{"laya":{"enable":false},"voice":{"enable":true,"key_mode":"hold"},"ascii_composer":{"switch_key":{"Control_R":"toggle_voice"}}}' \
+printf '%s\n' '{"laya":{"rank":false,"compose":false,"next_words":false},"voice":{"enable":true,"key_mode":"hold"},"ascii_composer":{"switch_key":{"Control_R":"toggle_voice"}}}' \
     >"$home/Library/Application Support/ZhiyiVoiceTest/default.json"
 wired=0
 env -i PATH=/usr/bin:/bin HOME="$home" TMPDIR="$home" ZHIYI_HOME="$home" \

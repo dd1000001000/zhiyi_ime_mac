@@ -36,10 +36,11 @@ final class ServiceHost {
     /// refresh after `candidatesDidChange` (the background sentence, a reload) and the next words.
     /// The two voice bits are added with voice devices (`capabilities`). The expanded panel of the
     /// horizontal layout (issue #69): the candidate window draws it and sends its clicks, button
-    /// and wheel steps (PanelCandidateWindow.supportsExpandedPanel).
+    /// and wheel steps (PanelCandidateWindow.supportsExpandedPanel). PR #88: the composition-only
+    /// answers (Shift+letter English, Zhuyin's shut list) show no window (MarkedTextBuilder).
     static let clientCapabilities: ZYBClientCapabilities = [
         .segmentedSelection, .segmentedPreeditPresentation, .candidateRefresh, .nextWords,
-        .auxCode, .longContext, .expandedPanel, .nextWordKeys,
+        .auxCode, .longContext, .expandedPanel, .nextWordKeys, .compositionOnly,
     ]
 
     let identity: ProductIdentity
@@ -127,8 +128,9 @@ final class ServiceHost {
         configuration.controlChannel = controlChannel
         configuration.voiceDevices = voiceDevices
         // The continuation and next-words workers, as zhiyi-server always runs them. Without
-        // them the bridge drops the refresh and next-words bits of every session. With laya off
-        // (the package default) they compute nothing.
+        // them the bridge drops the refresh and next-words bits of every session. With laya.rank,
+        // laya.compose and laya.next_words off (the default of a package without the model) they
+        // compute nothing.
         configuration.backgroundRefresh = backgroundRefresh
         lastConfiguration = configuration
         do {
@@ -243,7 +245,7 @@ final class ServiceHost {
     }
 
     /// The settings the shell works with: the runtime JSON, and what the engine says it wants of
-    /// the text before the caret (context_budget.h: more than the JSON's model switch says).
+    /// the text before the caret (context_budget.h: more than the JSON's model switches say).
     func appSettings(runtimeJSON: String) -> AppSettings {
         var settings = AppSettings(runtimeJSON: runtimeJSON, uiLanguageIsChinese: uiLanguageIsChinese)
         if isRunning {

@@ -113,7 +113,7 @@ ZYBService* start(NSString* data, NSString* user, const std::string& sockets,
 void run(NSString* bundle, const std::string& sockets) {
     NSString* data = make_data_dir(bundle);
     NSString* user = fresh_dir(@"user");
-    [@"{\"laya\":{\"enable\":false},\"theme_follow_system\":true}"
+    [@"{\"laya\":{\"rank\":false,\"compose\":false,\"next_words\":false},\"theme_follow_system\":true}"
         writeToFile:[user stringByAppendingString:@"default.json"]
          atomically:YES
            encoding:NSUTF8StringEncoding
@@ -208,7 +208,7 @@ NSString* skin_source(NSString* name, NSString* background, int cell_min_width) 
 void run_follow_system(NSString* bundle, const std::string& sockets) {
     NSString* data = make_data_dir(bundle);
     NSString* user = fresh_dir(@"user-follow");
-    [@"{\"laya\":{\"enable\":false},\"theme_follow_system\":true,\"style\":{\"layout\":\"horizontal\"}}"
+    [@"{\"laya\":{\"rank\":false,\"compose\":false,\"next_words\":false},\"theme_follow_system\":true,\"style\":{\"layout\":\"horizontal\"}}"
         writeToFile:[user stringByAppendingString:@"default.json"]
          atomically:YES
            encoding:NSUTF8StringEncoding

@@ -15,6 +15,7 @@
 #include <cxxime/input_limits.h>
 #include <cxxime/ipc_protocol.h>
 #include <cxxime/lexicon_control.h>
+#include <cxxime/profile_stats.h>
 #include <cxxime/user_dict_validation.h>
 
 #include "session_manager.h"
@@ -31,6 +32,7 @@ namespace {
 //   ERROR_NOT_SUPPORTED     -> ENOTSUP    that operation on that resource
 //   ERROR_REVISION_MISMATCH -> ESTALE     the candidate order changed since expected_version
 //   ERROR_GEN_FAILURE       -> EIO        the operation failed
+//   ERROR_ACCESS_DENIED     -> EACCES     profile_stats.json could not be deleted
 constexpr std::uint32_t ERROR_SUCCESS = 0;
 constexpr std::uint32_t ERROR_NOT_READY = EAGAIN;
 constexpr std::uint32_t ERROR_INVALID_DATA = EILSEQ;
@@ -38,6 +40,7 @@ constexpr std::uint32_t ERROR_BUFFER_OVERFLOW = EOVERFLOW;
 constexpr std::uint32_t ERROR_NOT_SUPPORTED = ENOTSUP;
 constexpr std::uint32_t ERROR_REVISION_MISMATCH = ESTALE;
 constexpr std::uint32_t ERROR_GEN_FAILURE = EIO;
+constexpr std::uint32_t ERROR_ACCESS_DENIED = EACCES;
 
 #endif
 std::uint32_t lexicon_error(cxxime::IPCStatus status) {
@@ -172,6 +175,10 @@ bool handle_lexicon_control_request(SessionManager& session_manager,
                 break;
             }
             apply_status(session_manager.clear_candidate_preferences(request.kind), &result);
+            break;
+        case cxxime::LexiconOperation::kClearProfileStats:  // issue #78
+            result.succeeded = cxxime::ProfileStats::instance().clear();
+            if (!result.succeeded) result.error_code = ERROR_ACCESS_DENIED;
             break;
         case cxxime::LexiconOperation::kQuerySystemEntryStatus:
             if (request.resource != cxxime::LexiconResource::kDisabledSystemLexicon) {

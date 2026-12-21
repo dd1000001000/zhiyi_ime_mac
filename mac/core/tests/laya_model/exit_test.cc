@@ -60,7 +60,8 @@ struct GatedModel {
 
     cxxime::Config config() const {
         cxxime::Config config;
-        config.laya.enable = true;
+        config.laya.rank = true;
+        config.laya.compose = true;
         config.laya.model_dir = dir;
         config.laya.ngram = "";
         return config;

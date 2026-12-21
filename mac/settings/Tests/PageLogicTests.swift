@@ -8,18 +8,20 @@ import Foundation
 @MainActor
 func registerPageLogicTests() {
     TestKit.test("page logic: which controls are greyed out, and by which switch of their own page") {
-        let guarded: [String: String] = [
-            "engine.shuangpin_scheme": "engine.input_style", "english.correction": "english.word_mode",
-            "engine.fuzzy_groups": "engine.fuzzy_pinyin", "phrases.builtin_date": "phrases.enable",
-            "phrases.builtin_time": "phrases.enable", "phrases.builtin_week": "phrases.enable",
-            "laya.exact_pinyin_first": "laya.enable", "laya.next_words": "laya.enable",
-            "learning.translator_device": "learning.translator",
-            "style.expand_on_down": "style.layout",
+        // Windows 1.9.1 (issue #95): "exact pinyin first" needs word choice or sentences, where the
+        // pick goes needs word choice; next words has no master switch any more.
+        let guarded: [String: [String]] = [
+            "engine.shuangpin_scheme": ["engine.input_style"], "english.correction": ["english.word_mode"],
+            "engine.fuzzy_groups": ["engine.fuzzy_pinyin"], "phrases.builtin_date": ["phrases.enable"],
+            "phrases.builtin_time": ["phrases.enable"], "phrases.builtin_week": ["phrases.enable"],
+            "laya.exact_pinyin_first": ["laya.rank", "laya.compose"], "laya.promote_position": ["laya.rank"],
+            "learning.translator_device": ["learning.translator"],
+            "style.expand_on_down": ["style.layout"],
         ]
         for spec in ConfigSchema.specs {
-            TestKit.expectEqual(ControlRules.guardKey(of: spec.key)?.description, guarded[spec.key.description],
+            TestKit.expectEqual(ControlRules.guardKeys(of: spec.key).map(\.description), guarded[spec.key.description] ?? [],
                                 "guard of \(spec.key)")
-            if let guarding = ControlRules.guardKey(of: spec.key) {
+            for guarding in ControlRules.guardKeys(of: spec.key) {
                 TestKit.expectEqual(PageRegistry.page(editing: guarding), PageRegistry.page(editing: spec.key),
                                     "\(spec.key) is greyed out by a key of another page")
             }

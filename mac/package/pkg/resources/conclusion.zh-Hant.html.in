@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<!-- Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only. Filled in by make_pkg.sh. -->
+<html lang="zh-Hant">
+<head><meta charset="utf-8"><style>
+body { font-family: -apple-system, "PingFang TC", sans-serif; font-size: 13px; line-height: 1.6; }
+h2 { font-size: 16px; }
+</style></head>
+<body>
+<h2>@DISPLAY_NAME@ 已安裝</h2>
+<p>第一次安裝時，設定程式會自動開啟「啟用指南」（更新時不開啟；沒有開啟也不影響安裝，按下面做即可）。</p>
+<p>安裝結束時需要<b>登出</b>（安裝程式會提示），重新登入後選單列圖示和「中/英」鍵切換 ABC 才會生效。登出前請儲存其他程式裡的內容；第一次安裝可以先按下面加入好再登出。</p>
+<p>還需要加入一次（更新時不用）：</p>
+<ol>
+<li>開啟 系統設定 → 鍵盤 → 文字輸入 → 編輯…</li>
+<li>點左下角的「+」，左側選「繁體中文」，找到「@DISPLAY_NAME@（繁體）」並加入。用它時直接進入繁體輸入。</li>
+</ol>
+<p>也要打簡體中文：同樣點「+」，左側選「簡體中文」，再加入「@DISPLAY_NAME@」。</p>
+<p>在「+」裡找不到它：先<b>完全結束</b>系統設定再開啟；還是沒有，可能需要<b>登出再登入</b>一次。</p>
+<p>系統設定會提示：開發者可以存取透過這個輸入法輸入的任何內容。輸入法需要讀到你按的鍵才能工作，所有 macOS 輸入法都是這樣。</p>
+<p>如果你個人資料夾的「資源庫/Input Methods」裡原來有這個輸入法的另一份副本，安裝程式沒有刪除它，而是移到了
+「資源庫/Application Support/@APP_SUPPORT_DIR@/replaced-copies」。</p>
+@SOURCE@
+</body>
+</html>

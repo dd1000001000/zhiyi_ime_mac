@@ -106,6 +106,80 @@ func registerPunctuationOracleTests(oracle: String) {
         TestKit.expect(compared == lists.count && changed > 500, "\(compared) compared, \(changed) with settings")
     }
 
+    /// A user file with a list per language (nil: the language's table is not in the file).
+    func languageFile(_ hans: [JSONValue]?, _ hant: [JSONValue]?, _ english: [JSONValue]?, hantObject: Bool) -> String {
+        var file = JSONValue.object([:])
+        if let hans { file = file.setting(Punctuation.path(.hans), to: .array(hans)) }
+        if let hant { file = file.setting(Punctuation.path(.hant), to: .array(hant)) }
+        else if hantObject { file = file.setting(["punctuation", "zh_hant"], to: .object([:])) }
+        if let english { file = file.setting(Punctuation.path(.english), to: .array(english)) }
+        return file.serialized()
+    }
+
+    TestKit.test("punct oracle: each language's table is read as the settings program reads it, presets too") {
+        let file = repositoryPunctTable()
+        var random = SystemRandomNumberGeneratorSeeded(seed: 62)
+        var cases: [(hans: [JSONValue]?, hant: [JSONValue]?, english: [JSONValue]?, hantObject: Bool)] = [
+            (nil, nil, nil, false), ([], nil, nil, false), (nil, [], nil, true), (nil, nil, [], false),
+            (punctItems(#"[{"key": "\"", "half": "“ ”"}]"#), nil, nil, false),
+            (punctItems(#"[{"key": "\"", "half": "“ ”"}]"#), nil, nil, true),
+            (nil, punctItems(#"[{"key": "[", "half": "【", "full": "【"}, {"key": "'", "half": "‘ ’"}]"#), nil, true),
+            (nil, nil, punctItems(#"[{"key": ",", "half": "，"}, {"key": "@", "join_code": false}]"#), false),
+        ]
+        for _ in 0..<600 {
+            let pick = random.below(4)
+            cases.append((random.below(3) == 0 ? nil : punctRandomList(&random),
+                          pick == 0 ? nil : punctRandomList(&random),
+                          random.below(3) == 0 ? nil : punctRandomList(&random), pick != 0 || random.below(2) == 0))
+        }
+        let answers = punctOracle(oracle, ["load", data], cases.map { languageFile($0.hans, $0.hant, $0.english, hantObject: $0.hantObject) })
+        TestKit.expectEqual(answers.count, cases.count, "the oracle's answers")
+        var presets = 0
+        for (one, answer) in zip(cases, answers) {
+            let name = languageFile(one.hans, one.hant, one.english, hantObject: one.hantObject)
+            guard answer.value(at: ["ok"]) == .bool(true) else {
+                TestKit.fail("the oracle refused \(name)")
+                return
+            }
+            // What the settings program reads of each language (PunctUserFile.list's rule): Traditional
+            // follows Simplified while the file has no table of its own.
+            let lists: [InputLanguage: [JSONValue]] = [
+                .hans: one.hans ?? [], .english: one.english ?? [],
+                .hant: one.hantObject || one.hant != nil ? one.hant ?? [] : one.hans ?? [],
+            ]
+            for language in InputLanguage.allCases {
+                let items = lists[language] ?? []
+                let langs = answer.value(at: ["langs", language.id])
+                let keys = JSONValue.array(punctEngineKeys(items)).serialized()
+                if langs?.value(at: ["keys"])?.serialized() != keys {
+                    TestKit.fail("\(language.id) keys: engine \(langs?.value(at: ["keys"])?.serialized() ?? ""), settings \(keys) for \(name)")
+                    return
+                }
+                let settings = PunctList.read(items)
+                let table = tableJSON(file.defaults(for: language).applying(settings))
+                for (column, value) in table where langs?.value(at: [column]) != value {
+                    TestKit.fail("\(language.id) \(column): engine \(langs?.value(at: [column])?.serialized() ?? ""), settings \(value.serialized()) for \(name)")
+                    return
+                }
+                guard language == .hant else { continue }
+                for preset in ["corner", "curly"] {
+                    guard let chosen = Punctuation.applyingHantPreset(preset, to: settings, file: file) else {
+                        TestKit.fail("no preset \(preset)")
+                        return
+                    }
+                    let want = tableJSON(file.defaults(for: .hant).applying(chosen))
+                    for (column, value) in want where langs?.value(at: [preset, column]) != value {
+                        TestKit.fail("\(preset) \(column): engine \(langs?.value(at: [preset, column])?.serialized() ?? ""), settings \(value.serialized()) for \(name)")
+                        return
+                    }
+                    // The preset just chosen is the one the panel lights.
+                    if Punctuation.hantPreset(of: chosen, file: file) == preset { presets += 1 }
+                }
+            }
+        }
+        TestKit.expectEqual(presets, 2 * cases.count, "presets recognised after choosing them")
+    }
+
     TestKit.test("punct oracle: the comparison sees a difference (it is not vacuous)") {
         let items = punctItems(#"[{"key": ",", "half": "x"}]"#)
         let answers = punctOracle(oracle, ["load", data], [userFile(items)])

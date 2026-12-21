@@ -18,7 +18,7 @@
 # cleared, SIGN_IDENTITY on every codesign call, the compile cache following sources, flags and
 # SDK), with a mutant of build_app.sh for each defense. Section 8 runs build_app.sh --embed-laya
 # (the Laya model, step 3b) on fake apps with a fake ONNX Runtime dylib and fake model files: the
-# layout, laya.enable, the rpath, dlopen only, the signature, the refusals, each with mutants.
+# layout, the laya switches (laya.rank, laya.compose, laya.next_words), the rpath, dlopen only, the signature, the refusals, each with mutants.
 # Section 8b runs build_app.sh --embed-translation (offline translation, step 3c) on fake apps with
 # fake llama-server programs, llama.cpp licence texts and language packs: the layout, the licences,
 # what is refused, llama-server signed and checked in --nest-settings, --embed-laya and make_pkg.sh
@@ -58,7 +58,11 @@
 # is checked on device numbers (stat -f %d) of paths that exist anyway.
 #
 # It also checks the stamp of the prepared dictionaries (dictionary_inputs.sh) on a tree of small
-# files in the scratch folder: a change of any input gives another stamp, with mutants.
+# files in the scratch folder: a change of any input gives another stamp, with mutants; the checks of
+# the data folder (data_checks.sh: no languages/methods/shape_tables in the bundled default.json,
+# nothing of rime-cantonese's ODbL place-name files, what the Traditional data needs) on small trees,
+# with mutants; and that the full build asks for the Traditional data's sources before CMake runs
+# (stopping for the release channel, going on without it for a dev build), with a stand-in cmake.
 
 set -uo pipefail
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
@@ -79,8 +83,10 @@ pkg="$scratch/mac/package"
 # The files of the repository that the licences of an app come from (license_files.sh), and VERSION
 # (the full build reads it first): the copy of the scripts takes $scratch for the repository.
 src_root=$(cd "$here/../.." && pwd)
+# scripts/ and data/tools/: what the full build reads to know whether the Traditional data can be made.
 for f in VERSION LICENSE NOTICE THIRD_PARTY_NOTICES.txt data/licenses third_party/nlohmann/LICENSE third_party/nlohmann/json.hpp \
-    third_party/darts-clone/LICENSE third_party/miniz/LICENSE third_party/sqlite3/PUBLIC-DOMAIN.md cmake/ZhiyiMacos.cmake; do
+    third_party/darts-clone/LICENSE third_party/miniz/LICENSE third_party/sqlite3/PUBLIC-DOMAIN.md cmake/ZhiyiMacos.cmake \
+    scripts data/tools; do
     /bin/mkdir -p "$scratch/$(/usr/bin/dirname "$f")"
     /usr/bin/ditto "$src_root/$f" "$scratch/$f"
 done
@@ -671,7 +677,9 @@ expect "the postinstall names the product" /usr/bin/grep -q "^NAME=\"$name\"\$" 
 expect "the postinstall has no marker left" test -z "$(/usr/bin/grep -E '@[A-Z][A-Z0-9_]*@' "$scratch/expanded/component.pkg/Scripts/postinstall")"
 expect "the postinstall is valid bash" /bin/bash -n "$scratch/expanded/component.pkg/Scripts/postinstall"
 expect "the postinstall never enables" test -z "$(/usr/bin/grep -i -E 'TISEnableInputSource|--enable' "$scratch/expanded/component.pkg/Scripts/postinstall")"
-expect "conclusion pages in both languages" test -f "$scratch/expanded/Resources/zh-Hans.lproj/conclusion.html" -a -f "$scratch/expanded/Resources/en.lproj/conclusion.html"
+expect "conclusion pages in the three languages" test -f "$scratch/expanded/Resources/zh-Hans.lproj/conclusion.html" -a -f "$scratch/expanded/Resources/en.lproj/conclusion.html" -a -f "$scratch/expanded/Resources/zh-Hant.lproj/conclusion.html"
+# This stand-in app has no data folder: a developer package is made without the Traditional data, and says so.
+expect "a developer package without the Traditional Chinese data: made, with a warning naming what is missing" test -n "$(/usr/bin/grep -F 'warning: this developer package has NO Traditional Chinese data' "$scratch/p1.txt")" -a -n "$(/usr/bin/grep -F 'pinyin-hant.dict.bin' "$scratch/p1.txt")"
 expect_fail "make_pkg refuses an app of another channel" "$pkg/make_pkg.sh" --app "$scratch/other/$name.app" --out-dir "$scratch/out"
 expect_fail "make_pkg refuses an unsigned app" "$pkg/make_pkg.sh" --app "$scratch/unsigned/$name.app" --out-dir "$scratch/out"
 "$pkg/make_pkg.sh" --app "$scratch/unsigned/$name.app" --out-dir "$scratch/out" --resign --version 9.9.9 >/dev/null 2>&1
@@ -745,16 +753,24 @@ expect "mutant (the sources not checked first): the build goes on to CMake, so t
 # The installer's pages (the package of app2 built above).
 res="$scratch/expanded/Resources"
 expect "the installer has a licence page: LICENSE.txt, the repository's LICENSE" test -n "$(/usr/bin/grep -F '<license file="LICENSE.txt"' "$scratch/expanded/Distribution")" -a "$(/usr/bin/cmp -s "$src_root/LICENSE" "$res/LICENSE.txt" && echo same)" = same
-for lang in zh-Hans en; do
+for lang in zh-Hans zh-Hant en; do
     page="$res/$lang.lproj/conclusion.html"
     expect "$lang conclusion page without SOURCE_URL: no sentence about the source, no marker" test -z "$(/usr/bin/grep -E 'GPL 第|GNU GPL version|<a href|@[A-Z][A-Z0-9_]*@' "$page" | /usr/bin/grep -v 'Copyright')"
 done
 expect "the conclusion pages mention the setup guide and logging out (zh)" test -n "$(/usr/bin/grep -F '启用指南' "$res/zh-Hans.lproj/conclusion.html")" -a -n "$(/usr/bin/grep -F '注销再登录' "$res/zh-Hans.lproj/conclusion.html")"
 expect "the conclusion pages mention the setup guide and logging out (en)" test -n "$(/usr/bin/grep -F 'setup guide' "$res/en.lproj/conclusion.html")" -a -n "$(/usr/bin/grep -F 'log out and log in' "$res/en.lproj/conclusion.html")"
+expect "the conclusion pages mention the setup guide and logging out (zh-Hant)" test -n "$(/usr/bin/grep -F '啟用指南' "$res/zh-Hant.lproj/conclusion.html")" -a -n "$(/usr/bin/grep -F '登出再登入' "$res/zh-Hant.lproj/conclusion.html")"
+# The Traditional input source (Info.plist .Hant, off until added): where to add it, by its name in each language.
+expect "the conclusion pages say where the Traditional input source is added (zh-Hans)" /usr/bin/grep -q -F "左侧选 “繁体中文”，再添加 “$(get DISPLAY_NAME_ZH)（繁体）”" "$res/zh-Hans.lproj/conclusion.html"
+expect "the conclusion pages say where the Traditional input source is added (en)" /usr/bin/grep -q -F "choose \"Traditional Chinese\" on the left, and also add \"$(get DISPLAY_NAME_EN) (Traditional)\"" "$res/en.lproj/conclusion.html"
+hant_display=$(get DISPLAY_NAME_ZH | /usr/bin/sed 's/开发/開發/')
+expect "the conclusion pages say where the Traditional input source is added (zh-Hant, the name in Traditional characters: $hant_display)" /usr/bin/grep -q -F "左側選「繁體中文」，找到「$hant_display（繁體）」並加入" "$res/zh-Hant.lproj/conclusion.html"
+expect "... and where the Simplified one is (zh-Hant)" /usr/bin/grep -q -F "左側選「簡體中文」，再加入「$hant_display」" "$res/zh-Hant.lproj/conclusion.html"
+expect "the zh-Hant pages have no Simplified-only form of the name" test -z "$(/usr/bin/grep -F '开发' "$res/zh-Hant.lproj/conclusion.html" "$res/zh-Hant.lproj/readme.html")"
 expect "the conclusion pages say where a second copy of the user's own goes" /usr/bin/grep -q -F "Application Support/$support/replaced-copies" "$res/en.lproj/conclusion.html"
 # The page before the licence: the privacy notes and the model plugins, as the Windows installer says them.
 expect "the installer shows a page about privacy and model plugins" /usr/bin/grep -q -F '<readme file="readme.html"' "$scratch/expanded/Distribution"
-for lang in zh-Hans en; do
+for lang in zh-Hans zh-Hant en; do
     expect "$lang: the page is in the package, with no marker left" test -f "$res/$lang.lproj/readme.html" -a -z "$(/usr/bin/grep -E '@[A-Z][A-Z0-9_]*@' "$res/$lang.lproj/readme.html")"
 done
 # $1 = language, $2.. = what its page must say.
@@ -764,6 +780,11 @@ readme_says() {
     for said; do /usr/bin/grep -q -F -- "$said" "$page" || return 1; done
 }
 expect "the page says what plugins get and where they get nothing, and links the notes (zh)" readme_says zh-Hans '默认关闭' '不在沙盒里' '光标前的文字' '收到的是录音' '“不允许”' '密码框' '终端类程序' '浏览器的隐私（无痕）窗口' 'https://github.com/dd1000001000/zhiyi_ime_mac/blob/main/docs/privacy.md"'
+expect "the page says what plugins get and where they get nothing, and links the notes (zh-Hant)" readme_says zh-Hant '預設關閉' '不在沙盒裡' '游標前的文字' '收到的是錄音' '「不允許」' '密碼框' '終端機類程式' '瀏覽器的隱私（無痕）視窗' 'https://github.com/dd1000001000/zhiyi_ime_mac/blob/main/docs/privacy.md"'
+# The Profile statistics, on by default (engine ProfileConfig): what they are and where they are turned off (Windows L_176/L_177).
+expect "the page says what the Profile statistics count and where they are turned off (zh)" readme_says zh-Hans '用于设置里的“个人主页”。只有数字，不含输入内容' '关闭“记录个人主页统计”'
+expect "the page says what the Profile statistics count and where they are turned off (zh-Hant)" readme_says zh-Hant '用於設定裡的「個人主頁」。只有數字，不含輸入內容' '關閉「記錄個人主頁統計」'
+expect "the page says what the Profile statistics count and where they are turned off (en)" readme_says en 'for the Profile page in Settings. Numbers only, nothing you type' 'turn off "Keep Profile statistics"'
 expect "the page says what plugins get and where they get nothing, and links the notes (en)" readme_says en 'off by default' 'not sandboxed' 'text before the caret' 'gets the recording' '"Don'"'"'t Allow"' 'password fields' 'terminal programs' "browser's private window" 'https://github.com/dd1000001000/zhiyi_ime_mac/blob/main/docs/privacy.en.md"'
 expect "the notes the page links are in the repository" test -f "$src_root/docs/privacy.md" -a -f "$src_root/docs/privacy.en.md"
 /bin/cp "$pkg/product.env" "$pkg/product.env.orig"
@@ -773,7 +794,7 @@ with_key "COMMON.SOURCE_URL=$src_url"
 "$pkg/make_pkg.sh" --app "$scratch/app2/$name.app" --out-dir "$scratch/outsrc" >"$scratch/psrc.txt" 2>&1
 expect "SOURCE_URL set: the package is made" test $? -eq 0
 /usr/sbin/pkgutil --expand "$scratch/outsrc/$name-v0.2.0.pkg" "$scratch/expsrc" >/dev/null 2>&1
-for lang in zh-Hans en; do
+for lang in zh-Hans zh-Hant en; do
     expect "... and the $lang conclusion page links it" /usr/bin/grep -q -F "<a href=\"$src_url\">$src_url</a>" "$scratch/expsrc/Resources/$lang.lproj/conclusion.html"
 done
 for bad_url in 'http://example.invalid/' 'https://example.invalid/a b' 'https://example.invalid/"x' 'https://example.invalid/<x>' 'https://u@example.invalid/'; do
@@ -798,6 +819,14 @@ expect_fail "product.env: ... and no update address" "$pkg/product_env.sh" get U
 expect_fail "control: the copy of product.env has no release SOURCE_URL for the next checks" env ZHIYI_CHANNEL=release "$pkg/product_env.sh" get SOURCE_URL
 rel_name=$(ZHIYI_CHANNEL=release "$pkg/product_env.sh" get PRODUCT_NAME)
 make_app "$scratch/relapp" "$(ZHIYI_CHANNEL=release "$pkg/product_env.sh" get BUNDLE_ID)" "$rel_name" 1.0.0
+# Every file of the Traditional data, as stand-ins (make_pkg.sh looks only at their presence), then sealed.
+rel_data="$scratch/relapp/$rel_name.app/Contents/Resources/$(get DATA_SUBDIR)"
+for hn in $(bash -c '. "$1"; zy_app_hant_missing /usr/bin/python3 "$2" "$3"' _ "$pkg/data_checks.sh" "$scratch" "$rel_data"); do
+    /bin/mkdir -p "$(/usr/bin/dirname "$rel_data/$hn")"
+    echo stand-in >"$rel_data/$hn"
+done
+seal "$scratch/relapp/$rel_name.app" "$(ZHIYI_CHANNEL=release "$pkg/product_env.sh" get BUNDLE_ID)"
+expect "control: the release stand-in app has all of the Traditional data" test -n "$rel_data" -a -f "$rel_data/opencc/STPhrases.txt" -a -z "$(bash -c '. "$1"; zy_app_hant_missing /usr/bin/python3 "$2" "$3"' _ "$pkg/data_checks.sh" "$scratch" "$rel_data")"
 rel_pkg() { # script, more environment...
     local script=$1
     shift
@@ -818,6 +847,18 @@ expect "release channel with SOURCE_URL but without debug symbols next to the ap
 /bin/mkdir -p "$scratch/relapp/dSYMs"
 rel_pkg make_pkg.sh
 expect "release channel with SOURCE_URL and the debug symbols' folder: a package (this stand-in app has no native binary)" test "$rel_status" -eq 0 -a -f "$scratch/outrel/$rel_name-v1.0.0.pkg"
+expect "... and it says that the Traditional data is all there" /usr/bin/grep -q -F 'Traditional Chinese data: all there' "$scratch/prel.txt"
+# The release channel and the Traditional data: every release package carries all of it.
+/bin/mv "$rel_data/tables/cangjie5.dict.bin" "$scratch/cangjie5.away"
+seal "$scratch/relapp/$rel_name.app" "$(ZHIYI_CHANNEL=release "$pkg/product_env.sh" get BUNDLE_ID)"
+rel_pkg make_pkg.sh
+expect "release channel, an app without a file of the Traditional data: no package, the file named" test "$rel_status" -ne 0 -a -n "$(/usr/bin/grep -F 'the app lacks the Traditional Chinese data, which every release package carries' "$scratch/prel.txt")" -a -n "$(/usr/bin/grep -F 'tables/cangjie5.dict.bin' "$scratch/prel.txt")" -a ! -e "$scratch/outrel/$rel_name-v1.0.0.pkg"
+make_mutant make_pkg.sh make_pkg.nohant.sh -e 's#^    \[ "\$CHANNEL" != release \] ||$#    true ||#'
+rel_pkg make_pkg.nohant.sh
+expect "mutant (the release channel not asking for the Traditional data): a package is made, so the refusal above can fail" test "$rel_status" -eq 0 -a -f "$scratch/outrel/$rel_name-v1.0.0.pkg"
+/bin/mv "$scratch/cangjie5.away" "$rel_data/tables/cangjie5.dict.bin"
+seal "$scratch/relapp/$rel_name.app" "$(ZHIYI_CHANNEL=release "$pkg/product_env.sh" get BUNDLE_ID)"
+/bin/rm -f "$pkg/make_pkg.nohant.sh"
 /bin/cp "$pkg/product.env.orig" "$pkg/product.env"
 /bin/rm -f "$pkg/make_pkg.nosource.sh"
 
@@ -825,8 +866,9 @@ echo "== the dictionaries' stamp follows every input (dictionary_inputs.sh)"
 # build_app.sh keeps the prepared dictionaries while zy_dictionary_stamp is the same. A tree in the
 # scratch folder holds a small file for each input the repository has (the same paths, other bytes:
 # only names, sizes and times count), and the three inputs 1.8.2-1.8.3 added to the preparation:
-# the letter words, the Top-N script and the Shoudao shuangpin pack. A change of any of them must
-# give another stamp; nothing changed gives the same one.
+# the letter words, the Top-N script and the Shoudao shuangpin pack, and those of the Traditional data
+# (1.9.0): its data files, the OpenCC tables and the shape tables' sources (a folder of their own).
+# A change of any of them must give another stamp; nothing changed gives the same one.
 dict_root="$scratch/dictroot"
 bash -c '. "$1"; zy_dictionary_inputs "$2"' _ "$pkg/dictionary_inputs.sh" "$src_root" >"$scratch/dict-inputs.txt"
 expect "the repository's inputs are listed (more than the scripts: the dictionaries and data/tools)" test "$(/usr/bin/wc -l <"$scratch/dict-inputs.txt")" -gt 20
@@ -835,40 +877,197 @@ while IFS= read -r file; do
     /bin/mkdir -p "$dict_root/$(/usr/bin/dirname "$rel")"
     printf '%s\n' "$rel" >"$dict_root/$rel"
 done <"$scratch/dict-inputs.txt"
-dict_watched=(data/pinyin_letter_words.tsv scripts/build_pinyin_topn.py data/schemes/shuangpin/shoudao_shuangpin/scheme.json)
+dict_watched=(data/pinyin_letter_words.tsv scripts/build_pinyin_topn.py data/schemes/shuangpin/shoudao_shuangpin/scheme.json
+    data/pinyin-hant.regions.tsv data/jyutping.schema.json data/yue_colloquial.txt data/zhuyin-tones.bin
+    data/pinyin-hant.dict.db.zip data/jyutping.dict.db.zip data/opencc/STPhrases.txt data/opencc/HKVariants.txt)
 for rel in "${dict_watched[@]}"; do
     expect "$rel is one of the repository's inputs" /usr/bin/grep -q -x -F -- "$src_root/$rel" "$scratch/dict-inputs.txt"
 done
+# The shape tables' sources, as fetch_inputs.sh --only hant leaves them (with its marker).
+dict_sources="$scratch/dictsrc"
+/bin/mkdir -p "$dict_sources/rime-array" "$dict_sources/ibus-table-chinese"
+printf 'array\n' >"$dict_sources/rime-array/array30_main.dict.yaml"
+printf 'quick\n' >"$dict_sources/ibus-table-chinese/quick3.txt"
+: >"$dict_sources/.zhiyi-fetch-inputs"; : >"$dict_sources/rime-array/.zhiyi-fetch-inputs"
 dict_programs=("$scratch/dictprog/topn_builder" "$scratch/dictprog/zhiyi-scheme")
 /bin/mkdir -p "$scratch/dictprog"
 printf 'topn\n' >"${dict_programs[0]}"
 printf 'scheme\n' >"${dict_programs[1]}"
-dict_stamp() { bash -c '. "$1"; shift; zy_dictionary_stamp "$@"' _ "$pkg/$1" "$dict_root" "${dict_programs[@]}"; }
-# dict_stamp_follows SCRIPT REL: yes when a byte added to REL changes the stamp SCRIPT computes.
+# dict_stamp SCRIPT [SOURCES]: the stamp of the tree, with the shape tables' sources of SOURCES
+# (default: the folder above; "" for a bundle without the Traditional data).
+dict_stamp() { bash -c '. "$1"; shift; zy_dictionary_stamp "$@"' _ "$pkg/$1" "$dict_root" "${2-$dict_sources}" "${dict_programs[@]}"; }
+# dict_stamp_follows SCRIPT REL: yes when a byte added to REL changes the stamp SCRIPT computes. REL
+# is under the tree, or under the sources when it starts with "sources/".
 dict_stamp_follows() {
-    local before after
+    local before after file
+    case $2 in sources/*) file="$dict_sources/${2#sources/}" ;; *) file="$dict_root/$2" ;; esac
     before=$(dict_stamp "$1")
-    printf 'changed by check_scripts.sh\n' >>"$dict_root/$2"
+    printf 'changed by check_scripts.sh\n' >>"$file"
     after=$(dict_stamp "$1")
     [ -n "$before" ] && [ "$before" != "$after" ] && echo yes
 }
 s1=$(dict_stamp dictionary_inputs.sh)
 s2=$(dict_stamp dictionary_inputs.sh)
 expect "unchanged inputs: the same stamp" test -n "$s1" -a "$s1" = "$s2"
-for rel in "${dict_watched[@]}" data/pinyin_additions.tsv data/tools/dict_builder/runtime_dictionary.py; do
+for rel in "${dict_watched[@]}" data/pinyin_additions.tsv data/tools/dict_builder/runtime_dictionary.py \
+    sources/rime-array/array30_main.dict.yaml sources/ibus-table-chinese/quick3.txt; do
     expect "a change of $rel gives another stamp" test "$(dict_stamp_follows dictionary_inputs.sh "$rel")" = yes
 done
+s3=$(dict_stamp dictionary_inputs.sh)
+printf 'touched\n' >"$dict_sources/rime-array/.zhiyi-fetch-inputs"
+expect "a change of the marker of fetch_inputs.sh keeps the stamp" test "$(dict_stamp dictionary_inputs.sh)" = "$s3"
+expect "without the Traditional data (no sources folder): another stamp" test "$(dict_stamp dictionary_inputs.sh "")" != "$s3"
+/bin/mkdir -p "$scratch/dictsrc-empty"
+expect "... also against an empty sources folder" test "$(dict_stamp dictionary_inputs.sh "")" != "$(dict_stamp dictionary_inputs.sh "$scratch/dictsrc-empty")"
 printf 'bigger\n' >>"${dict_programs[1]}"
 expect "another zhiyi-scheme gives another stamp" test "$(dict_stamp dictionary_inputs.sh)" != "$s1"
-expect "build_app.sh stamps its prepared dictionaries with zy_dictionary_stamp" \
-    /usr/bin/grep -q -x -F 'stamp=$(zy_dictionary_stamp "$root" "$topn_builder" "$scheme_tool")' "$pkg/build_app.sh"
+expect "build_app.sh stamps its prepared dictionaries with zy_dictionary_stamp, with the sources of the Traditional data" \
+    /usr/bin/grep -q -x -F 'stamp=$(zy_dictionary_stamp "$root" "$hant_sources" "$topn_builder" "$scheme_tool")' "$pkg/build_app.sh"
+expect "... which are the folder it prepares them from, and only when it does" \
+    /usr/bin/grep -q -x -F '    hant_args=(--with-hant --table-sources "$table_sources")' "$pkg/build_app.sh"
 make_mutant dictionary_inputs.sh dictionary_inputs.noletters.sh -e 's# "\$root/data/pinyin_letter_words.tsv"##'
 expect "mutant (the letter words not an input): their change keeps the stamp, so the check above can fail" \
     test "$(dict_stamp_follows dictionary_inputs.noletters.sh data/pinyin_letter_words.tsv)" != yes
 make_mutant dictionary_inputs.sh dictionary_inputs.notopn.sh -e 's# "\$root/scripts/build_pinyin_topn.py"##'
 expect "mutant (build_pinyin_topn.py not an input): its change keeps the stamp, so the check above can fail" \
     test "$(dict_stamp_follows dictionary_inputs.notopn.sh scripts/build_pinyin_topn.py)" != yes
-/bin/rm -rf "$dict_root" "$scratch/dictprog" "$pkg"/dictionary_inputs.*.sh
+make_mutant dictionary_inputs.sh dictionary_inputs.noregions.sh -e 's# "\$root/data/pinyin-hant.regions.tsv"##'
+expect "mutant (the Taiwan / Hong Kong weights not an input): their change keeps the stamp, so the check above can fail" \
+    test "$(dict_stamp_follows dictionary_inputs.noregions.sh data/pinyin-hant.regions.tsv)" != yes
+make_mutant dictionary_inputs.sh dictionary_inputs.noopencc.sh -e 's# "\$root/data/opencc"##'
+expect "mutant (the OpenCC tables not an input): their change keeps the stamp, so the check above can fail" \
+    test "$(dict_stamp_follows dictionary_inputs.noopencc.sh data/opencc/TWVariants.txt)" != yes
+make_mutant dictionary_inputs.sh dictionary_inputs.nosources.sh -e 's#/usr/bin/find "\$sources" -type f#/usr/bin/true "$sources"#'
+expect "mutant (the sources folder not read): a changed table source keeps the stamp, so the check above can fail" \
+    test "$(dict_stamp_follows dictionary_inputs.nosources.sh sources/ibus-table-chinese/quick3.txt)" != yes
+/bin/rm -rf "$dict_root" "$dict_sources" "$scratch/dictsrc-empty" "$scratch/dictprog" "$pkg"/dictionary_inputs.*.sh
+
+echo "== the checks of the data folder (data_checks.sh)"
+dc="$scratch/datachecks"
+/bin/mkdir -p "$dc"
+data_check() { bash -c '. "$1"; shift; "$@"' _ "$pkg/${dc_script:-data_checks.sh}" "$@"; }
+# default.json: the real one, with the macOS overlay as build_app.sh merges it, may ship.
+/usr/bin/python3 -I - "$src_root/data/default.json" "$pkg/default.mac.json" "$dc/default.json" <<'PY'
+import json, sys
+base, overlay = (json.load(open(path, encoding="utf-8")) for path in sys.argv[1:3])
+def merge(a, b):
+    if not isinstance(b, dict):
+        return b
+    out = dict(a) if isinstance(a, dict) else {}
+    for k, v in b.items():
+        out[k] = merge(out.get(k), v)
+    return out
+json.dump(merge(base, overlay), open(sys.argv[3], "w", encoding="utf-8"), ensure_ascii=False)
+PY
+expect "the bundled default.json (data/default.json with default.mac.json) may ship" data_check zy_check_default_config /usr/bin/python3 "$dc/default.json"
+for key in languages methods shape_tables; do
+    /usr/bin/python3 -I -c 'import json,sys; c=json.load(open(sys.argv[1])); c[sys.argv[3]]={}; json.dump(c, open(sys.argv[2], "w"))' "$dc/default.json" "$dc/with-$key.json" "$key"
+    said=$(data_check zy_check_default_config /usr/bin/python3 "$dc/with-$key.json" 2>&1)
+    expect "a default.json with \"$key\" is refused, naming it" test $? -ne 0 -a -n "$(printf '%s' "$said" | /usr/bin/grep -F "has $key")"
+done
+expect_fail "a default.json that does not parse is refused" data_check zy_check_default_config /usr/bin/python3 "$pkg/check_scripts.sh"
+make_mutant data_checks.sh data_checks.nokeys.sh -e 's#for key in ("languages", "methods", "shape_tables") if key in config#for key in () if key in config#'
+dc_script=data_checks.nokeys.sh expect "mutant (no keys looked for): one with \"methods\" passes, so the check above can fail" \
+    data_check zy_check_default_config /usr/bin/python3 "$dc/with-methods.json"
+# The ODbL place-name files of rime-cantonese: a tree like an app's, then one thing at a time.
+odbl_tree() { # folder: a clean tree, with a big file that names the maps but is not scanned
+    /bin/rm -rf "$1"
+    /bin/mkdir -p "$1/Contents/Resources/data/tables" "$1/Contents/Resources/licenses"
+    printf 'jyut6ping3.chars.dict.yaml and the phrases are used\n' >"$1/Contents/Resources/licenses/THIRD_PARTY_NOTICES.txt"
+    printf '{"id": "cangjie5"}\n' >"$1/Contents/Resources/data/tables/cangjie5.json"
+    printf 'roadmaps.txt is a word, maps a word\n' >"$1/Contents/Resources/data/yue_colloquial.txt"
+    printf 'jyut6ping3.maps' >"$1/Contents/Resources/data/jyutping.dict.bin"
+}
+odbl_tree "$dc/clean"
+expect "a tree without the maps passes (a binary file is not read)" data_check zy_find_odbl_maps /usr/bin/python3 "$dc/clean"
+odbl_found() { # description, what to add (a path under the tree), its text
+    odbl_tree "$dc/odbl"
+    /bin/mkdir -p "$(/usr/bin/dirname "$dc/odbl/$2")"
+    printf '%s\n' "$3" >"$dc/odbl/$2"
+    said=$(data_check zy_find_odbl_maps /usr/bin/python3 "$dc/odbl")
+    if [ $? -ne 0 ] && printf '%s' "$said" | /usr/bin/grep -q -F -- "$2"; then ok "$1"; else bad "$1 ($said)"; fi
+}
+odbl_found "a jyut6ping3.maps.dict.yaml is found" Contents/Resources/data/jyut6ping3.maps.dict.yaml "x"
+odbl_found "a file named maps is found" Contents/Resources/data/maps "x"
+odbl_found "the ODbL text is found" Contents/Resources/licenses/ODbL-1.0.txt "x"
+odbl_found "a json file naming jyut6ping3.maps is found" Contents/Resources/data/jyutping.schema.json '{"import_tables": ["jyut6ping3.maps"]}'
+odbl_found "a yaml file naming it is found" Contents/Helpers/x.app/Contents/Resources/a.yaml "import_tables: [jyut6ping3.maps]"
+make_mutant data_checks.sh data_checks.nomaps.sh -e 's#if b"jyut6ping3.maps" in f.read():#if False:#'
+odbl_tree "$dc/odbl"
+printf 'jyut6ping3.maps\n' >"$dc/odbl/Contents/Resources/data/x.tsv"
+dc_script=data_checks.nomaps.sh expect "mutant (the texts not read): a tsv naming the maps passes, so the check above can fail" \
+    data_check zy_find_odbl_maps /usr/bin/python3 "$dc/odbl"
+expect "build_app.sh looks for the maps in the whole app" /usr/bin/grep -q -F 'said=$(zy_find_odbl_maps "$python" "$app") ||' "$pkg/build_app.sh"
+expect "build_app.sh checks the bundled default.json" /usr/bin/grep -q -F 'said=$(zy_check_default_config "$python" "$data_out/default.json" 2>&1) ||' "$pkg/build_app.sh"
+expect "build_app.sh verifies the Traditional data with --require-hant when it built it" \
+    /usr/bin/grep -q -x -F 'if [ "$with_hant" = 1 ]; then verify_args=(--require-hant); fi' "$pkg/build_app.sh"
+expect "build_app.sh copies the OpenCC tables and the Zhuyin layouts" bash -c '
+    /usr/bin/grep -q -F "for name in \$ZY_OPENCC_TABLES; do cp \"\$root/data/opencc/\$name\" \"\$data_out/opencc/\$name\"; done" "$1" &&
+        /usr/bin/grep -q -F "for name in punctuation.json english.words.tsv uv_chars.tsv themes.json zhuyin_layouts.json; do" "$1"' _ "$pkg/build_app.sh"
+opencc_listed() { [ "$(bash -c '. "$1"; echo $ZY_OPENCC_TABLES' _ "$pkg/data_checks.sh" | /usr/bin/tr ' ' '\n' | LC_ALL=C /usr/bin/sort | /usr/bin/tr '\n' ' ')" = "$(LC_ALL=C /bin/ls "$src_root/data/opencc" | /usr/bin/tr '\n' ' ')" ]; }
+expect "ZY_OPENCC_TABLES lists every file of data/opencc" opencc_listed
+# What the Traditional data needs: all there gives nothing, a missing source is named.
+hant_tree() { # root, sources
+    local name
+    /bin/rm -rf "$1" "$2"
+    /bin/mkdir -p "$1/data" "$2/rime-cangjie" "$2/ibus-table-chinese" "$2/rime-array"
+    /usr/bin/ditto "$src_root/scripts" "$1/scripts"
+    /usr/bin/ditto "$src_root/data/tools" "$1/data/tools"
+    for name in pinyin-hant.dict.db.zip pinyin-hant.regions.tsv jyutping.dict.db.zip yue_colloquial.txt zhuyin-tones.bin; do
+        printf 'stand-in\n' >"$1/data/$name"
+    done
+    for name in cangjie5.dict.yaml cangjie5.base.dict.yaml cangjie5.stem.dict.yaml cangjie5.extended.dict.yaml; do
+        printf 'stand-in\n' >"$2/rime-cangjie/$name"
+    done
+    printf 'stand-in\n' >"$2/ibus-table-chinese/cangjie3.txt"
+    printf 'stand-in\n' >"$2/ibus-table-chinese/quick3.txt"
+    printf 'stand-in\n' >"$2/rime-array/array30_main.dict.yaml"
+    printf 'stand-in\n' >"$2/rime-array/array30_phrases.dict.yaml"
+}
+hant_tree "$dc/root" "$dc/sources"
+said=$(data_check zy_hant_missing /usr/bin/python3 "$dc/root" "$dc/sources")
+expect "with every source there, nothing is missing ($said)" test $? -eq 0 -a -z "$said"
+/bin/rm -f "$dc/sources/rime-array/array30_phrases.dict.yaml" "$dc/root/data/zhuyin-tones.bin"
+said=$(data_check zy_hant_missing /usr/bin/python3 "$dc/root" "$dc/sources")
+expect "a missing table source and a missing data file are named" test $? -eq 0 -a "$(printf '%s\n' "$said" | /usr/bin/sed "s#^$dc/##" | LC_ALL=C /usr/bin/sort | /usr/bin/tr '\n' ' ')" = "root/data/zhuyin-tones.bin sources/rime-array/array30_phrases.dict.yaml "
+/bin/rm -rf "$dc" "$pkg"/data_checks.*.sh
+
+echo "== the input modes of Info.plist.template"
+# .Hans, on when the input method is added, then .Hant (Traditional Chinese), off: nothing turns it on.
+/usr/bin/sed -e 's/@@BUNDLE_ID@@/x.inputmethod.y/g' -e 's/@@[A-Z_]*@@/z/g' "$pkg/Info.plist.template" >"$scratch/modes.plist"
+mode_value() { /usr/bin/plutil -extract "ComponentInputModeDict.tsInputModeListKey.x\.inputmethod\.y\.$1.$2" raw -o - "$scratch/modes.plist" 2>/dev/null; }
+expect "the filled template is a property list" /usr/bin/plutil -lint "$scratch/modes.plist"
+expect "the visible modes are .Hans and .Hant, in that order" test "$(/usr/bin/plutil -extract ComponentInputModeDict.tsVisibleInputModeOrderedArrayKey json -o - "$scratch/modes.plist")" = '["x.inputmethod.y.Hans","x.inputmethod.y.Hant"]'
+expect ".Hans: zh-Hans, smSimpChinese, on by default" test "$(mode_value Hans TISIntendedLanguage) $(mode_value Hans tsInputModeScriptKey) $(mode_value Hans tsInputModeDefaultStateKey)" = "zh-Hans smSimpChinese true"
+expect ".Hant: zh-Hant, smTradChinese, off by default, its own icon" test "$(mode_value Hant TISIntendedLanguage) $(mode_value Hant tsInputModeScriptKey) $(mode_value Hant tsInputModeDefaultStateKey) $(mode_value Hant tsInputModeMenuIconFileKey)" = "zh-Hant smTradChinese false menu-hant.tiff"
+# (1.9.0: the zh-Hant strings name the developer build "知意(開發)", in Traditional characters, as decided.)
+expect "build_app.sh names both modes in en, zh-Hans and zh-Hant" bash -c '
+    grep -q -x -F "write_strings en \"\$DISPLAY_NAME_EN\" \"\$DISPLAY_NAME_EN (Traditional)\"" "$1" &&
+        grep -q -x -F "write_strings zh-Hant \"\$DISPLAY_NAME_ZH_HANT\" \"\$DISPLAY_NAME_ZH_HANT（繁體）\"" "$1" &&
+        grep -q -x -F "DISPLAY_NAME_ZH_HANT=\${DISPLAY_NAME_ZH//开发/開發}" "$1" &&
+        grep -q -F "menu-hant.tiff" "$1"' _ "$pkg/build_app.sh"
+expect "make_icon.swift draws the 繁 icon" /usr/bin/grep -q -F '"hant32.tiff"' "$pkg/make_icon.swift"
+# zhiyi-table (tools/zhiyi_table), the settings program's helper for the shape-code tables: built,
+# put in Contents/Helpers (mode 755), required, signed as <bundle id>.table-tool by build_app.sh, and
+# in make_pkg.sh's list of named code (signed again with --resign, its identifier and mode checked).
+expect "zhiyi-table is built, shipped in Contents/Helpers and signed by build_app.sh and make_pkg.sh" bash -c '
+    grep -q -x -F "add_subdirectory(tools/zhiyi_table)" "$3" &&
+    grep -q -F " zhiyi-skin zhiyi-table)" "$1" &&
+    grep -q -x -F "TABLE_REL=Contents/Helpers/zhiyi-table" "$1" && grep -q -x -F "TABLE_ID=\"\$BUNDLE_ID.table-tool\"" "$1" &&
+    grep -q -x -F "chmod 755 \"\$app/\$TABLE_REL\"" "$1" &&
+    grep -q -x -F "        zy_sign \"\$identity\" \"\$TABLE_ID\" \"\$app/\$TABLE_REL\"" "$1" &&
+    grep -q -x -F "[ -f \"\$app/\$TABLE_REL\" ] || die \"the app has no \$TABLE_REL\"" "$1" &&
+    [ "$(grep -c -x -F "    verify_table_tool" "$1")" = 3 ] &&
+    grep -q -x -F "    \"Contents/Helpers/zhiyi-table:\$BUNDLE_ID.table-tool:755\"" "$2"' _ "$pkg/build_app.sh" "$pkg/make_pkg.sh" "$scratch/cmake/ZhiyiMacos.cmake"
+never_enabled() {
+    local f
+    for f in "$pkg"/*.sh "$pkg"/*.c "$pkg/pkg/preinstall" "$pkg/pkg/postinstall"; do
+        [ "$(/usr/bin/basename "$f")" = check_scripts.sh ] && continue
+        ! /usr/bin/grep -q -E 'TISEnable''InputSource|TISSelect''InputSource' "$f" || return 1
+    done
+}
+expect "the package scripts never enable or select an input source" never_enabled
+/bin/rm -f "$scratch/modes.plist"
 
 echo "== build_app.sh checks the data folder it made (verify_dictionary_bundle.py, the shuangpin packs)"
 # A cached or freshly made data folder goes through scripts/verify_dictionary_bundle.py (formats,
@@ -876,7 +1075,7 @@ echo "== build_app.sh checks the data folder it made (verify_dictionary_bundle.p
 # complete' list names the spelling table and the pack of every built-in shuangpin scheme, from
 # the one list in scripts/dictionary_bundle_layout.py. Both are lines of build_app.sh: each check
 # has a mutant without the line, which it must catch.
-verify_line='(cd "$root" && PYTHONDONTWRITEBYTECODE=1 "$python" scripts/verify_dictionary_bundle.py --data-dir "$data_out") \'
+verify_line='(cd "$root" && PYTHONDONTWRITEBYTECODE=1 "$python" scripts/verify_dictionary_bundle.py --data-dir "$data_out" \'
 runs_verifier() { # build_app.sh copy: the verifier runs, and its failure stops the build
     /usr/bin/grep -q -x -F -- "$verify_line" "$1" &&
         /usr/bin/grep -A 2 -x -F -- "$verify_line" "$1" | /usr/bin/grep -q -F 'die "the data folder fails its checks'
@@ -1513,8 +1712,10 @@ localized_name() { /usr/bin/plutil -extract "$3" raw -o - "$1/Contents/Resources
 for key in CFBundleName CFBundleDisplayName; do # the menu bar reads the first, the Dock the second
     expect "its $key is localized: $(get DISPLAY_NAME_ZH)设置" test "$(localized_name "$nest_nested" zh-Hans $key)" = "$(get DISPLAY_NAME_ZH)设置"
     expect "its $key is localized: $(get DISPLAY_NAME_EN) Settings" test "$(localized_name "$nest_nested" en $key)" = "$(get DISPLAY_NAME_EN) Settings"
+    expect "its $key is localized: $(get DISPLAY_NAME_ZH | /usr/bin/sed 's/开发/開發/')設定 (zh-Hant)" test "$(localized_name "$nest_nested" zh-Hant $key)" = "$(get DISPLAY_NAME_ZH | /usr/bin/sed 's/开发/開發/')設定"
 done
 expect "its strings are inside it (Contents/Resources/ui)" test -s "$nest_nested/Contents/Resources/ui/ui.zh-CN.json" -a -s "$nest_nested/Contents/Resources/ui/ui.mac.en-US.json"
+expect "... the Traditional ones too (ui.zh-TW.json, ui.mac.zh-TW.json)" test -s "$nest_nested/Contents/Resources/ui/ui.zh-TW.json" -a -s "$nest_nested/Contents/Resources/ui/ui.mac.zh-TW.json"
 expect "its punctuation table is the one of data/ (Contents/Resources/ui/punctuation.json)" /usr/bin/cmp -s "$scratch/data/punctuation.json" "$nest_nested/Contents/Resources/ui/punctuation.json"
 expect "the signature identifier of the settings program is $settings_id" test "$(sig_id "$nest_nested")" = "$settings_id"
 expect "the signature identifier of the app is still $bundle" test "$(sig_id "$nest_app")" = "$bundle"
@@ -1988,6 +2189,7 @@ model="$lf/model"
 /bin/mkdir -p "$model"
 for f in laya.feather.onnx next_rows.json tokenizer.json unified_vocab.json; do printf 'fake %s %s\n' "$f" "$$" >"$model/$f"; done
 printf 'fake n-gram\n' >"$lf/zh.ngram"
+printf 'fake Traditional n-gram\n' >"$lf/zh-Hant.ngram"
 # laya_app FOLDER EXE: a fake app of the channel with that executable and a default.json; sets la_app.
 laya_app() {
     /bin/rm -rf "$1" "$1.txt"
@@ -1995,7 +2197,7 @@ laya_app() {
     la_app="$1/$name.app"
     /bin/cp "$lf/$2" "$la_app/Contents/MacOS/$name"
     /bin/mkdir -p "$la_app/Contents/Resources/$data_subdir"
-    printf '{\n    "laya": {"enable": false},\n    "style": {"font_face": "PingFang SC"}\n}\n' >"$la_app/Contents/Resources/$data_subdir/default.json"
+    printf '{\n    "laya": {"rank": false, "compose": false, "next_words": false},\n    "style": {"font_face": "PingFang SC"}\n}\n' >"$la_app/Contents/Resources/$data_subdir/default.json"
     /usr/bin/codesign --force --sign - --identifier "$bundle" "$la_app" >/dev/null 2>&1
 }
 # embed SCRIPT FOLDER EXE [env...]: build_app.sh --embed-laya on a fresh fake app; sets la_status.
@@ -2003,11 +2205,11 @@ embed() {
     local script=$1 folder=$2 exe=$3
     shift 3
     laya_app "$folder" "$exe"
-    env -u LAYA_ORT_DIR -u ZHIYI_LAYA_MODEL_DIR -u ZHIYI_NGRAM_PATH "$@" "$pkg/$script" --embed-laya "$la_app" >"$folder.txt" 2>&1
+    env -u LAYA_ORT_DIR -u ZHIYI_LAYA_MODEL_DIR -u ZHIYI_NGRAM_PATH -u ZHIYI_NGRAM_HANT_PATH "$@" "$pkg/$script" --embed-laya "$la_app" >"$folder.txt" 2>&1
     la_status=$?
 }
 with_model=(LAYA_ORT_DIR="$lf/ort" ZHIYI_LAYA_MODEL_DIR="$model" ZHIYI_NGRAM_PATH="$lf/zh.ngram")
-laya_json() { /usr/bin/python3 -I -c 'import json,sys; l=json.load(open(sys.argv[1])).get("laya",{}); print(repr(l.get("enable")), repr(l.get("model_dir","-")), repr(l.get("ngram","-")), json.load(open(sys.argv[1])).get("style"))' "$1/Contents/Resources/$data_subdir/default.json" 2>/dev/null; }
+laya_json() { /usr/bin/python3 -I -c 'import json,sys; l=json.load(open(sys.argv[1])).get("laya",{}); s={repr(l.get(k)) for k in ("rank","compose","next_words")}; print(s.pop() if len(s)==1 and "enable" not in l else "mixed", repr(l.get("model_dir","-")), repr(l.get("ngram","-")), json.load(open(sys.argv[1])).get("style"))' "$1/Contents/Resources/$data_subdir/default.json" 2>/dev/null; }
 rpaths_of() { /usr/bin/otool -l "$1" | /usr/bin/awk '$1 == "cmd" && $2 == "LC_RPATH" { want = 1; next } want && $1 == "path" { print $2; want = 0 }'; }
 same_files() { # app: every model file, the n-gram and the licences are the bytes of their sources
     local f
@@ -2027,7 +2229,7 @@ expect "Contents/Frameworks holds libonnxruntime.dylib and nothing else" test "$
 expect "the dylib is the one of LAYA_ORT_DIR (arm64, same bytes before signing: same OrtGetApiBase)" bash -c '[ "$(/usr/bin/lipo -archs "$1")" = arm64 ] && /usr/bin/nm -gU "$1" | /usr/bin/grep -q " _OrtGetApiBase$"' _ "$la_app/Contents/Frameworks/libonnxruntime.dylib"
 expect "the dylib is signed with its own identifier ($bundle.onnxruntime)" test "$(sig_id "$la_app/Contents/Frameworks/libonnxruntime.dylib")" = "$bundle.onnxruntime"
 expect "the model files, the n-gram and ONNX Runtime's licences are the bytes of their sources" same_files "$la_app"
-expect "default.json: laya.enable true, model_dir 'laya', ngram 'ngram/zh.ngram', the rest kept ($(laya_json "$la_app"))" test "$(laya_json "$la_app")" = "True 'laya' 'ngram/zh.ngram' $font_kept"
+expect "default.json: laya.rank/compose/next_words true, model_dir 'laya', ngram 'ngram/zh.ngram', the rest kept ($(laya_json "$la_app"))" test "$(laya_json "$la_app")" = "True 'laya' 'ngram/zh.ngram' $font_kept"
 expect "codesign --verify --deep --strict passes on the app" /usr/bin/codesign --verify --deep --strict "$la_app"
 expect "the app's seal covers the dylib" /usr/bin/grep -q -a "Frameworks/libonnxruntime.dylib" "$la_app/Contents/_CodeSignature/CodeResources"
 expect "the sizes are printed" test "$(/usr/bin/grep -c '^embedded   ' "$st/la1.txt")" = 6 -a -n "$(/usr/bin/grep -F "embedded   Resources/laya/laya.feather.onnx  $(/usr/bin/stat -f %z "$model/laya.feather.onnx") bytes" "$st/la1.txt")"
@@ -2040,15 +2242,31 @@ laya_app "$st/la2" exe-plain
 /usr/bin/ditto "$st/la1/$name.app/Contents/Resources/laya" "$la_app/Contents/Resources/laya"
 /usr/bin/ditto "$st/la1/$name.app/Contents/Resources/ngram" "$la_app/Contents/Resources/ngram"
 /usr/bin/ditto "$st/la1/$name.app/Contents/Resources/licenses" "$la_app/Contents/Resources/licenses"
-/usr/bin/python3 -I -c 'import json,sys; p=sys.argv[1]; c=json.load(open(p)); c["laya"]={"enable": True, "model_dir": "laya", "ngram": "ngram/zh.ngram"}; json.dump(c, open(p, "w"))' "$la_app/Contents/Resources/$data_subdir/default.json"
+/usr/bin/python3 -I -c 'import json,sys; p=sys.argv[1]; c=json.load(open(p)); c["laya"]={"rank": True, "compose": True, "next_words": True, "model_dir": "laya", "ngram": "ngram/zh.ngram"}; json.dump(c, open(p, "w"))' "$la_app/Contents/Resources/$data_subdir/default.json"
 /usr/bin/codesign --force --sign - "$la_app/Contents/Frameworks/libonnxruntime.dylib" >/dev/null 2>&1
 /usr/bin/codesign --force --sign - --identifier "$bundle" "$la_app" >/dev/null 2>&1
 la2_app=$la_app
 env -u LAYA_ORT_DIR -u ZHIYI_LAYA_MODEL_DIR -u ZHIYI_NGRAM_PATH "$pkg/build_app.sh" --embed-laya "$la2_app" >"$st/la2.txt" 2>&1
 expect "without the variables, on an app that had a model: exits 0 ($(/usr/bin/tail -n 1 "$st/la2.txt"))" test $? -eq 0
 expect "... no Frameworks, no model, no n-gram, no ONNX Runtime licence left" no_laya_files "$la2_app"
-expect "... laya.enable false ($(laya_json "$la2_app" | /usr/bin/cut -d' ' -f1))" test "$(laya_json "$la2_app" | /usr/bin/cut -d' ' -f1)" = False
+expect "... laya switches false ($(laya_json "$la2_app" | /usr/bin/cut -d' ' -f1))" test "$(laya_json "$la2_app" | /usr/bin/cut -d' ' -f1)" = False
 expect "... and the app verifies" /usr/bin/codesign --verify --deep --strict "$la2_app"
+# Traditional Chinese's n-gram (ZHIYI_NGRAM_HANT_PATH): next to zh.ngram, laya.ngram_hant names it.
+ngram_hant_of() { /usr/bin/python3 -I -c 'import json,sys; print(repr(json.load(open(sys.argv[1])).get("laya",{}).get("ngram_hant","-")))' "$1/Contents/Resources/$data_subdir/default.json" 2>/dev/null; }
+expect "without ZHIYI_NGRAM_HANT_PATH: laya.ngram_hant '' and no zh-Hant.ngram ($(ngram_hant_of "$st/la1/$name.app"))" test "$(ngram_hant_of "$st/la1/$name.app")" = "''" -a ! -e "$st/la1/$name.app/Contents/Resources/ngram/zh-Hant.ngram"
+embed build_app.sh "$st/lh1" exe-laya "${with_model[@]}" ZHIYI_NGRAM_HANT_PATH="$lf/zh-Hant.ngram"
+expect "with ZHIYI_NGRAM_HANT_PATH: exits 0 ($(/usr/bin/tail -n 1 "$st/lh1.txt"))" test "$la_status" -eq 0
+expect "... Resources/ngram/zh-Hant.ngram is its bytes, next to zh.ngram" test "$(/usr/bin/cmp -s "$lf/zh-Hant.ngram" "$la_app/Contents/Resources/ngram/zh-Hant.ngram" && same_files "$la_app" && echo same)" = same
+expect "... laya.ngram_hant 'ngram/zh-Hant.ngram', laya.ngram kept ($(ngram_hant_of "$la_app"); $(laya_json "$la_app"))" test "$(ngram_hant_of "$la_app")" = "'ngram/zh-Hant.ngram'" -a "$(laya_json "$la_app")" = "True 'laya' 'ngram/zh.ngram' $font_kept"
+expect "... and its size is printed" /usr/bin/grep -q -F "embedded   Resources/ngram/zh-Hant.ngram  $(/usr/bin/stat -f %z "$lf/zh-Hant.ngram") bytes" "$st/lh1.txt"
+# Its archive's NOTICE-jieba.txt (jieba's MIT licence) goes with it into the licences.
+expect "... with its notice in the licences (licenses/ngram-hant-NOTICE.txt, mac/package/ngram's)" /usr/bin/cmp -s "$pkg/ngram/ngram-hant-NOTICE.txt" "$la_app/Contents/Resources/licenses/ngram-hant-NOTICE.txt"
+expect "... which is jieba's MIT licence" test -n "$(/usr/bin/grep -F 'Copyright (c) 2013 Sun Junyi' "$pkg/ngram/ngram-hant-NOTICE.txt")" -a -n "$(/usr/bin/grep -F 'The above copyright notice and this permission notice shall be included' "$pkg/ngram/ngram-hant-NOTICE.txt")"
+env -u LAYA_ORT_DIR -u ZHIYI_LAYA_MODEL_DIR -u ZHIYI_NGRAM_PATH -u ZHIYI_NGRAM_HANT_PATH "${with_model[@]}" "$pkg/build_app.sh" --embed-laya "$la_app" >"$scratch/lh1b.txt" 2>&1
+expect "again without it: exits 0, the file goes, laya.ngram_hant ''" test $? -eq 0 -a ! -e "$la_app/Contents/Resources/ngram/zh-Hant.ngram" -a "$(ngram_hant_of "$la_app")" = "''"
+expect "... and so does its notice" test ! -e "$la_app/Contents/Resources/licenses/ngram-hant-NOTICE.txt"
+embed build_app.sh "$st/lh2" exe-laya LAYA_ORT_DIR="$lf/ort" ZHIYI_LAYA_MODEL_DIR="$model" ZHIYI_NGRAM_HANT_PATH="$lf/zh-Hant.ngram"
+expect "the Traditional n-gram without zh.ngram: exits 0, laya.ngram '' and laya.ngram_hant set" test "$la_status" -eq 0 -a "$(laya_json "$la_app")" = "True 'laya' '' $font_kept" -a "$(ngram_hant_of "$la_app")" = "'ngram/zh-Hant.ngram'" -a ! -e "$la_app/Contents/Resources/ngram/zh.ngram"
 embed build_app.sh "$st/la3" exe-laya LAYA_ORT_DIR="$lf/ort" ZHIYI_LAYA_MODEL_DIR="$model"
 expect "without ZHIYI_NGRAM_PATH: exits 0, laya.ngram '' and no ngram folder ($(laya_json "$la_app"))" test "$la_status" -eq 0 -a "$(laya_json "$la_app")" = "True 'laya' '' $font_kept" -a ! -e "$la_app/Contents/Resources/ngram"
 embed build_app.sh "$st/la4" exe-laya LAYA_ORT_DIR="$lf/ort-fat" ZHIYI_LAYA_MODEL_DIR="$model"
@@ -2056,7 +2274,7 @@ expect "a universal dylib is thinned to arm64" test "$la_status" -eq 0 -a "$(/us
 embed build_app.sh "$st/la5" exe-laya LAYA_ORT_DIR="$lf/ort-lib" ZHIYI_LAYA_MODEL_DIR="$model"
 expect "the layout of a release archive (lib/libonnxruntime.dylib) is found" test "$la_status" -eq 0 -a -f "$la_app/Contents/Frameworks/libonnxruntime.dylib"
 embed build_app.sh "$st/la6" exe-plain
-expect "without the variables on a fresh app: exits 0, laya.enable false, no model files" test "$la_status" -eq 0 -a "$(laya_json "$la_app" | /usr/bin/cut -d' ' -f1)" = False -a "$(no_laya_files "$la_app" && echo none)" = none
+expect "without the variables on a fresh app: exits 0, laya switches false, no model files" test "$la_status" -eq 0 -a "$(laya_json "$la_app" | /usr/bin/cut -d' ' -f1)" = False -a "$(no_laya_files "$la_app" && echo none)" = none
 # Refusals: a clear message, and the app is not changed (the inputs are checked before anything).
 refused() { # description, message (fixed string), script folder exe env...
     local description=$1 message=$2 before
@@ -2080,6 +2298,11 @@ refused "no ThirdPartyNotices.txt in LAYA_ORT_DIR: refused" "LAYA_ORT_DIR has no
 refused "LAYA_ORT_DIR alone: refused" "LAYA_ORT_DIR is set but ZHIYI_LAYA_MODEL_DIR is not" build_app.sh "$st/lr8" exe-laya LAYA_ORT_DIR="$lf/ort"
 refused "ZHIYI_LAYA_MODEL_DIR alone: refused" "ZHIYI_LAYA_MODEL_DIR is set but LAYA_ORT_DIR is not" build_app.sh "$st/lr9" exe-laya ZHIYI_LAYA_MODEL_DIR="$model"
 refused "ZHIYI_NGRAM_PATH alone: refused" "ZHIYI_NGRAM_PATH is set without" build_app.sh "$st/lr10" exe-plain ZHIYI_NGRAM_PATH="$lf/zh.ngram"
+refused "ZHIYI_NGRAM_HANT_PATH alone: refused" "ZHIYI_NGRAM_HANT_PATH is set without" build_app.sh "$st/lr10h" exe-plain ZHIYI_NGRAM_HANT_PATH="$lf/zh-Hant.ngram"
+expect "... and the app was not changed" unchanged
+: >"$lf/empty.ngram"
+refused "an empty Traditional n-gram: refused" "ZHIYI_NGRAM_HANT_PATH is an empty file" build_app.sh "$st/lr10e" exe-laya "${with_model[@]}" ZHIYI_NGRAM_HANT_PATH="$lf/empty.ngram"
+refused "a relative Traditional n-gram: refused" "ZHIYI_NGRAM_HANT_PATH must be an absolute path" build_app.sh "$st/lr10r" exe-laya "${with_model[@]}" ZHIYI_NGRAM_HANT_PATH=zh-Hant.ngram
 refused "a relative model folder: refused" "must be an absolute path" build_app.sh "$st/lr11" exe-laya LAYA_ORT_DIR="$lf/ort" ZHIYI_LAYA_MODEL_DIR=model
 refused "an executable that links libonnxruntime: refused (dlopen only)" "the executable links ONNX Runtime" build_app.sh "$st/lr12" exe-linked "${with_model[@]}"
 refused "an executable without the rpath $ort_rpath: refused" "has no LC_RPATH $ort_rpath" build_app.sh "$st/lr13" exe-norpath "${with_model[@]}"
@@ -2093,6 +2316,48 @@ env -u LAYA_ORT_DIR -u ZHIYI_NGRAM_PATH LAYA_ORT_DIR="$lf/ort" ZHIYI_LAYA_MODEL_
     "$pkg/build_app.sh" "$st/lfull" >"$scratch/lfull.txt" 2>&1
 lfull_status=$?
 expect "the full build with a model file missing stops before CMake, with the message" test "$lfull_status" -ne 0 -a -n "$(/usr/bin/grep -F 'ZHIYI_LAYA_MODEL_DIR has no tokenizer.json' "$scratch/lfull.txt")" -a -z "$(/usr/bin/grep -F '(CMake)' "$scratch/lfull.txt")" -a ! -e "$scratch/lfull/build/CMakeCache.txt"
+# The Traditional data: the full build looks for its sources before CMake runs. A stand-in cmake (the
+# first one build_app.sh finds) fails at once, so a build that goes on stops there, after the gate.
+hb="$scratch/hantbin"
+/bin/mkdir -p "$hb"
+printf '#!/bin/sh\necho "stand-in cmake of check_scripts.sh" >&2\nexit 1\n' >"$hb/cmake"
+/bin/chmod 755 "$hb/cmake"
+hant_src="$scratch/hant-sources"
+hant_full() { # folder, env...: the full build in the scratch tree, with the stand-in cmake
+    local folder=$1
+    shift
+    /bin/rm -rf "$scratch/$folder"
+    env -u LAYA_ORT_DIR -u ZHIYI_LAYA_MODEL_DIR -u ZHIYI_NGRAM_PATH -u ZHIYI_NGRAM_HANT_PATH -u ZHIYI_REQUIRE_HANT \
+        -u ZHIYI_TABLE_SOURCES -u ZHIYI_CHANNEL PATH="$hb:$PATH" ZHIYI_BUILD_DIR="$scratch/$folder/build" "$@" \
+        "${hant_script:-$pkg/build_app.sh}" "$st/$folder" >"$scratch/$folder.txt" 2>&1
+    hant_status=$?
+}
+before_cmake() { ! /usr/bin/grep -q -F 'stand-in cmake of check_scripts.sh' "$1"; }
+hant_full hf1 ZHIYI_TABLE_SOURCES="$hant_src"
+expect "a dev build without the sources goes on without the Traditional data, and says so" test "$hant_status" -ne 0 -a -n "$(/usr/bin/grep -F 'NO Traditional Chinese data in this dev build' "$scratch/hf1.txt")" -a -n "$(/usr/bin/grep -F 'stand-in cmake of check_scripts.sh' "$scratch/hf1.txt")"
+hant_full hf2 ZHIYI_TABLE_SOURCES="$hant_src" ZHIYI_CHANNEL=release
+expect "a release build without them stops before CMake, naming what is missing" test "$hant_status" -ne 0 -a -n "$(/usr/bin/grep -F 'the Traditional Chinese data cannot be built, and this build must have it (the release channel)' "$scratch/hf2.txt")" -a -n "$(/usr/bin/grep -F "$hant_src/rime-cangjie/cangjie5.base.dict.yaml" "$scratch/hf2.txt")" -a "$(before_cmake "$scratch/hf2.txt" && echo yes)" = yes
+hant_full hf3 ZHIYI_TABLE_SOURCES="$hant_src" ZHIYI_REQUIRE_HANT=1
+expect "so does a dev build with ZHIYI_REQUIRE_HANT=1" test "$hant_status" -ne 0 -a -n "$(/usr/bin/grep -F '(ZHIYI_REQUIRE_HANT=1)' "$scratch/hf3.txt")" -a "$(before_cmake "$scratch/hf3.txt" && echo yes)" = yes
+hant_full hf4 ZHIYI_TABLE_SOURCES="$hant_src" ZHIYI_REQUIRE_HANT=yes
+expect "ZHIYI_REQUIRE_HANT other than 0 or 1: refused" test "$hant_status" -ne 0 -a -n "$(/usr/bin/grep -F "ZHIYI_REQUIRE_HANT is 0 or 1, not 'yes'" "$scratch/hf4.txt")"
+# With every source (stand-ins: only their presence is looked at here) the data is built.
+hant_tree "$scratch/hant-root" "$hant_src"
+# (hn, not name: name is the app's name in this script.)
+for hn in pinyin-hant.dict.db.zip pinyin-hant.regions.tsv jyutping.dict.db.zip yue_colloquial.txt zhuyin-tones.bin; do
+    /bin/cp "$scratch/hant-root/data/$hn" "$scratch/data/$hn"
+done
+hant_full hf5 ZHIYI_TABLE_SOURCES="$hant_src" ZHIYI_CHANNEL=release
+expect "with every source, a release build goes on with the Traditional data" test -n "$(/usr/bin/grep -F 'the Traditional Chinese data is built' "$scratch/hf5.txt")" -a -n "$(/usr/bin/grep -F 'stand-in cmake of check_scripts.sh' "$scratch/hf5.txt")"
+hant_full hf6
+# The script writes the repository's path as cd and pwd give it (TMPDIR may end in '/').
+expect "the default sources folder is build-mac/release/cache/tables of the repository" test -n "$(/usr/bin/grep -F "$(cd "$scratch" && pwd)/build-mac/release/cache/tables/rime-cangjie" "$scratch/hf6.txt")"
+make_mutant build_app.sh build_app.nohantgate.sh -e 's#^if \[ "\$CHANNEL" = release \] || \[ "\${ZHIYI_REQUIRE_HANT:-0}" = 1 \]; then hant_required=1; fi$#:#'
+/bin/rm -f "$scratch/data/zhuyin-tones.bin"
+hant_script="$pkg/build_app.nohantgate.sh" hant_full hf7 ZHIYI_TABLE_SOURCES="$hant_src" ZHIYI_CHANNEL=release
+expect "mutant (nothing required): a release build without a source goes on, so the check above can fail" test -n "$(/usr/bin/grep -F 'stand-in cmake of check_scripts.sh' "$scratch/hf7.txt")"
+for hn in pinyin-hant.dict.db.zip pinyin-hant.regions.tsv jyutping.dict.db.zip yue_colloquial.txt; do /bin/rm -f "$scratch/data/$hn"; done
+/bin/rm -rf "$hb" "$hant_src" "$scratch/hant-root" "$scratch"/hf? "$pkg/build_app.nohantgate.sh"
 # SIGN_IDENTITY reaches the dylib's codesign call too, which comes first.
 /bin/rm -f "$scratch/sign.log"
 embed build_app.sh "$st/lai" exe-laya "${with_model[@]}" PATH="$fake_bin:$PATH" SIGN_IDENTITY="$fake_identity" ZHIYI_CHECK_CODESIGN_LOG="$scratch/sign.log"
@@ -2111,16 +2376,16 @@ embed build_app.ortname.sh "$st/lm1" exe-laya "${with_model[@]}"
 expect "mutant (the dylib under its versioned name): the script fails" test "$la_status" -ne 0
 embed build_app.ortname-nv.sh "$st/lm1v" exe-laya "${with_model[@]}"
 expect "mutant (the versioned name, own verification off): there is no Frameworks/libonnxruntime.dylib (exit $la_status), so the Frameworks check above fails" test ! -e "$la_app/Contents/Frameworks/libonnxruntime.dylib"
-laya_mutant enableoff -e 's#^laya\["enable"\] = embed$#laya["enable"] = False#'
+laya_mutant enableoff -e 's#^switch = embed$#switch = False#'
 embed build_app.enableoff.sh "$st/lm2" exe-laya "${with_model[@]}"
-expect "mutant (laya.enable always false): the script's own verification refuses it" test "$la_status" -ne 0
+expect "mutant (the laya switches always false): the script's own verification refuses it" test "$la_status" -ne 0
 embed build_app.enableoff-nv.sh "$st/lm2v" exe-laya "${with_model[@]}"
-expect "mutant (laya.enable always false, own verification off): the default.json check above fails" test "$la_status" -eq 0 -a "$(laya_json "$la_app" | /usr/bin/cut -d' ' -f1)" = False
-laya_mutant enableon -e 's#^laya\["enable"\] = embed$#laya["enable"] = True#'
+expect "mutant (the laya switches always false, own verification off): the default.json check above fails" test "$la_status" -eq 0 -a "$(laya_json "$la_app" | /usr/bin/cut -d' ' -f1)" = False
+laya_mutant enableon -e 's#^switch = embed$#switch = True#'
 embed build_app.enableon.sh "$st/lm3" exe-plain
-expect "mutant (laya.enable always true): without a model the script's own verification refuses it" test "$la_status" -ne 0
+expect "mutant (the laya switches always true): without a model the script's own verification refuses it" test "$la_status" -ne 0
 embed build_app.enableon-nv.sh "$st/lm3v" exe-plain
-expect "mutant (laya.enable always true, own verification off): the no-model check above fails" test "$la_status" -eq 0 -a "$(laya_json "$la_app" | /usr/bin/cut -d' ' -f1)" = True
+expect "mutant (the laya switches always true, own verification off): the no-model check above fails" test "$la_status" -eq 0 -a "$(laya_json "$la_app" | /usr/bin/cut -d' ' -f1)" = True
 ortlast=(-e 's#^        zy_sign "\$identity" "\$ORT_ID" "\$contents/Frameworks/\$ORT_NAME"$#        :#'
          -e 's#^    zy_sign "\$identity" "\$BUNDLE_ID" "\$app" "\$app" app$#    zy_sign "$identity" "$BUNDLE_ID" "$app" "$app" app; [ ! -e "$contents/Frameworks/$ORT_NAME" ] || zy_sign "$identity" "$ORT_ID" "$contents/Frameworks/$ORT_NAME"#')
 make_mutant build_app.sh build_app.ortlast.sh "${ortlast[@]}"
@@ -2151,7 +2416,7 @@ expect "mutant (missing model files not checked): it fails without the message t
 make_mutant build_app.sh build_app.noarchcheck.sh -e '/^        \*) die "\$ORT_NAME of LAYA_ORT_DIR is for/d'
 embed build_app.noarchcheck.sh "$st/lm10" exe-laya LAYA_ORT_DIR="$lf/ort-x86" ZHIYI_LAYA_MODEL_DIR="$model"
 expect "mutant (the architecture not checked): the x86_64 dylib is not refused with the message naming its architecture, so the refusal above can fail" test -z "$(/usr/bin/grep -F "is for 'x86_64', not arm64" "$st/lm10.txt")"
-laya_mutant nocleanup -e 's#^    rm -rf "\$contents/Resources/\$LAYA_DIR_REL" "\$contents/Resources/\$NGRAM_REL"$#    :#'
+laya_mutant nocleanup -e 's#^    rm -rf "\$contents/Resources/\$LAYA_DIR_REL" "\$contents/Resources/\$NGRAM_REL" "\$contents/Resources/\$NGRAM_HANT_REL"$#    :#'
 nocleanup_run() { # script: the la2 scenario (an app with an old model, no variables)
     /bin/rm -rf "$st/lm11"; /usr/bin/ditto "$st/la2" "$st/lm11"
     /usr/bin/ditto "$st/la1/$name.app/Contents/Frameworks" "$st/lm11/$name.app/Contents/Frameworks"
@@ -2169,6 +2434,21 @@ embed build_app.nongram.sh "$st/lm12" exe-laya "${with_model[@]}"
 expect "mutant (the n-gram not copied): the script's own verification refuses it" test "$la_status" -ne 0
 embed build_app.nongram-nv.sh "$st/lm12v" exe-laya "${with_model[@]}"
 expect "mutant (the n-gram not copied, own verification off): the same-bytes check above fails" test "$la_status" -eq 0 -a ! -e "$la_app/Contents/Resources/ngram/zh.ngram"
+laya_mutant nohant -e 's#^            cp "\$laya_ngram_hant" "\$contents/Resources/\$NGRAM_HANT_REL"$#            :#'
+embed build_app.nohant.sh "$st/lm12h" exe-laya "${with_model[@]}" ZHIYI_NGRAM_HANT_PATH="$lf/zh-Hant.ngram"
+expect "mutant (the Traditional n-gram not copied): the script's own verification refuses it" test "$la_status" -ne 0
+embed build_app.nohant-nv.sh "$st/lm12hv" exe-laya "${with_model[@]}" ZHIYI_NGRAM_HANT_PATH="$lf/zh-Hant.ngram"
+expect "mutant (the Traditional n-gram not copied, own verification off): the same-bytes check above fails" test "$la_status" -eq 0 -a ! -e "$la_app/Contents/Resources/ngram/zh-Hant.ngram"
+laya_mutant nohantnotice -e 's#^            cp "\$here/ngram/\$NGRAM_HANT_NOTICE" "\$contents/Resources/licenses/\$NGRAM_HANT_NOTICE"$#            :#'
+embed build_app.nohantnotice.sh "$st/lm12n" exe-laya "${with_model[@]}" ZHIYI_NGRAM_HANT_PATH="$lf/zh-Hant.ngram"
+expect "mutant (the notice of the Traditional n-gram not copied): the script's own verification refuses it" test "$la_status" -ne 0 -a -n "$(/usr/bin/grep -F 'the licences lack the notice of the Traditional n-gram' "$st/lm12n.txt")"
+embed build_app.nohantnotice-nv.sh "$st/lm12nv" exe-laya "${with_model[@]}" ZHIYI_NGRAM_HANT_PATH="$lf/zh-Hant.ngram"
+expect "mutant (the notice not copied, own verification off): the notice check above fails" test "$la_status" -eq 0 -a ! -e "$la_app/Contents/Resources/licenses/ngram-hant-NOTICE.txt"
+laya_mutant nohantkey -e 's#^    laya\["ngram_hant"\] = ngram_hant$#    pass#'
+embed build_app.nohantkey.sh "$st/lm12k" exe-laya "${with_model[@]}" ZHIYI_NGRAM_HANT_PATH="$lf/zh-Hant.ngram"
+expect "mutant (laya.ngram_hant not written): the script's own verification refuses it" test "$la_status" -ne 0
+embed build_app.nohantkey-nv.sh "$st/lm12kv" exe-laya "${with_model[@]}" ZHIYI_NGRAM_HANT_PATH="$lf/zh-Hant.ngram"
+expect "mutant (laya.ngram_hant not written, own verification off): the laya.ngram_hant check above fails ($(ngram_hant_of "$la_app"))" test "$la_status" -eq 0 -a "$(ngram_hant_of "$la_app")" != "'ngram/zh-Hant.ngram'"
 laya_mutant nolicence -e 's#^            cp "\$laya_ort_dir/\${pair%%:\*}" "\$contents/Resources/licenses/\${pair\#\*:}"$#            :#'
 embed build_app.nolicence.sh "$st/lm13" exe-laya "${with_model[@]}"
 expect "mutant (ONNX Runtime's licences not copied): the script's own verification refuses it" test "$la_status" -ne 0
@@ -2788,6 +3068,9 @@ display_en=$(get DISPLAY_NAME_EN)
 display_zh=$(get DISPLAY_NAME_ZH)
 mic_en="$display_en uses the microphone for voice input. Speech is recognized on this Mac; recordings are not saved or uploaded."
 mic_zh="${display_zh}在语音输入时使用麦克风。语音在本机识别，录音不保存、不上传。"
+# (1.9.0: the zh-Hant text names the developer build in Traditional characters, 知意(開發), as decided.)
+display_zh_hant=${display_zh//开发/開發}
+mic_zh_hant="${display_zh_hant}在語音輸入時使用麥克風。語音在本機識別，錄音不保存、不上傳。"
 printf '#include <stdio.h>\n#include <string.h>\nint main(int c, char **v) { if (c == 2 && strcmp(v[1], "--selftest") == 0) { puts("zhiyi-asr-worker: ONNX Runtime opened"); return 0; } return 3; }\n' >"$vf/worker.c"
 printf 'int main(void) { return 4; }\n' >"$vf/broken.c"
 cc_voice() { # output, source, flags...
@@ -2816,10 +3099,11 @@ voice_app() {
     va_app="$1/$name.app"
     local res="$va_app/Contents/Resources"
     /bin/cp "${va_exe:-$vf/exe-voice}" "$va_app/Contents/MacOS/$name"
-    /bin/mkdir -p "$res/$data_subdir" "$res/licenses" "$res/en.lproj" "$res/zh-Hans.lproj" "$va_app/Contents/Helpers" "$va_app/Contents/Frameworks"
-    printf '{\n    "laya": {"enable": false},\n    "style": {"font_face": "PingFang SC"}\n}\n' >"$res/$data_subdir/default.json"
+    /bin/mkdir -p "$res/$data_subdir" "$res/licenses" "$res/en.lproj" "$res/zh-Hans.lproj" "$res/zh-Hant.lproj" "$va_app/Contents/Helpers" "$va_app/Contents/Frameworks"
+    printf '{\n    "laya": {"rank": false, "compose": false, "next_words": false},\n    "style": {"font_face": "PingFang SC"}\n}\n' >"$res/$data_subdir/default.json"
     printf 'CFBundleName = "x";\nNSMicrophoneUsageDescription = "%s";\n' "$mic_en" >"$res/en.lproj/InfoPlist.strings"
     printf 'CFBundleName = "x";\nNSMicrophoneUsageDescription = "%s";\n' "$mic_zh" >"$res/zh-Hans.lproj/InfoPlist.strings"
+    printf 'CFBundleName = "x";\nNSMicrophoneUsageDescription = "%s";\n' "$mic_zh_hant" >"$res/zh-Hant.lproj/InfoPlist.strings"
     /usr/bin/plutil -replace NSMicrophoneUsageDescription -string "$mic_en" "$va_app/Contents/Info.plist"
     /bin/cp "${va_worker:-$vf/worker}" "$va_app/$worker_rel"
     /bin/chmod 755 "$va_app/$worker_rel"
@@ -2852,7 +3136,7 @@ voice_ok() { # the signed voice app: worker, runtime, texts, notice, signatures
 
 vembed build_app.sh "$st/v1"
 expect "--embed-laya on a voice app without any variable: exits 0 ($(/usr/bin/tail -n 1 "$st/v1.txt"))" test "$va_status" -eq 0
-expect "... ONNX Runtime and its licences are kept, no model, laya.enable false" test "$(runtime_there "$va_app" && echo yes)" = yes -a ! -e "$va_app/Contents/Resources/laya" -a "$(laya_json "$va_app" | /usr/bin/cut -d' ' -f1)" = False
+expect "... ONNX Runtime and its licences are kept, no model, laya switches false" test "$(runtime_there "$va_app" && echo yes)" = yes -a ! -e "$va_app/Contents/Resources/laya" -a "$(laya_json "$va_app" | /usr/bin/cut -d' ' -f1)" = False
 expect "... the worker is signed as $worker_id, the app verifies, the microphone text and the notice are there" voice_ok "$va_app"
 expect "... the worker's --selftest was run and verify_voice reports it" test -n "$(/usr/bin/grep -x 'zhiyi-asr-worker: ONNX Runtime opened' "$st/v1.txt")" -a -n "$(/usr/bin/grep "^voice: zhiyi-asr-worker signed as $worker_id" "$st/v1.txt")"
 va_v1=$va_app
@@ -2871,12 +3155,14 @@ vrefused() { # description, message (fixed string), folder
     if [ "$status" -ne 0 ] && /usr/bin/grep -q -F -- "$2" "$3.txt"; then ok "$1"; else bad "$1 (status $status: $(/usr/bin/tail -n 1 "$3.txt"))"; fi
 }
 spoil_zh() { printf 'CFBundleName = "x";\n' >"$1/Contents/Resources/zh-Hans.lproj/InfoPlist.strings"; }
+spoil_zh_hant() { printf 'CFBundleName = "x";\n' >"$1/Contents/Resources/zh-Hant.lproj/InfoPlist.strings"; }
 spoil_plist() { /usr/bin/plutil -remove NSMicrophoneUsageDescription "$1/Contents/Info.plist"; }
 spoil_noworker() { /bin/rm -f "$1/$worker_rel"; }
 spoil_noruntime() { /bin/rm -f "$1/$ort_in_app"; }
 spoil_nolicence() { /bin/rm -f "$1/Contents/Resources/licenses/onnxruntime-LICENSE.txt"; }
 spoil_nonotice() { /bin/rm -f "$1/Contents/Resources/licenses/voice-models-NOTICE.txt"; }
 va_spoil=spoil_zh vrefused "a voice app without the Chinese microphone text: refused" "zh-Hans.lproj/InfoPlist.strings has no NSMicrophoneUsageDescription" "$st/vr1"
+va_spoil=spoil_zh_hant vrefused "a voice app without the Traditional Chinese microphone text: refused" "zh-Hant.lproj/InfoPlist.strings has no NSMicrophoneUsageDescription" "$st/vr1h"
 va_spoil=spoil_plist vrefused "a worker but no microphone text in Info.plist: refused" "Info.plist has no NSMicrophoneUsageDescription" "$st/vr2"
 va_spoil=spoil_noworker vrefused "the microphone text but no worker: refused" "no $worker_rel" "$st/vr3"
 va_spoil=spoil_noruntime vrefused "a voice app without ONNX Runtime (and no LAYA_ORT_DIR): refused" "Contents/Frameworks must hold libonnxruntime.dylib" "$st/vr4"
@@ -3006,6 +3292,7 @@ vp_refused() { # description, message, spoil function, [make_pkg script]
 vp_refused "make_pkg.sh --resign refuses a voice app without ONNX Runtime" "a voice app without Contents/Frameworks/libonnxruntime.dylib" spoil_noruntime
 vp_refused "make_pkg.sh --resign refuses a voice app without the Chinese microphone text" "without the microphone text in zh-Hans.lproj" spoil_zh
 vp_refused "make_pkg.sh --resign refuses a voice app without the English microphone text" "without the microphone text in en.lproj" spoil_en
+vp_refused "make_pkg.sh --resign refuses a voice app without the Traditional Chinese microphone text" "without the microphone text in zh-Hant.lproj" spoil_zh_hant
 vp_refused "make_pkg.sh --resign refuses a voice app with an empty microphone text in Info.plist" "the microphone text of Info.plist is empty" spoil_emptymic
 vp_refused "make_pkg.sh refuses a voice app without the notice of the voice models" "but not licenses/voice-models-NOTICE.txt" spoil_nonotice
 vp_refused "make_pkg.sh refuses an app with ONNX Runtime and without its licence" "but not licenses/onnxruntime-LICENSE.txt" spoil_nolicence
@@ -3030,7 +3317,7 @@ make_mutant make_pkg.sh make_pkg.noruntime.sh -e '/^        die "a voice app wit
 va_spoil=spoil_noruntime voice_app "$st/vq2"
 vpk make_pkg.noruntime.sh "$st/vq2" "$scratch/vq2" --resign
 expect "mutant (the runtime not asked for): such an app is packaged, so the refusal above can fail" test "$pkg_status" -eq 0
-make_mutant make_pkg.sh make_pkg.nolang.sh -e 's/^    for lang in en zh-Hans; do$/    for lang in en; do/'
+make_mutant make_pkg.sh make_pkg.nolang.sh -e 's/^    for lang in en zh-Hans zh-Hant; do$/    for lang in en; do/'
 va_spoil=spoil_zh voice_app "$st/vq3"
 vpk make_pkg.nolang.sh "$st/vq3" "$scratch/vq3" --resign
 expect "mutant (only the English text asked for): the app without the Chinese one is packaged, so the refusal above can fail" test "$pkg_status" -eq 0
@@ -3094,7 +3381,7 @@ expect "mutant (the worker signed after the app): the log shows that order, so t
 vmutant noselftest -e 's#"\$worker" --selftest </dev/null 2>\&1); then$#/usr/bin/true </dev/null 2>\&1); then#'
 va_worker="$vf/worker-broken" vembed build_app.noselftest.sh "$st/vm4"
 expect "mutant (the worker's --selftest not run): a broken worker passes, so the refusal above can fail" test "$va_status" -eq 0
-vmutant nozhcheck -e 's#for lang in en:"\$MIC_EN" zh-Hans:"\$MIC_ZH"; do$#for lang in en:"$MIC_EN"; do#'
+vmutant nozhcheck -e 's#for lang in en:"\$MIC_EN" zh-Hans:"\$MIC_ZH" zh-Hant:"\$MIC_ZH_HANT"; do$#for lang in en:"$MIC_EN"; do#'
 va_spoil=spoil_zh vembed build_app.nozhcheck.sh "$st/vm5"
 expect "mutant (the Chinese microphone text not checked): the app passes without it, so the refusal above can fail" test "$va_status" -eq 0
 vmutant novoicecode -e '/^        ! nm "\$exe" 2>\/dev\/null | grep -E /,+1d'

@@ -8,6 +8,8 @@ import SwiftUI
 
 struct ShuangpinKeyboardView: View {
     let keyboard: SchemeKeyboard
+    /// The drawing's name for VoiceOver (the Zhuyin panel's keyboard gives its own).
+    var labelKey = "general.shuangpin_keyboard"
     @EnvironmentObject var text: Localizer
     @Environment(\.colorScheme) private var colorScheme
 
@@ -32,7 +34,7 @@ struct ShuangpinKeyboardView: View {
         }
         .frame(height: Self.keyHeight * 5 + Self.gap * 4)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(text.tr("general.shuangpin_keyboard"))
+        .accessibilityLabel(text.tr(labelKey))
     }
 
     @ViewBuilder private func key(_ key: SchemeKeyboard.Key, unit: CGFloat) -> some View {
@@ -57,6 +59,9 @@ struct ShuangpinKeyboardView: View {
                     }
                     if let legend, !legend.finals.isEmpty {
                         Text(legend.finals.joined(separator: " ")).font(.system(size: 8))
+                    }
+                    if let legend, !legend.tones.isEmpty {
+                        Text(legend.tones.joined(separator: " ")).font(.system(size: 9, weight: .bold))
                     }
                     if zero { Text(text.tr("general.shuangpin_zero_key")).font(.system(size: 8)) }
                 }

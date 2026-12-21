@@ -200,6 +200,14 @@ func registerUpdateTests() {
         TestKit.expectEqual(item.notes(for: "zh-CN"), "de", "the first by language code, as std::map")
         item.notes = [:]
         TestKit.expectEqual(item.notes(for: "zh-CN"), "")
+        // Traditional Chinese: its own notes, else the Simplified ones before English (Windows 1.9.0).
+        item.notes = ["zh-CN": "中", "en-US": "en", "zh-TW": "繁"]
+        TestKit.expectEqual(item.notes(for: "zh-TW"), "繁")
+        item.notes = ["zh-CN": "中", "en-US": "en"]
+        TestKit.expectEqual(item.notes(for: "zh-TW"), "中")
+        TestKit.expectEqual(item.notes(for: "en-US"), "en")
+        item.notes = ["en": "plain", "fr-FR": "fr"]
+        TestKit.expectEqual(item.notes(for: "zh-TW"), "plain", "\"en\" as the Windows program reads it")
     }
 
     TestKit.test("update requests: the program's version and nothing else of this computer, also after a redirect") {
@@ -421,7 +429,7 @@ func registerUpdateTests() {
         TestKit.expect(controller.download() == nil)
         TestKit.expectEqual(controller.activity, .idle)
         TestKit.expect(controller.status == nil && controller.release == nil && controller.prompt == nil)
-        TestKit.expectEqual(router.selection, .general)
+        TestKit.expectEqual(router.selection, .input, "the first page, unchanged")
         TestKit.expectEqual(packTree(bench.root), before)
         // A window that was given no controller has none either.
         let files = UserFiles(requester: FakeBackend(), staging: StagingArea(root: nil), folders: InMemoryFolderMemory(), model: model)
@@ -571,7 +579,7 @@ func registerUpdateTests() {
         TestKit.expectEqual(controller.release?.version, "1.8.0")
         TestKit.expectEqual(controller.prompt?.version, "1.8.0")
         TestKit.expectEqual(bench.paths().count, 2)
-        TestKit.expectEqual(router.selection, .general, "a new version does not change the page")
+        TestKit.expectEqual(router.selection, .input, "a new version does not change the page")
         // Not again: neither for another configuration nor another opening of the window.
         controller.later()
         await fake.failLoad(nil)

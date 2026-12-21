@@ -20,18 +20,24 @@ func registerMenuTests() {
         return (rig.trace.calls(since: mark).filter { $0 != .status }, rig)
     }
 
-    T.test("menu: Chinese / English set the mode only when it changes") {
+    // Windows 1.9.0 (_handle_ime_menu_command): the language items send SET_LANGUAGE.
+    T.test("menu: Chinese / English / Traditional set the language only when it changes") {
         T.expectEqual(menu(.chinese).calls, [], "already Chinese")
-        T.expectEqual(menu(.english).calls, [.setChinese(false)])
-        T.expectEqual(menu(.chinese, prepare: { $0.imeStatus.chineseMode = false }).calls, [.setChinese(true)])
+        T.expectEqual(menu(.english).calls, [.setLanguage(.english)])
+        T.expectEqual(menu(.traditional).calls, [.setLanguage(.traditional)])
+        T.expectEqual(menu(.chinese, prepare: { $0.imeStatus.chineseMode = false }).calls, [.setLanguage(.simplified)])
         T.expectEqual(menu(.english, prepare: { $0.imeStatus.chineseMode = false }).calls, [])
+        T.expectEqual(menu(.traditional, prepare: { $0.imeStatus.traditional = true }).calls, [],
+                      "already Traditional")
+        T.expectEqual(menu(.chinese, prepare: { $0.imeStatus.traditional = true }).calls,
+                      [.setLanguage(.simplified)], "Traditional to Simplified")
     }
 
     T.test("menu: English while composing commits what was typed, into the client") {
         let rig = ScenarioRig()
         rig.startComposition("ni")
         let result = menu(.english, rig: rig)
-        T.expectEqual(result.calls, [.setChinese(false)])
+        T.expectEqual(result.calls, [.setLanguage(.english)])
         T.expectEqual(rig.client.text, "ni")
         T.expectEqual(rig.client.markedRange().location, NSNotFound)
         T.expect(!rig.adapter.isComposing)
@@ -39,7 +45,7 @@ func registerMenuTests() {
     }
 
     T.test("menu: a command without a client does not crash") {
-        T.expectEqual(menu(.english, client: false).calls, [.setChinese(false)])
+        T.expectEqual(menu(.english, client: false).calls, [.setLanguage(.english)])
         T.expectEqual(menu(.wubi, client: false).calls, [.switchInputMode(.wubi)])
     }
 
@@ -55,10 +61,37 @@ func registerMenuTests() {
         T.expectEqual(menu(.wubi, prepare: { $0.imeStatus.inputMode = .wubi }).calls, [], "already wubi")
     }
 
-    T.test("menu: English words toggles the state the engine has") {
-        T.expectEqual(menu(.englishWords).calls, [.setEnglishWords(false)])
+    // Windows 1.9.0: English's word completion and letters are a choice of one (two items).
+    T.test("menu: English words / letters are a choice of one") {
+        T.expectEqual(menu(.englishWords).calls, [], "already words")
+        T.expectEqual(menu(.englishLetters).calls, [.setEnglishWords(false)])
         T.expectEqual(menu(.englishWords, prepare: { $0.imeStatus.englishWords = false }).calls,
                       [.setEnglishWords(true)])
+        T.expectEqual(menu(.englishLetters, prepare: { $0.imeStatus.englishWords = false }).calls, [])
+    }
+
+    T.test("menu: Traditional's methods and tables (issue #62, #76 S11)") {
+        @MainActor func traditional(_ session: FakeBridgeSession) { session.imeStatus.traditional = true }
+        T.expectEqual(menu(.zhuyin, prepare: traditional).calls, [.setTraditionalMethod(.zhuyin)])
+        T.expectEqual(menu(.jyutping, prepare: traditional).calls, [.setTraditionalMethod(.jyutping)])
+        T.expectEqual(menu(.cangjie5, prepare: traditional).calls, [.setTraditionalTable(TableNumber.cangjie5)])
+        T.expectEqual(menu(.array30, prepare: traditional).calls, [.setTraditionalTable(TableNumber.array30)])
+        // Wubi is Simplified's mode, and a table of Traditional's.
+        T.expectEqual(menu(.wubi, prepare: traditional).calls, [.setTraditionalTable(TableNumber.wubi)])
+        T.expectEqual(menu(.wubi).calls, [.switchInputMode(.wubi)])
+        // Full pinyin in Traditional: the style, which the engine takes as Traditional's method.
+        T.expectEqual(menu(.pinyin, prepare: { traditional($0); $0.imeStatus.zhuyin = true }).calls,
+                      [.setPinyinStyle(.full)])
+    }
+
+    T.test("menu: a Traditional method ends what is typed first") {
+        let rig = ScenarioRig()
+        rig.session.imeStatus.traditional = true
+        rig.startComposition("ni")
+        let result = menu(.zhuyin, rig: rig)
+        T.expect(result.calls.contains(.setTraditionalMethod(.zhuyin)))
+        T.expect(!rig.adapter.isComposing)
+        T.expectEqual(rig.client.markedRange().location, NSNotFound)
     }
 
     T.test("menu: punctuation and shape are a choice of one: only a different choice toggles") {
@@ -128,6 +161,270 @@ func registerIndicatorTests() {
         T.expectEqual(rig.indicator.texts, ["英", "中", "大写"])
         rig.type(KC.a, answer: Reply.passThrough())
         T.expectEqual(rig.indicator.texts, ["英", "中", "大写", "中"])
+    }
+
+    T.test("indicator: 繁 when the language changes to Traditional (issue #62)") {
+        var traditional = ImeStatus()
+        traditional.traditional = true
+        let rig = ScenarioRig()
+        rig.type(KC.a, answer: Reply.passThrough())
+        rig.type(KC.a, answer: Reply.passThrough(status: traditional))
+        T.expectEqual(rig.indicator.texts, ["繁"])
+        rig.type(KC.a, answer: Reply.passThrough(status: english))
+        rig.type(KC.a, answer: Reply.passThrough())
+        T.expectEqual(rig.indicator.texts, ["繁", "英", "中"])
+    }
+
+    T.test("input mode: the system's Traditional mode asks for Traditional, once (issue #62)") {
+        InputAdapter.inputModes = InputModeSwitch()
+        defer { InputAdapter.inputModes = InputModeSwitch() }
+        let rig = ScenarioRig()
+        var mark = rig.trace.count
+        rig.adapter.inputModeSelected("io.example.zhiyi.Hans", client: rig.client)
+        T.expectEqual(rig.trace.calls(since: mark).filter { $0 != .status }, [],
+                      "the first Simplified mode: stored only")
+        mark = rig.trace.count
+        rig.adapter.inputModeSelected("io.example.zhiyi.Hant", client: rig.client)
+        T.expectEqual(rig.trace.calls(since: mark).filter { $0 != .status },
+                      [.tickLanguage(.traditional, true), .setLanguage(.traditional)], "ticked already: asked at once")
+        mark = rig.trace.count
+        rig.adapter.inputModeSelected("io.example.zhiyi.Hant", client: rig.client)
+        T.expectEqual(rig.trace.calls(since: mark).filter { $0 != .status }, [], "the same mode again")
+        // Back to Simplified: only from Traditional; English stays English.
+        mark = rig.trace.count
+        rig.adapter.inputModeSelected("io.example.zhiyi.Hans", client: rig.client)
+        T.expectEqual(rig.trace.calls(since: mark).filter { $0 != .status },
+                      [.tickLanguage(.simplified, true), .setLanguage(.simplified)], "ticked already: asked at once")
+        rig.adapter.inputModeSelected("io.example.zhiyi.Hant", client: rig.client)
+        rig.session.imeStatus.chineseMode = false
+        mark = rig.trace.count
+        rig.adapter.inputModeSelected("io.example.zhiyi.Hans", client: rig.client)
+        T.expectEqual(rig.trace.calls(since: mark).filter { $0 != .status }, [], "English stays English")
+    }
+
+    T.test("input mode: the Traditional source ticks Traditional when it is not, then enters it (issue #62)") {
+        InputAdapter.inputModes = InputModeSwitch()
+        defer { InputAdapter.inputModes = InputModeSwitch(); InputAdapter.pendingLanguage = nil; InputAdapter.unavailableNoticeMode = nil }
+        let rig = ScenarioRig()
+        rig.session.traditionalTicked = false
+        rig.adapter.inputModeSelected("io.example.zhiyi.Hans", client: rig.client)
+        rig.type(KC.a, answer: Reply.passThrough())  // the indicator has seen Simplified
+        var mark = rig.trace.count
+        rig.adapter.inputModeSelected("io.example.zhiyi.Hant", client: rig.client)
+        T.expectEqual(rig.trace.calls(since: mark).filter { $0 != .status }, [.tickLanguage(.traditional, true)],
+                      "not ticked: the tick is saved first, Traditional not asked for yet")
+        T.expect(!rig.session.imeStatus.traditional)
+        // Another settings change is applied before the tick: still waiting.
+        mark = rig.trace.count
+        rig.adapter.settingsDidChange()
+        T.expectEqual(rig.trace.calls(since: mark).filter { $0 != .status }, [.tickLanguage(.traditional, false)])
+        T.expect(!rig.session.imeStatus.traditional)
+        // The writer applied the tick: Traditional now, said by the indicator.
+        rig.session.applyLanguageTick()
+        mark = rig.trace.count
+        rig.adapter.settingsDidChange()
+        T.expectEqual(rig.trace.calls(since: mark).filter { $0 != .status },
+                      [.tickLanguage(.traditional, false), .setLanguage(.traditional)])
+        T.expect(rig.session.imeStatus.traditional, "ticked and entered")
+        T.expectEqual(rig.indicator.texts.last, "繁")
+        // Done: a later settings change asks nothing more; the mode is current.
+        mark = rig.trace.count
+        rig.adapter.settingsDidChange()
+        rig.adapter.inputModeSelected("io.example.zhiyi.Hant", client: rig.client)
+        T.expectEqual(rig.trace.calls(since: mark).filter { $0 != .status }, [], "now current: the same mode again")
+        // Back to the Simplified source: Simplified.
+        mark = rig.trace.count
+        rig.adapter.inputModeSelected("io.example.zhiyi.Hans", client: rig.client)
+        T.expectEqual(rig.trace.calls(since: mark).filter { $0 != .status },
+                      [.tickLanguage(.simplified, true), .setLanguage(.simplified)])
+        T.expect(!rig.session.imeStatus.traditional)
+    }
+
+    T.test("input mode: a tick still waiting is dropped by a later choice or after its time (issue #62)") {
+        InputAdapter.inputModes = InputModeSwitch()
+        var clock = Date(timeIntervalSince1970: 1_000)
+        InputAdapter.now = { clock }
+        defer {
+            InputAdapter.inputModes = InputModeSwitch()
+            InputAdapter.pendingLanguage = nil
+            InputAdapter.unavailableNoticeMode = nil
+            InputAdapter.now = { Date() }
+        }
+        let rig = ScenarioRig()
+        rig.session.traditionalTicked = false
+        rig.adapter.inputModeSelected("io.example.zhiyi.Hans", client: rig.client)
+        rig.adapter.inputModeSelected("io.example.zhiyi.Hant", client: rig.client)
+        // Simplified chosen again before the tick is in force: Traditional is not entered.
+        rig.adapter.inputModeSelected("io.example.zhiyi.Hans", client: rig.client)
+        rig.session.applyLanguageTick()
+        var mark = rig.trace.count
+        rig.adapter.settingsDidChange()
+        T.expectEqual(rig.trace.calls(since: mark).filter { $0 != .status }, [])
+        T.expect(!rig.session.imeStatus.traditional)
+        // A tick that comes too late is not acted on.
+        rig.session.traditionalTicked = false
+        InputAdapter.inputModes = InputModeSwitch()
+        rig.adapter.inputModeSelected("io.example.zhiyi.Hans", client: rig.client)
+        rig.adapter.inputModeSelected("io.example.zhiyi.Hant", client: rig.client)
+        rig.session.applyLanguageTick()
+        clock += InputAdapter.pendingLanguageLifetime + 1
+        mark = rig.trace.count
+        rig.adapter.settingsDidChange()
+        T.expectEqual(rig.trace.calls(since: mark).filter { $0 != .status }, [])
+        T.expect(!rig.session.imeStatus.traditional)
+        // Chosen again: ticked now, so entered at once.
+        clock += 1
+        rig.adapter.inputModeSelected("io.example.zhiyi.Hant", client: rig.client)
+        T.expect(rig.session.imeStatus.traditional)
+    }
+
+    T.test("input mode: the Traditional source without Traditional's data changes nothing (issue #62)") {
+        InputAdapter.inputModes = InputModeSwitch()
+        defer { InputAdapter.inputModes = InputModeSwitch(); InputAdapter.pendingLanguage = nil; InputAdapter.unavailableNoticeMode = nil }
+        let rig = ScenarioRig()
+        rig.session.traditionalTicked = false
+        rig.session.traditionalDataInstalled = false
+        rig.adapter.inputModeSelected("io.example.zhiyi.Hans", client: rig.client)
+        var mark = rig.trace.count
+        let shownBefore = rig.indicator.texts.count
+        rig.adapter.inputModeSelected("io.example.zhiyi.Hant", client: rig.client)
+        T.expectEqual(rig.trace.calls(since: mark).filter { $0 != .status }, [.tickLanguage(.traditional, true)],
+                      "nothing is ticked, Traditional not asked for")
+        T.expect(!rig.session.imeStatus.traditional && rig.session.imeStatus.chineseMode)
+        T.expect(rig.session.languageTickQueued == nil)
+        T.expectEqual(Array(rig.indicator.texts.dropFirst(shownBefore)), ["繁体中文数据未安装"], "a notice by the caret")
+        mark = rig.trace.count
+        rig.adapter.settingsDidChange()
+        T.expectEqual(rig.trace.calls(since: mark).filter { $0 != .status }, [], "nothing waits")
+        // Named again (each activation repeats it; still no data): asked again, still unchanged,
+        // and the notice is not shown again.
+        for _ in 0..<3 {
+            mark = rig.trace.count
+            rig.adapter.inputModeSelected("io.example.zhiyi.Hant", client: rig.client)
+            T.expectEqual(rig.trace.calls(since: mark).filter { $0 != .status }, [.tickLanguage(.traditional, true)])
+            T.expect(!rig.session.imeStatus.traditional)
+        }
+        T.expectEqual(Array(rig.indicator.texts.dropFirst(shownBefore)), ["繁体中文数据未安装"], "once for the choice")
+        // Simplified chosen, then Traditional again: a new choice, said again.
+        rig.adapter.inputModeSelected("io.example.zhiyi.Hans", client: rig.client)
+        rig.adapter.inputModeSelected("io.example.zhiyi.Hant", client: rig.client)
+        T.expectEqual(Array(rig.indicator.texts.dropFirst(shownBefore)), ["繁体中文数据未安装", "繁体中文数据未安装"])
+        // The data installed meanwhile: the next activation enters Traditional.
+        rig.session.traditionalDataInstalled = true
+        rig.session.traditionalTicked = true
+        rig.adapter.inputModeSelected("io.example.zhiyi.Hant", client: rig.client)
+        T.expect(rig.session.imeStatus.traditional)
+    }
+
+    T.test("input mode: the data notice in the interface language, zh-TW in Traditional characters (issue #62)") {
+        defer {
+            InputAdapter.inputModes = InputModeSwitch()
+            InputAdapter.pendingLanguage = nil
+            InputAdapter.unavailableNoticeMode = nil
+        }
+        let cases: [(chinese: Bool, traditional: Bool, text: String)] = [
+            (true, false, "繁体中文数据未安装"),
+            (true, true, "繁體中文資料未安裝"),
+            (false, false, "Traditional Chinese data is not installed"),
+        ]
+        for (chinese, traditional, text) in cases {
+            InputAdapter.inputModes = InputModeSwitch()
+            InputAdapter.unavailableNoticeMode = nil
+            let rig = ScenarioRig()
+            rig.settings.uiLanguageIsChinese = chinese
+            rig.settings.uiLanguageIsTraditional = traditional
+            rig.session.traditionalDataInstalled = false
+            rig.adapter.inputModeSelected("io.example.zhiyi.Hans", client: rig.client)
+            let shownBefore = rig.indicator.texts.count
+            rig.adapter.inputModeSelected("io.example.zhiyi.Hant", client: rig.client)
+            T.expectEqual(Array(rig.indicator.texts.dropFirst(shownBefore)), [text], text)
+        }
+    }
+
+    T.test("input mode: the Simplified source ticks Simplified when it is not, then enters it") {
+        InputAdapter.inputModes = InputModeSwitch()
+        defer { InputAdapter.inputModes = InputModeSwitch(); InputAdapter.pendingLanguage = nil; InputAdapter.unavailableNoticeMode = nil }
+        // A zh-TW user who ticked Traditional and English only, typing Traditional.
+        let rig = ScenarioRig()
+        rig.session.simplifiedTicked = false
+        rig.adapter.inputModeSelected("io.example.zhiyi.Hant", client: rig.client)
+        T.expect(rig.session.imeStatus.traditional)
+        rig.type(KC.a, answer: Reply.passThrough(status: rig.session.imeStatus))  // the indicator has seen it
+        var mark = rig.trace.count
+        rig.adapter.inputModeSelected("io.example.zhiyi.Hans", client: rig.client)
+        T.expectEqual(rig.trace.calls(since: mark).filter { $0 != .status }, [.tickLanguage(.simplified, true)],
+                      "not ticked: the tick is saved first, Simplified not asked for yet")
+        T.expect(rig.session.imeStatus.traditional)
+        // Another settings change first: still waiting.
+        mark = rig.trace.count
+        rig.adapter.settingsDidChange()
+        T.expectEqual(rig.trace.calls(since: mark).filter { $0 != .status }, [.tickLanguage(.simplified, false)])
+        T.expect(rig.session.imeStatus.traditional)
+        // The writer applied the tick: Simplified now, said by the indicator.
+        rig.session.applyLanguageTick()
+        mark = rig.trace.count
+        rig.adapter.settingsDidChange()
+        T.expectEqual(rig.trace.calls(since: mark).filter { $0 != .status },
+                      [.tickLanguage(.simplified, false), .setLanguage(.simplified)])
+        T.expect(!rig.session.imeStatus.traditional && rig.session.imeStatus.chineseMode, "ticked and entered")
+        T.expectEqual(rig.indicator.texts.last, "中")
+        // Now current: the same mode again (each activation) asks nothing.
+        mark = rig.trace.count
+        rig.adapter.settingsDidChange()
+        rig.adapter.inputModeSelected("io.example.zhiyi.Hans", client: rig.client)
+        T.expectEqual(rig.trace.calls(since: mark).filter { $0 != .status }, [], "now current")
+    }
+
+    T.test("input mode: a Simplified tick still waiting is dropped by a later choice or after its time") {
+        InputAdapter.inputModes = InputModeSwitch()
+        var clock = Date(timeIntervalSince1970: 1_000)
+        InputAdapter.now = { clock }
+        defer {
+            InputAdapter.inputModes = InputModeSwitch()
+            InputAdapter.pendingLanguage = nil
+            InputAdapter.unavailableNoticeMode = nil
+            InputAdapter.now = { Date() }
+        }
+        let rig = ScenarioRig()
+        rig.session.simplifiedTicked = false
+        rig.adapter.inputModeSelected("io.example.zhiyi.Hant", client: rig.client)
+        rig.adapter.inputModeSelected("io.example.zhiyi.Hans", client: rig.client)
+        // Traditional chosen again before the tick is in force: Simplified is not entered.
+        rig.adapter.inputModeSelected("io.example.zhiyi.Hant", client: rig.client)
+        rig.session.applyLanguageTick()
+        var mark = rig.trace.count
+        rig.adapter.settingsDidChange()
+        T.expectEqual(rig.trace.calls(since: mark).filter { $0 != .status }, [])
+        T.expect(rig.session.imeStatus.traditional)
+        // A tick that comes too late is not acted on.
+        rig.session.simplifiedTicked = false
+        rig.adapter.inputModeSelected("io.example.zhiyi.Hans", client: rig.client)
+        rig.session.applyLanguageTick()
+        clock += InputAdapter.pendingLanguageLifetime + 1
+        mark = rig.trace.count
+        rig.adapter.settingsDidChange()
+        T.expectEqual(rig.trace.calls(since: mark).filter { $0 != .status }, [])
+        T.expect(rig.session.imeStatus.traditional)
+        // Named again (the next activation): ticked now, so entered at once.
+        clock += 1
+        rig.adapter.inputModeSelected("io.example.zhiyi.Hans", client: rig.client)
+        T.expect(!rig.session.imeStatus.traditional && rig.session.imeStatus.chineseMode)
+    }
+
+    T.test("input mode: Traditional ticked in the settings while its source waits is entered (issue #62)") {
+        InputAdapter.inputModes = InputModeSwitch()
+        defer { InputAdapter.inputModes = InputModeSwitch(); InputAdapter.pendingLanguage = nil; InputAdapter.unavailableNoticeMode = nil }
+        let rig = ScenarioRig()
+        rig.session.traditionalTicked = false
+        rig.adapter.inputModeSelected("io.example.zhiyi.Hans", client: rig.client)
+        rig.adapter.inputModeSelected("io.example.zhiyi.Hant", client: rig.client)
+        // The settings program ticked it meanwhile: entered with that settings change.
+        rig.session.traditionalTicked = true
+        rig.adapter.settingsDidChange()
+        T.expect(rig.session.imeStatus.traditional)
+        let mark = rig.trace.count
+        rig.adapter.inputModeSelected("io.example.zhiyi.Hant", client: rig.client)
+        T.expectEqual(rig.trace.calls(since: mark).filter { $0 != .status }, [], "now current: the same mode again")
     }
 
     T.test("indicator: the level is the client's window level") {

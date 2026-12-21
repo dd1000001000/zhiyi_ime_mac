@@ -223,6 +223,34 @@ final class FakeBridgeSession: BridgeSession {
         }
     }
 
+    /// What tickLanguage answers (every language is ticked here).
+    var languageTick: LanguageTick = .ticked
+
+    func tickLanguage(_ language: Language, write: Bool) -> LanguageTick {
+        record(.tickLanguage(language, write))
+        return isDead ? .failed : languageTick
+    }
+
+    /// Without the model engine: every language is ticked, and the letters typed are committed
+    /// when the language changes (SessionManager::change_language).
+    func setLanguage(_ language: Language) -> KeyOutput {
+        record(.setLanguage(language))
+        return answerKeyOutput(.setLanguage(language), model: { $0.setLanguage(language) }) {
+            var ime = imeStatus
+            var wanted = language
+            if wanted == .next { wanted = ime.language == .simplified ? .english
+                                     : ime.language == .english ? .traditional : .simplified }
+            guard wanted != ime.language else { return unchanged() }
+            ime.chineseMode = wanted != .english
+            ime.traditional = wanted == .traditional
+            imeStatus = ime
+            if snapshot.composing {
+                return Out.commit(snapshot.logicalPreedit.text, eaten: false, ime: ime)
+            }
+            return Out.idle(ime: ime)
+        }
+    }
+
     // MARK: Switch states
 
     private func statusAnswer(_ call: SessionCall, change: (inout ImeStatus) -> Void) -> StatusOutput {
@@ -249,6 +277,25 @@ final class FakeBridgeSession: BridgeSession {
     }
     func setEnglishWords(_ wordCompletion: Bool) -> StatusOutput {
         statusAnswer(.setEnglishWords(wordCompletion)) { $0.englishWords = wordCompletion }
+    }
+    func setTraditionalMethod(_ method: TraditionalMethod) -> StatusOutput {
+        statusAnswer(.setTraditionalMethod(method)) {
+            $0.zhuyin = method == .zhuyin
+            $0.jyutping = method == .jyutping
+            $0.inputMode = .pinyin
+        }
+    }
+    func setTraditionalTable(_ table: Int) -> StatusOutput {
+        guard table >= 0, table < TableNumber.count else {
+            record(.setTraditionalTable(table))
+            return Out.statusOutput(imeStatus, status: .processFailed)
+        }
+        return statusAnswer(.setTraditionalTable(table)) {
+            $0.zhuyin = false
+            $0.jyutping = false
+            $0.inputMode = .wubi
+            $0.table = table
+        }
     }
     func syncCapsLock(_ on: Bool) -> StatusOutput {
         statusAnswer(.syncCapsLock(on)) { $0.capsLock = on }

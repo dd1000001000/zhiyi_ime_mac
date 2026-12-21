@@ -298,8 +298,8 @@ model's lattice scorer, the continuation, and the notification.
   configuration change.** This quirk is pre-existing and shared with Windows. It was not changed.
   Because of it a wait cannot use `model_failed` to stop early (an earlier part's failure is still
   there), so the waits watch the engine's log instead (below).
-- **With `laya.enable` on and no model, candidates from the sixth on can differ from those with
-  `laya.enable` off.** This comes from how the composer lists candidates, and it is pre-existing.
+- **With `laya.rank` and `laya.compose` on and no model, candidates from the sixth on can differ from those with
+  them off.** This comes from how the composer lists candidates, and it is pre-existing.
   `session_test` compares only the first five.
 - **The prepacked copy of the model is not used with the shipped model.** `laya.feather.onnx` is a
   unified model (`unified_vocab.json` beside it), and the `Reranker` constructor never serves a

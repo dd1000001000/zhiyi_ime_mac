@@ -319,5 +319,9 @@ bool decode_gb18030_strict(std::string_view bytes, std::string* utf8) {
     return decode_encoding(bytes, kCFStringEncodingGB_18030_2000, utf8);
 }
 
+bool decode_big5_strict(std::string_view bytes, std::string* utf8) {
+    return decode_encoding(bytes, kCFStringEncodingDOSChineseTrad, utf8);
+}
+
 } // namespace platform
 } // namespace zhiyi

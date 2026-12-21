@@ -105,7 +105,7 @@ struct ConfigKeySpec: Sendable {
 }
 
 enum ConfigSchema {
-    static let specs: [ConfigKeySpec] = generalSpecs + skinSpecs + fuzzySpecs + keysSpecs + dictionarySpecs
+    static let specs: [ConfigKeySpec] = inputSpecs + generalSpecs + skinSpecs + fuzzySpecs + keysSpecs + dictionarySpecs
         + phrasesSpecs + advancedSpecs + privacySpecs + learningPageSpecs + voicePageSpecs + modelsSpecs + updateSpecs
 
     private static let byKey: [ConfigKey: ConfigKeySpec] = Dictionary(uniqueKeysWithValues: specs.map { ($0.key, $0) })

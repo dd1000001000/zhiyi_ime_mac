@@ -33,6 +33,7 @@ func registerTextTests() {
         T.expectEqual(keys.count, 16, "the messages of voice_bar_text.cc")
         guard keys.count == 16 else { return }
         for (path, mine) in [("data/ui.zh-CN.json", VoiceOverlayStrings.chinese),
+                             ("data/ui.zh-TW.json", VoiceOverlayStrings.traditional),
                              ("data/ui.en-US.json", VoiceOverlayStrings.english)] {
             let windows = windowsStrings(path)
             T.expectEqual(mine.recognizing, windows["voice.bar_recognizing"])
@@ -121,6 +122,17 @@ func registerTextTests() {
             T.expectEqual(voiceOverlayUsesEnglish(uiLanguage: "auto", systemPrefersChinese: chinese), !chinese)
             T.expectEqual(voiceOverlayUsesEnglish(uiLanguage: "", systemPrefersChinese: chinese), !chinese)
         }
+        // ime_ui_table: zh-TW for the Traditional locales, of ui.language or of the system.
+        T.expectEqual(voiceOverlayLanguage(uiLanguage: "zh-TW", systemLocale: "en-US"), .traditional)
+        T.expectEqual(voiceOverlayLanguage(uiLanguage: "zh-CN", systemLocale: "zh-Hant-TW"), .simplified)
+        T.expectEqual(voiceOverlayLanguage(uiLanguage: "en-US", systemLocale: "zh-Hant-TW"), .english)
+        for (locale, expected) in [("zh-Hant-TW", VoiceOverlayLanguage.traditional), ("zh-HK", .traditional),
+                                   ("zh-Hant-HK", .traditional), ("zh-MO", .traditional),
+                                   ("zh-Hans-CN", .simplified), ("zh-Hans-HK", .simplified), ("zh", .simplified),
+                                   ("en-US", .english), ("ja-JP", .english), ("", .english)] {
+            T.expectEqual(voiceOverlayLanguage(uiLanguage: "auto", systemLocale: locale), expected, locale)
+        }
+        T.expectEqual(VoiceOverlayLanguage.traditional.textLanguage, "zh-Hant")
     }
 
     T.test("tail: whole characters only, as few cut as possible") {

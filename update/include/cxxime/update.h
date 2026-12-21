@@ -42,7 +42,7 @@ struct Manifest {
     std::string published;
     std::map<std::string, std::string> notes;  // UI language -> release notes
 
-    // The notes in `language`, else English, else any.
+    // The notes in `language` (other Chinese, as zh-TW: the zh-CN notes), else English, else any.
     std::string notes_for(const std::string& language) const;
 };
 

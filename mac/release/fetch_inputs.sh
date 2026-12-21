@@ -8,18 +8,22 @@
 #   mac/release/fetch_inputs.sh [--only PART]... [CACHE_DIR]
 #
 #   CACHE_DIR   default: build-mac/release/cache under the repository
-#   --only      onnxruntime, llama, glossary or model (repeatable; default: all four)
+#   --only      onnxruntime, llama, glossary, hant or model (repeatable; default: all five)
 #
 # Result:
 #   CACHE_DIR/downloads/<name>       the files of inputs.pins, as downloaded
 #   CACHE_DIR/onnxruntime/           ONNX Runtime unpacked: LAYA_ORT_DIR of build_app.sh
 #   CACHE_DIR/glossary/              glossary.json and the two packs: ZHIYI_GLOSSARY_DIR
-#   <repository>/models/laya, ngram  the recommendation model and the n-gram, put there by
+#   CACHE_DIR/tables/<repository>/   the sources of the built-in Traditional shape tables (Cangjie 5,
+#                                    Cangjie 3, Quick 3, Array 30), laid out as
+#                                    data/tools/build_builtin_tables.py names them: ZHIYI_TABLE_SOURCES
+#   <repository>/models/laya, ngram  the recommendation model and the n-grams (zh.ngram and the
+#                                    Traditional zh-Hant-free.ngram), put there by
 #                                    scripts/fetch_model.py, which pins and checks them
 # The llama.cpp source stays an archive: build_release.sh unpacks a fresh copy to patch.
 #
-# In CACHE_DIR only the folders downloads/, onnxruntime/ and glossary/ are written, and only such a
-# folder that this script made (it leaves the file .zhiyi-fetch-inputs in each) or found empty is
+# In CACHE_DIR only the folders downloads/, onnxruntime/, glossary/ and tables/ (with its three
+# folders) are written, and only such a folder that this script made (it leaves the file .zhiyi-fetch-inputs in each) or found empty is
 # ever changed or removed. Anything else under one of those names stops the script.
 #
 # scripts/fetch_model.py writes a file before it checks it, so here it writes into new folders
@@ -50,7 +54,7 @@ while [ $# -gt 0 ]; do
     case $1 in
         --only)
             [ $# -ge 2 ] || die "--only needs a part"
-            case $2 in onnxruntime | llama | glossary | model) parts+=("$2") ;; *) die "unknown part: $2" ;; esac
+            case $2 in onnxruntime | llama | glossary | hant | model) parts+=("$2") ;; *) die "unknown part: $2" ;; esac
             shift 2
             ;;
         -*) die "unknown option: $1" ;;
@@ -61,7 +65,7 @@ while [ $# -gt 0 ]; do
             ;;
     esac
 done
-[ ${#parts[@]} -gt 0 ] || parts=(onnxruntime llama glossary model)
+[ ${#parts[@]} -gt 0 ] || parts=(onnxruntime llama glossary hant model)
 cache=${cache:-$root/build-mac/release/cache}
 case $cache in /*) ;; *) cache="$PWD/$cache" ;; esac
 [ -f "$pins" ] || die "no pins file: $pins"
@@ -203,6 +207,41 @@ if wants glossary; then
     done
 fi
 
+if wants hant; then
+    # The sources of the four built-in Traditional shape tables, each file pinned in inputs.pins with
+    # the SHA-256 of Windows' scripts/deps.lock.json (group hant). "<repository> <file>...": the
+    # folders and names data/tools/build_builtin_tables.py (TABLES) reads under ZHIYI_TABLE_SOURCES.
+    hant_tables="rime-cangjie cangjie5.dict.yaml cangjie5.base.dict.yaml cangjie5.stem.dict.yaml cangjie5.extended.dict.yaml
+ibus-table-chinese cangjie3.txt quick3.txt
+rime-array array30_main.dict.yaml array30_phrases.dict.yaml"
+    while read -r repository names; do
+        for name in $names; do fetch "$name"; done
+    done <<<"$hant_tables"
+    # Copied again from the checked downloads every time, as the glossary is, with their times (the
+    # stamp of the prepared dictionaries, mac/package/dictionary_inputs.sh, reads them).
+    not_foreign "$cache/tables"
+    while read -r repository _; do not_foreign "$cache/tables/$repository"; done <<<"$hant_tables"
+    # tables/ holds this script's marker and the three folders, nothing else: anything else in it
+    # (someone's own folder or file) stops the script before tables/ is removed.
+    if [ -d "$cache/tables" ]; then
+        hant_repositories=" $marker $(while read -r repository _; do printf '%s ' "$repository"; done <<<"$hant_tables")"
+        while IFS= read -r entry; do
+            [ -n "$entry" ] || continue
+            case $hant_repositories in
+                *" $entry "*) ;;
+                *) die "$cache/tables/$entry is not something this script made: nothing in $cache/tables was changed. Move it away, or give another cache folder." ;;
+            esac
+        done <<<"$(ls -A "$cache/tables")"
+    fi
+    rm -rf -- "${cache:?}/tables"
+    own "$cache/tables"
+    while read -r repository names; do
+        own "$cache/tables/$repository"
+        for name in $names; do cp -p -- "$cache/downloads/$name" "$cache/tables/$repository/$name"; done
+    done <<<"$hant_tables"
+    echo "copied     the sources of the Traditional shape tables to $cache/tables"
+fi
+
 if wants model; then
     # scripts/fetch_model.py as it is (its pins, its checks), with its two destinations pointed at
     # new folders: see the top of this file.
@@ -221,6 +260,7 @@ spec.loader.exec_module(model)
 real = {"DEST": model.DEST, "NGRAM_DEST": model.NGRAM_DEST}
 pinned = [("DEST", name, sha) for name, sha in model.FILES.items()]
 pinned.append(("NGRAM_DEST", model.NGRAM_FILE, model.NGRAM_SHA256))
+pinned.append(("NGRAM_DEST", model.HANT_NGRAM_FILE, model.HANT_NGRAM_SHA256))
 
 
 def matches(path, sha):
@@ -252,7 +292,7 @@ try:
         if not matches(os.path.join(real[key], name), sha):
             os.replace(os.path.join(staged[key], name), os.path.join(real[key], name))
     done = True
-    print("checked    the model in %s, the n-gram in %s" % (real["DEST"], real["NGRAM_DEST"]))
+    print("checked    the model in %s, the n-grams in %s" % (real["DEST"], real["NGRAM_DEST"]))
 finally:
     for folder in staged.values():
         shutil.rmtree(folder)

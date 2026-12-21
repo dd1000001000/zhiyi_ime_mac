@@ -11,6 +11,7 @@
 #include <string>
 
 #include <cxxime/context_budget.h>
+#include <cxxime/profile_stats.h>
 #include <zhiyi/vk_codes.h>
 
 namespace {
@@ -249,6 +250,37 @@ NSString* context_tail(NSString* text) {
     }];
 }
 
+- (ZYBKeyResult*)setLanguage:(ZYBLanguage)language {
+    const uint32_t id = _sessionID;
+    const auto command = static_cast<cxxime::LanguageCommand>(language);
+    return [self keyResultFrom:[id, command](SessionManager& sessions) {
+      return zhiyi::mac::dispatch_set_language(sessions, id, command);
+    }];
+}
+
+- (ZYBLanguageTick)tickLanguage:(ZYBLanguage)language write:(BOOL)write {
+    if ([self isEnded]) return ZYBLanguageTickFailed;
+    cxxime::Language which;
+    switch (language) {
+    case ZYBLanguageSimplified: which = cxxime::Language::kHans; break;
+    case ZYBLanguageTraditional: which = cxxime::Language::kHant; break;
+    default: return ZYBLanguageTickFailed;  // only the two Chinese input sources tick a language
+    }
+    CallScope scope(&_callDepth);
+    try {
+        switch (_core->sessions().tick_language(which, write)) {
+        case SessionManager::LanguageTick::kTicked: return ZYBLanguageTickTicked;
+        case SessionManager::LanguageTick::kQueued: return ZYBLanguageTickQueued;
+        case SessionManager::LanguageTick::kNotTicked: return ZYBLanguageTickNotTicked;
+        case SessionManager::LanguageTick::kNoData: return ZYBLanguageTickNoData;
+        case SessionManager::LanguageTick::kNotSaved: break;
+        }
+    } catch (...) {
+        zyb::log_error("tickLanguage failed: exception");
+    }
+    return ZYBLanguageTickFailed;
+}
+
 - (ZYBStatusResult*)status {
     const uint32_t id = _sessionID;
     return [self statusResultFrom:[id](SessionManager& sessions) {
@@ -300,6 +332,32 @@ NSString* context_tail(NSString* text) {
 - (ZYBStatusResult*)setEnglishWords:(BOOL)wordCompletion {
     // SET_INPUT_STYLE bits: bit 0 English style, bit 1 word completion.
     const uint32_t bits = 1u | (wordCompletion ? 2u : 0u);
+    const uint32_t id = _sessionID;
+    return [self statusResultFrom:[id, bits](SessionManager& sessions) {
+      return zhiyi::mac::dispatch_set_input_style(sessions, id, bits);
+    }];
+}
+
+- (ZYBStatusResult*)setTraditionalMethod:(ZYBTraditionalMethod)method {
+    // SET_INPUT_STYLE bits: bit 3 zhuyin, bit 4 粵拼. Another value is not a method: nothing is
+    // sent (no bit would be full pinyin) and the answer is ZYBStatusProcessFailed, as for a table
+    // number out of range.
+    if (method != ZYBTraditionalMethodZhuyin && method != ZYBTraditionalMethodJyutping) {
+        if ([self isEnded]) return zyb::failed_status_result(ZYBStatusInvalidSession);
+        return zyb::failed_status_result(ZYBStatusProcessFailed);
+    }
+    const uint32_t bits = method == ZYBTraditionalMethodZhuyin ? 8u : 16u;
+    const uint32_t id = _sessionID;
+    return [self statusResultFrom:[id, bits](SessionManager& sessions) {
+      return zhiyi::mac::dispatch_set_input_style(sessions, id, bits);
+    }];
+}
+
+- (ZYBStatusResult*)setTraditionalTable:(NSUInteger)table {
+    // SET_INPUT_STYLE bit 5 with the table number from bit 8 (mac/core answers one out of range
+    // with ERR_UNKNOWN_COMMAND); a number too large for the bits is out of range too.
+    const uint32_t bits =
+        32u | (static_cast<uint32_t>(std::min<NSUInteger>(table, 0xFFFFu)) << 8);
     const uint32_t id = _sessionID;
     return [self statusResultFrom:[id, bits](SessionManager& sessions) {
       return zhiyi::mac::dispatch_set_input_style(sessions, id, bits);
@@ -379,7 +437,17 @@ NSString* context_tail(NSString* text) {
     if (zyb::VoiceFeature* voice = [self voiceInput]) {
         CallScope scope(&_callDepth);
         try {
-            state = voice->take_status(_sessionID, &text);
+            zyb::VoiceRecognizer recognizer;
+            state = voice->take_status(_sessionID, &text, &recognizer);
+            if ((state == cxxime::kVoiceDone || state == cxxime::kVoiceDoneCommit) && !text.empty()) {
+                // Issue #78 (server_app.cc VOICE_STATUS): counted for the Profile page, with the
+                // built-in model's recognition time.
+                _core->sessions().count_voice_commit(
+                    _sessionID, text,
+                    recognizer.id.empty() ? std::string()
+                                          : cxxime::ProfileStats::provider_key(recognizer.plugin, recognizer.id),
+                    recognizer.name, recognizer.model_ms);
+            }
         } catch (...) {
             zyb::log_error("takeVoiceStatus failed: exception");
         }

@@ -45,6 +45,9 @@ enum DiagnosticsFilters {
         "The package settings (default.json) cannot be read or are not valid.",
         "A dictionary does not load.",
         "cannot write skin_status.json",
+        "the Traditional pinyin dictionary cannot be opened",
+        "the jyutping dictionary cannot be opened",
+        "the jyutping spellings cannot be loaded",
     ]
 
     /// A system's error text ("Permission denied (13)").
@@ -76,11 +79,23 @@ enum DiagnosticsFilters {
             return "shuangpin scheme \(name) cannot be loaded (\(parts[2]), details left out); using \(parts[3])"
         }
         if message.hasPrefix("cannot load the skin: ") { return "cannot load the skin: (details left out)" }
+        // A shape-code table (session_manager.cc): its name is the user's; the reason can quote a path.
+        if message.hasPrefix("cannot save the user files of ") {
+            return "cannot save the user files of " + tableName(String(message.dropFirst("cannot save the user files of ".count)))
+        }
+        if let parts = fullMatch(#"(.*?) cannot be used: (.*)"#, message) {
+            return tableName(parts[1]) + " cannot be used: (details left out)"
+        }
         // The reason is about the package's own dictionary files (shared/src/dictionary_manifest.cc).
         if let parts = fullMatch("(dictionary files for " + schemeName + " are missing or damaged: )(.{0,400})", message) {
             return parts[1] + redactor.redact(parts[2])
         }
         return messageLeftOut
+    }
+
+    /// A table's id as the program names them ("wubi86", "table:my_table"), else "<table>".
+    private static func tableName(_ name: String) -> String {
+        fullMatch(#"(?:table:)?"# + schemeName, name) != nil ? name : "<table>"
     }
 
     private static func lastName(_ path: String) -> String {
@@ -107,12 +122,17 @@ enum DiagnosticsFilters {
 
     // MARK: experience.jsonl
 
-    /// The keys of `settings_of` (engine/src/experience_log.cc).
+    /// The keys of `settings_of` (engine/src/experience_log.cc). Since Windows 1.9.1 (issue #95) the
+    /// three switches laya_rank, laya_compose and laya_next_words replace the one "laya".
     static let settingKeys: Set<String> = [
         "input_style", "pinyin_scheme", "shuangpin_scheme", "fuzzy_pinyin", "fuzzy_groups", "candidate_learning",
-        "page_size", "font_size", "theme", "ui_language", "laya", "english_correction", "english_words",
+        "page_size", "font_size", "theme", "ui_language", "laya_rank", "laya_compose", "laya_next_words",
+        "english_correction", "english_words",
         "render_backend", "layout", "collect_input", "update_notify", "switch_keys",
     ]
+    /// Keys that older engines wrote and this one no longer does, kept so a record from before the
+    /// update still exports them: "laya" was the one switch laya.enable before 1.9.1 (issue #95).
+    static let legacySettingKeys: Set<String> = ["laya"]
     static let switchKeys: Set<String> = ["ascii_toggle", "style", "punct", "shape", "Shift_L", "Control_L"]
     static let recordKeys: [String: [String]] = [
         "start": ["t", "event", "version", "macos", "cpu_count", "memory_gb"],
@@ -130,7 +150,7 @@ enum DiagnosticsFilters {
     private static func settings(_ value: Any) -> [String: Any]? {
         guard let object = value as? [String: Any] else { return nil }
         var kept: [String: Any] = [:]
-        for (key, item) in object where settingKeys.contains(key) {
+        for (key, item) in object where settingKeys.contains(key) || legacySettingKeys.contains(key) {
             if key == "switch_keys" {
                 guard let keys = item as? [String: Any] else { continue }
                 kept[key] = keys.filter { switchKeys.contains($0.key) }.compactMapValues(plain)

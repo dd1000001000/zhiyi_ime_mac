@@ -187,8 +187,19 @@ enum PackManifests {
         return PackFile(file: name, size: size, sha256: sha)
     }
 
+    /// The oldest program that may use this, for macOS.
+    /// "min_app_mac", when present, is the macOS program's own limit and takes the place of "min_app":
+    /// the two programs share these manifests and their version numbers but not every feature, so a
+    /// part only Windows can use carries a "min_app_mac" no released macOS program reaches. It must
+    /// be a string: "" is "any", anything else must be a version; any other value refuses the entry,
+    /// so that a limit meant for macOS is never read as "any". Older macOS programs ignore it and
+    /// keep to "min_app".
     /// "min_app": absent (or not a string) is "any"; a string must be a version.
     private static func minApp(_ members: [String: JSONValue]) -> String? {
+        if let mac = members["min_app_mac"] {
+            guard let text = mac.stringValue else { return nil }
+            return text.isEmpty || ReleaseVersion.isRelease(text) ? text : nil
+        }
         let text = members["min_app"]?.stringValue ?? ""
         return text.isEmpty || ReleaseVersion.isRelease(text) ? text : nil
     }

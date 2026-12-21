@@ -75,7 +75,7 @@ as other letters (issue #64) are worked out as `SessionManager` does.
 
 Every case starts from a new, empty user data directory under `$TMPDIR`, removed afterwards (a
 crash leaves it there), and the real user data is not opened. The query deadline is 0 and
-`laya.enable` is false, so the output does not depend on the machine's speed or on a model. Keep
+the model's switches (`laya.rank`, `laya.compose`, `laya.next_words`) are off, so the output does not depend on the machine's speed or on a model. Keep
 the built-in `rq` / `sj` / `xq` phrases out of comparisons: they use the current time.
 
 The tool is written to compile on Windows too, for comparing with the Windows engine, but has not
@@ -189,8 +189,9 @@ it (`platform/include/zhiyi/paths.h`).
   the notice after a reload (`candidatesDidChange`, the refresh then fails) and by the next key
   after a settings change. A page that cannot be reached again before the query deadline leaves the
   composition on the last page that could. mac/ime/README.md "Dictionary reload" has the rest.
-- `Config::laya.enable` is true in C++ when the settings file does not say. In a build without
-  Laya it has no effect (the input method says so in its log); the CLI and the tests turn it off.
+- `Config::laya.rank`, `laya.compose` and `laya.next_words` (issue #95; an old `laya.enable` is read
+  as the first two) are true in C++ when the settings file does not say. In a build without Laya
+  they have no effect (the input method says so in its log); the CLI and the tests turn them off.
 - `PROCESS_KEY` does not take Shift+Space and Ctrl+. (the Windows text service takes them first,
   through preserved keys, and calls the toggle requests). The macOS input method passes them to
   `PROCESS_KEY` and eats the key when the result says that the engine switched. A key that the

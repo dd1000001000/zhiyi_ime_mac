@@ -32,9 +32,11 @@ struct UpdateRelease: Equatable, Sendable {
 
     static func fileName(product: String, version: String) -> String { "\(product)-v\(version).pkg" }
 
-    /// The notes in `language`, else English, else any (Manifest::notes_for).
+    /// The notes in `language` (other Chinese, as zh-TW: zh-CN), else English, else any
+    /// (web_api_basic.cc notes_for).
     func notes(for language: String) -> String {
-        for key in [language, "en-US"] {
+        let chinese = language.hasPrefix("zh") ? "zh-CN" : language
+        for key in [language, chinese, "en-US", "en"] {
             if let text = notes[key], !text.isEmpty { return text }
         }
         for key in notes.keys.sorted() {

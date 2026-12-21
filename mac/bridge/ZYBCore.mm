@@ -38,14 +38,15 @@
 #include <cxxime/dictionary_manifest.h>
 #include <cxxime/experience_log.h>
 #include <cxxime/problem_log.h>
+#include <cxxime/profile_stats.h>
 
 #include "machine_translator.h"
 
+// laya_rerank.h only declares; laya_needs lives in model_provider.cc, which every build compiles.
+#include <cxxime/laya_rerank.h>
+
 #ifndef ZYB_LAYA_MODEL_BUILT
 #define ZYB_LAYA_MODEL_BUILT 0
-#endif
-#if ZYB_LAYA_MODEL_BUILT
-#include <cxxime/laya_rerank.h>
 #endif
 
 namespace zyb {
@@ -89,7 +90,7 @@ bool system_appearance_is_light() {
 }
 
 bool laya_model_built() { return ZYB_LAYA_MODEL_BUILT != 0; }
-bool laya_enable_needs_log(bool laya_enable) { return laya_enable && !laya_model_built(); }
+bool laya_model_needs_log(bool model_needed) { return model_needed && !laya_model_built(); }
 bool finish_model_loads_for_exit(std::chrono::milliseconds limit) {
 #if ZYB_LAYA_MODEL_BUILT
     return cxxime::finish_model_loads_for_exit(limit);
@@ -209,6 +210,11 @@ bool Core::start(const StartParams& params, StartFailure* failure) {
     // run: a core started again on another folder (a data folder move) starts a new run of it,
     // in <this user folder>/logs/, as a new process would (mgr_.initialize configures it).
     cxxime::ExperienceLog::instance().begin_new_run();
+    // Issue #78: the Profile page's counts, read once; only this process writes the file
+    // (server_app.cc). Settings first: load() trims by keep_days and keeps latency buckets only for
+    // the same bounds. Read again from this user folder when the core starts on another one.
+    cxxime::ProfileStats::instance().configure(*initial_config);
+    cxxime::ProfileStats::instance().load(cxxime::user_data_path("profile_stats.json"));
     if (!mgr_.initialize(dict_path, initial_config)) {
         failure->code = ZYBErrorEngineInitFailed;
         failure->description = "A dictionary does not load.";
@@ -224,9 +230,11 @@ bool Core::start(const StartParams& params, StartFailure* failure) {
         [this](const std::vector<std::pair<std::string, std::string>>&) { notify_sessions(); });
     background_refresh_ = params.background_refresh;
     logged_laya_not_built_ = false;
-    if (laya_enable_needs_log(initial_config->laya.enable)) {
-        // A build without the context model (-DZHIYI_LAYA=OFF): the setting has no effect.
-        log_error("laya.enable is on in the settings, but the context model is not built");
+    // Issue #95: the built-in model is needed by any of laya.rank, laya.compose and laya.next_words whose
+    // scenario has no plugin chosen (laya_needs).
+    if (laya_model_needs_log(cxxime::laya_needs(*initial_config).any())) {
+        // A build without the context model (-DZHIYI_LAYA=OFF): those settings have no effect.
+        log_error("the settings need the context model (laya.rank, laya.compose or laya.next_words), but it is not built");
         logged_laya_not_built_ = true;
     }
     {
@@ -271,8 +279,9 @@ bool Core::start(const StartParams& params, StartFailure* failure) {
             // plugin now, not at the next key.
             plugins_->set_context_caps(config->context);
             if (plugins_->configure(config->plugins)) mgr_.plugins_reconfigured();
-            aux_codes_.update_config(config->advanced.aux_code, config->advanced.aux_code_show,
-                                     config->advanced.aux_code_scheme);
+            // The aux codes of the methods ticked now (server_app.cc 1.9.0, aux_code_wanted).
+            const AuxCodeWanted aux = aux_code_wanted(*config);
+            aux_codes_.update_config(aux.aux_code, aux.aux_code_show, aux.scheme);
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 runtime_json_ = json;
@@ -307,6 +316,19 @@ bool Core::start(const StartParams& params, StartFailure* failure) {
         if (!writer_.enqueue_patch(merge_patch_json)) log_error("settings patch not queued");
     });
     patch_handler_set_ = true;
+    // Issue #62 (server_app.cc 1.9.0): an open settings window follows a switched language or
+    // method. Once the method's patch is written, the language is saved too (not at the next
+    // tick; off the key path, on the writer's thread) and the window told by a distributed
+    // notification with no payload. Only while the settings program listens (a subscriber of the
+    // control server), as the Windows server asks settings_window_open.
+    input_state_notification_ = params.input_state_notification;
+    input_state_hook_ = params.input_state_saved_for_testing;
+    mgr_.set_input_switch_handler([this]() {
+        if (!control_running() || control_.subscriber_count() == 0) return;
+        if (!writer_.run_after_writes([this]() { input_state_switched(); })) {
+            log_error("input_state notice not queued");
+        }
+    });
     mgr_.drop_legacy_initial_state();
 
     // The WM_SETTINGCHANGE "ImmersiveColorSet" of the Windows server: the system tells every
@@ -351,8 +373,8 @@ bool Core::start(const StartParams& params, StartFailure* failure) {
         {
             // As ServerApp starts it. The settings in force: the writer may have applied since.
             const std::shared_ptr<const cxxime::Config> current = this->config();
-            aux_codes_.start(current->advanced.aux_code, current->advanced.aux_code_show,
-                             current->advanced.aux_code_scheme);
+            const AuxCodeWanted aux = aux_code_wanted(*current);
+            aux_codes_.start(aux.aux_code, aux.aux_code_show, aux.scheme);
             aux_codes_started_ = true;
         }
         maintenance_.start();
@@ -361,6 +383,7 @@ bool Core::start(const StartParams& params, StartFailure* failure) {
             std::lock_guard<std::mutex> lock(save_mutex_);
             ensure_user_dir();
             if (!mgr_.save_input_state()) log_error("input_state save failed");
+            if (!cxxime::ProfileStats::instance().flush(force)) log_error("profile_stats save failed");
             return mgr_.save_candidate_preferences(force);
         });
         if (!saver_started_) {
@@ -479,9 +502,15 @@ void Core::exit_sequence() {
     exit_step("input_state", [&] {
         if (!mgr_.save_input_state()) log_error("input_state shutdown save failed");
     });
+    exit_step("profile_stats", [&] {
+        if (!cxxime::ProfileStats::instance().flush(true)) {
+            log_error("profile_stats shutdown save failed");
+        }
+    });
     exit_step("patch_handler", [&] {
         if (patch_handler_set_) {
             mgr_.set_config_patch_handler({});
+            mgr_.set_input_switch_handler({});
             patch_handler_set_ = false;
         }
     });
@@ -492,6 +521,24 @@ void Core::exit_sequence() {
         }
     });
     exit_done_ = true;
+}
+
+// The writer's thread, after a language or method switch was written (the input switch handler).
+void Core::input_state_switched() {
+    {
+        std::lock_guard<std::mutex> lock(save_mutex_);
+        ensure_user_dir();
+        if (!mgr_.save_input_state()) log_error("input_state save failed");
+    }
+    if (!input_state_notification_.empty()) {
+        // No payload: the settings program reads input_state.json and the settings again.
+        [[NSDistributedNotificationCenter defaultCenter]
+            postNotificationName:ns_from_utf8(input_state_notification_)
+                          object:nil
+                        userInfo:nil
+              deliverImmediately:YES];
+    }
+    if (input_state_hook_) input_state_hook_();
 }
 
 // One step of the exit sequence; a test sees its name as it begins (StartParams::exit_step_hook).
@@ -595,8 +642,9 @@ bool Core::save_tick() {
     std::lock_guard<std::mutex> lock(save_mutex_);
     ensure_user_dir();
     const bool state = mgr_.save_input_state();
+    const bool profile = cxxime::ProfileStats::instance().flush(false);
     const bool preferences = mgr_.save_candidate_preferences(false);
-    return state && preferences;
+    return state && profile && preferences;
 }
 
 }  // namespace zyb

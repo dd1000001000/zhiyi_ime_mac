@@ -111,6 +111,37 @@ func registerPackManifestTests() {
         TestKit.expect(!future.isUsable(appVersion: "1.7.4"))
     }
 
+    TestKit.test("packs manifest: min_app_mac is macOS's own limit, in place of min_app") {
+        let model = PackFile(file: "m.gguf", size: 9, sha256: String(repeating: "a", count: 64))
+        @MainActor func withMac(_ data: Data, _ value: String) -> Data {
+            let text = String(decoding: data, as: UTF8.self)
+            let changed = text.replacingOccurrences(of: #""min_app":"#, with: #""min_app_mac":\#(value),"min_app":"#)
+            TestKit.expect(changed != text, "no min_app to put min_app_mac beside")
+            return Data(changed.utf8)
+        }
+        // A part only Windows 1.9.0 can use: Windows reads min_app 1.9.0, macOS 1.9.0 must not take it.
+        let windowsOnly = withMac(translatorManifest(version: 9, model: model, minApp: "1.9.0"), #""99.0.0""#)
+        TestKit.expectEqual(PackManifests.translator(windowsOnly)?.minApp, "99.0.0")
+        for kind in VoiceModelKind.allCases {
+            let files = voiceFiles(kind, size: 10).map { packFile($0.0, $0.1) }
+            let voice = PackManifests.voice(withMac(voiceManifest(version: 2, files: files, minApp: "1.9.0"), #""99.0.0""#), kind: kind)
+            TestKit.expectEqual(voice?.minApp, "99.0.0", kind.rawValue)
+        }
+        let item = glossaryItem("zh", "en", version: 2, data: Data("pack".utf8), minApp: "1.9.0")
+        let packs = PackManifests.glossary(withMac(glossaryManifest([item]), #""99.0.0""#))
+        TestKit.expectEqual(packs?.first?.minApp, "99.0.0")
+        TestKit.expect(packs?.first?.isUsable(appVersion: "1.9.0") == false, "a Windows-only pack is not usable on macOS 1.9.0")
+        // Lower than min_app, and "": macOS may take it earlier.
+        TestKit.expectEqual(PackManifests.translator(withMac(translatorManifest(version: 9, model: model, minApp: "1.9.0"), #""1.8.3""#))?.minApp, "1.8.3")
+        TestKit.expectEqual(PackManifests.translator(withMac(translatorManifest(version: 9, model: model, minApp: "1.9.0"), #""""#))?.minApp, "")
+        // Absent: min_app as before.
+        TestKit.expectEqual(PackManifests.translator(translatorManifest(version: 9, model: model, minApp: "1.9.0"))?.minApp, "1.9.0")
+        // A macOS limit that is not a version, or not a string, refuses the manifest: never read as "any".
+        for bad in [#""1.9""#, #""v2.0.0""#, "2", "null", "true", #"["2.0.0"]"#] {
+            TestKit.expect(PackManifests.translator(withMac(translatorManifest(version: 9, model: model), bad)) == nil, bad)
+        }
+    }
+
     TestKit.test("packs signature: only the key's signature of exactly these bytes") {
         let signer = TestSigner(), other = TestSigner()
         let trust = PackTrust.testing(publicKey: signer.publicKey, port: 1)

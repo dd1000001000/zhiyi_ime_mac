@@ -30,6 +30,22 @@ struct InputMethodHost: Equatable, Sendable {
     static let defaultModelDirectory = "laya"
     static let defaultWholeGraph = "laya.int8g.onnx"
 
+    /// The folder of the dictionaries of the input method at `app` (its bundle):
+    /// Contents/Resources/<ZhiyiDataSubdir of its Info.plist>, as the input method finds it
+    /// (mac/ime/App/Identity.swift bundledDataDirectory); "data" (mac/package/product.env) when the
+    /// key is missing or empty.
+    static func dataDirectory(ofInputMethodAt app: URL) -> URL {
+        let contents = app.appendingPathComponent("Contents", isDirectory: true)
+        let info = NSDictionary(contentsOf: contents.appendingPathComponent("Info.plist"))
+        let named = info?["ZhiyiDataSubdir"] as? String
+        let subdirectory = named.flatMap { $0.isEmpty ? nil : $0 } ?? defaultDataSubdirectory
+        return contents.appendingPathComponent("Resources", isDirectory: true)
+            .appendingPathComponent(subdirectory, isDirectory: true)
+    }
+
+    /// DATA_SUBDIR of mac/package/product.env.
+    static let defaultDataSubdirectory = "data"
+
     /// The input method around the settings program at `settingsBundle`, or nil when it is not
     /// inside one (a build directory, a copy): the path, the identifier that goes with this
     /// program's and the InputMethodKit key must all say so.

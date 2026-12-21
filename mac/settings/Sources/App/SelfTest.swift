@@ -35,7 +35,7 @@ enum SelfTest {
                 FileHandle.standardError.write(Data("selftest FAILED: \(problem)\n".utf8))
                 exit(1)
             }
-            print("selftest ok: \(PageRegistry.sidebar.count) pages, the shuangpin keyboard, the not-running pane (and the guide and About without the input method), the Info.plist channel, quit saved the pending edit")
+            print("selftest ok: \(PageRegistry.sidebar.count) pages, the shuangpin panel, the not-running pane (and the guide and About without the input method), the Info.plist channel, quit saved the pending edit")
             exit(0)
         }
         RunLoop.main.run()
@@ -57,7 +57,7 @@ enum SelfTest {
         window.contentView = hosting
         hosting.frame = NSRect(x: 0, y: 0, width: 900, height: 620)
 
-        for language in ["zh-CN", "en-US"] {
+        for language in ["zh-CN", "en-US", "zh-TW"] {
             // The window follows the setting by itself (Localizer.follow, wired by AppContext).
             context.model.set("ui.language", .string(language))
             guard context.localizer.strings.language == language else {
@@ -92,18 +92,20 @@ enum SelfTest {
                 }
             }
         }
-        // The General page with shuangpin chosen draws its keyboard too (Windows 1.8.2): it differs
-        // from the page drawn before.
+        // A shuangpin method's panel of the Languages & input page draws its keyboard too (Windows
+        // 1.8.2, moved by 1.9.0): it differs from the full pinyin panel drawn before.
         if let problem = await checkShuangpin(context, hosting) { return problem }
         if let problem = await checkNotRunning(arguments: arguments) { return problem }
         if let problem = checkChannelWiring() { return problem }
         return await checkQuit(delegate)
     }
 
-    /// The General page, drawn with the input style as it is and then with shuangpin: both not
-    /// blank, and different (the keyboard is there).
+    /// Simplified Chinese's full pinyin panel, then its shuangpin panel: both not blank, and
+    /// different (the scheme and its keyboard are there).
     private static func checkShuangpin(_ context: AppContext, _ hosting: NSView) async -> String? {
-        guard context.router.select(.general) else { return "cannot select the General page" }
+        guard context.router.select(.input) else { return "cannot select the Languages & input page" }
+        let input = context.files.input
+        defer { input.show(nil) }
         func drawn() async -> Data? {
             try? await Task.sleep(nanoseconds: 300_000_000)
             hosting.layoutSubtreeIfNeeded()
@@ -111,16 +113,14 @@ enum SelfTest {
                   checkNotBlank(pane) == nil, let bytes = pane.bitmapData else { return nil }
             return Data(bytes: bytes, count: pane.bytesPerRow * pane.pixelsHigh)
         }
-        let before = context.model.string("engine.input_style")
-        if before == "shuangpin" { context.model.set("engine.input_style", .string("full")) }
-        guard let plain = await drawn() else { return "general: not drawn" }
-        context.model.set("engine.input_style", .string("shuangpin"))
-        defer { context.model.set("engine.input_style", .string(before)) }
+        guard input.show(InputPanel(language: .hans, method: "full")) else { return "input: no full pinyin panel" }
+        guard let plain = await drawn() else { return "input, full pinyin: not drawn" }
+        guard input.show(InputPanel(language: .hans, method: "shuangpin")) else { return "input: no shuangpin panel" }
         let deadline = Date().addingTimeInterval(3)
         while Date() < deadline {
             if let shuangpin = await drawn(), shuangpin != plain { return nil }
         }
-        return "general with shuangpin: not drawn, or drawn without the keyboard"
+        return "input, shuangpin: not drawn, or drawn as the full pinyin panel"
     }
 
     /// The app as the user launches it (no option at all) must use the control socket of the

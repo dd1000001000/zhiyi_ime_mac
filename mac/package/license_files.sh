@@ -33,7 +33,7 @@ HuggingFace-jinja-MIT.txt"
 ZY_THIRD_PARTY="darts-clone miniz nlohmann sqlite3"
 # Files the notices name that are only there when their part is in the app (verified by that part).
 ZY_PART_LICENSES="onnxruntime-LICENSE.txt onnxruntime-ThirdPartyNotices.txt llama.cpp-LICENSE.txt
-llama-server-ThirdPartyNotices.txt glossary-NOTICE.txt"
+llama-server-ThirdPartyNotices.txt glossary-NOTICE.txt ngram-hant-NOTICE.txt"
 
 # The copyright lines of json.hpp.
 zy_json_copyrights() { # root

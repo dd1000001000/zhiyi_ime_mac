@@ -28,6 +28,11 @@ session with a window server is expected; running without one was not tried. The
 `server/src/voice_ui.h` (message order), `server/src/voice_bar_text.cc` with `data/ui.*.json`
 (strings) and `data/themes.json`.
 
+The bar's words follow Windows 1.9.0's `voice_bar_text(ime_ui_table(ui.language))`: Simplified
+(`ui.zh-CN.json`), Traditional (`ui.zh-TW.json`, for zh-TW / zh-HK / zh-MO / zh-Hant) or English;
+`auto` follows the system's first preferred language. Chinese text is drawn with the CoreText
+language `zh-Hans` or `zh-Hant`, so Traditional gets Traditional glyph forms.
+
 ## Using it
 
 * **Swift build.** Add `mac/voice/overlay/Sources/*.swift` to the input method's sources and

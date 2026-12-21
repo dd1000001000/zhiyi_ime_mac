@@ -76,6 +76,13 @@ macOS 版另外只使用系统自带的框架。设置程序不含第三方代�
 | `llama-server`（llama.cpp b11480 加知意的补丁，静态链接） | MIT；补丁同。其中的第三方代码见下 | 包内 `llama.cpp-LICENSE.txt`、`llama-server-ThirdPartyNotices.txt`，另有下一段列出的文件 |
 | 中英、英中语言包 | GPL-3.0-only | 包内 `glossary-NOTICE.txt` 和 `rime-ice-GPL-3.0.txt`；文本词表在 github.com/dd1000001000/zhiyi-glossary（版本 2 对应提交 c878e01067d7bcfa85a8523c88f7e9b8afb81372） |
 | 语音识别程序 `zhiyi-asr-worker` | 知意代码，GPL-3.0-only | 同上“知意输入法的程序” |
+| 繁體拼音词库 `pinyin-hant.*`、地区用词权重（1.9.0 起，发布的包都带，下同；由 rime-ice、OpenCC、rime-luna-pinyin、libchewing-data、words.hk 和知意繁體 n-gram 生成） | 整体 GPL-3.0-only；各来源：OpenCC Apache-2.0、rime-luna-pinyin LGPL-3.0、libchewing-data LGPL-2.1-or-later、words.hk 公有领域 | 包内 `rime-ice-GPL-3.0.txt`、`Apache-2.0.txt`、`LGPL-3.0.txt`、`LGPL-2.1.txt`，署名在 `THIRD_PARTY_NOTICES.txt` |
+| 注音字调表 `zhuyin-tones.bin`（由 libchewing-data 生成） | LGPL-2.1-or-later | 包内 `LGPL-2.1.txt` |
+| 粵拼词库 `jyutping.*`、`yue_colloquial.txt`（由 rime-cantonese、words.hk 生成；rime-cantonese 的地名文件是 ODbL，不用、不带） | CC BY 4.0（rime-cantonese） | 包内 `CC-BY-4.0.txt`，署名在 `THIRD_PARTY_NOTICES.txt` |
+| OpenCC 转换表 `opencc/` | Apache-2.0 | 包内 `Apache-2.0.txt` |
+| 五笔 86（繁體）`wubi86-hant.*`（由 rime-wubi86-jidian 和繁體拼音词库生成） | GPL-3.0-only | 包内 `rime-ice-GPL-3.0.txt`、`Apache-2.0.txt` |
+| 倉頡五代（rime-cangjie）、倉頡三代和速成（ibus-table-chinese）、行列 30（rime-array） | 倉頡五代按 GPL-3.0 分发；倉頡三代、速成“可自由再分发”；行列 30 为 GPL-3.0 加行列输入法公共许可 | 包内 `rime-ice-GPL-3.0.txt`、`Array-Input-Method-Public-License.txt`，详情在 `THIRD_PARTY_NOTICES.txt` |
+| 繁體词 n-gram `zh-Hant.ngram`（和推荐模型一起带） | Apache-2.0 | 包内 `Apache-2.0.txt`，说明在 `THIRD_PARTY_NOTICES.txt` |
 
 推荐模型的来历按 `THIRD_PARTY_NOTICES.txt`：这一系列模型登记的上游是 Laya（`convaiinnovations/laya`，Apache-2.0），
 早期版本由微调过的 Laya 检查点蒸馏而来；zhen-feather-1127 记为知意自己的较小模型整体重训的版本，训练中

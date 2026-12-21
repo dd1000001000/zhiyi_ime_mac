@@ -1,10 +1,16 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
-// What the Custom punctuation card and its table do (settings/editor_punctuation.cc): the table is
-// a draft; a click on a half or full width cell edits it in place, a click on "In pinyin" switches
-// it, a cell, a row or all keys go back to the default; OK writes the changed cells into
-// punctuation.keys (saved at once, there is no Apply button here), Cancel forgets them. The views
+// What the punctuation card of each language and its table do (settings/web/punct_drawer.js and
+// punctuation_table.cc of Windows 1.9.0): the table is a draft of one language's list; a click on a
+// half or full width cell edits it in place, a click on "In pinyin" switches it, a cell, a row or
+// all keys go back to the default, "Copy from…" fills it with another language's table; OK writes
+// the changed cells into the language's list (saved at once, there is no Apply button here), Cancel
+// forgets them. Traditional's two presets are written at once. The views
 // (App/PunctuationViews.swift) only call this.
+//
+// Until the user's file has Traditional's table it follows Simplified's keys (config.cc). The first
+// write of either table then writes Traditional's too, with what it typed before the edit, as the
+// Windows program's first save of its whole settings file does.
 //
 // A value equal to the package's is no setting. Only the cells the user changed are written, into
 // the list as the user's file has it at that moment (Core/Punctuation.swift), so what was not
@@ -37,7 +43,10 @@ enum PunctMessages {
 final class PunctuationController: ObservableObject {
     /// The open table.
     struct Table: Equatable {
+        let language: InputLanguage
         let defaults: PunctTable
+        /// The other languages "Copy from…" offers.
+        let copySources: [InputLanguage]
         /// The settings when it was opened: OK writes what differs from these.
         let opened: PunctSettings
         var draft: PunctSettings
@@ -79,14 +88,62 @@ final class PunctuationController: ObservableObject {
 
     // MARK: The card
 
-    private static func list(of document: JSONValue) -> [JSONValue] {
-        document.value(at: ["punctuation", "keys"])?.arrayValue ?? []
+    private static func list(of document: JSONValue, _ language: InputLanguage = .hans) -> [JSONValue] {
+        document.value(at: Punctuation.path(language))?.arrayValue ?? []
     }
 
     /// "All as default" or "{count} keys changed", for the document the window shows.
-    static func status(of document: JSONValue) -> LocalText {
-        let count = PunctList.read(list(of: document)).count
+    static func status(of document: JSONValue, language: InputLanguage = .hans) -> LocalText {
+        let count = PunctList.read(list(of: document, language)).count
         return count == 0 ? .key("punct.all_default") : .key("punct.changed", named: ["count": .literal(String(count))])
+    }
+
+    /// The package's table, read once (nil when it cannot be read).
+    private var fileTable: PunctTable?
+
+    /// Traditional's preset now ("corner", "curly", "custom"), for the document the window shows.
+    func hantPreset(of document: JSONValue) -> String {
+        if fileTable == nil { fileTable = try? loadDefaults() }
+        guard let file = fileTable else { return "custom" }
+        return Punctuation.hantPreset(of: PunctList.read(Self.list(of: document, .hant)), file: file)
+    }
+
+    /// Why the last preset was not written.
+    @Published private(set) var presetFailure: LocalText?
+
+    /// Traditional's preset chosen: its six keys are written at once.
+    func choosePreset(_ preset: String) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        presetFailure = nil
+        do {
+            await model.flush()
+            let file = try loadDefaults()
+            let current = try await currentList(.hant)
+            let settings = PunctList.read(current.items)
+            guard let next = Punctuation.applyingHantPreset(preset, to: settings, file: file) else { return }
+            try await write(.hant, from: settings, to: next)
+        } catch {
+            presetFailure = PunctMessages.failure("mac.punct.error_save", error)
+        }
+    }
+
+    /// Writes what differs between `opened` and `next` into the language's list as the file has it
+    /// now, and waits for the save.
+    private func write(_ language: InputLanguage, from opened: PunctSettings, to next: PunctSettings) async throws {
+        let changes = PunctList.changes(from: opened, to: next)
+        guard !changes.isEmpty else { return }
+        let current = try await currentList(language)
+        let written = PunctList.applying(changes, to: current.items)
+        // Traditional's table follows Simplified's until written: it is written now with what it
+        // typed (Simplified's list before this edit), or as the edited one.
+        let hant: [JSONValue]? = current.inherited && language == .hans ? current.items : nil
+        guard written != current.items || current.inherited && language != .english else { return }
+        let failures = model.failedSaves
+        guard model.setPunctuationKeys(written, language: language, hant: hant) else { throw SettingsError.serverUnavailable }
+        await model.flush()
+        if model.failedSaves != failures { throw model.failure?.error ?? SettingsError.rejected }
     }
 
     // MARK: Opening and closing
@@ -98,33 +155,57 @@ final class PunctuationController: ObservableObject {
         return table
     }
 
-    /// The list a change starts from now.
-    private func currentList() async throws -> [JSONValue] {
+    /// A language's list a change starts from now.
+    private func currentList(_ language: InputLanguage) async throws -> (items: [JSONValue], inherited: Bool) {
         guard model.loadState == .ready else { throw SettingsError.serverUnavailable }
         let folder = try await locator.dataFolder()
         var info = stat()
         if stat(folder.path, &info) != 0 { throw SettingsError.errno(errno, path: folder.path) }
         let file = folder.appendingPathComponent(PunctUserFile.name)
         let bytes = try PhraseFile.read(file, missingIsNil: true)
-        return try PunctUserFile.list(file: bytes, path: file.path, snapshot: Self.list(of: model.document))
+        return try PunctUserFile.list(file: bytes, path: file.path, document: model.document, language: language)
     }
 
-    func open() async {
+    /// Opens a language's table; `copySources`: the other languages shown (Traditional's only
+    /// when its data is installed).
+    func open(_ language: InputLanguage = .hans, copySources: [InputLanguage] = []) async {
         guard table == nil, !busy else { return }
         busy = true
         defer { busy = false }
         openFailure = nil
         do {
             await model.flush()
-            let defaults = try loadDefaults()
-            let settings = PunctList.read(try await currentList())
+            let file = try loadDefaults()
+            fileTable = file
+            let settings = PunctList.read(try await currentList(language).items)
             edit = nil
             notice = nil
             resetQuestion = nil
             let pageKeys = ["shortcuts.page_up", "shortcuts.page_down"].compactMap { model.string($0).utf8.first }
-            table = Table(defaults: defaults, opened: settings, draft: settings, pageKeys: Set(pageKeys))
+            table = Table(language: language, defaults: file.defaults(for: language),
+                          copySources: copySources.filter { $0 != language }, opened: settings, draft: settings,
+                          pageKeys: Set(pageKeys))
         } catch {
             openFailure = PunctMessages.failure("mac.punct.error_open", error)
+        }
+    }
+
+    /// "Copy from…": the draft becomes what makes this language type `source`'s table as saved
+    /// (kept only with OK).
+    func copy(from source: InputLanguage) async {
+        commitEdit()
+        guard let current = table, current.copySources.contains(source), !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let file = try loadDefaults()
+            let from = file.defaults(for: source).applying(PunctList.read(try await currentList(source).items))
+            guard var now = table, now.language == current.language else { return }
+            now.draft = Punctuation.copyKeys(from: from, toDefaults: now.defaults)
+            table = now
+            notice = .filled("punct.copied", [.key(InputNames.language(source))])
+        } catch {
+            notice = PunctMessages.failure("mac.punct.error_open", error)
         }
     }
 
@@ -153,8 +234,7 @@ final class PunctuationController: ObservableObject {
         // A value that cannot be used: the table stays and says so.
         guard commitEdit() else { return }
         guard let current = table, !busy else { return }
-        let changes = PunctList.changes(from: current.opened, to: current.draft)
-        if changes.isEmpty {
+        if PunctList.changes(from: current.opened, to: current.draft).isEmpty {
             close()
             return
         }
@@ -162,14 +242,7 @@ final class PunctuationController: ObservableObject {
         defer { busy = false }
         notice = nil
         do {
-            let items = try await currentList()
-            let next = PunctList.applying(changes, to: items)
-            if next != items {
-                let failures = model.failedSaves
-                guard model.setPunctuationKeys(next) else { throw SettingsError.serverUnavailable }
-                await model.flush()
-                if model.failedSaves != failures { throw model.failure?.error ?? SettingsError.rejected }
-            }
+            try await write(current.language, from: current.opened, to: current.draft)
             close()
         } catch {
             notice = PunctMessages.failure("mac.punct.error_save", error)

@@ -8,25 +8,27 @@ func registerPageTests() {
         UIStrings.load(language: language, from: URL(fileURLWithPath: TestKit.stagedStringsDirectory))
     }
 
-    // Windows 1.8.2 added the Voice input page between Phrases and Learning (kWebPageIds).
-    TestKit.test("pages: the sidebar has the fourteen pages in the order of the Windows window, and the setup guide before About") {
+    // Windows 1.8.2 added the Voice input page between Phrases and Learning (kWebPageIds); 1.9.0 made
+    // Languages & input the first page, with the Fuzzy pinyin page in it.
+    TestKit.test("pages: the sidebar has the fifteen pages in the order of the Windows window, and the setup guide before About") {
+        // Windows 1.9.0 put the Profile page (#78) before Privacy.
         TestKit.expectEqual(PageRegistry.sidebar.map(\.page),
-                            [.general, .skin, .fuzzy, .keys, .dictionary, .wordlists, .phrases, .voice, .learning, .models, .advanced,
-                             .privacy, .update, .guide, .about])
+                            [.input, .general, .skin, .keys, .dictionary, .wordlists, .phrases, .voice, .learning, .models, .advanced,
+                             .profile, .privacy, .update, .guide, .about])
         TestKit.expectEqual(PageRegistry.all.filter { !$0.isShown }.map(\.page), [])
         TestKit.expectEqual(PageRegistry.all.count, SettingsPage.allCases.count, "every page has an entry")
         TestKit.expectEqual(Set(PageRegistry.all.map(\.page)).count, PageRegistry.all.count, "no page twice")
     }
 
     TestKit.test("pages: every title resolves in both languages") {
-        for language in ["zh-CN", "en-US"] {
+        for language in ["zh-CN", "en-US", "zh-TW"] {
             let strings = strings(language)
             for info in PageRegistry.all {
                 TestKit.expect(strings.resolution(of: info.titleKey).layer != nil, "\(info.titleKey) in \(language)")
             }
         }
         TestKit.expectEqual(strings("zh-CN")("nav.wordlists"), "自定义词表")
-        TestKit.expectEqual(strings("en-US")("nav.fuzzy"), "Fuzzy pinyin")
+        TestKit.expectEqual(strings("en-US")("nav.input"), "Languages & input")
         let titles = PageRegistry.sidebar.map { strings("en-US")($0.titleKey) }
         TestKit.expectEqual(Set(titles).count, titles.count, "titles differ")
     }
@@ -46,12 +48,14 @@ func registerPageTests() {
             TestKit.expectEqual(PageRegistry.page(editing: spec.key), owner[spec.key])
         }
         TestKit.expectEqual(ConfigSchema.specs.count, Set(ConfigSchema.specs.map(\.key)).count, "no key twice in the schema")
-        TestKit.expectEqual(PageRegistry.page(editing: ConfigKey("engine.fuzzy_groups")), .fuzzy)
+        TestKit.expectEqual(PageRegistry.page(editing: ConfigKey("engine.fuzzy_groups")), .input)
+        TestKit.expectEqual(PageRegistry.page(editing: ConfigKey("advanced.aux_code_key")), .input)
+        TestKit.expectEqual(PageRegistry.page(editing: ConfigKey("punctuation.auto_pair")), .general)
         TestKit.expectEqual(PageRegistry.page(editing: ConfigKey("privacy.collect_input")), .privacy)
     }
 
     TestKit.test("pages: the views use exactly the keys their page owns") {
-        let structs: [SettingsPage: String] = [.general: "GeneralPage", .fuzzy: "FuzzyPage", .keys: "KeysPage",
+        let structs: [SettingsPage: String] = [.input: "InputPage", .general: "GeneralPage", .keys: "KeysPage",
                                                .dictionary: "DictionaryPage", .wordlists: "WordListsPage",
                                                .phrases: "PhrasesPage", .advanced: "AdvancedPage",
                                                .privacy: "PrivacyPage", .about: "AboutPage", .learning: "LearningPage",
@@ -78,6 +82,13 @@ func registerPageTests() {
             // view of its own. "Use this" of a voice model writes voice.model. The skin list writes
             // `theme` when a built-in look is chosen (SkinLogic.swift); Windows 1.8.3 has no control
             // of its own for it any more.
+            // The Languages & input page writes its keys through its rules (InputController,
+            // ConfigModel.writeInput), never one by one: its bindings are the rules' paths.
+            if page == .input {
+                TestKit.expectEqual(keys(writes, in: body), [], "InputPage writes no key by itself")
+                TestKit.expect(body.contains("InputSwitchCard()") && body.contains("InputPanelView(panel: panel)"), "InputPage shows its parts")
+                continue
+            }
             let byRows: Set<String> = page == .skin ? ["theme"] : page == .voice ? ["voice.model"] : page != .models ? [] :
                 Set(["plugins.enable", "plugins.translate_paused", "plugins.voice_paused"]
                     + ModelRole.allCases.map(\.pluginKey.description) + ModelRole.allCases.compactMap { $0.contextKey?.description })
@@ -90,7 +101,7 @@ func registerPageTests() {
     }
 
     TestKit.test("pages: every choice the pages offer has a text") {
-        for language in ["zh-CN", "en-US"] {
+        for language in ["zh-CN", "en-US", "zh-TW"] {
             let strings = strings(language)
             var keys: [String] = []
             keys += ConfigSchema.inputStyles.map(InputStyleChoice.titleKey)
@@ -127,14 +138,15 @@ func registerPageTests() {
 
     TestKit.test("pages: the router shows the pages of the sidebar") {
         let router = Router()
-        TestKit.expectEqual(router.selection, .general)
+        TestKit.expectEqual(router.selection, .input, "Languages & input first (Windows 1.9.0)")
         TestKit.expect(router.select(.privacy))
         TestKit.expectEqual(router.selection, .privacy)
+        // The old Fuzzy pinyin page is in Languages & input (settings_pages.h web_page_index).
         TestKit.expect(router.select(id: "fuzzy"))
-        TestKit.expectEqual(router.selection, .fuzzy)
+        TestKit.expectEqual(router.selection, .input)
         TestKit.expect(!router.select(id: "nope"))
         TestKit.expect(!router.select(id: ""))
-        TestKit.expectEqual(router.selection, .fuzzy)
+        TestKit.expectEqual(router.selection, .input)
         TestKit.expectEqual(Router(initial: .update).selection, .update)
         TestKit.expectEqual(Router(initial: .about).selection, .about)
         for page in PageRegistry.sidebar.map(\.page) {
@@ -145,9 +157,11 @@ func registerPageTests() {
 
     TestKit.test("pages: the --page argument") {
         TestKit.expectEqual(Router.initialPage(arguments: ["app", "--page", "keys"]), .keys)
-        TestKit.expectEqual(Router.initialPage(arguments: ["app"]), .general)
-        TestKit.expectEqual(Router.initialPage(arguments: ["app", "--page"]), .general)
-        TestKit.expectEqual(Router.initialPage(arguments: ["app", "--page", "bogus"]), .general)
+        TestKit.expectEqual(Router.initialPage(arguments: ["app"]), .input)
+        TestKit.expectEqual(Router.initialPage(arguments: ["app", "--page"]), .input)
+        TestKit.expectEqual(Router.initialPage(arguments: ["app", "--page", "bogus"]), .input)
+        TestKit.expectEqual(Router.initialPage(arguments: ["app", "--page", "fuzzy"]), .input, "an old page id")
+        TestKit.expectEqual(Router.initialPage(arguments: ["app", "--page", "general"]), .general)
         TestKit.expectEqual(Router.initialPage(arguments: ["app", "--page", "update"]), .update)
         TestKit.expectEqual(Router.initialPage(arguments: ["app", "--page", "models"]), .models)
         TestKit.expectEqual(Router.initialPage(arguments: ["app", "--page", "skin"]), .skin)

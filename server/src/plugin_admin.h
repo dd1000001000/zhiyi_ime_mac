@@ -22,6 +22,7 @@
 #include <cxxime/config.h>
 
 #include "plugin_host.h"
+#include "plugin_manifest.h"
 #include "plugin_program_mac.h"
 
 namespace cxxime::plugin {
@@ -66,6 +67,12 @@ struct AdminOptions {
     // arrived or were last written; a copied file keeps an older modification time).
     std::chrono::seconds stale_after{std::chrono::hours(1)};
 };
+
+// A program the command of `manifest` names inside <plugins_dir>/<id>/, unpacked without its x bit
+// (a zip made on Windows, or a backup, holds none): given it (0700) when it is a Mach-O program of
+// this system. Nothing else is changed. The plugin import does this in its staging folder, and so
+// does a backup import (user_backup_service.cc).
+void make_program_executable(const std::string& plugins_dir, const std::string& id, const Manifest& manifest);
 
 class Admin {
 public:

@@ -4,6 +4,8 @@
 //   <out>/menu.tiff     the character 知 in black on transparent, 16 and 32 pixels, for the input
 //                       source menu (tsInputMethodIconFileKey; a template image, so the system
 //                       tints it);
+//   <out>/menu-hant.tiff  the same with 繁, for the Traditional Chinese input mode
+//                       (tsInputModeMenuIconFileKey of <BUNDLE_ID>.Hant);
 //   <out>/AppIcon.iconset/*.png   a rounded square with the character in white, for iconutil.
 // Usage: make_icon <output folder>. build_app.sh compiles and runs it, then runs tiffutil and
 // iconutil on the results. Needs AppKit but no window server connection.
@@ -27,8 +29,9 @@ func bitmap(pixels: Int, draw: (CGFloat) -> Void) -> NSBitmapImageRep {
     return rep
 }
 
-func drawCharacter(in side: CGFloat, fontSize: CGFloat, color: NSColor) {
-    let font = NSFont(name: "PingFang SC Semibold", size: fontSize)
+func drawCharacter(_ character: String = character, in side: CGFloat, fontSize: CGFloat, color: NSColor,
+                   fontName: String = "PingFang SC Semibold") {
+    let font = NSFont(name: fontName, size: fontSize)
         ?? NSFont.systemFont(ofSize: fontSize, weight: .semibold)
     let text = NSAttributedString(string: character, attributes: [.font: font, .foregroundColor: color])
     let size = text.size()
@@ -41,10 +44,16 @@ func write(_ rep: NSBitmapImageRep, as type: NSBitmapImageRep.FileType, to url: 
     try! data.write(to: url)
 }
 
-// The menu icon: 16 points at 1x and 2x.
+// The menu icons: 16 points at 1x and 2x. 繁 in the Traditional Chinese font, so it has the Taiwan form.
 for (pixels, dpi, name) in [(16, 72.0, "icon16.tiff"), (32, 144.0, "icon32.tiff")] {
     let rep = bitmap(pixels: pixels) { side in
         drawCharacter(in: side, fontSize: side * 0.875, color: .black)
+    }
+    write(rep, as: .tiff, to: output.appendingPathComponent(name), dpi: dpi)
+}
+for (pixels, dpi, name) in [(16, 72.0, "hant16.tiff"), (32, 144.0, "hant32.tiff")] {
+    let rep = bitmap(pixels: pixels) { side in
+        drawCharacter("繁", in: side, fontSize: side * 0.875, color: .black, fontName: "PingFang TC Semibold")
     }
     write(rep, as: .tiff, to: output.appendingPathComponent(name), dpi: dpi)
 }

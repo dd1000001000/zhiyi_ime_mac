@@ -9,23 +9,26 @@
 import Foundation
 
 enum ControlRules {
-    /// The key that must be on (or have a value) for the control of `key` to be usable; nil when
-    /// the control is always usable. Every key here belongs to the page of the control it guards.
-    static func guardKey(of key: ConfigKey) -> ConfigKey? {
+    /// The keys of which one must be on (or have a value) for the control of `key` to be usable;
+    /// empty when the control is always usable. Every key here belongs to the page of the control it
+    /// guards.
+    static func guardKeys(of key: ConfigKey) -> [ConfigKey] {
         switch key.description {
-        case "engine.shuangpin_scheme": return ConfigKey("engine.input_style")
-        case "english.correction": return ConfigKey("english.word_mode")
+        case "engine.shuangpin_scheme": return [ConfigKey("engine.input_style")]
+        case "english.correction": return [ConfigKey("english.word_mode")]
         // editor_general_panel.cc greys the pairs out the same way (EnableWindow(group, fuzzy)).
-        case "engine.fuzzy_groups": return ConfigKey("engine.fuzzy_pinyin")
-        case "phrases.builtin_date", "phrases.builtin_time", "phrases.builtin_week": return ConfigKey("phrases.enable")
-        // editor_general_panel.cc update_enabled_controls: greyed, keeping its mark, while the
-        // context recommendation is off.
-        case "laya.exact_pinyin_first", "laya.next_words": return ConfigKey("laya.enable")
+        case "engine.fuzzy_groups": return [ConfigKey("engine.fuzzy_pinyin")]
+        case "phrases.builtin_date", "phrases.builtin_time", "phrases.builtin_week": return [ConfigKey("phrases.enable")]
+        // settings_view_model.cc general::enabled (Windows 1.9.1, issue #95): greyed, keeping its
+        // value, while neither the word choice nor the sentences are on; where the pick goes only
+        // matters with word choice. The three switches themselves have no master and never grey.
+        case "laya.exact_pinyin_first": return [ConfigKey("laya.rank"), ConfigKey("laya.compose")]
+        case "laya.promote_position": return [ConfigKey("laya.rank")]
         // editor_translator.cc show_translator_state: the device only while the model is on.
-        case "learning.translator_device": return ConfigKey("learning.translator")
+        case "learning.translator_device": return [ConfigKey("learning.translator")]
         // Down opens the panel only in the horizontal layout (lists_view_model.cc enabled).
-        case "style.expand_on_down": return ConfigKey("style.layout")
-        default: return nil
+        case "style.expand_on_down": return [ConfigKey("style.layout")]
+        default: return []
         }
     }
 
@@ -33,11 +36,14 @@ enum ControlRules {
     static func needsContextModel(_ key: ConfigKey) -> Bool { key.path.first == "laya" }
 
     /// A model plugin chosen for one of these scenarios does what the built-in model does for it,
-    /// so the switch counts without the model (settings_view_model.cc general::enabled,
-    /// models_util.h plugin_chosen_for).
+    /// so the control counts in an app without the model (models_util.h plugin_chosen_for). Since
+    /// Windows 1.9.1 (issue #95) each switch holds its scenario's plugin too, so the switch still
+    /// greys its rows (guardKeys) with a plugin chosen.
     static func servedByPlugin(_ key: ConfigKey, value: (ConfigKey) -> JSONValue) -> Bool {
         let scenarios: [String]
         switch key.description {
+        case "laya.rank", "laya.promote_position": scenarios = ["rank"]
+        case "laya.compose": scenarios = ["compose"]
         case "laya.exact_pinyin_first": scenarios = ["rank", "compose"]
         case "laya.next_words": scenarios = ["next"]
         // A voice plugin is given the language too, also where nothing built in can recognize.
@@ -49,8 +55,8 @@ enum ControlRules {
     }
 
     /// "Show code" does nothing while aux codes are off, and Windows greys it then
-    /// (basic_view_model.cc enabled). Their switch is on the General page, which the section says
-    /// above it, so this is no guardKey.
+    /// (basic_view_model.cc enabled). Since Windows 1.9.0 the switch and its rows are each pinyin
+    /// method's (InputRules.enabled greys them on the panel), so this is no guardKey.
     static func needsAuxCode(_ key: ConfigKey) -> Bool { key.description == "advanced.aux_code_show" }
 
     /// The controls of the offline translator, unusable without its program, its model, or while
@@ -72,7 +78,7 @@ enum ControlRules {
 
     /// Whether the control of `key` is ever greyed out.
     static func canBeGreyed(_ key: ConfigKey) -> Bool {
-        guardKey(of: key) != nil || needsContextModel(key) || needsTranslator(key) || key == LearningKeys.digits
+        !guardKeys(of: key).isEmpty || needsContextModel(key) || needsTranslator(key) || key == LearningKeys.digits
             || isVoiceControl(key) || isModelRow(key) || needsAuxCode(key) || featureSwitch(key) != nil
     }
 
@@ -84,8 +90,11 @@ enum ControlRules {
         if isModelRow(key) { return !modelsBusy() }
         if let feature = featureSwitch(key) { return switchable(feature) }
         if needsAuxCode(key) { return value(ConfigKey("advanced.aux_code")) == .bool(true) }
-        if servedByPlugin(key, value: value) { return true }
-        if needsContextModel(key) && !hasContextModel { return false }
+        if needsContextModel(key) {
+            if !hasContextModel && !servedByPlugin(key, value: value) { return false }
+        } else if servedByPlugin(key, value: value) {
+            return true
+        }
         if needsTranslator(key) && !translatorReady { return false }
         if isVoiceControl(key) { return isVoiceEnabled(key, voice(), value: value) }
         // While no candidates are translated the number keys have nothing to type (Windows drops
@@ -95,11 +104,14 @@ enum ControlRules {
                 !(value($0).stringValue ?? "").isEmpty
             }
         }
-        guard let guarding = guardKey(of: key) else { return true }
-        switch guarding.description {
-        case "engine.input_style": return value(guarding) == .string("shuangpin")
-        case "style.layout": return value(guarding) == .string("horizontal")
-        default: return value(guarding) == .bool(true)
+        let guards = guardKeys(of: key)
+        if guards.isEmpty { return true }
+        return guards.contains { guarding in
+            switch guarding.description {
+            case "engine.input_style": return value(guarding) == .string("shuangpin")
+            case "style.layout": return value(guarding) == .string("horizontal")
+            default: return value(guarding) == .bool(true)
+            }
         }
     }
 

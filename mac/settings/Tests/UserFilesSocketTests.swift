@@ -39,8 +39,8 @@ enum FilesSocket {
         NSDictionary(dictionary: object).isEqual(to: expected)
     }
 
-    static let summary = #"{"format_version":2,"components":223,"app_version":"1.7.4","created_at_utc":"2026-10-07T06:30:00Z","entry_count":5,"total_size":3000000}"#
-    static let summaryValue = BackupSummary(formatVersion: 2, components: 223, appVersion: "1.7.4",
+    static let summary = #"{"format_version":2,"components":4063,"app_version":"1.7.4","created_at_utc":"2026-10-07T06:30:00Z","entry_count":5,"total_size":3000000}"#
+    static let summaryValue = BackupSummary(formatVersion: 2, components: 4063, appVersion: "1.7.4",
                                             createdAtUTC: "2026-10-07T06:30:00Z", entryCount: 5, totalSize: 3_000_000)
 
     static func session(_ edit: (inout SocketBackendOptions) -> Void = { _ in }) -> (String, FakeControlServer, SocketBackend)? {
@@ -70,13 +70,13 @@ func registerUserFilesSocketTests() {
 
         let export = Task { try await backend.exportBackup(path: path) }
         guard let t2 = await FilesSocket.take(server) else { return TestKit.fail("no export") }
-        TestKit.expect(FilesSocket.same(t2.object, ["operation": "export", "path": path, "components": 223]), t2.text)
+        TestKit.expect(FilesSocket.same(t2.object, ["operation": "export", "path": path, "components": 4063]), t2.text)
         await FilesSocket.answer(t2, #"{"operation":"export","succeeded":true,"error_code":0,"summary":\#(FilesSocket.summary)}"#)
         TestKit.expectEqual(try? await export.value, FilesSocket.summaryValue)
 
         let importing = Task { try await backend.importBackup(path: path) }
         guard let t3 = await FilesSocket.take(server) else { return TestKit.fail("no import") }
-        TestKit.expect(FilesSocket.same(t3.object, ["operation": "import", "path": path, "components": 223]), t3.text)
+        TestKit.expect(FilesSocket.same(t3.object, ["operation": "import", "path": path, "components": 4063]), t3.text)
         await FilesSocket.answer(t3, #"{"operation":"import","succeeded":true,"error_code":0,"summary":\#(FilesSocket.summary),"imported_count":12,"skipped_count":3}"#)
         TestKit.expectEqual(try? await importing.value, BackupImportResult(summary: FilesSocket.summaryValue, importedCount: 12, skippedCount: 3))
 
@@ -156,8 +156,8 @@ func registerUserFilesSocketTests() {
                     #"{"operation":"import","succeeded":true,"error_code":0}"#,                                        // no summary
                     #"{"operation":"import","succeeded":true,"error_code":0,"summary":{"format_version":1}}"#,        // half a summary
                     // every member but one number (the C++ decoder reads each with .at())
-                    #"{"operation":"import","succeeded":true,"error_code":0,"summary":{"format_version":2,"components":223,"app_version":"1.7.4","created_at_utc":"2026-10-07T06:30:00Z","entry_count":5}}"#,
-                    #"{"operation":"import","succeeded":true,"error_code":0,"summary":{"format_version":2,"components":223,"app_version":"1.7.4","created_at_utc":"2026-10-07T06:30:00Z","entry_count":-5,"total_size":1}}"#,
+                    #"{"operation":"import","succeeded":true,"error_code":0,"summary":{"format_version":2,"components":4063,"app_version":"1.7.4","created_at_utc":"2026-10-07T06:30:00Z","entry_count":5}}"#,
+                    #"{"operation":"import","succeeded":true,"error_code":0,"summary":{"format_version":2,"components":4063,"app_version":"1.7.4","created_at_utc":"2026-10-07T06:30:00Z","entry_count":-5,"total_size":1}}"#,
                     #"{"operation":"import","succeeded":true,"error_code":0,"summary":\#(FilesSocket.summary),"imported_count":"x"}"#,
                     #"[1]"#] {
             guard case SettingsError.malformedReply? = await backupAnswer(bad) as? SettingsError else {

@@ -88,16 +88,40 @@ actor FakeSchemeTool: HelperTool {
     func run(_ arguments: [String]) async -> HelperOutput? {
         commands.append(arguments)
         if !scripted.isEmpty { return scripted.removeFirst() }
-        let words = arguments.filter { !$0.hasPrefix("--") }
+        var words: [String] = []
+        var column: Int?
+        var at = 0
+        while at < arguments.count {
+            if arguments[at] == "--column", at + 1 < arguments.count {
+                column = Int(arguments[at + 1])
+                at += 2
+                continue
+            }
+            if !arguments[at].hasPrefix("--") { words.append(arguments[at]) }
+            at += 1
+        }
         let verb = words.first ?? ""
         if verb == "list" {
             return Self.answer(.object(["ok": .bool(true), "shuangpin": entries(.shuangpin), "aux": entries(.aux)]))
         }
         if verb == "import" {
             guard words.count > 1 else { return nil }
-            var id = URL(fileURLWithPath: words[1]).deletingPathExtension().lastPathComponent.lowercased()
+            let file = URL(fileURLWithPath: words[1])
+            var id = file.deletingPathExtension().lastPathComponent.lowercased()
+            // A plain aux-code table (Windows 1.9.1, issue #91): converted; a CSV has two schemes.
+            let table = ["txt", "tsv", "csv", "yaml"].contains(file.pathExtension.lowercased())
+            if table && id.hasPrefix("bad") {
+                return Self.answer(.object(["ok": .bool(false), "kind": .string("aux"), "id": .string(""), "converted": .bool(true),
+                                            "error_key": .string("aux_import.err_bad_lines"),
+                                            "error_args": .array([.string("9"), .string("10"), .string("3: x y z")])]), status: 1)
+            }
+            if table && file.pathExtension.lowercased() == "csv" && column == nil {
+                return Self.answer(.object(["ok": .bool(false), "kind": .string("aux"), "id": .string(""), "converted": .bool(true),
+                                            "needs_column": .bool(true), "columns": .array([.string("xhxm"), .string("zrm")]),
+                                            "error_key": .string(""), "error_args": .array([])]), status: 1)
+            }
             guard SchemeID.isValid(id) else { return refuse("scheme.err_not_package") }
-            let kind: SchemeKind = id.hasPrefix("aux") ? .aux : .shuangpin
+            let kind: SchemeKind = table || id.hasPrefix("aux") ? .aux : .shuangpin
             var replaced = false, renamed = false
             if packs.contains(where: { $0.kind == kind && $0.id == id }) {
                 if arguments.contains("--rename") {
@@ -111,12 +135,21 @@ actor FakeSchemeTool: HelperTool {
                                                 "id_taken": .bool(true), "free_id": .string(id + "-2")]), status: 1)
                 }
             }
-            packs.append(Pack(kind: kind, id: id, name: id, englishName: id))
-            return Self.answer(.object([
+            packs.append(Pack(kind: kind, id: id, name: id, englishName: id, format: table ? file.pathExtension.lowercased() : ""))
+            var done: [String: JSONValue] = [
                 "ok": .bool(true), "kind": .string(kind.word), "id": .string(id), "ref": .string(SchemeID.customPrefix + id),
                 "id_taken": .bool(false), "replaced": .bool(replaced), "renamed": .bool(renamed), "issues": .array([]),
                 "ignored_files": .array([]), "error_key": .string(""), "error_args": .array([]),
-            ]))
+            ]
+            if table {
+                done["converted"] = .bool(true)
+                done["format"] = .string(file.pathExtension.lowercased())
+                done["encoding"] = .string("UTF-8")
+                done["chars"] = .int(3)
+                done["skipped"] = .int(1)
+                done["skipped_examples"] = .array([.string("4: # x")])
+            }
+            return Self.answer(.object(done))
         }
         guard words.count > 2 else { return HelperOutput(status: 2, output: Data(), message: "unknown command") }
         let kind: SchemeKind = words[1] == SchemeKind.aux.word ? .aux : .shuangpin

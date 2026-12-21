@@ -34,6 +34,7 @@
 #include <json.hpp>
 
 #include <cxxime/aux_code.h>
+#include <cxxime/aux_table_import.h>
 #include <cxxime/config.h>
 #include <cxxime/context_budget.h>
 #include <cxxime/data_path.h>
@@ -42,6 +43,8 @@
 #include <cxxime/engine_runtime.h>
 #include <cxxime/english_learning.h>
 #include <cxxime/fuzzy_pinyin.h>
+#include <cxxime/ime_menu.h>
+#include <cxxime/input_methods.h>
 #include <cxxime/key_event.h>
 #include <cxxime/model_provider.h>
 #include <cxxime/pinyin_resource.h>
@@ -98,8 +101,11 @@ std::shared_ptr<cxxime::Config> load_config(bool laya) {
         std::printf("cannot load %s\n", cxxime::data_path("default.json").c_str());
         std::exit(1);
     }
-    // The model is not part of the macOS port; the shell sets this too.
-    config->laya.enable = laya;
+    // The model's switches (issue #95): on, laya.rank and laya.compose (laya.next_words as default.json has
+    // it); off, all three, as the package overlay of a build without the model.
+    config->laya.rank = laya;
+    config->laya.compose = laya;
+    if (!laya) config->laya.next_words = false;
     return config;
 }
 
@@ -1628,11 +1634,118 @@ void test_uppercase_aux_letters_in_the_preedit() {
     cxxime::AuxCodeTable::set_shared(nullptr);
 }
 
+// Issue #93 (Windows 1.9.1) through the macOS dispatch: shuangpin's direct aux codes. The shell
+// sends every key of a composition to the core (mac/ime InputAdapter); the gather key '/' after two
+// aux letters is the engine's (eaten, the aux state, its letters shown as the aux suffix "jz/"), not
+// the symbol menu's; with nothing composed '/' still does what it did. An odd key count puts the aux
+// reading after the first candidate. The table: a small 小鹤形-like one, imported as a plain table.
+void test_shuangpin_direct_aux_codes_through_dispatch() {
+    const std::string root = g_root + "/aux-direct";
+    {
+        const cxxime::AuxTableImport pack = cxxime::convert_aux_table("真=zm\n镇=jz\n针=js\n震=yc\n", "xhx.txt");
+        CHECK(pack.ok && pack.id == "xhx");
+        const std::string folder = root + "/custom/xhx";
+        CHECK(std::system(("/bin/mkdir -p '" + folder + "' '" + root + "/builtin'").c_str()) == 0);
+        std::ofstream(folder + "/scheme.json", std::ios::binary) << pack.scheme_json;
+        std::ofstream(folder + "/chars.tsv", std::ios::binary) << pack.chars_tsv;
+        cxxime::AuxPackRoots roots;
+        roots.builtin = root + "/builtin";
+        roots.custom = root + "/custom";
+        const auto table = cxxime::AuxCodeTable::load_scheme("custom:xhx", roots);
+        CHECK(table && table->ready_for("custom:xhx"));
+        cxxime::AuxCodeTable::set_shared(table);
+    }
+    const auto texts = [](const KeyDispatchOutput& out) {
+        std::vector<std::string> list;
+        for (const auto& item : out.presentation.candidates.items) list.push_back(item.text);
+        return list;
+    };
+    for (const bool direct : {true, false}) {
+        World world;
+        SessionManager& mgr = world.mgr();
+        auto current = std::make_shared<cxxime::Config>(*world.config());
+        current->pinyin_style = cxxime::PinyinStyle::kShuangpin;
+        current->shuangpin_scheme = "xiaohe_shuangpin";
+        current->advanced.aux_code = true;
+        current->advanced.aux_code_scheme = "custom:xhx";
+        current->advanced.aux_code_key = "`";
+        current->advanced.aux_direct = direct;
+        current->advanced.aux_gather_key = "/";
+        current->advanced.aux_direct_budget_ms = 0;  // no time limit of its own: a busy machine changes no page
+        current->laya.rank = false;
+        current->laya.compose = false;
+        current->laya.next_words = false;
+        // The same in the shuangpin method's own settings (methods.zh_hans.shuangpin, method_config).
+        for (auto* methods : {&current->input_methods.hans_pinyin, &current->input_methods.hant_pinyin}) {
+            cxxime::PinyinMethodSettings& sp = (*methods)["shuangpin"];
+            sp.shuangpin_scheme = "xiaohe_shuangpin";
+            sp.aux_code = true;
+            sp.aux_code_scheme = "custom:xhx";
+            sp.aux_code_key = "`";
+            sp.aux_direct = direct;
+            sp.aux_gather_key = "/";
+        }
+        CHECK(mgr.apply_config(current));
+        Typist t(mgr, kMacCapabilities | cxxime::kClientCapabilityAuxCode);
+        CHECK(dispatch_set_input_style(mgr, t.id(), 4).status == cxxime::IPCStatus::OK);  // shuangpin
+        const auto& shown = t.last();
+
+        t.text("vfjz");
+        CHECK(shown.composing && shown.presentation.display_preedit.aux_suffix == 0);
+        const KeyDispatchOutput slash = t.key(VK_OEM_2);
+        if (direct) {
+            // The gather key: eaten, the two letters before it are the code, 镇 (jz) first.
+            CHECK(slash.status == cxxime::IPCStatus::OK && slash.eaten && slash.commit_text.empty());
+            CHECK(shown.composing && shown.presentation.display_preedit.aux_suffix == 3);
+            CHECK(shown.presentation.logical_preedit.text == u"vfjz/");
+            CHECK(!shown.presentation.aux_error);
+            CHECK(!texts(shown).empty() && texts(shown).front() == "镇");
+            // Backspace gives the letters back; '/' again; Space commits 镇.
+            t.key(VK_BACK);
+            CHECK(shown.composing && shown.presentation.display_preedit.aux_suffix == 0);
+            CHECK(shown.presentation.logical_preedit.text == u"vfjz");
+            t.key(VK_OEM_2);
+            CHECK(shown.presentation.display_preedit.aux_suffix == 3);
+            t.key(VK_SPACE);
+            CHECK(t.committed() == "镇" && !shown.composing);
+        } else {
+            // Off: no aux state from '/' (it does what it did before 1.9.1).
+            CHECK(shown.presentation.display_preedit.aux_suffix == 0);
+            t.key(VK_ESCAPE);
+        }
+
+        // An odd key count: with the switch on, 镇 (j) right after the usual first candidate.
+        t.text("vfj");
+        const std::vector<std::string> odd = texts(shown);
+        CHECK(odd.size() >= 2);
+        if (direct) CHECK(odd.size() >= 2 && odd[1] == "镇" && odd[0] != "镇");
+        t.key(VK_ESCAPE);
+        CHECK(!shown.composing);
+
+        // Nothing composed: '/' is the same with the switch on or off (the symbol menu's key).
+        const KeyDispatchOutput alone = t.key(VK_OEM_2);
+        static std::string first_preedit;
+        static bool first_composing = false;
+        if (direct) {
+            first_preedit = alone.preedit;
+            first_composing = alone.composing;
+        } else {
+            CHECK(alone.preedit == first_preedit && alone.composing == first_composing);
+        }
+        t.key(VK_ESCAPE);
+        end_session(mgr, t.id());
+    }
+    cxxime::AuxCodeTable::set_shared(nullptr);
+    test_support::remove_tree(root);
+}
+
 // A translate or voice plugin alone, the built-in model off, makes the shell tell the engine about
 // the input box (context_budget.h), where this build can run plugins at all (kPluginHostAvailable).
 void test_context_wanted_for_translate_and_voice_plugins() {
     cxxime::Config config;
-    config.laya.enable = false;
+    config.laya.rank = false;
+    config.laya.compose = false;
+    config.laya.next_words = false;
     config.mt_enable = false;
     CHECK(!cxxime::context_wanted(config));
     config.plugins.enable = true;
@@ -1692,13 +1805,19 @@ void test_style_ahead_of_settings() {
         CHECK(t.key(VK_END).preedit == shown.preedit);
         CHECK(style_of(t) == cxxime::PinyinStyle::kShuangpin);
     }
-    {   // The settings change the style (full pinyin, while the session reads shuangpin): the
-        // letters would mean something else, the composition ends, and the session reads full
-        // pinyin now. (Until 1.8.3 this went to the initials style, which Windows removed (#79);
-        // "bjdx" is now an abbreviation of full pinyin.)
+    {   // The settings change the style (full pinyin, while the session reads shuangpin). Since
+        // Windows 1.9.0 the composition stays: the letters typed are read again in the new style
+        // (Engine::set_pinyin_style), shown as typed, and the session reads full pinyin now.
+        // (Before 1.9.0 the composition ended here. Until 1.8.3 this went to the initials style,
+        // which Windows removed (#79); "bjdx" is now an abbreviation of full pinyin.)
         changed([](cxxime::Config& config) { config.pinyin_style = cxxime::PinyinStyle::kFull; });
-        CHECK(dispatch_refresh_candidates(mgr, t.id()).status ==
-              cxxime::IPCStatus::ERR_ENGINE_PROCESS_FAILED);
+        const KeyDispatchOutput reread = dispatch_refresh_candidates(mgr, t.id());
+        CHECK(reread.status == cxxime::IPCStatus::OK && reread.composing);
+        std::string letters;  // the display preedit without the syllable marks
+        for (char c : reread.preedit) {
+            if (c != '\'' && c != ' ') letters.push_back(c);
+        }
+        CHECK(letters == "uigu");
         CHECK(style_of(t) == cxxime::PinyinStyle::kFull);
         t.key(VK_ESCAPE);
         t.text("bjdx");
@@ -1815,7 +1934,7 @@ void test_reload_deadline_cuts_the_first_page() {
 // Next words arrive on a worker thread: the notifier queues the refresh to "the main thread" (here
 // a queue this thread drains), the shell asks for the page, shows it, and a digit types a word.
 void test_next_words_through_the_notifier() {
-    World world(true);   // laya.enable and next_words are on in the settings
+    World world(true);   // laya.rank, laya.compose and next_words are on in the settings
     SessionManager& mgr = world.mgr();
     mgr.set_next_words_source([](const std::string&, const std::string& lang, std::size_t) {
         return lang == "zh" ? std::vector<std::string>{"\xE4\xB8\x96\xE7\x95\x8C", "\xE6\x9C\x8B\xE5\x8F\x8B"}
@@ -2950,6 +3069,348 @@ void test_auto_space_before_caret() {
     end_session(mgr, t.id());
 }
 
+// ---------------------------------------------------------------------------------------------
+// Issue #62 / #76 / PR #88: languages, Traditional's methods, the composition-only flag
+// (server_app.cc 1.9.0: SET_LANGUAGE, SET_INPUT_STYLE bits 3-5).
+
+// Simplified, English and Traditional ticked (or the given lists), applied to the running
+// session manager as a settings change would be.
+void tick_languages(World& world, const std::vector<cxxime::Language>& cycle,
+                    const std::vector<std::string>& hant_methods = {"full"}) {
+    auto next = std::make_shared<cxxime::Config>(*world.config());
+    next->input_methods.language_cycle = cycle;
+    next->input_methods.hant.methods = hant_methods;
+    cxxime::normalize_languages(next->input_methods);
+    CHECK(world.mgr().apply_config(next));
+}
+
+// A tapped Shift (the left one, down then up with nothing between), as the shell sends a
+// flagsChanged pair.
+KeyDispatchOutput tap_shift(Typist& t) {
+    t.send(VK_LSHIFT, cxxime::kKeyModifierShift, false);
+    return t.send(VK_LSHIFT, 0, true);
+}
+
+// The bundle of this run has the Traditional data that needs no download (pinyin-hant, zhuyin's
+// tones and layouts, 粵拼). The ctest bundle (prepare_test_data.cmake) makes it from the
+// repository's data/; a bundle made otherwise (ZHIYI_TEST_DATA_DIR pointing at a folder without it)
+// makes the tests that need it say so and check nothing else.
+bool bundle_has_traditional() {
+    return file_exists(g_data_dir + "/pinyin-hant.dict.bin") &&
+           file_exists(g_data_dir + "/zhuyin-tones.bin") &&
+           file_exists(g_data_dir + "/zhuyin_layouts.json") &&
+           file_exists(g_data_dir + "/jyutping.dict.bin");
+}
+
+void test_set_language_and_styles() {
+    World world;
+    SessionManager& mgr = world.mgr();
+    Typist t(mgr);
+    const std::uint32_t id = t.id();
+
+    // SET_INPUT_STYLE bit 5 with a table this build does not know: ERR_UNKNOWN_COMMAND, nothing
+    // changes (server_app.cc).
+    const cxxime::ImeStatus before = dispatch_get_status(mgr, id).ime_status;
+    StatusOutput status = dispatch_set_input_style(mgr, id, 32u | (cxxime::kStatusTableCount << 8));
+    CHECK(status.status == cxxime::IPCStatus::ERR_UNKNOWN_COMMAND);
+    status = dispatch_set_input_style(mgr, id, 32u | (0xFFFFu << 8));
+    CHECK(status.status == cxxime::IPCStatus::ERR_UNKNOWN_COMMAND);
+    CHECK(dispatch_get_status(mgr, id).ime_status.flags == before.flags);
+    // Bit 0 wins over the others (English style), as the server reads them.
+    status = dispatch_set_input_style(mgr, id, 1u | 8u | 32u);
+    CHECK(status.status == cxxime::IPCStatus::OK && !status.ime_status.english_words());
+    status = dispatch_set_input_style(mgr, id, 1u | 2u);
+    CHECK(status.status == cxxime::IPCStatus::OK && status.ime_status.english_words());
+
+    // SET_LANGUAGE: English commits the letters typed as they are (as SET_CHINESE_MODE).
+    t.text("ni");
+    CHECK(t.last().composing);
+    KeyDispatchOutput out = dispatch_set_language(mgr, id, cxxime::LanguageCommand::kEnglish);
+    CHECK(out.status == cxxime::IPCStatus::OK && out.commit_text == "ni" && !out.composing);
+    CHECK(!out.ime_status.chinese_mode() && !out.ime_status.traditional());
+    // The same language again: nothing.
+    out = dispatch_set_language(mgr, id, cxxime::LanguageCommand::kEnglish);
+    CHECK(out.status == cxxime::IPCStatus::OK && out.commit_text.empty() && !out.ime_status.chinese_mode());
+    // Traditional is not ticked: nothing changes.
+    out = dispatch_set_language(mgr, id, cxxime::LanguageCommand::kTraditional);
+    CHECK(out.status == cxxime::IPCStatus::OK && !out.ime_status.chinese_mode() &&
+          !out.ime_status.traditional());
+    out = dispatch_set_language(mgr, id, cxxime::LanguageCommand::kSimplified);
+    CHECK(out.ime_status.chinese_mode() && !out.ime_status.traditional());
+    // The next ticked language and back (Simplified, English).
+    out = dispatch_set_language(mgr, id, cxxime::LanguageCommand::kNext);
+    CHECK(!out.ime_status.chinese_mode());
+    out = dispatch_set_language(mgr, id, cxxime::LanguageCommand::kNext);
+    CHECK(out.ime_status.chinese_mode());
+    // A value this build does not know: no change.
+    out = dispatch_set_language(mgr, id, static_cast<cxxime::LanguageCommand>(7));
+    CHECK(out.status == cxxime::IPCStatus::OK && out.ime_status.chinese_mode());
+    // No such session.
+    CHECK(dispatch_set_language(mgr, 999999, cxxime::LanguageCommand::kEnglish).status ==
+          cxxime::IPCStatus::ERR_INVALID_SESSION);
+
+    // A Shift tap goes through the ticked languages (Simplified, English) ...
+    out = tap_shift(t);
+    CHECK(!dispatch_get_status(mgr, id).ime_status.chinese_mode());
+    tap_shift(t);
+    CHECK(dispatch_get_status(mgr, id).ime_status.chinese_mode());
+    // ... and with one language ticked it does nothing; what is typed stays.
+    tick_languages(world, {cxxime::Language::kHans});
+    t.text("ni");
+    tap_shift(t);
+    CHECK(dispatch_get_status(mgr, id).ime_status.chinese_mode());
+    CHECK(t.last().composing && letters_of(t.last().preedit) == "ni");
+    CHECK(t.committed().empty());  // the "ni" before went in by SET_LANGUAGE, not a key
+    t.key(VK_ESCAPE);
+    end_session(mgr, id);
+}
+
+// The input source "知意（繁體）" chosen while Traditional is not ticked (tick_language): with
+// its data, Traditional is ticked by a settings patch (languages.cycle, the other ticked languages
+// kept in their order), and SET_LANGUAGE Traditional works once the writer applied it.
+void test_tick_traditional_for_input_source() {
+    if (!bundle_has_traditional()) {
+        std::printf("  (no Traditional data in %s: skipped)\n", g_data_dir.c_str());
+        return;
+    }
+    World world;
+    SessionManager& mgr = world.mgr();
+    using Tick = SessionManager::LanguageTick;
+    Typist t(mgr);
+    const std::uint32_t id = t.id();
+    ConfigStore store;
+    std::shared_ptr<const cxxime::Config> loaded;
+    unsigned long error = 0;
+    CHECK(store.initialize(cxxime::data_path("default.json"), cxxime::user_data_path("default.json"),
+                           cxxime::data_path("themes.json"), &loaded, &error));
+    ConfigWriteCoordinator writer;
+    CHECK(writer.start(
+        &store,
+        [&](const std::shared_ptr<const cxxime::Config>& config) {
+            if (!mgr.apply_config(config)) mgr.cancel_prepared_config();
+        },
+        [&](const std::shared_ptr<const cxxime::Config>& config, unsigned long* code) {
+            return mgr.prepare_config(config, code);
+        },
+        [&]() { mgr.cancel_prepared_config(); }));
+    // The user ticked English first, then Simplified (the settings' order), not Traditional.
+    std::string json;
+    CHECK(writer.submit(cxxime::UserConfigMutationKind::kMergePatch,
+                        R"({"languages":{"order":["en","zh_hant","zh_hans"],"cycle":["zh_hans","en"]}})",
+                        &json, &error));
+    const auto settled = [&] {  // the writer has done everything queued before
+        std::string snapshot;
+        unsigned long code = 0;
+        CHECK(writer.snapshot_user_config(&snapshot, &code));
+    };
+
+    // No patch handler: nothing can be saved, nothing changes.
+    CHECK(mgr.tick_language(cxxime::Language::kHant, false) == Tick::kNotTicked);
+    CHECK(mgr.tick_language(cxxime::Language::kHant, true) == Tick::kNotSaved);
+    KeyDispatchOutput out = dispatch_set_language(mgr, id, cxxime::LanguageCommand::kTraditional);
+    CHECK(out.status == cxxime::IPCStatus::OK && !out.ime_status.traditional());
+
+    mgr.set_config_patch_handler([&](const std::string& patch) { writer.enqueue_patch(patch); });
+    // Asked without writing: still not ticked, nothing queued.
+    CHECK(mgr.tick_language(cxxime::Language::kHant, false) == Tick::kNotTicked);
+    settled();
+    CHECK(mgr.tick_language(cxxime::Language::kHant, false) == Tick::kNotTicked);
+    // Written: ticked once the writer applied it, the others kept, in the settings' order.
+    CHECK(mgr.tick_language(cxxime::Language::kHant, true) == Tick::kQueued);
+    settled();
+    CHECK(mgr.tick_language(cxxime::Language::kHant, false) == Tick::kTicked);
+    CHECK(mgr.tick_language(cxxime::Language::kHant, true) == Tick::kTicked);
+    const nlohmann::json saved = nlohmann::json::parse(read_file(cxxime::user_data_path("default.json")));
+    CHECK(saved["languages"]["cycle"] == nlohmann::json::array({"en", "zh_hant", "zh_hans"}));
+    t.text("ni");
+    out = dispatch_set_language(mgr, id, cxxime::LanguageCommand::kTraditional);
+    CHECK(out.status == cxxime::IPCStatus::OK && out.ime_status.chinese_mode() && out.ime_status.traditional());
+    CHECK(out.commit_text == "ni");  // as SET_LANGUAGE always does with letters typed
+    t.text("toufa");
+    CHECK(t.first_candidate() == "頭髮");
+    t.key(VK_ESCAPE);
+    writer.stop();
+    mgr.set_config_patch_handler({});
+    end_session(mgr, id);
+}
+
+// The input source "知意" chosen while Simplified is not ticked (a zh-TW user who ticked only
+// Traditional and English): Simplified is ticked by the same settings patch (languages.cycle in
+// the settings' order), and SET_LANGUAGE Simplified works once the writer applied it. Needs no
+// Traditional data; only the two Chinese languages are ticked this way.
+void test_tick_simplified_for_input_source() {
+    World world;
+    SessionManager& mgr = world.mgr();
+    using Tick = SessionManager::LanguageTick;
+    Typist t(mgr);
+    const std::uint32_t id = t.id();
+    ConfigStore store;
+    std::shared_ptr<const cxxime::Config> loaded;
+    unsigned long error = 0;
+    CHECK(store.initialize(cxxime::data_path("default.json"), cxxime::user_data_path("default.json"),
+                           cxxime::data_path("themes.json"), &loaded, &error));
+    ConfigWriteCoordinator writer;
+    CHECK(writer.start(
+        &store,
+        [&](const std::shared_ptr<const cxxime::Config>& config) {
+            if (!mgr.apply_config(config)) mgr.cancel_prepared_config();
+        },
+        [&](const std::shared_ptr<const cxxime::Config>& config, unsigned long* code) {
+            return mgr.prepare_config(config, code);
+        },
+        [&]() { mgr.cancel_prepared_config(); }));
+    std::string json;
+    CHECK(writer.submit(cxxime::UserConfigMutationKind::kMergePatch,
+                        R"({"languages":{"order":["zh_hant","en","zh_hans"],"cycle":["zh_hant","en"]}})",
+                        &json, &error));
+    const auto settled = [&] {
+        std::string snapshot;
+        unsigned long code = 0;
+        CHECK(writer.snapshot_user_config(&snapshot, &code));
+    };
+    settled();
+    // English is the only other language usable without Traditional's data: Simplified is not
+    // ticked, and SET_LANGUAGE Simplified is refused.
+    CHECK(mgr.tick_language(cxxime::Language::kHans, false) == Tick::kNotTicked);
+    CHECK(mgr.tick_language(cxxime::Language::kHans, true) == Tick::kNotSaved);  // no handler
+    CHECK(mgr.tick_language(cxxime::Language::kEnglish, false) == Tick::kNotSaved);
+    KeyDispatchOutput out = dispatch_set_language(mgr, id, cxxime::LanguageCommand::kEnglish);
+    CHECK(out.status == cxxime::IPCStatus::OK && !out.ime_status.chinese_mode());
+    out = dispatch_set_language(mgr, id, cxxime::LanguageCommand::kSimplified);
+    CHECK(out.status == cxxime::IPCStatus::OK && !out.ime_status.chinese_mode());
+
+    mgr.set_config_patch_handler([&](const std::string& patch) { writer.enqueue_patch(patch); });
+    CHECK(mgr.tick_language(cxxime::Language::kHans, false) == Tick::kNotTicked);
+    settled();
+    CHECK(mgr.tick_language(cxxime::Language::kHans, false) == Tick::kNotTicked);
+    CHECK(mgr.tick_language(cxxime::Language::kEnglish, true) == Tick::kNotSaved);  // never written
+    CHECK(mgr.tick_language(cxxime::Language::kHans, true) == Tick::kQueued);
+    settled();
+    CHECK(mgr.tick_language(cxxime::Language::kHans, false) == Tick::kTicked);
+    CHECK(mgr.tick_language(cxxime::Language::kHans, true) == Tick::kTicked);
+    const nlohmann::json saved = nlohmann::json::parse(read_file(cxxime::user_data_path("default.json")));
+    CHECK(saved["languages"]["cycle"] == nlohmann::json::array({"zh_hant", "en", "zh_hans"}));
+    out = dispatch_set_language(mgr, id, cxxime::LanguageCommand::kSimplified);
+    CHECK(out.status == cxxime::IPCStatus::OK && out.ime_status.chinese_mode() && !out.ime_status.traditional());
+    t.text("toufa");
+    CHECK(t.first_candidate() == "头发");
+    t.key(VK_ESCAPE);
+    writer.stop();
+    mgr.set_config_patch_handler({});
+    end_session(mgr, id);
+}
+
+void test_composition_only_flag() {
+    World world;
+    SessionManager& mgr = world.mgr();
+    // PR #88: English begun by Shift+letter offers nothing but the letters: flagged for a client
+    // that understands it ...
+    Typist with(mgr, kMacCapabilities | cxxime::kClientCapabilityCompositionOnly);
+    KeyDispatchOutput out = with.key('H', cxxime::kKeyModifierShift);
+    CHECK(out.status == cxxime::IPCStatus::OK && out.composing);
+    CHECK(out.presentation.candidates.items.empty());
+    CHECK(out.presentation.composition_only);
+    with.key(VK_ESCAPE);
+    // ... a pinyin composition with candidates is not.
+    with.text("ni");
+    CHECK(with.last().composing && !with.last().presentation.candidates.items.empty());
+    CHECK(!with.last().presentation.composition_only);
+    with.key(VK_ESCAPE);
+    end_session(mgr, with.id());
+
+    // Without the capability the flag is never sent.
+    Typist without(mgr);
+    out = without.key('H', cxxime::kKeyModifierShift);
+    CHECK(out.composing && !out.presentation.composition_only);
+    without.key(VK_ESCAPE);
+    end_session(mgr, without.id());
+}
+
+void test_traditional_languages_and_methods() {
+    if (!bundle_has_traditional()) {
+        std::printf("  (no Traditional data in %s: pinyin-hant.dict.bin, zhuyin-tones.bin, zhuyin_layouts.json "
+                    "or jyutping.dict.bin is missing (prepare_test_data.cmake makes them from data/): "
+                    "skipped)\n",
+                    g_data_dir.c_str());
+        return;
+    }
+    World world;
+    SessionManager& mgr = world.mgr();
+    tick_languages(world, {cxxime::Language::kHans, cxxime::Language::kEnglish, cxxime::Language::kHant},
+                   {"full", "zhuyin", "jyutping"});
+    Typist t(mgr, kMacCapabilities | cxxime::kClientCapabilityCompositionOnly);
+    const std::uint32_t id = t.id();
+
+    // Traditional, from SET_LANGUAGE: its own dictionary.
+    KeyDispatchOutput out = dispatch_set_language(mgr, id, cxxime::LanguageCommand::kTraditional);
+    CHECK(out.status == cxxime::IPCStatus::OK && out.ime_status.chinese_mode() &&
+          out.ime_status.traditional());
+    t.text("toufa");
+    CHECK(t.first_candidate() == "頭髮");
+    t.key(VK_ESCAPE);
+
+    // A Shift tap: Traditional -> Simplified -> English -> Traditional (the ticked order).
+    tap_shift(t);
+    cxxime::ImeStatus status = dispatch_get_status(mgr, id).ime_status;
+    CHECK(status.chinese_mode() && !status.traditional());
+    tap_shift(t);
+    CHECK(!dispatch_get_status(mgr, id).ime_status.chinese_mode());
+    tap_shift(t);
+    status = dispatch_get_status(mgr, id).ime_status;
+    CHECK(status.chinese_mode() && status.traditional());
+
+    // SET_INPUT_STYLE bit 3: zhuyin (dachen). The window is shut while typing: composition only.
+    StatusOutput style = dispatch_set_input_style(mgr, id, 8);
+    CHECK(style.status == cxxime::IPCStatus::OK && style.ime_status.zhuyin() &&
+          !style.ime_status.jyutping() && style.ime_status.traditional());
+    t.text("rup ");
+    CHECK(t.last().composing);
+    CHECK(t.last().preedit.find("今") != std::string::npos);
+    CHECK(t.last().presentation.composition_only);
+    // In-sentence caret: Left moves it back over a syllable, Right moves it to the end again.
+    t.text("wu0 ");
+    const std::size_t end = t.last().preedit_cursor_bytes;
+    CHECK(end == t.last().preedit.size());
+    t.key(VK_LEFT);
+    CHECK(t.last().composing && t.last().preedit_cursor_bytes < end);
+    t.key(VK_RIGHT);
+    CHECK(t.last().preedit_cursor_bytes == end);
+    // Down opens the list: candidates, no longer composition only.
+    out = t.key(VK_DOWN);
+    CHECK(out.composing && !out.presentation.candidates.items.empty());
+    CHECK(!out.presentation.composition_only);
+    t.key(VK_ESCAPE);
+    t.key(VK_ESCAPE);
+    CHECK(!t.last().composing);
+
+    // Bit 4: 粵拼.
+    style = dispatch_set_input_style(mgr, id, 16);
+    CHECK(style.status == cxxime::IPCStatus::OK && style.ime_status.jyutping() && !style.ime_status.zhuyin());
+    t.text("neihou");
+    CHECK(t.first_candidate() == "你好");
+    t.key(VK_ESCAPE);
+
+    // Full pinyin again (in Traditional set_pinyin_style is Traditional's method).
+    style = dispatch_set_input_style(mgr, id, 0);
+    CHECK(style.status == cxxime::IPCStatus::OK && !style.ime_status.zhuyin() &&
+          !style.ime_status.jyutping() && style.ime_status.traditional());
+    // A built-in table that is not installed (no table data in this bundle): the first ticked
+    // method stays in use.
+    style = dispatch_set_input_style(mgr, id, 32u | (1u << 8));
+    CHECK(style.status == cxxime::IPCStatus::OK &&
+          style.ime_status.input_mode != cxxime::InputMode::WUBI);
+
+    // The menu offers the three languages, Simplified first, and Traditional's ticked methods.
+    const cxxime::ImeMenuChoices choices = mgr.menu_choices();
+    CHECK((choices.languages == std::vector<cxxime::ImeMenuCommand>{
+              cxxime::ImeMenuCommand::kChinese, cxxime::ImeMenuCommand::kEnglish,
+              cxxime::ImeMenuCommand::kTraditional}));
+    CHECK((choices.hant_methods == std::vector<cxxime::ImeMenuCommand>{
+              cxxime::ImeMenuCommand::kPinyin, cxxime::ImeMenuCommand::kZhuyin,
+              cxxime::ImeMenuCommand::kJyutping}));
+    end_session(mgr, id);
+}
+
 // Windows 1.8.3: nothing typed in a password or private box is learned (the engine's
 // private_input_): neither a candidate picked nor English letters committed with Enter. Elsewhere
 // letters committed with Enter in Chinese input become an English word of the user's.
@@ -3212,6 +3673,7 @@ int main() {
         {"reload keeps an English word", test_reload_keeps_an_english_word},
         {"config change drops the aux code", test_config_change_drops_the_aux_code},
         {"uppercase aux letters", test_uppercase_aux_letters_in_the_preedit},
+        {"shuangpin direct aux codes (#93)", test_shuangpin_direct_aux_codes_through_dispatch},
         {"context for translate, voice plugins", test_context_wanted_for_translate_and_voice_plugins},
         {"style ahead of the settings", test_style_ahead_of_settings},
         {"reload without the Wubi dictionary", test_reload_without_the_wubi_dictionary},
@@ -3233,6 +3695,11 @@ int main() {
         {"Shoudao status", test_shoudao_status},
         {"auto pair", test_auto_pair},
         {"auto space before the caret", test_auto_space_before_caret},
+        {"set language and input styles", test_set_language_and_styles},
+        {"composition-only flag (#88)", test_composition_only_flag},
+        {"Traditional languages and methods", test_traditional_languages_and_methods},
+        {"Traditional ticked for its input source", test_tick_traditional_for_input_source},
+        {"Simplified ticked for its input source", test_tick_simplified_for_input_source},
     };
     // ZHIYI_TEST_ONLY=text: only the tests whose name has it (while working on one).
     const char* only = std::getenv("ZHIYI_TEST_ONLY");

@@ -4,6 +4,7 @@
 
 #include <json.hpp>
 
+#include <cxxime/config.h>
 #include <cxxime/data_path.h>
 #include <cxxime/scheme_package.h>
 #include <cxxime/shuangpin_pack.h>
@@ -16,7 +17,9 @@ namespace scheme_tool {
 
 const char kManagementUsage[] =
     "  zhiyi-scheme list\n"
-    "  zhiyi-scheme import <zip> [--replace|--rename]\n"
+    "  zhiyi-scheme import <zip|table> [--replace|--rename] [--column <n>]\n"
+    "               (a file that is not a zip: a plain aux-code table, converted; a CSV with several\n"
+    "               schemes answers needs_column and its columns: import again with --column)\n"
     "  zhiyi-scheme export shuangpin|aux <scheme> <zip>\n"
     "  zhiyi-scheme remove shuangpin|aux <scheme>    (an imported pack; to the Trash)\n"
     "  zhiyi-scheme check  shuangpin|aux <scheme>    (an imported pack)\n"
@@ -121,12 +124,23 @@ int list(const Environment& environment) {
     return kExitDone;
 }
 
-int import_pack(const std::vector<std::string>& words, choices::Collision collision, const Environment& environment) {
+// tables.import_max_bad_ratio of the settings (default.json, then the user's file), as the Windows
+// settings program passes its draft's (issue #91).
+double import_max_bad_ratio() {
+    Config config;
+    config.load(data_path("default.json"));
+    config.load_user(user_data_path("default.json"));
+    return config.tables_import_max_bad_ratio;
+}
+
+int import_pack(const std::vector<std::string>& words, choices::Collision collision, int column,
+                const Environment& environment) {
     const manager::Places places = manager::default_places();
     const choices::ImportResult result = choices::import_zip(
         words[0], places.schemes_root, syllables(), collision,
         environment.trash ? std::function<bool(const std::string&)>(environment.trash)
-                          : std::function<bool(const std::string&)>());
+                          : std::function<bool(const std::string&)>(),
+        column, import_max_bad_ratio());
     if (result.ok) {
         // The list's state of the new pack: this check.
         manager::save_report(choices::kind_folder(places.schemes_root, result.kind) + "/" + result.id,
@@ -143,6 +157,20 @@ int import_pack(const std::vector<std::string>& words, choices::Collision collis
                 {"ignored_files", result.ignored_files},
                 {"error_key", result.error_key},
                 {"error_args", result.error_args}};
+    // A plain table made into a pack (issue #91): how it read (aux_import.done, skipped_example).
+    if (result.converted) {
+        out["converted"] = true;
+        out["format"] = result.format;
+        out["encoding"] = result.encoding;
+        out["chars"] = result.chars;
+        out["skipped"] = result.skipped;
+        out["skipped_examples"] = result.skipped_examples;
+    }
+    // A CSV of several schemes and no --column: nothing done; their names (aux_import.pick_column).
+    if (result.needs_column) {
+        out["needs_column"] = true;
+        out["columns"] = result.columns;
+    }
     // The id "keep both" would install under; empty: none is left.
     if (result.id_taken) out["free_id"] = choices::free_id(places.schemes_root, result.kind, result.id);
     print(environment, out);
@@ -163,9 +191,19 @@ int manage(const std::vector<std::string>& args, const Environment& environment)
     const std::string& command = args[0];
     std::vector<std::string> words;
     bool replace = false, rename = false;
+    int column = -1;
     for (std::size_t i = 1; i < args.size(); ++i) {
         if (command == "import" && args[i] == "--replace") replace = true;
         else if (command == "import" && args[i] == "--rename") rename = true;
+        else if (command == "import" && args[i] == "--column" && column < 0 && i + 1 < args.size()) {
+            // 0 = the first column after the character; at most a few hundred columns are sane
+            const std::string& number = args[++i];
+            if (number.empty() || number.size() > 3 ||
+                number.find_first_not_of("0123456789") != std::string::npos) {
+                return usage(environment);
+            }
+            column = std::stoi(number);
+        }
         else if (args[i].rfind("--", 0) == 0) return usage(environment);
         else words.push_back(args[i]);
     }
@@ -175,7 +213,7 @@ int manage(const std::vector<std::string>& args, const Environment& environment)
         return import_pack(words, replace  ? choices::Collision::kReplace
                                   : rename ? choices::Collision::kRename
                                            : choices::Collision::kFail,
-                           environment);
+                           column, environment);
     }
 
     SchemeKind kind = SchemeKind::kShuangpin;

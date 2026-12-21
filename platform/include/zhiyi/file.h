@@ -53,6 +53,16 @@ bool write_file_atomically(const std::string& path, std::string_view contents,
 // replaced (EACCES).
 bool atomic_replace(const std::string& from, const std::string& to, int* error = nullptr);
 
+// rename() that never replaces what is at `to`, not even an empty folder or a name that differs
+// only in case on a volume that ignores case (renamex_np RENAME_EXCL; EEXIST). A volume without
+// the exclusive rename (exFAT, SMB and other network volumes answer ENOTSUP or EINVAL) gets a look
+// first (lstat) and a plain rename when nothing is there: another program could still put
+// something there between the two.
+bool rename_exclusive(const std::string& from, const std::string& to, int* error = nullptr);
+
+// Tests only: rename_exclusive takes the volume for one without the exclusive rename.
+void set_rename_exclusive_unsupported_for_testing(bool unsupported);
+
 // Appends with one write (O_APPEND), creating the file.
 bool append_file(const std::string& path, std::string_view contents, int* error = nullptr);
 

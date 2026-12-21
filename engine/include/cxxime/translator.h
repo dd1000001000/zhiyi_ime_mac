@@ -23,6 +23,7 @@ namespace cxxime {
 class ShortCodeCache;
 class TypoSpellings;
 class SpanScorer;
+class YueColloquial;
 struct QueryTrace;
 struct QueryBudget;
 struct QueryDeadline;
@@ -81,8 +82,29 @@ public:
     // On by default (the feature has no setting); off for the shuangpin bridge's translator and in
     // tests (then the lists are as before).
     void set_typo_correction_enabled(bool enabled) { typo_correction_ = enabled; }
+    // Jyutping's 粵語口語優先 (issue #62 J2): a candidate listed in YueColloquial::shared() scores `boost`
+    // (ln units, jyutping.colloquial_boost) higher before the list is ordered; 0: off.
+    void set_colloquial_boost(double boost) { colloquial_boost_ = boost; }
+    // A word longer than the syllables typed (an extension word: 頭髮花白 for "toufa") is listed only when it
+    // goes on by at most `chars` characters (zh_hant.extension_extra_chars, Traditional's pinyin methods);
+    // -1: no limit. Learned and pinned words are always listed.
+    void set_extension_extra_chars(int chars) {
+        extension_extra_chars_ = chars;
+        clear_query_cache();
+    }
     // Step 2's gate: engine.typo_composer_weight (Config), set by Engine::rebuild_pipeline.
     void set_typo_composer_weight(double weight) { typo_composer_weight_ = weight; }
+    // Issue #89, set by Engine::rebuild_pipeline (full pinyin; off for the shuangpin bridge): the
+    // last syllable only begun, the first page leaves room for the parts after one or two sentences;
+    // `prefix_sentence` (engine.unfinished_prefix_sentence): the sentence of the syllables typed in
+    // full follows the whole-input sentences: the first one's characters for them (insert_unfinished_sentence).
+    // `long_input_syllables` (engine.long_input_syllables): the same one or two sentences for an input
+    // typed in full with at least this many syllables (0: off).
+    void set_unfinished_tail_rules(bool on, bool prefix_sentence, int long_input_syllables = 0) {
+        unfinished_tail_rules_ = on;
+        unfinished_prefix_sentence_ = on && prefix_sentence;
+        long_input_syllables_ = long_input_syllables;
+    }
 
     void clear_query_cache() override {
         typo_window_scores_.clear();
@@ -199,6 +221,19 @@ private:
                            int page_size, const QueryCacheVersions& versions,
                            const CandidatePage& page);
     PinyinSchemeKind pinyin_scheme() const;
+    // Full pinyin and jyutping (issue #62 J2): the keys are the syllables' letters, typed in full or as
+    // initials (shuangpin's are key pairs). The Mandarin-only steps keep asking for kFullPinyin.
+    bool keys_spell_syllables() const { return pinyin_scheme() != PinyinSchemeKind::kShuangpin; }
+    // Segmentations the dictionary is looked up with keep letter units only inside letter words
+    // (keep_letter_word_readings); jyutping has none.
+    // False: stopped at `deadline` (keep_letter_word_readings).
+    bool keep_letter_readings(std::vector<SegmentedPath>& paths, const QueryDeadline* deadline = nullptr) const;
+    // set_extension_extra_chars: drops the extension words of `pinyin` that go on too far.
+    void limit_extension_words(const std::string& pinyin, std::vector<Candidate>& candidates) const;
+    // Adds the colloquial boost to the listed candidates' scores (`take_back`: takes it off again); the
+    // table when one was boosted.
+    std::shared_ptr<const YueColloquial> boost_colloquial(std::vector<Candidate>& candidates,
+                                                          bool take_back = false) const;
     // F1 auxiliary codes (request.aux, translation_result.h). The aux state: every candidate of
     // the plain list pool (AuxPool: no partial ones), the matching block first (by tier), the tail
     // after; aux_block_size counts the block on the returned page. With letters typed and an input
@@ -215,10 +250,16 @@ private:
     // maximum prefix scan effort, other queries use the first page's budget.
     TranslationResult translate_paging(const TranslationRequest& request);
     static constexpr int kPagingPoolMax = 1 << 20;
-    // translate(): a long input whose last syllable is still being typed and that has no whole-input
-    // candidate (full_count 0): the sentence of the syllables typed so far, first.
+    // translate(): a long input whose last syllable is still being typed: the sentence of the
+    // syllables typed so far, first among the parts (first of all when there is no whole-input
+    // candidate; with whole-input ones only with set_unfinished_prefix_sentence, issue #89).
     bool insert_unfinished_sentence(const TranslationRequest& request, std::size_t full_count,
                                     std::vector<CandidateEntry>& merged);
+    // With set_unfinished_tail_rules on: the letters after the last syllable typed in full
+    // (pinyin_internal::unfinished_tail_letters); 0 otherwise.
+    std::size_t unfinished_tail(const std::string& input) const;
+    // With set_unfinished_tail_rules on: pinyin_internal::few_sentences; false otherwise.
+    bool few_sentences(const std::string& input) const;
     // The page of the partitioned `list` (aux_partition by tier) the request asks for.
     TranslationResult aux_page(const TranslationRequest& request, std::vector<const Candidate*>& list,
                                bool complete) const;
@@ -327,7 +368,12 @@ private:
     // A change's letters translated for both steps (no scratch, trace or model: pinyin_typo.cc).
     TranslationResult translate_typo_letters(const TranslationRequest& request, const std::string& letters);
     bool typo_correction_ = true;
+    double colloquial_boost_ = 0.0;
+    int extension_extra_chars_ = -1;
     double typo_composer_weight_ = kTypoComposerWeight;
+    bool unfinished_tail_rules_ = false;
+    bool unfinished_prefix_sentence_ = false;
+    int long_input_syllables_ = 0;
     // The composer's score of a window's letters (none: they do not read as whole syllables), kept
     // across keys (at most kMaxTypoWindowScores; emptied when full or the dictionary data changes).
     std::unordered_map<std::string, std::optional<double>> typo_window_scores_;

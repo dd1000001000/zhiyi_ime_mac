@@ -72,20 +72,22 @@ enum SelfTest {
         report.check(JSONValue.parse(json) != nil, "the runtime settings parse")
         report.check(settings.adapter.preeditType == "composition", "preedit type is composition",
                      detail: settings.adapter.preeditType)
-        // Context reading and next words follow the model's switch (laya.enable, laya.next_words)
-        // of the settings the engine runs with (the package turns laya off by default).
+        // Context reading and next words follow the model's three switches (issue #95: laya.rank,
+        // laya.compose, laya.next_words) of the settings the engine runs with (the package of a
+        // build without the model turns all three off).
         let laya = JSONValue.parse(json)?["laya"]
-        let layaOn: Bool = { if case .bool(true)? = laya?["enable"] { return true } else { return false } }()
-        let nextOn: Bool = { if case .bool(true)? = laya?["next_words"] { return true } else { return false } }()
+        func on(_ key: String) -> Bool { if case .bool(true)? = laya?[key] { return true } else { return false } }
+        let layaOn = on("rank") || on("compose") || on("next_words")
+        let nextOn = on("next_words")
         // The package has neither a model plugin nor the offline translator on: the engine wants
         // the text before the caret for the model only.
         report.check(settings.adapter.readsContext == layaOn,
-                     "context reading follows laya.enable (\(layaOn ? "on" : "off"))")
+                     "context reading follows laya.rank, laya.compose and laya.next_words (\(layaOn ? "on" : "off"))")
         report.check((settings.adapter.contextReadUnits > 0) == layaOn,
                      "context units are read for the model only",
                      detail: "\(settings.adapter.contextReadUnits)")
-        report.check(settings.adapter.showsNextWords == (layaOn && nextOn),
-                     "next words follow laya.enable and laya.next_words")
+        report.check(settings.adapter.showsNextWords == nextOn,
+                     "next words follow laya.next_words")
 
         checkSettingsAndMenuParsing(report)
         // The sessions ask for the refresh after `candidatesDidChange` and for next words
@@ -93,8 +95,9 @@ enum SelfTest {
         // window draws the expanded panel (issue #69).
         report.check(ServiceHost.clientCapabilities.contains([.segmentedSelection, .segmentedPreeditPresentation,
                                                               .candidateRefresh, .nextWords,
-                                                              .auxCode, .longContext, .expandedPanel, .nextWordKeys]),
-                     "the sessions ask for the refresh and the next words, and draw the expanded panel")
+                                                              .auxCode, .longContext, .expandedPanel, .nextWordKeys,
+                                                              .compositionOnly]),
+                     "the sessions ask for the refresh and the next words, draw the expanded panel and take composition-only answers")
         // ... and the service runs the workers that answer them: without `backgroundRefresh` the
         // bridge drops both bits of every session (usable_capabilities), and next words never come.
         report.check(host.lastConfiguration?.backgroundRefresh == true
@@ -104,7 +107,9 @@ enum SelfTest {
         if let status = host.currentStatus() {
             let items = host.menuItems(for: status)
             report.check(items.count >= 10, "the menu has items", detail: "\(items.count)")
-            report.check(items.contains { $0.command == .chinese } && items.contains { $0.command == .exit },
+            // A language command (the ticked ones: the user's settings may leave Simplified out).
+            report.check(items.contains { [.chinese, .traditional, .english].contains($0.command) }
+                             && items.contains { $0.command == .exit },
                          "the menu has the mode and exit commands")
         } else {
             report.check(false, "a status can be read")
@@ -112,6 +117,7 @@ enum SelfTest {
 
         if let session = host.makeSession() {
             typeWord(session, report)
+            checkLanguages(session, host: host, report)
             session.end()
             report.check(true, "the session ends")
         } else {
@@ -128,6 +134,60 @@ enum SelfTest {
         checkMenuBarEngine(report, identity: identity, bundledData: host.dataDirectory)
         checkStartFailureLanguage(report, identity: identity, bundledData: host.dataDirectory)
         return finish(report)
+    }
+
+    /// Issue #62 / #76: the language requests on the real engine, with the user's settings: the
+    /// languages the menu offers are the ticked (and installed) ones, and the checks follow them
+    /// (the package's defaults tick Simplified and English, not Traditional; a user may tick
+    /// Traditional, or leave English out). SET_LANGUAGE commits the letters typed, a language that
+    /// is not offered changes nothing, a table this build does not know fails.
+    private static func checkLanguages(_ session: BridgeSession, host: ServiceHost, _ report: Reporter) {
+        _ = session.focusIn()
+        let offered = host.currentStatus().map { Set(host.menuItems(for: $0).map(\.command)) } ?? []
+        let hasEnglish = offered.contains(.english)
+        let hasTraditional = offered.contains(.traditional)
+        let hasSimplified = offered.contains(.chinese)
+        let initial = session.status().imeStatus.language
+        if hasSimplified { _ = session.setLanguage(.simplified) }
+        for letter in "NI".unicodeScalars {
+            _ = session.processKey(EngineKey(virtualKey: letter.value))
+        }
+        let english = session.setLanguage(.english)
+        if hasEnglish {
+            // In Simplified the letters are "ni"; another language's method may have made other
+            // text of them (zhuyin's symbols).
+            report.check(english.status == .ok && !english.commitText.isEmpty
+                             && (!hasSimplified || english.commitText == "ni") && !english.composing
+                             && english.imeStatus.language == .english,
+                         "languages: English commits the letters typed", detail: english.commitText)
+        } else {
+            report.check(english.status == .ok && english.imeStatus.language != .english,
+                         "languages: English, not ticked, changes nothing")
+            _ = session.clearComposition()
+        }
+        let before = session.status().imeStatus.language
+        let traditional = session.setLanguage(.traditional)
+        if hasTraditional {
+            report.check(traditional.status == .ok && traditional.imeStatus.language == .traditional,
+                         "languages: Traditional, ticked, is switched to")
+        } else {
+            report.check(traditional.status == .ok && traditional.imeStatus.language == before,
+                         "languages: Traditional, not ticked, changes nothing")
+        }
+        let next = session.setLanguage(.next)
+        report.check(next.status == .ok, "languages: the next ticked one")
+        report.check(session.setTraditionalTable(TableNumber.count).status != .ok,
+                     "languages: a table this build does not know fails")
+        if let status = host.currentStatus() {
+            let commands = host.menuItems(for: status).map(\.command)
+            report.check(commands.contains(.english) == hasEnglish
+                             && commands.contains(.traditional) == hasTraditional
+                             && (hasTraditional || !commands.contains(.zhuyin)),
+                         "languages: the menu offers the ticked languages only")
+        }
+        // Back to the language the user had (the language is shared and saved).
+        if session.status().imeStatus.language != initial { _ = session.setLanguage(initial) }
+        _ = session.focusOut()
     }
 
     /// A start that failed (the data folder was not there at launch) is tried again by the next
@@ -244,12 +304,26 @@ enum SelfTest {
         _ = other.toggleChinese()
         report.check(engine.status()?.chineseMode == !before.chineseMode,
                      "menu bar: a switch made through another session is seen")
-        // Windows 1.8.3 has no initials-only item any more (#79).
-        let wanted: [MenuCommand] = [.chinese, .english, .pinyin, .wubi, .shuangpin,
-                                     .chinesePunct, .englishPunct, .halfShape, .fullShape, .about, .exit]
+        // Windows 1.9.0 (ime_menu_items): the ticked languages, the ticked methods of the language
+        // in use (here English, after the switch above: words / letters; in Chinese its pinyin,
+        // Wubi, shuangpin, tables...), then the fixed items. 1.8.3's fixed list of pinyin, Wubi and
+        // shuangpin is gone (intended 1.9.0 behaviour); which methods are ticked is the settings'.
         let entries = InputMethodMenu.withSettings(engine.menuEntries(), chinese: chinese)
-        report.check(entries.map(\.tag) == (wanted.dropLast(2) + [.settings, .about, .exit]).map(\.rawValue),
-                     "menu bar: the Windows menu's items, in its order")
+        let commands = entries.map { MenuCommand(rawValue: $0.tag) }
+        let tail: [MenuCommand] = [.chinesePunct, .englishPunct, .halfShape, .fullShape, .settings, .about, .exit]
+        let languageCommands: [MenuCommand] = [.chinese, .english, .traditional]
+        let languagesShown = commands.prefix { $0.map(languageCommands.contains) ?? false }
+        let methods = commands.dropFirst(languagesShown.count).dropLast(tail.count)
+        let inEnglish = engine.status()?.chineseMode == false
+        let methodsOfLanguage = methods.allSatisfy { command in
+            guard let command else { return false }
+            let english = command == .englishWords || command == .englishLetters
+            return english == inEnglish && !languageCommands.contains(command) && !tail.contains(command)
+        }
+        report.check(!languagesShown.isEmpty && !methods.isEmpty && methodsOfLanguage
+                         && Array(commands.suffix(tail.count)) == tail.map { Optional($0) },
+                     "menu bar: the Windows menu's items, in its order",
+                     detail: entries.map { String($0.tag) }.joined(separator: " "))
         report.check(entries.filter(\.checked).count == 4, "menu bar: one choice of each group is marked")
         _ = other.toggleChinese()
         // The button's switch leaves what is typed with the engine (the Windows button's).
@@ -313,11 +387,11 @@ enum SelfTest {
                          && parsed.style.orientation == .horizontal, "settings: candidate style")
         report.check(!parsed.adapter.readsContext && !parsed.adapter.showsNextWords,
                      "settings: no laya, no context and no next words")
-        let laya = AppSettings(runtimeJSON: "{\"laya\": {\"enable\": true, \"next_words\": true}}",
+        let laya = AppSettings(runtimeJSON: "{\"laya\": {\"rank\": true, \"next_words\": true}}",
                                uiLanguageIsChinese: true)
         report.check(laya.adapter.readsContext && laya.adapter.showsNextWords,
-                     "settings: laya.enable reads the context, laya.next_words shows next words")
-        let layaNoNext = AppSettings(runtimeJSON: "{\"laya\": {\"enable\": true, \"next_words\": false}}",
+                     "settings: laya.rank reads the context, laya.next_words shows next words")
+        let layaNoNext = AppSettings(runtimeJSON: "{\"laya\": {\"rank\": true, \"next_words\": false}}",
                                      uiLanguageIsChinese: true)
         report.check(layaNoNext.adapter.readsContext && !layaNoNext.adapter.showsNextWords,
                      "settings: laya.next_words off")

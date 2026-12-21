@@ -115,6 +115,9 @@ target_sources(cxxime-shared PRIVATE
 add_subdirectory(tools/topn_index)
 # zhiyi-scheme: checks and compiles an input-scheme pack (the dictionary bundle needs it).
 add_subdirectory(tools/zhiyi_scheme)
+# zhiyi-table: the shape-code tables' files for the settings program (preview, import, export),
+# shipped in the application's Contents/Helpers.
+add_subdirectory(tools/zhiyi_table)
 # The aux-code data and built-in aux-code scheme packs, built into <build>/auxcode/.
 add_subdirectory(data)
 

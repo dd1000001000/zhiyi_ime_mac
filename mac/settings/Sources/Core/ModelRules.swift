@@ -27,6 +27,18 @@ enum ModelRole: String, CaseIterable, Sendable {
         self = role
     }
 
+    /// The General page's switch of a word row (Windows 1.9.1, issue #95: laya.rank, laya.compose,
+    /// laya.next_words), which holds the built-in model and the row's plugin alike; nil for the
+    /// translation and voice rows, which have their own (`feature`).
+    var generalSwitch: ConfigKey? {
+        switch self {
+        case .rank: return ConfigKey("laya.rank")
+        case .compose: return ConfigKey("laya.compose")
+        case .next: return ConfigKey("laya.next_words")
+        case .translate, .voice: return nil
+        }
+    }
+
     /// The switch of a translation or voice row; nil for the word rows.
     var feature: ModelFeature? {
         switch self {
@@ -205,6 +217,21 @@ enum ModelRules {
 
     /// The switch as the engine acts on the file (feature_on): translation = a chosen plugin, or
     /// learning.translator with a device; voice = voice.enable.
+    /// Whether a row is switched off (web_api_models.cc row_off): a word row by its General page
+    /// switch, translation and voice by theirs. A switched-off row is served by nothing, its plugin
+    /// included. A switch the document lacks has the schema's default, as the page shows it.
+    static func rowOff(_ role: ModelRole, in document: JSONValue) -> Bool {
+        if let feature = role.feature { return !featureOn(feature, in: document) }
+        guard let key = role.generalSwitch else { return false }
+        return current(key, document)?.boolValue != true
+    }
+
+    /// The built-in word model runs (web_api_models.cc builtin_running, the engine's laya_needs): a
+    /// word row it serves (no plugin chosen there) is switched on.
+    static func builtinWordModelRunning(in document: JSONValue) -> Bool {
+        [ModelRole.rank, .compose, .next].contains { plugin($0, in: document) == nil && !rowOff($0, in: document) }
+    }
+
     static func featureOn(_ feature: ModelFeature, in document: JSONValue) -> Bool {
         let state = FeatureState(document)
         switch feature {

@@ -601,7 +601,7 @@ int main() {
             write(ime.data + "/" + name, read(std::string(ZHIYI_UI_DIR) + "/" + name));
         }
         write(ime.user + "default.json",
-              R"({"laya":{"enable":false,"next_words":true},"ui":{"language":"en-US"},)"
+              R"({"laya":{"rank":true,"compose":true,"next_words":true},"ui":{"language":"en-US"},)"
               R"("learning":{"chinese_target":"en","english_target":"","translator":true}})");
         run(ime);
         std::error_code ignored;

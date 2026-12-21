@@ -429,7 +429,7 @@ struct Channel {
         name = std::string(prefix) + std::to_string(++g_counter);
         dm::write_pointer(name, "");
         fallback = dm::default_dir(name);
-        write_text(fallback + "default.json", "{\"laya\":{\"enable\":false}}");
+        write_text(fallback + "default.json", "{\"laya\":{\"rank\":false,\"compose\":false,\"next_words\":false}}");
         socket_dir = make_socket_dir();
         socket = cxxime::control_socket_path("dev", socket_dir);
         data = make_data_dir();
@@ -597,7 +597,7 @@ void test_query_and_not_movable() {
         Channel channel("ZhiyiScratch");
         channel.service = [[ZYBService alloc] init];
         const std::string scratch = fresh_dir("scratch-user");
-        write_text(scratch + "default.json", "{\"laya\":{\"enable\":false}}");
+        write_text(scratch + "default.json", "{\"laya\":{\"rank\":false,\"compose\":false,\"next_words\":false}}");
         CHECK([channel.service startWithConfiguration:channel.configuration(ns(scratch)) error:nil]);
         NSDictionary* answer = query(channel.socket);
         CHECK(answer && !flag(answer, @"movable") && text_of(answer, @"path") == scratch);
@@ -821,7 +821,7 @@ void test_every_refusal() {
         Channel nested("ZhiyiNest");
         const std::string outer = fresh_dir("outer");
         const std::string data = outer + nested.name + "/" + nested.name + "/";
-        write_text(data + "default.json", "{\"laya\":{\"enable\":false}}");
+        write_text(data + "default.json", "{\"laya\":{\"rank\":false,\"compose\":false,\"next_words\":false}}");
         CHECK(dm::write_pointer(nested.name, data));
         if (!nested.start()) return;
         CHECK(nested.current() == data);
@@ -950,7 +950,7 @@ void test_move_use_existing() {
     CHECK(!type_picks(channel.service).empty());
     const std::string chosen = fresh_dir("reinstall");
     const std::string target = dm::real_dir(chosen) + channel.name + "/";
-    write_text(target + "default.json", "{\"laya\":{\"enable\":false},\"engine\":{\"page_size\":4}}");
+    write_text(target + "default.json", "{\"laya\":{\"rank\":false,\"compose\":false,\"next_words\":false},\"engine\":{\"page_size\":4}}");
     write_text(target + "learning_pinyin.tsv", "");
     const auto there = tree(target);
     // The shell is told the settings of the folder it now uses (as ServiceHost.onSettingsChange
@@ -984,7 +984,7 @@ void test_move_use_existing() {
     // Nothing was copied over it (the core writes its own files after the start; the ones that
     // were there are unchanged unless the core rewrote them: default.json is not rewritten).
     CHECK(read_text(target + "default.json") ==
-          "{\"laya\":{\"enable\":false},\"engine\":{\"page_size\":4}}");
+          "{\"laya\":{\"rank\":false,\"compose\":false,\"next_words\":false},\"engine\":{\"page_size\":4}}");
     CHECK(there.count("default.json") == 1);
 }
 
@@ -1008,7 +1008,7 @@ void test_move_replace() {
     CHECK(done && text_of(done[@"last_move"], @"state") == "done");
     CHECK(same_tree(watch.old_tree, watch.copied_tree));  // only the current data, nothing of the old
     CHECK(!exists(target + "only-there.txt"));
-    CHECK(read_text(target + "default.json") == "{\"laya\":{\"enable\":false}}");
+    CHECK(read_text(target + "default.json") == "{\"laya\":{\"rank\":false,\"compose\":false,\"next_words\":false}}");
     CHECK(channel.current() == target && !exists(channel.fallback));
     // No aside folder left next to it.
     NSArray* names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:ns(chosen) error:nil];
@@ -1470,6 +1470,22 @@ void test_partial_copy_is_not_data() {
     remove_all(plan.to);
 }
 
+// 1.9.0's user files make a folder Zhiyi data on their own (Traditional, 粵拼, the profile's
+// numbers): a folder where a user typed only Traditional is not taken for an empty one.
+void test_new_user_files_are_data() {
+    for (const char* name : {"user_pinyin_hant.tsv", "learning_pinyin_hant.tsv", "user_jyutping.tsv",
+                             "learning_jyutping.tsv", "user_wubi_hant.tsv", "learning_wubi_hant.tsv",
+                             "profile_stats.json"}) {
+        const std::string dir = fresh_dir("hant");
+        CHECK(!dm::has_zhiyi_data(dir));
+        write_text(dir + name, "x");
+        CHECK(dm::has_zhiyi_data(dir));
+        write_text(dir + ".zhiyi-incomplete", "");
+        CHECK(!dm::has_zhiyi_data(dir));
+        remove_all(dir);
+    }
+}
+
 // The experience log (privacy.experience_program) is one object of the process: after a move it
 // writes into the new folder's logs/ (the old one is deleted), and starts a new run there as a
 // new process would; a second service on another folder in the same process logs into that one.
@@ -1484,7 +1500,7 @@ void test_experience_log_follows() {
         }
         return count;
     };
-    const char* settings = "{\"laya\":{\"enable\":false},\"privacy\":{\"experience_program\":true}}";
+    const char* settings = "{\"laya\":{\"rank\":false,\"compose\":false,\"next_words\":false},\"privacy\":{\"experience_program\":true}}";
     std::string target;
     {
         Channel channel("ZhiyiExp");
@@ -1540,7 +1556,7 @@ void test_engine_lost_after_failed_restart() {
     const std::string chosen = fresh_dir("lost");
     write_text(chosen + channel.name + "/default.json", "{ not json");
     const std::string old_settings = channel.fallback + "default.json";
-    const std::string good = "{\"laya\":{\"enable\":false}}";
+    const std::string good = "{\"laya\":{\"rank\":false,\"compose\":false,\"next_words\":false}}";
     dm::TestHooks hooks = base_hooks();
     hooks.step = [old_settings](const char* step) {
         if (std::strcmp(step, "stopped") == 0) write_text(old_settings, "{ broken");
@@ -1660,6 +1676,7 @@ const Test kTests[] = {
     {"stop_while_deleting", test_stop_while_deleting},
     {"stop_while_undoing", test_stop_while_undoing},
     {"partial_copy_is_not_data", test_partial_copy_is_not_data},
+    {"new_user_files_are_data", test_new_user_files_are_data},
     {"experience_log_follows", test_experience_log_follows},
     {"engine_lost_after_failed_restart", test_engine_lost_after_failed_restart},
     {"stale_config_not_delivered", test_stale_config_not_delivered},

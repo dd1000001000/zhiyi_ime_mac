@@ -105,6 +105,9 @@ struct VoiceDeadline {
 struct VoiceOutcome {
     std::optional<std::string> text;
     std::optional<VoiceUi::Message> message;
+    // Issue #78: the built-in model's time for the text (its loading not included); a plugin's is timed by the
+    // plugin host.
+    std::optional<std::uint32_t> model_ms;
 };
 
 // What turns a recording into text.
@@ -154,6 +157,8 @@ public:
             bool chinese = true;      // Chinese punctuation on
             bool full_shape = false;
             std::shared_ptr<const cxxime::PunctMapping> table;  // with the custom punctuation
+            // Issue #62: English is typed; `table` is then English's for voice (voice_english_punctuation).
+            bool english = false;
         };
         std::function<Punctuation(uint32_t id)> punctuation;
 #ifndef _WIN32
@@ -192,8 +197,16 @@ public:
 
     // kVoice* (ipc_protocol.h) for session `id`.
     uint32_t state(uint32_t id);
-    // VOICE_STATUS: as state(), and when done the text, once (the session's keys are then free).
-    uint32_t take_status(uint32_t id, std::string* text);
+    // Who recognized a text (issue #78): a plugin (its id and name) or the built-in model (id: voice.model).
+    struct Recognizer {
+        bool plugin = false;
+        std::string id;
+        std::string name;
+        std::optional<std::uint32_t> model_ms;  // VoiceOutcome::model_ms
+    };
+    // VOICE_STATUS: as state(), and when done the text, once (the session's keys are then free), and who
+    // recognized it when `recognizer` is given.
+    uint32_t take_status(uint32_t id, std::string* text, Recognizer* recognizer = nullptr);
 
 #ifndef _WIN32
     // The session whose recording or text there is now; 0 none.
@@ -275,6 +288,7 @@ private:
     uint32_t owner_ = 0;
     uint64_t generation_ = 0;
     std::string text_;
+    std::optional<std::uint32_t> model_ms_;  // text_'s (VoiceOutcome::model_ms)
     bool commit_ = false;  // the text goes in at once (ended by a pause)
     std::string reason_ = "user";  // how recording ended ("user", "pause", "max")
     std::chrono::steady_clock::time_point done_at_{};

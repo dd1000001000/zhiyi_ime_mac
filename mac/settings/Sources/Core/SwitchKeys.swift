@@ -383,6 +383,39 @@ struct SwitchKeys: Equatable, Sendable {
         return result
     }
 
+    // MARK: A key tapped alone (basic_view_model.cc of Windows 1.9.0)
+
+    /// What the language switch's tapped key does with the letters typed so far, as the Keys page
+    /// offers it (ascii_composer.shift_action).
+    static let shiftActions = ["code", "clear", "candidate"]
+
+    /// The tapped keys that switch the language (Shift by default): an action that is not noop nor
+    /// another switch's toggle_*.
+    var languageTapKeys: [String] {
+        Self.tapNames.filter { name in
+            guard let action = tapActions[name] else { return false }
+            return action != "noop" && !action.hasPrefix("toggle_")
+        }
+    }
+
+    /// The action of those keys when it is one the page offers (all the same), else "custom" (written
+    /// in the file by hand, e.g. set_ascii_mode); "code" when no key is tapped for the language.
+    var shiftAction: String {
+        let keys = languageTapKeys
+        guard let first = keys.first.flatMap({ tapActions[$0] }) else { return Self.shiftActions[0] }
+        guard keys.allSatisfy({ tapActions[$0] == first }) else { return "custom" }
+        return Self.shiftActions.contains(first) ? first : "custom"
+    }
+
+    /// The keys with every language tap key doing `action`; nil for an action the page does not offer
+    /// ("custom" is shown, never chosen).
+    func settingShiftAction(_ action: String) -> SwitchKeys? {
+        guard Self.shiftActions.contains(action) else { return nil }
+        var result = self
+        for name in languageTapKeys { result.tapActions[name] = action }
+        return result
+    }
+
     // MARK: Restore defaults (reset_switch_keys)
 
     /// Every switch at its default (reset_switch_keys): the voice key has none. The pages restore

@@ -23,7 +23,7 @@
 #                     llama-server as <bundle id>.llama-server, zhiyi-asr-worker as
 #                     <bundle id>.asr-worker, zhiyi-plugin-guard as <bundle id>.plugin-guard,
 #                     zhiyi-skin as <bundle id>.skin-tool, zhiyi-scheme as
-#                     <bundle id>.scheme-tool, ONNX
+#                     <bundle id>.scheme-tool, zhiyi-table as <bundle id>.table-tool, ONNX
 #                     Runtime as <bundle id>.onnxruntime (with or without --resign each must carry
 #                     its identifier). build_app.sh already did that; this is for packaging an app
 #                     with another identity. Without it the app is packaged as it is.
@@ -36,6 +36,7 @@
 #   LAYA_ORT_DIR, ZHIYI_LLAMA_DIR
 #                     as for build_app.sh, optional here: when set, the licences of ONNX Runtime and
 #                     of llama.cpp in the app are compared with theirs (PYTHON: for the latter)
+#   PYTHON            the python3 of the checks (default /usr/bin/python3)
 #   TMPDIR            where the work folder is made (it is removed at the end)
 #
 # The package: payload = the app, installed to INSTALL_DIR of product.env, not relocatable,
@@ -50,12 +51,14 @@
 # or UPDATE_PUBLIC_KEY of product.env (an app built from another product.env), an app without the
 # licence files (license_files.sh) or without
 # those of what it embeds, an embedded part's licence that is not its source's (the notices of the
-# translator and of the voice models always; ONNX Runtime's and llama.cpp's when LAYA_ORT_DIR and
+# translator, of the voice models and of the Traditional n-gram always; ONNX Runtime's and llama.cpp's when LAYA_ORT_DIR and
 # ZHIYI_LLAMA_DIR say where theirs are, otherwise they are only required not to be empty),
 # a voice app that lacks a part of voice input, an executable that links an audio framework without
 # them, an executable that runs model plugins without Contents/Helpers/zhiyi-plugin-guard, code
 # without the hardened runtime or with other entitlements than signing.sh gives it, debug symbols
-# that are not those of the binaries, and in the release channel no SOURCE_URL or no debug symbols.
+# that are not those of the binaries, and in the release channel no SOURCE_URL, no debug symbols or an
+# app without all of the Traditional Chinese data (data_checks.sh zy_app_hant_missing; a developer
+# package without it is made, with a warning).
 #
 # Debug symbols: when <folder of the app>/dSYMs is there (build_app.sh makes it), every native
 # binary of the app must have its dSYM in it; they are copied to
@@ -71,6 +74,8 @@ set -euo pipefail
 . "$PKG_DIR/dsyms.sh"
 # shellcheck source=signing.sh
 . "$PKG_DIR/signing.sh"
+# shellcheck source=data_checks.sh
+. "$PKG_DIR/data_checks.sh"
 zy_codesign=/usr/bin/codesign
 
 APP=
@@ -154,6 +159,23 @@ if [ "$RESIGN" = 1 ]; then check_app_bundle "$APP" unsigned-ok; else check_app_b
 version_pattern='^[0-9A-Za-z][0-9A-Za-z._+-]*$'
 [[ $VERSION =~ $version_pattern ]] || die "the version '$VERSION' has characters other than letters, digits . _ + -"
 
+# The Traditional Chinese data: every package carries all of it (the input source 知意（繁體）and
+# the Traditional languages need it). The release channel refuses an app without it; a developer
+# package is made, and says so.
+DATA_SUBDIR=$("$PKG_DIR/product_env.sh" get DATA_SUBDIR) || die "product.env has no DATA_SUBDIR"
+safe_name "$DATA_SUBDIR" || die "DATA_SUBDIR='$DATA_SUBDIR' in product.env is not a plain name"
+hant_missing=$(zy_app_hant_missing "${PYTHON:-/usr/bin/python3}" "$REPO_ROOT" "$APP/Contents/Resources/$DATA_SUBDIR") ||
+    die "whether the app has the Traditional Chinese data could not be checked (scripts/dictionary_bundle_layout.py)"
+if [ -n "$hant_missing" ]; then
+    hant_list=$(printf '%s\n' "$hant_missing" | /usr/bin/awk 'NR <= 4' | /usr/bin/tr '\n' ' ')
+    [ "$(printf '%s\n' "$hant_missing" | /usr/bin/wc -l)" -le 4 ] || hant_list="${hant_list}and more"
+    [ "$CHANNEL" != release ] ||
+        die "the app lacks the Traditional Chinese data, which every release package carries: no package is made. Missing in Contents/Resources/$DATA_SUBDIR: $hant_list (mac/release/fetch_inputs.sh --only hant, then build_app.sh)"
+    warn "this developer package has NO Traditional Chinese data (or only a part of it): missing in Contents/Resources/$DATA_SUBDIR: $hant_list"
+else
+    echo "  Traditional Chinese data: all there"
+fi
+
 # Work outside the repository, and delete the staged copy at the end: a second copy of the app with
 # the same identifier lying around can be picked up instead of the installed one.
 WORK=$(/usr/bin/mktemp -d "${TMPDIR:-/private/tmp}/zhiyi-pkg.XXXXXX")
@@ -169,7 +191,7 @@ trap cleanup EXIT
 PAYLOAD="$WORK/root"
 SCRIPTS="$WORK/scripts"
 RESOURCES="$WORK/resources"
-/bin/mkdir -p "$PAYLOAD" "$SCRIPTS" "$RESOURCES/en.lproj" "$RESOURCES/zh-Hans.lproj" "$OUT_DIR"
+/bin/mkdir -p "$PAYLOAD" "$SCRIPTS" "$RESOURCES/en.lproj" "$RESOURCES/zh-Hans.lproj" "$RESOURCES/zh-Hant.lproj" "$OUT_DIR"
 
 echo "Package of $PRODUCT_NAME ($BUNDLE_ID) version $VERSION"
 echo "  from   $APP"
@@ -180,8 +202,8 @@ echo "  to     $INSTALL_DIR (on the target machine)"
 /usr/bin/xattr -cr "$PAYLOAD/$APP_NAME"
 # Nested code that the search for bundles and dylibs below does not find, or would sign without its
 # identifier: the programs in Contents/Helpers (the offline translator's llama-server, the model
-# plugins' zhiyi-plugin-guard, voice input's zhiyi-asr-worker, user skins' zhiyi-skin and
-# input schemes' zhiyi-scheme: plain executables) and ONNX Runtime.
+# plugins' zhiyi-plugin-guard, voice input's zhiyi-asr-worker, user skins' zhiyi-skin, input
+# schemes' zhiyi-scheme and the shape-code tables' zhiyi-table: plain executables) and ONNX Runtime.
 # "<path>:<identifier>:<mode>".
 APP_COPY="$PAYLOAD/$APP_NAME"
 named_code=("Contents/Frameworks/libonnxruntime.dylib:$BUNDLE_ID.onnxruntime:644"
@@ -189,6 +211,7 @@ named_code=("Contents/Frameworks/libonnxruntime.dylib:$BUNDLE_ID.onnxruntime:644
     "Contents/Helpers/zhiyi-plugin-guard:$BUNDLE_ID.plugin-guard:755"
     "Contents/Helpers/zhiyi-skin:$BUNDLE_ID.skin-tool:755"
     "Contents/Helpers/zhiyi-scheme:$BUNDLE_ID.scheme-tool:755"
+    "Contents/Helpers/zhiyi-table:$BUNDLE_ID.table-tool:755"
     "Contents/Helpers/zhiyi-asr-worker:$BUNDLE_ID.asr-worker:755")
 if [ "$RESIGN" = 1 ]; then
     identity=${SIGN_IDENTITY:--}
@@ -255,7 +278,7 @@ if [ -e "$APP_COPY/Contents/Helpers/zhiyi-asr-worker" ]; then
     [ -f "$APP_COPY/Contents/Frameworks/libonnxruntime.dylib" ] ||
         die "a voice app without Contents/Frameworks/libonnxruntime.dylib: voice input needs ONNX Runtime"
     [ -n "$(mic_text "$APP_COPY/Contents/Info.plist")" ] || die "the microphone text of Info.plist is empty"
-    for lang in en zh-Hans; do
+    for lang in en zh-Hans zh-Hant; do
         [ -n "$(mic_text "$APP_COPY/Contents/Resources/$lang.lproj/InfoPlist.strings")" ] ||
             die "a voice app without the microphone text in $lang.lproj/InfoPlist.strings"
     done
@@ -307,6 +330,7 @@ need_licences Contents/Frameworks/libonnxruntime.dylib onnxruntime-LICENSE.txt o
 need_licences Contents/Helpers/llama-server llama.cpp-LICENSE.txt llama-server-ThirdPartyNotices.txt \
     zhiyi-mt-NOTICE.txt glossary-NOTICE.txt
 need_licences Contents/Helpers/zhiyi-asr-worker voice-models-NOTICE.txt
+need_licences Contents/Resources/ngram/zh-Hant.ngram ngram-hant-NOTICE.txt
 # And what they say, where the text they were copied from is here.
 same_licence() { # file in licenses/, its source
     /usr/bin/cmp -s "$2" "$licenses/$1" || die "licenses/$1 of the app is not $2 (build the app again)"
@@ -334,6 +358,9 @@ if [ -e "$APP_COPY/Contents/Helpers/llama-server" ]; then
 fi
 if [ -e "$APP_COPY/Contents/Helpers/zhiyi-asr-worker" ]; then
     same_licence voice-models-NOTICE.txt "$PKG_DIR/voice/voice-models-NOTICE.txt"
+fi
+if [ -e "$APP_COPY/Contents/Resources/ngram/zh-Hant.ngram" ]; then
+    same_licence ngram-hant-NOTICE.txt "$PKG_DIR/ngram/ngram-hant-NOTICE.txt"
 fi
 echo "  licences: in Contents/Resources/licenses"
 
@@ -369,9 +396,10 @@ render_template "$PKG_DIR/pkg/distribution.xml.in" "$WORK/distribution.xml" \
     "PKG_IDENTIFIER=$(xml_escape "$PKG_IDENTIFIER")"
 # Where the source is: a paragraph of the conclusion page, none while SOURCE_URL is not set. (The
 # address was checked above: it has nothing that HTML would read otherwise.)
-source_zh= source_en=
+source_zh= source_en= source_hant=
 if [ -n "$SOURCE_URL" ]; then
     source_zh="<p>本软件按 GNU GPL 第 3 版发布。这个版本对应的源代码发布在：<a href=\"$SOURCE_URL\">$SOURCE_URL</a></p>"
+    source_hant="<p>本軟體按 GNU GPL 第 3 版發布。這個版本對應的原始碼發布在：<a href=\"$SOURCE_URL\">$SOURCE_URL</a></p>"
     source_en="<p>This software is released under the GNU GPL version 3. The source code that matches this version is published at <a href=\"$SOURCE_URL\">$SOURCE_URL</a>.</p>"
 fi
 # The page before the licence: privacy and model plugins; its link is to this repository's notes.
@@ -380,10 +408,14 @@ render_template "$PKG_DIR/pkg/resources/readme.zh-Hans.html.in" "$RESOURCES/zh-H
     "DISPLAY_NAME=$(xml_escape "$DISPLAY_NAME_ZH")" "PRIVACY_URL=$privacy_url.md"
 render_template "$PKG_DIR/pkg/resources/readme.en.html.in" "$RESOURCES/en.lproj/readme.html" \
     "DISPLAY_NAME=$(xml_escape "$DISPLAY_NAME_EN")" "PRIVACY_URL=$privacy_url.en.md"
+render_template "$PKG_DIR/pkg/resources/readme.zh-Hant.html.in" "$RESOURCES/zh-Hant.lproj/readme.html" \
+    "DISPLAY_NAME=$(xml_escape "$DISPLAY_NAME_ZH_HANT")" "PRIVACY_URL=$privacy_url.md"
 render_template "$PKG_DIR/pkg/resources/conclusion.zh-Hans.html.in" "$RESOURCES/zh-Hans.lproj/conclusion.html" \
     "DISPLAY_NAME=$(xml_escape "$DISPLAY_NAME_ZH")" "APP_SUPPORT_DIR=$APP_SUPPORT_DIR" "SOURCE=$source_zh"
 render_template "$PKG_DIR/pkg/resources/conclusion.en.html.in" "$RESOURCES/en.lproj/conclusion.html" \
     "DISPLAY_NAME=$(xml_escape "$DISPLAY_NAME_EN")" "APP_SUPPORT_DIR=$APP_SUPPORT_DIR" "SOURCE=$source_en"
+render_template "$PKG_DIR/pkg/resources/conclusion.zh-Hant.html.in" "$RESOURCES/zh-Hant.lproj/conclusion.html" \
+    "DISPLAY_NAME=$(xml_escape "$DISPLAY_NAME_ZH_HANT")" "APP_SUPPORT_DIR=$APP_SUPPORT_DIR" "SOURCE=$source_hant"
 # The licence page of the installer: the GPL.
 /bin/cp "$REPO_ROOT/LICENSE" "$RESOURCES/LICENSE.txt"
 

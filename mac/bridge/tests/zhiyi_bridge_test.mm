@@ -229,7 +229,7 @@ void test_typing_and_lifecycle() {
     NSString* data = make_data_dir(NO);
     NSString* user = fresh_dir(@"user");
     // The package overlay of the Mac app turns the context model off: the same here.
-    write_text([user stringByAppendingString:@"default.json"], @"{\"laya\":{\"enable\":false}}");
+    write_text([user stringByAppendingString:@"default.json"], @"{\"laya\":{\"rank\":false,\"compose\":false,\"next_words\":false}}");
     // A custom phrase with a character outside the Basic Multilingual Plane.
     write_text([user stringByAppendingString:@"phrases/phrases.ini"], @"zyemoji,1=\U0001F600\n");
 
@@ -256,7 +256,10 @@ void test_typing_and_lifecycle() {
                    options:0
                      error:nil];
     CHECK([runtime isKindOfClass:[NSDictionary class]] && runtime[@"style"] != nil);
-    CHECK([runtime[@"laya"][@"enable"] isEqual:@NO]);
+    // Issue #95: the three switches; the old laya.enable is no longer written.
+    CHECK([runtime[@"laya"][@"rank"] isEqual:@NO] && [runtime[@"laya"][@"compose"] isEqual:@NO] &&
+          [runtime[@"laya"][@"next_words"] isEqual:@NO] && runtime[@"laya"][@"enable"] == nil);
+    CHECK([runtime[@"laya"][@"promote_position"] isEqual:@1]);
 
     __block NSMutableArray<NSString*>* changes = [NSMutableArray array];
     __block BOOL changed_on_main = YES;
@@ -622,7 +625,7 @@ void test_candidates_notification() {
 void test_threads() {
     NSString* data = make_data_dir(NO);
     NSString* user = fresh_dir(@"user");
-    write_text([user stringByAppendingString:@"default.json"], @"{\"laya\":{\"enable\":false}}");
+    write_text([user stringByAppendingString:@"default.json"], @"{\"laya\":{\"rank\":false,\"compose\":false,\"next_words\":false}}");
     ZYBService* service = [[ZYBService alloc] init];
     NSError* error = nil;
     CHECK([service startWithConfiguration:configuration(data, user) error:&error]);
@@ -793,7 +796,7 @@ void test_panel_and_caret() {
     NSString* data = make_data_dir(NO);
     NSString* user = fresh_dir(@"user");
     write_text([user stringByAppendingString:@"default.json"],
-               @"{\"laya\":{\"enable\":false},\"style\":{\"layout\":\"horizontal\",\"expand_on_down\":true}}");
+               @"{\"laya\":{\"rank\":false,\"compose\":false,\"next_words\":false},\"style\":{\"layout\":\"horizontal\",\"expand_on_down\":true}}");
     ZYBService* service = [[ZYBService alloc] init];
     NSError* error = nil;
     CHECK([service startWithConfiguration:configuration(data, user) error:&error]);
@@ -909,6 +912,129 @@ void test_panel_and_caret() {
     [service stop];
 }
 
+// Issue #62 / #76 / PR #88: the language requests, Traditional's methods and tables, the new
+// status bits and the composition-only flag, through the bridge. The data folder has no
+// Traditional dictionary (its link is removed): Traditional is not offered, and asking for it
+// changes nothing.
+void test_languages() {
+    NSString* data = make_data_dir(NO);
+    [[NSFileManager defaultManager] removeItemAtPath:[data stringByAppendingString:@"pinyin-hant.dict.bin"]
+                                               error:nil];
+    NSString* user = fresh_dir(@"user-languages");
+    ZYBService* service = [[ZYBService alloc] init];
+    NSError* error = nil;
+    CHECK([service startWithConfiguration:configuration(data, user) error:&error]);
+    ZYBSession* session =
+        [service createSessionWithCapabilities:kMacCapabilities | ZYBClientCapabilityCompositionOnly];
+    Typist typist(session);
+    typist.apply([session focusIn]);
+    ZYBImeStatus* status = [session status].imeStatus;
+    CHECK(status.chineseMode && !status.traditional && !status.zhuyin && !status.jyutping && status.table == 0);
+
+    // English commits what is typed, as the switch keys do.
+    typist.text("ni");
+    CHECK(typist.last.composing);
+    ZYBKeyResult* english = [session setLanguage:ZYBLanguageEnglish];
+    CHECK(english.status == ZYBStatusOK && [english.commitText isEqualToString:@"ni"] && !english.composing);
+    CHECK(!english.imeStatus.chineseMode);
+    // Traditional is not ticked (nor installed): nothing changes.
+    ZYBKeyResult* traditional = [session setLanguage:ZYBLanguageTraditional];
+    CHECK(traditional.status == ZYBStatusOK && !traditional.imeStatus.chineseMode &&
+          !traditional.imeStatus.traditional);
+    // The input source "知意（繁體）" without the data: nothing is ticked or written, and
+    // Traditional still changes nothing.
+    CHECK([session tickLanguage:ZYBLanguageTraditional write:NO] == ZYBLanguageTickNoData);
+    CHECK([session tickLanguage:ZYBLanguageTraditional write:YES] == ZYBLanguageTickNoData);
+    pump_for(0.3);  // a patch queued would be written by now
+    NSString* settings_path = [user stringByAppendingString:@"default.json"];
+    if (file_exists(settings_path)) {
+        NSDictionary* saved = [NSJSONSerialization
+            JSONObjectWithData:[read_text(settings_path) dataUsingEncoding:NSUTF8StringEncoding]
+                       options:0
+                         error:nil];
+        id cycle = [saved isKindOfClass:[NSDictionary class]] ? saved[@"languages"][@"cycle"] : nil;
+        CHECK(![cycle isKindOfClass:[NSArray class]] || ![cycle containsObject:@"zh_hant"]);
+    }
+    traditional = [session setLanguage:ZYBLanguageTraditional];
+    CHECK(traditional.status == ZYBStatusOK && !traditional.imeStatus.traditional);
+    ZYBKeyResult* next = [session setLanguage:ZYBLanguageNext];
+    CHECK(next.status == ZYBStatusOK && next.imeStatus.chineseMode && !next.imeStatus.traditional);
+    // The input source "知意": Simplified is ticked here; English is no input source of its own.
+    CHECK([session tickLanguage:ZYBLanguageSimplified write:NO] == ZYBLanguageTickTicked);
+    CHECK([session tickLanguage:ZYBLanguageEnglish write:YES] == ZYBLanguageTickFailed);
+    CHECK([session tickLanguage:ZYBLanguageNext write:YES] == ZYBLanguageTickFailed);
+    // Only English ticked (a user who ticked Traditional and English, without its data here):
+    // "知意" ticks Simplified again, then Simplified switches.
+    CHECK([session setLanguage:ZYBLanguageEnglish].status == ZYBStatusOK);
+    CHECK([service enqueueConfigPatch:@"{\"languages\":{\"cycle\":[\"en\"]}}"]);
+    for (int i = 0; i < 100 && [session tickLanguage:ZYBLanguageSimplified write:NO] != ZYBLanguageTickNotTicked; ++i) {
+        pump_for(0.03);
+    }
+    CHECK([session tickLanguage:ZYBLanguageSimplified write:NO] == ZYBLanguageTickNotTicked);
+    ZYBKeyResult* simplified = [session setLanguage:ZYBLanguageSimplified];
+    CHECK(simplified.status == ZYBStatusOK && !simplified.imeStatus.chineseMode);
+    CHECK([session tickLanguage:ZYBLanguageSimplified write:YES] == ZYBLanguageTickQueued);
+    for (int i = 0; i < 100 && [session tickLanguage:ZYBLanguageSimplified write:NO] != ZYBLanguageTickTicked; ++i) {
+        pump_for(0.03);
+    }
+    CHECK([session tickLanguage:ZYBLanguageSimplified write:NO] == ZYBLanguageTickTicked);
+    {
+        NSDictionary* saved = [NSJSONSerialization
+            JSONObjectWithData:[read_text(settings_path) dataUsingEncoding:NSUTF8StringEncoding]
+                       options:0
+                         error:nil];
+        id cycle = [saved isKindOfClass:[NSDictionary class]] ? saved[@"languages"][@"cycle"] : nil;
+        CHECK([cycle isKindOfClass:[NSArray class]] && [cycle containsObject:@"zh_hans"] &&
+              [cycle containsObject:@"en"] && ![cycle containsObject:@"zh_hant"]);
+    }
+    simplified = [session setLanguage:ZYBLanguageSimplified];
+    CHECK(simplified.status == ZYBStatusOK && simplified.imeStatus.chineseMode && !simplified.imeStatus.traditional);
+
+    // A table this build does not know fails and changes nothing.
+    ZYBStatusResult* table = [session setTraditionalTable:ZYBTableCount];
+    CHECK(table.status != ZYBStatusOK);
+    CHECK([session status].imeStatus.inputMode == ZYBInputModePinyin);
+    // A Traditional method this build does not know fails and sends nothing: Wubi stays (an
+    // empty SET_INPUT_STYLE would be full pinyin).
+    CHECK([session switchInputMode:ZYBInputModeWubi].imeStatus.inputMode == ZYBInputModeWubi);
+    for (NSInteger unknown : {0, 3, 99}) {
+        ZYBStatusResult* method = [session setTraditionalMethod:static_cast<ZYBTraditionalMethod>(unknown)];
+        CHECK(method.status == ZYBStatusProcessFailed);
+        CHECK([session status].imeStatus.inputMode == ZYBInputModeWubi);
+    }
+    CHECK([session switchInputMode:ZYBInputModePinyin].imeStatus.inputMode == ZYBInputModePinyin);
+    CHECK(ZYBMenuCommandTableNumber(ZYBMenuCommandWubi) == 0);
+    CHECK(ZYBMenuCommandTableNumber(ZYBMenuCommandArray30) == 4);
+    CHECK(ZYBMenuCommandTableNumber(ZYBMenuCommandCangjie5) == 1);
+
+    // The menu: the ticked languages only, no Traditional method.
+    NSArray<ZYBMenuItem*>* menu = [service menuItemsForStatus:[session status].imeStatus includeSettings:NO];
+    BOOL has_traditional = NO, has_zhuyin = NO, has_english = NO;
+    for (ZYBMenuItem* item in menu) {
+        if (item.command == ZYBMenuCommandTraditional) has_traditional = YES;
+        if (item.command == ZYBMenuCommandZhuyin || item.command == ZYBMenuCommandJyutping) has_zhuyin = YES;
+        if (item.command == ZYBMenuCommandEnglish) has_english = YES;
+    }
+    CHECK(has_english && !has_traditional && !has_zhuyin);
+
+    // PR #88: Shift+letter begins English with nothing but the letters: composition only.
+    ZYBKeyResult* shifted = typist.key('H', ZYBKeyModifierShift);
+    CHECK(shifted.composing && shifted.compositionOnly && shifted.page.items.count == 0);
+    typist.key(VK_ESCAPE);
+    typist.text("ni");
+    CHECK(typist.last.composing && !typist.last.compositionOnly);
+    typist.key(VK_ESCAPE);
+    // Without the capability the flag never comes.
+    ZYBSession* plain = [service createSessionWithCapabilities:kMacCapabilities];
+    Typist other(plain);
+    other.apply([plain focusIn]);
+    CHECK(!other.key('H', ZYBKeyModifierShift).compositionOnly);
+    other.key(VK_ESCAPE);
+    [plain end];
+    [session end];
+    [service stop];
+}
+
 }  // namespace
 
 int main() {
@@ -939,6 +1065,7 @@ int main() {
         test_reload_notifies_sessions();
         test_user_folder_is_made_again();
         test_panel_and_caret();
+        test_languages();
 
         [[NSFileManager defaultManager] removeItemAtPath:g_root error:nil];
     }

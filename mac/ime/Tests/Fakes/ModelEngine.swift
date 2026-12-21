@@ -230,6 +230,22 @@ struct ModelEngine {
         revision += 1
     }
 
+    /// Issue #62: as SessionManager::set_language with every language ticked (Next: Simplified,
+    /// English, Traditional).
+    mutating func setLanguage(_ language: Language) -> KeyOutput {
+        var wanted = language
+        if wanted == .next {
+            switch ime.language {
+            case .simplified: wanted = .english
+            case .english: wanted = .traditional
+            default: wanted = .simplified
+            }
+        }
+        guard wanted != ime.language else { return answer(eaten: false) }
+        ime.traditional = wanted == .traditional
+        return setChineseMode(wanted != .english)
+    }
+
     mutating func setChineseMode(_ chinese: Bool) -> KeyOutput {
         ime.chineseMode = chinese
         guard isComposing else { return answer(eaten: false) }

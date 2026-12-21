@@ -97,8 +97,37 @@ bool is_state_command(cxxime::ImeMenuCommand command) {
 static_assert(static_cast<std::uint64_t>(ZYBClientCapabilityExpandedPanel) ==
                   cxxime::kClientCapabilityExpandedPanel &&
               static_cast<std::uint64_t>(ZYBClientCapabilityNextWordKeys) ==
-                  cxxime::kClientCapabilityNextWordKeys,
+                  cxxime::kClientCapabilityNextWordKeys &&
+              static_cast<std::uint64_t>(ZYBClientCapabilityCompositionOnly) ==
+                  cxxime::kClientCapabilityCompositionOnly,
               "ZYBClientCapabilities follows ipc_protocol.h");
+// The menu commands, languages and tables are the engine's (ime_menu.h, ipc_protocol.h).
+static_assert(static_cast<std::uint32_t>(ZYBMenuCommandTraditional) ==
+                      static_cast<std::uint32_t>(cxxime::ImeMenuCommand::kTraditional) &&
+                  static_cast<std::uint32_t>(ZYBMenuCommandEnglishLetters) ==
+                      static_cast<std::uint32_t>(cxxime::ImeMenuCommand::kEnglishLetters) &&
+                  static_cast<std::uint32_t>(ZYBMenuCommandZhuyin) ==
+                      static_cast<std::uint32_t>(cxxime::ImeMenuCommand::kZhuyin) &&
+                  static_cast<std::uint32_t>(ZYBMenuCommandJyutping) ==
+                      static_cast<std::uint32_t>(cxxime::ImeMenuCommand::kJyutping) &&
+                  static_cast<std::uint32_t>(ZYBMenuCommandCangjie5) ==
+                      static_cast<std::uint32_t>(cxxime::ImeMenuCommand::kCangjie5) &&
+                  static_cast<std::uint32_t>(ZYBMenuCommandCangjie3) ==
+                      static_cast<std::uint32_t>(cxxime::ImeMenuCommand::kCangjie3) &&
+                  static_cast<std::uint32_t>(ZYBMenuCommandQuick3) ==
+                      static_cast<std::uint32_t>(cxxime::ImeMenuCommand::kQuick3) &&
+                  static_cast<std::uint32_t>(ZYBMenuCommandArray30) ==
+                      static_cast<std::uint32_t>(cxxime::ImeMenuCommand::kArray30),
+              "ZYBMenuCommand follows ime_menu.h");
+static_assert(static_cast<std::uint32_t>(ZYBLanguageSimplified) ==
+                      static_cast<std::uint32_t>(cxxime::LanguageCommand::kSimplified) &&
+                  static_cast<std::uint32_t>(ZYBLanguageEnglish) ==
+                      static_cast<std::uint32_t>(cxxime::LanguageCommand::kEnglish) &&
+                  static_cast<std::uint32_t>(ZYBLanguageTraditional) ==
+                      static_cast<std::uint32_t>(cxxime::LanguageCommand::kTraditional) &&
+                  static_cast<std::uint32_t>(ZYBLanguageNext) ==
+                      static_cast<std::uint32_t>(cxxime::LanguageCommand::kNext),
+              "ZYBLanguage follows ipc_protocol.h");
 
 @implementation ZYBServiceConfiguration {
     NSArray<NSString*>* (^_nextWordsSourceForTesting)(NSString*);
@@ -108,6 +137,7 @@ static_assert(static_cast<std::uint64_t>(ZYBClientCapabilityExpandedPanel) ==
     void (^_exitStepHookForTesting)(const char*);
     BOOL (^_trashForTesting)(NSString*);
     BOOL (^_lightModeForTesting)(void);
+    void (^_inputStateSavedForTesting)(void);
 }
 
 @synthesize nextWordsSourceForTesting = _nextWordsSourceForTesting;
@@ -117,6 +147,7 @@ static_assert(static_cast<std::uint64_t>(ZYBClientCapabilityExpandedPanel) ==
 @synthesize exitStepHookForTesting = _exitStepHookForTesting;
 @synthesize trashForTesting = _trashForTesting;
 @synthesize lightModeForTesting = _lightModeForTesting;
+@synthesize inputStateSavedForTesting = _inputStateSavedForTesting;
 
 - (instancetype)init {
     self = [super init];
@@ -253,6 +284,14 @@ static_assert(static_cast<std::uint64_t>(ZYBClientCapabilityExpandedPanel) ==
         }
         if (BOOL (^light)(void) = configuration.lightModeForTesting) {
             params.light_mode_for_testing = [light]() { return light() == YES; };
+        }
+        // Issue #62: what an open settings window listens for after a language or method switch.
+        if (NSString* identifier = [[NSBundle mainBundle] bundleIdentifier]; identifier.length > 0) {
+            params.input_state_notification =
+                zyb::utf8_from_ns([identifier stringByAppendingString:ZYBInputStateChangedSuffix]);
+        }
+        if (void (^saved)(void) = configuration.inputStateSavedForTesting) {
+            params.input_state_saved_for_testing = [saved]() { saved(); };
         }
         if (NSArray<NSString*>* (^source)(NSString*) = configuration.nextWordsSourceForTesting) {
             params.next_words_source = [source](const std::string&, const std::string& language,
@@ -673,9 +712,9 @@ static_assert(static_cast<std::uint64_t>(ZYBClientCapabilityExpandedPanel) ==
 
 - (BOOL)nextWordsWanted {
     const std::shared_ptr<const cxxime::Config> config = [self runningConfig];
-    // SessionManager::schedule_next_words: one switch for the built-in model and a plugin.
-    return config && config->laya.next_words &&
-           (config->laya.enable || cxxime::plugin_chosen(*config, cxxime::ModelScenario::kNext));
+    // SessionManager::schedule_next_words: one switch for the built-in model and a plugin, on its own
+    // (issue #95: not under laya.rank / laya.compose).
+    return config && config->laya.next_words;
 }
 
 - (BOOL)autoPairWanted {
@@ -737,7 +776,12 @@ static_assert(static_cast<std::uint64_t>(ZYBClientCapabilityExpandedPanel) ==
         const bool chinese = [self uiLanguageIsChinese];
         bool carry_group = false;  // a skipped item's separator goes to the next one
         const std::wstring imported = [self importedSchemeName:chinese];
-        for (const cxxime::ImeMenuItem& item : cxxime::kImeMenuItems) {
+        // The languages and methods ticked in the settings (ime_menu_items), not every item
+        // kImeMenuItems has.
+        std::shared_ptr<zyb::Core> core = [self currentCore];
+        const cxxime::ImeMenuChoices choices =
+            core && core->running() ? core->sessions().menu_choices() : cxxime::ImeMenuChoices{};
+        for (const cxxime::ImeMenuItem& item : cxxime::ime_menu_items(choices, engine_status)) {
             if (item.command == cxxime::ImeMenuCommand::kSettings && !includeSettings) {
                 carry_group = carry_group || item.starts_group;
                 continue;

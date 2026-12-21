@@ -16,7 +16,15 @@
 # both when two runs started together, and every test that read the bundle then failed at its next
 # open of a dictionary.
 
-set(COPIED_FILES default.json punctuation.json english.words.tsv uv_chars.tsv themes.json)
+set(COPIED_FILES default.json punctuation.json english.words.tsv uv_chars.tsv themes.json zhuyin_layouts.json)
+# The Traditional data that is made from files of the repository alone (issue #62; session_test's
+# Traditional, Zhuyin and 粵拼 cases): pinyin-hant, zhuyin's tones, 粵拼 and the OpenCC tables of the
+# 字形. Not the built-in shape tables (Cangjie, Quick, Array): their sources are downloaded
+# (mac/release/fetch_inputs.sh --only hant), so the tests of those tables stay with the app's
+# checks. Nor Traditional's Wubi, which no test here types.
+set(HANT_INPUTS pinyin-hant.dict.db.zip pinyin-hant.regions.tsv zhuyin-tones.bin jyutping.dict.db.zip
+    jyutping.schema.json yue_colloquial.txt)
+set(OPENCC_TABLES STPhrases.txt STCharacters.txt TSPhrases.txt TSCharacters.txt TWVariants.txt HKVariants.txt)
 execute_process(
     COMMAND /bin/bash -c ". \"$1/mac/package/dictionary_inputs.sh\" && zy_dictionary_stamp \"$1\" \"$2\" \"$3\""
             stamp "${SOURCE_DIR}" "${TOPN_BUILDER}" "${SCHEME_TOOL}"
@@ -28,9 +36,13 @@ if(NOT stamp_result EQUAL 0 OR input_stamp STREQUAL "")
     message(FATAL_ERROR "the stamp of the dictionary inputs failed (${stamp_result}): ${stamp_error}")
 endif()
 set(stamp_text "${input_stamp}")
-foreach(name ${COPIED_FILES})
+foreach(name ${COPIED_FILES} ${HANT_INPUTS})
     file(SHA256 "${SOURCE_DIR}/data/${name}" copied_hash)
     string(APPEND stamp_text " ${name}=${copied_hash}")
+endforeach()
+foreach(name ${OPENCC_TABLES})
+    file(SHA256 "${SOURCE_DIR}/data/opencc/${name}" copied_hash)
+    string(APPEND stamp_text " opencc/${name}=${copied_hash}")
 endforeach()
 file(SHA256 "${CMAKE_CURRENT_LIST_FILE}" script_hash)
 string(APPEND stamp_text " script=${script_hash}")
@@ -75,8 +87,34 @@ if(NOT result EQUAL 0)
     file(REMOVE_RECURSE "${STAGE_DIR}")
     message(FATAL_ERROR "prepare_dictionary_bundle.py failed (${result}):\n${output}")
 endif()
+# The Traditional data (HANT_INPUTS above), with the same functions as --with-hant, and the
+# manifest written again so that it lists them (write_dictionary_manifest takes every file there).
+execute_process(
+    COMMAND ${CMAKE_COMMAND} -E env PYTHONDONTWRITEBYTECODE=1
+            "${PYTHON}" -c [=[
+import os, sys
+sys.path.insert(0, os.path.join(os.getcwd(), "scripts"))
+import prepare_dictionary_bundle as p
+data, out, topn = os.path.abspath("data"), sys.argv[1], sys.argv[2]
+p.prepare_hant_pinyin_dictionary(data, out, topn)
+p.prepare_zhuyin_tones(data, out)
+p.prepare_jyutping_dictionary(data, out, topn)
+p.write_dictionary_manifest(out)
+]=] "${STAGE_DIR}" "${TOPN_BUILDER}"
+    WORKING_DIRECTORY "${SOURCE_DIR}"
+    RESULT_VARIABLE result
+    OUTPUT_VARIABLE output
+    ERROR_VARIABLE output)
+if(NOT result EQUAL 0)
+    file(REMOVE_RECURSE "${STAGE_DIR}")
+    message(FATAL_ERROR "the Traditional data of the test bundle failed (${result}):\n${output}")
+endif()
 foreach(name ${COPIED_FILES})
     file(COPY "${SOURCE_DIR}/data/${name}" DESTINATION "${STAGE_DIR}")
+endforeach()
+file(MAKE_DIRECTORY "${STAGE_DIR}/opencc")
+foreach(name ${OPENCC_TABLES})
+    file(COPY "${SOURCE_DIR}/data/opencc/${name}" DESTINATION "${STAGE_DIR}/opencc")
 endforeach()
 file(WRITE "${STAGE_DIR}/.complete" "${STAMP}\n")
 

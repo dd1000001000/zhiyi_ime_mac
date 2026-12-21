@@ -685,18 +685,80 @@ func registerModelsTests() {
         TestKit.expectEqual(operations, ["confirm", "confirm", "reload"])
     }
 
+    // Windows 1.9.1 (issue #95, web_api_models.cc row_off, builtin_running): each word row follows its
+    // General page switch, which holds the built-in model and the row's plugin alike.
+    TestKit.test("models: the word rows follow their General page switches") {
+        let bench = await ModelsBench.make([plugin("mine", recorded: true)])
+        let strings = english()
+        @MainActor func set(_ key: String, _ on: Bool) async {
+            TestKit.expect(bench.model.set(ConfigKey(key), .bool(on)), key)
+            await bench.fixture.settle()
+        }
+        @MainActor func builtin() -> InstalledModelRow { bench.models.installedRows[0] }
+        @MainActor func lines() -> [String] { bench.models.statusLines.map { $0.resolve(strings) } }
+        let off = { (role: ModelRole) in LocalText.filled("models.used_off", [.key(role.titleKey)]) }
+        // The word rows of a "used for" list (the translation and voice rows depend on the models installed).
+        let words = { (uses: [LocalText]) in
+            uses.filter { use in ![ModelRole.translate, .voice].contains { use == .key($0.titleKey) || use == off($0) } }
+        }
+        // A build without the model has the three switches off (default.mac.json): the built-in model is idle.
+        TestKit.expect(!ModelRules.builtinWordModelRunning(in: bench.model.document))
+        TestKit.expectEqual(builtin().unused, .key("models.used_not_running"))
+        TestKit.expectEqual(words(builtin().usedFor), [off(.rank), off(.compose), off(.next)],
+                            "the rows are listed, switched off")
+        TestKit.expectEqual(bench.models.statusLines.first,
+                            .joined([.key("models.status_builtin"), .key("models.builtin_not_running")], separator: " "))
+        // Next words alone runs it (the engine loads the model for next words alone).
+        await set("laya.next_words", true)
+        TestKit.expect(ModelRules.builtinWordModelRunning(in: bench.model.document))
+        TestKit.expectEqual(builtin().unused, .literal("—"))
+        TestKit.expectEqual(words(builtin().usedFor), [off(.rank), off(.compose), .key(ModelRole.next.titleKey)])
+        TestKit.expectEqual(bench.models.statusLines.first, .joined([.key("models.status_builtin")], separator: " "))
+        // A plugin for word choice: with the switch off it is not asked, and the page says so.
+        await set("laya.next_words", false)
+        await set("laya.rank", true)
+        await bench.choose(.rank, "mine")
+        TestKit.expectEqual(bench.shown(.rank), "mine")
+        TestKit.expect(!ModelRules.builtinWordModelRunning(in: bench.model.document), "the plugin serves the only row on")
+        TestKit.expect(bench.models.fallbackText != nil, "the plugin serves word choice")
+        TestKit.expect(!lines().contains(strings("plugins.rank_off")))
+        TestKit.expectEqual(bench.models.installedRows[1].usedFor, [.key(ModelRole.rank.titleKey)])
+        await set("laya.rank", false)
+        TestKit.expect(lines().contains(strings("plugins.rank_off")), "\(lines())")
+        TestKit.expect(!lines().contains(strings("plugins.compose_off")) && !lines().contains(strings("plugins.next_words_off")))
+        TestKit.expectEqual(bench.models.installedRows[1].usedFor, [off(.rank)])
+        TestKit.expect(bench.models.fallbackText == nil, "a row switched off is served by nothing")
+        await bench.choose(.compose, "mine")
+        await bench.choose(.next, "mine")
+        for key in ["plugins.rank_off", "plugins.compose_off", "plugins.next_words_off"] {
+            TestKit.expect(lines().contains(strings(key)), key)
+        }
+        await set("laya.compose", true)
+        TestKit.expect(!lines().contains(strings("plugins.compose_off")) && bench.models.fallbackText != nil)
+        TestKit.expectEqual(words(builtin().usedFor), [], "every word row has the plugin")
+        TestKit.expectEqual(builtin().unused, .key("models.used_not_running"))
+    }
+
     TestKit.test("models: the status lines") {
         let bench = await ModelsBench.make([plugin("mine", recorded: true), plugin("new")])
         TestKit.expect(bench.models.statusLines.first.map { $0.resolve(english()) }?.hasPrefix("Zhiyi built-in") == true)
         await bench.choose(.rank, "mine")
         await bench.backend.changePlugins { store in
-            store.states = ["mine": .object(["state": .string("running"), "calls": .int(7), "p50_ms": .double(12.6)])]
+            store.states = ["mine": .object(["state": .string("running"), "calls": .int(7), "p50_ms": .double(12.6),
+                                             "p95_ms": .int(40)])]
         }
         await bench.models.refresh()
         bench.models.select("new")
         let lines = bench.models.statusLines.map { $0.resolve(english()) }
         TestKit.expectEqual(lines.first, "new: " + english()("models.state_not_used"))
-        TestKit.expectEqual(lines.dropFirst().first, "mine: running, 7 requests, median 13 ms")
+        // The median and the 95th percentile, as the Windows 1.9.0 line (plugins.status_calls).
+        TestKit.expectEqual(lines.dropFirst().first, "mine: running, 7 requests, median 13 ms, 95% 40 ms")
+        await bench.backend.changePlugins { store in
+            store.states = ["mine": .object(["state": .string("running"), "calls": .int(2), "p50_ms": .int(5)])]
+        }
+        await bench.models.refresh()
+        TestKit.expectEqual(bench.models.statusLines.map { $0.resolve(english()) }.dropFirst().first,
+                            "mine: running, 2 requests, median 5 ms, 95% 0 ms", "an older input method without p95_ms")
         for (args, expected) in [
             ((false, true, true, false, "", false), ModelRules.LineState.invalid),
             ((true, false, false, false, "", false), .notUsed),

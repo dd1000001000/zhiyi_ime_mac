@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
-// The Keys page (settings/web/pages/keys.js): the four switch keys, with a line that says the voice
-// key is set on the Voice input page (Windows 1.8.2), and the page keys. The switch key boxes are
+// The Keys page (settings/web/pages/keys.js of Windows 1.9.0): the four switch keys (switch language,
+// switch input method, punctuation, width), what the language switch's key tapped alone does with
+// the letters typed so far, and the page keys. The switch key boxes and the tap card are
 // SwitchKeyViews.swift.
 
 import SwiftUI
@@ -14,6 +15,9 @@ struct KeysPage: View {
         PageScaffold(title: text.tr("nav.keys")) {
             Section(text.tr("keys.card")) {
                 SwitchKeysCard(page: .keys)
+            }
+            Section(text.tr("keys.tap_card")) {
+                TapAloneCard()
             }
             Section(text.tr("keys.page_card")) {
                 Picker(text.tr("keys.page_up"), selection: model.choiceBinding("shortcuts.page_up")) {

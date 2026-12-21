@@ -42,7 +42,7 @@ target_link_libraries(zhiyi-bridge PUBLIC cxxime-mac-core cxxime-session)
 target_link_libraries(zhiyi-bridge PUBLIC cxxime-control-socket)
 target_link_libraries(zhiyi-bridge PRIVATE "-framework Foundation")
 target_compile_options(zhiyi-bridge PRIVATE -Wall -Wextra -Wnullability-completeness)
-# Whether the engine has the context model (ZYBCore.mm: the laya.enable log; zyb::laya_model_built).
+# Whether the engine has the context model (ZYBCore.mm: the log when the settings need the model; zyb::laya_model_built).
 if(ZHIYI_LAYA)
     target_compile_definitions(zhiyi-bridge PRIVATE ZYB_LAYA_MODEL_BUILT=1)
 else()

@@ -1,7 +1,7 @@
 # Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 #
 # The third-party files a macOS package is built from, except the recommendation model and the
-# n-gram, whose pins are in scripts/fetch_model.py. Read as data by fetch_inputs.sh, never sourced.
+# n-grams, whose pins are in scripts/fetch_model.py. Read as data by fetch_inputs.sh, never sourced.
 # One file per line: <name> <SHA-256> <size in bytes> <https address>. A file that does not match
 # stops the build. How to change a pin: docs/macos/release.md.
 
@@ -18,3 +18,18 @@ llama.cpp-b11480.tar.gz 2a4eb433391d314e3413f09ea212473d9e42214ff290444811332808
 glossary.json 382efb14062adcb31df6696c5ad211a3345a9cfab8bf1d684703ae517c512ad4 4283 https://github.com/dd1000001000/zhiyi_ime/releases/download/glossary/glossary.json
 zh-en.v2.gloss ddc5e1cc2fb0ec76c53d78885e2075e24b46623e0f25e2911354e1bc9a0acac4 1748292 https://github.com/dd1000001000/zhiyi_ime/releases/download/glossary/zh-en.v2.gloss
 en-zh.v2.gloss 50fa8d877c511a47a28b2e2b64f2554fbb34f5e01ca3894f9336d8bcda51b2d2 607541 https://github.com/dd1000001000/zhiyi_ime/releases/download/glossary/en-zh.v2.gloss
+
+# The sources of the built-in Traditional shape tables (data/tools/build_builtin_tables.py), each at a
+# fixed commit, with the SHA-256 of Windows' scripts/deps.lock.json (group hant). fetch_inputs.sh
+# --only hant puts them under CACHE_DIR/tables/<repository>/. Licences: THIRD_PARTY_NOTICES.txt.
+# 倉頡五代: rime-cangjie (the tables GPL; cangjie5.dict.yaml only for its word-code rules).
+cangjie5.dict.yaml 1514afcfb56dc347db596a6602c8dfefee798fa504e35d10eaa1e11536648d3a 984 https://raw.githubusercontent.com/rime/rime-cangjie/09f8650c378229eeeb720f8e4a00eccb36175382/cangjie5.dict.yaml
+cangjie5.base.dict.yaml 0b7a801720bbf04cea06c55577c159e2e67b9bbb763bf00026a8520497772799 219115 https://raw.githubusercontent.com/rime/rime-cangjie/09f8650c378229eeeb720f8e4a00eccb36175382/cangjie5.base.dict.yaml
+cangjie5.stem.dict.yaml a15208351dbc33d5ade8d16ece75907ef2a7310e3962f4e54003dab9bbd49b8a 13399 https://raw.githubusercontent.com/rime/rime-cangjie/09f8650c378229eeeb720f8e4a00eccb36175382/cangjie5.stem.dict.yaml
+cangjie5.extended.dict.yaml a6a0b06427c599d9fa7fc1e02a618bf234eb1dc9fc9b6b92f3292fc02213b3cd 564497 https://raw.githubusercontent.com/rime/rime-cangjie/09f8650c378229eeeb720f8e4a00eccb36175382/cangjie5.extended.dict.yaml
+# 倉頡三代 and 速成: ibus-table-chinese ("Freely redistributable without restriction").
+cangjie3.txt a42088dd77ca37121988e51ea586dfbae90f954f2380348f55af3440c46f9a79 233236 https://raw.githubusercontent.com/mike-fabian/ibus-table-chinese/c7fcdcb822fba6bfabefe865a2c85ce0d339bf6b/tables/cangjie/cangjie3.txt
+quick3.txt ec1f606cf0a6569e5b4a20dd128f5cf7291fa69774c2214e797a9d76507209c2 196075 https://raw.githubusercontent.com/mike-fabian/ibus-table-chinese/c7fcdcb822fba6bfabefe865a2c85ce0d339bf6b/tables/quick/quick3.txt
+# 行列 30: rime-array (GPL-3.0 and the Array Input Method Public License).
+array30_main.dict.yaml 92dc90f1a6bab7f9af2cc68bbf94b55d878ff54cde43bec98b498108ba7a00a4 1115153 https://raw.githubusercontent.com/rime/rime-array/65cada61571db64d9beea30fa3b47df5816fb06b/array30_main.dict.yaml
+array30_phrases.dict.yaml 5346d3be27a518569e6305ea601aa3ec17d98c3795136daeacf1c8e60682374d 2691809 https://raw.githubusercontent.com/rime/rime-array/65cada61571db64d9beea30fa3b47df5816fb06b/array30_phrases.dict.yaml

@@ -15,11 +15,24 @@ struct AppSettings: Equatable {
 
     init() {}
 
+    /// Whether the interface's Chinese is Traditional, as ime_ui_table (ui_language.h) picks the
+    /// table: ui.language when it names Chinese or English, else the system's language
+    /// (Locale.preferredLanguages: "zh-Hant-TW"); zh-TW, zh-HK, zh-MO and zh-Hant read zh-TW.
+    static func uiTableIsTraditional(uiLanguage: String, systemLocale: String) -> Bool {
+        let code = uiLanguage.hasPrefix("zh") || uiLanguage.hasPrefix("en") ? uiLanguage : systemLocale
+        return ["zh-TW", "zh-HK", "zh-MO", "zh-Hant"].contains { code.hasPrefix($0) }
+    }
+
     /// A document that does not parse leaves the defaults. A key that is missing or has the wrong
     /// type keeps its default (as CandidateStyle(config:) does).
-    init(runtimeJSON: String, uiLanguageIsChinese: Bool) {
+    init(runtimeJSON: String, uiLanguageIsChinese: Bool,
+         systemLocale: String = Locale.preferredLanguages.first ?? "") {
         adapter.uiLanguageIsChinese = uiLanguageIsChinese
-        guard let root = JSONValue.parse(runtimeJSON), root.entries != nil else { return }
+        let root = JSONValue.parse(runtimeJSON)
+        adapter.uiLanguageIsTraditional = uiLanguageIsChinese &&
+            Self.uiTableIsTraditional(uiLanguage: root?["ui"]?["language"]?.stringValue ?? "auto",
+                                      systemLocale: systemLocale)
+        guard let root, root.entries != nil else { return }
         style = CandidateStyle(config: root)
         if let section = root["resolved_color_schemes"], let schemes = ThemeCatalog(schemes: section) {
             colorSchemes = schemes
@@ -37,15 +50,19 @@ struct AppSettings: Equatable {
         if case .bool(let collect)? = root["privacy"]?["collect_input"] {
             adapter.reportsInputTarget = collect
         }
-        // The reranking model (laya.enable) reads the text before the caret, and with
-        // laya.next_words it answers a commit with next words: as the Windows text service, which
-        // reads the context only with laya.enable (tsf/src/text_service_key.cpp). A key that is
-        // missing or not a boolean counts as off.
+        // The context switches (issue #95, each on its own): laya.rank and laya.compose read the
+        // text before the caret, and so does laya.next_words, which also answers a commit with next
+        // words (context_budget.h, context_wanted; the Windows text service:
+        // tsf/src/text_service_key.cpp). A key that is missing or not a boolean counts as off. The
+        // running engine's own answer replaces this (ServiceHost.appSettings): it also knows the
+        // plugins and the translator.
         let laya = root["laya"]
-        if case .bool(let enabled)? = laya?["enable"], enabled {
-            adapter.readsContext = true
-            if case .bool(let nextWords)? = laya?["next_words"] { adapter.showsNextWords = nextWords }
+        func on(_ key: String) -> Bool {
+            if case .bool(true)? = laya?[key] { return true }
+            return false
         }
+        adapter.readsContext = on("rank") || on("compose") || on("next_words")
+        adapter.showsNextWords = on("next_words")
     }
 }
 

@@ -3,6 +3,7 @@
 #include <zhiyi/file.h>
 
 #include <dirent.h>
+#include <stdio.h>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/mman.h>
@@ -208,6 +209,34 @@ bool atomic_replace(const std::string& from, const std::string& to, int* error) 
     sync_parent_directory(to);
     set_error(error, 0);
     return true;
+}
+
+namespace {
+std::atomic<bool> rename_exclusive_unsupported{false};
+}  // namespace
+
+void set_rename_exclusive_unsupported_for_testing(bool unsupported) {
+    rename_exclusive_unsupported = unsupported;
+}
+
+bool rename_exclusive(const std::string& from, const std::string& to, int* error) {
+    int result = -1;
+    if (rename_exclusive_unsupported) {
+        errno = ENOTSUP;
+    } else {
+        result = ::renamex_np(from.c_str(), to.c_str(), RENAME_EXCL);
+    }
+    if (result != 0 && (errno == ENOTSUP || errno == EINVAL)) {
+        // The volume has no exclusive rename: look first.
+        struct stat status = {};
+        if (::lstat(to.c_str(), &status) == 0) {
+            errno = EEXIST;
+        } else if (errno == ENOENT) {
+            result = ::rename(from.c_str(), to.c_str());
+        }
+    }
+    set_error(error, result == 0 ? 0 : errno);
+    return result == 0;
 }
 
 bool append_file(const std::string& path, std::string_view contents, int* error) {

@@ -169,7 +169,7 @@ NSString* make_data_dir() {
 NSString* make_user_dir() {
     NSString* user = fresh_dir(@"user");
     // The package overlay of the Mac app turns the context model off: the same here.
-    write_text([user stringByAppendingString:@"default.json"], @"{\"laya\":{\"enable\":false}}");
+    write_text([user stringByAppendingString:@"default.json"], @"{\"laya\":{\"rank\":false,\"compose\":false,\"next_words\":false}}");
     return user;
 }
 
@@ -383,7 +383,7 @@ ExitSteps g_exit_steps;
 // The order of ServerApp::finalize / prepare_user_data_shutdown (ZhiyiBridge.h, -stop).
 const char* const kExitOrder =
     "control plugins translator continuation maintenance monitor phrases aux_codes english_learning "
-    "experience_log candidate_preferences saver input_state patch_handler writer";
+    "experience_log candidate_preferences saver input_state profile_stats patch_handler writer";
 
 // ---- The service ----
 
@@ -747,7 +747,7 @@ void test_merge_patch_is_applied() {
     CHECK(result.generation.revision == 2);
     CHECK(page_size_on_disk(user) == 4);
     // The laya overlay the file had is kept (a merge, not a replace).
-    CHECK([json_number(read_text([user stringByAppendingString:@"default.json"]), @"laya", @"enable")
+    CHECK([json_number(read_text([user stringByAppendingString:@"default.json"]), @"laya", @"next_words")
         isEqual:@NO]);
     CHECK(snapshots.wait(
         [](const std::string& json) { return json_number(json, @"engine", @"page_size").intValue == 4; },
@@ -780,7 +780,7 @@ void test_merge_patch_is_applied() {
     // the text sent (a key it does not have is gone, not kept as a merge would keep it).
     cxxime::ConfigGeneration generation;
     unsigned long code = 0;
-    CHECK(cxxime::replace_user_config("{\"laya\":{\"enable\":false},\"style\":{\"font_point\":17}}",
+    CHECK(cxxime::replace_user_config("{\"laya\":{\"rank\":false,\"compose\":false,\"next_words\":false},\"style\":{\"font_point\":17}}",
                                       &generation, &code, 2000, path, 10000));
     CHECK(generation.revision == 5 && code == 0);
     CHECK(page_size_on_disk(user) == -1);
@@ -1525,26 +1525,84 @@ int run_bench(double seconds) {
     return 0;
 }
 
-// The "laya.enable is on, but the context model is not built" log is for builds without the model
-// only (ZYBCore.mm; the bridge is compiled with ZYB_LAYA_MODEL_BUILT from ZHIYI_LAYA). The start
-// itself is asked what it logged. (No model is loaded: no session is made.)
+// The "the settings need the context model, but it is not built" log is for builds without the model
+// only (ZYBCore.mm; the bridge is compiled with ZYB_LAYA_MODEL_BUILT from ZHIYI_LAYA), and only when one
+// of the three switches (issue #95: laya.rank, laya.compose, laya.next_words) needs the built-in model.
+// The start itself is asked what it logged. (No model is loaded: no session is made.)
 void test_laya_log_only_without_the_model() {
     CHECK(zyb::laya_model_built() == (ZYB_TEST_EXPECT_LAYA != 0));
-    CHECK(zyb::laya_enable_needs_log(true) == (ZYB_TEST_EXPECT_LAYA == 0));
-    CHECK(!zyb::laya_enable_needs_log(false));
-    for (const bool enabled : {true, false}) {
+    CHECK(zyb::laya_model_needs_log(true) == (ZYB_TEST_EXPECT_LAYA == 0));
+    CHECK(!zyb::laya_model_needs_log(false));
+    const std::pair<NSString*, bool> cases[] = {
+        {@"{\"laya\":{\"rank\":true,\"compose\":false,\"next_words\":false}}", true},
+        {@"{\"laya\":{\"rank\":false,\"compose\":true,\"next_words\":false}}", true},
+        {@"{\"laya\":{\"rank\":false,\"compose\":false,\"next_words\":true}}", true},
+        {@"{\"laya\":{\"rank\":false,\"compose\":false,\"next_words\":false}}", false},
+        // A config from before 1.9.1: enable is read as rank and compose; next_words keeps its own key.
+        {@"{\"laya\":{\"enable\":true,\"next_words\":false}}", true},
+        {@"{\"laya\":{\"enable\":false,\"next_words\":false}}", false},
+    };
+    for (const auto& [json, needed] : cases) {
         const std::string dir = make_socket_dir();
         NSString* user = make_user_dir();
-        write_text([user stringByAppendingString:@"default.json"],
-                   enabled ? @"{\"laya\":{\"enable\":true}}" : @"{\"laya\":{\"enable\":false}}");
+        write_text([user stringByAppendingString:@"default.json"], json);
         ZYBService* service = start_service(configuration(make_data_dir(), user, dir));
         CHECK(service != nil);
         if (service) {
-            CHECK([service coreForTesting]->logged_laya_not_built() == (enabled && ZYB_TEST_EXPECT_LAYA == 0));
+            CHECK([service coreForTesting]->logged_laya_not_built() == (needed && ZYB_TEST_EXPECT_LAYA == 0));
             [service stop];
         }
         remove_socket_dir(dir);
     }
+}
+
+// (13) server_app.cc 1.9.0: a language or method switch while the settings program is connected
+// (a subscriber) saves input_state.json after the writes queued before it, then tells the settings
+// program (a distributed notification; the hook here). Nothing without a subscriber.
+void test_input_switch_tells_the_settings() {
+    const std::string dir = make_socket_dir();
+    const std::string path = socket_path(dir);
+    NSString* user = make_user_dir();
+    ZYBServiceConfiguration* config = configuration(make_data_dir(), user, dir);
+    auto counter = std::make_shared<std::atomic<int>>(0);
+    std::atomic<int>& told = *counter;
+    config.inputStateSavedForTesting = ^{ counter->fetch_add(1); };
+    ZYBService* service = start_service(config);
+    if (!service) return;
+    NSString* state_file = [user stringByAppendingString:@"input_state.json"];
+    ZYBSession* session = [service createSessionWithCapabilities:0];
+
+    // No subscriber: a switch tells nobody.
+    CHECK([session switchInputMode:ZYBInputModeWubi].status == ZYBStatusOK);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(told.load() == 0);
+
+    RawSubscriber subscriber;
+    CHECK(subscriber.start(path));
+    CHECK(subscriber.wait_for(1, 5));
+    [[NSFileManager defaultManager] removeItemAtPath:state_file error:nil];
+    CHECK([session setLanguage:ZYBLanguageEnglish].status == ZYBStatusOK);
+    const auto deadline = Clock::now() + std::chrono::seconds(5);
+    while (told.load() == 0 && Clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(told.load() == 1);
+    // Saved before the notice: the settings program reads it then.
+    NSString* saved = [NSString stringWithContentsOfFile:state_file encoding:NSUTF8StringEncoding error:nil];
+    CHECK([saved containsString:@"\"language\""] && [saved containsString:@"\"en\""]);
+    // A method switch too.
+    CHECK([session switchInputMode:ZYBInputModePinyin].status == ZYBStatusOK);
+    const auto again = Clock::now() + std::chrono::seconds(5);
+    while (told.load() < 2 && Clock::now() < again) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(told.load() == 2);
+
+    [session end];
+    subscriber.stop();
+    must_finish("service stop", 10, [&] { [service stop]; });
+    CHECK(told.load() == 2);  // nothing at the stop
+    remove_socket_dir(dir);
 }
 
 struct Test {
@@ -1564,6 +1622,7 @@ const Test kTests[] = {
     {"control_failures_do_not_stop_typing", test_control_failures_do_not_stop_typing},
     {"socket_path_choice", test_socket_path_choice},
     {"laya_log_only_without_the_model", test_laya_log_only_without_the_model},
+    {"input_switch_tells_the_settings", test_input_switch_tells_the_settings},
 };
 
 }  // namespace

@@ -43,7 +43,7 @@ target_include_directories(zhiyi_bridge_control_test PRIVATE ${CMAKE_CURRENT_SOU
 target_compile_options(zhiyi_bridge_control_test PRIVATE -Wall -Wextra -Werror
                        -Wno-unused-lambda-capture -Wno-unused-parameter
                        -Wno-missing-field-initializers)
-# What the bridge was built with (laya_model_built, the laya.enable log).
+# What the bridge was built with (laya_model_built, the log when the settings need the model).
 target_compile_definitions(zhiyi_bridge_control_test PRIVATE ZYB_TEST_EXPECT_LAYA=$<BOOL:${ZHIYI_LAYA}>)
 add_test(NAME zhiyi_bridge_control_test COMMAND zhiyi_bridge_control_test)
 set_tests_properties(zhiyi_bridge_control_test PROPERTIES

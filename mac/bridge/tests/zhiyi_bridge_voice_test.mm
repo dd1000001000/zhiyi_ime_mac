@@ -14,6 +14,7 @@
 #include <zhiyi/vk_codes.h>
 
 #include <cxxime/data_path.h>
+#include <cxxime/profile_stats.h>
 
 #include "ZYBDataMove.h"
 #include "fake_recognizers.h"
@@ -80,7 +81,7 @@ std::string write_user_settings(const std::string& user_dir) {
                               withIntermediateDirectories:YES
                                                attributes:nil
                                                     error:nil];
-    voice_test::write_file(user_dir + "default.json", "{\"laya\":{\"enable\":false}}");
+    voice_test::write_file(user_dir + "default.json", "{\"laya\":{\"rank\":false,\"compose\":false,\"next_words\":false}}");
     return user_dir;
 }
 
@@ -259,8 +260,13 @@ void test_voice() {
         CHECK(g_mic.push(fake::sound(1.0)));
         CHECK(box.press_voice_key());
         CHECK(!g_mic.is_open());
+        const std::string stats_before = cxxime::ProfileStats::instance().to_json().dump();
         ZYBVoiceStatus* done = box.finished();
         CHECK(done.state == ZYBVoiceStateDone && done.text.length > 0);
+        // Issue #78 (server_app.cc VOICE_STATUS): the text handed over is counted for the Profile
+        // page, as typed by voice.
+        const std::string stats_after = cxxime::ProfileStats::instance().to_json().dump();
+        CHECK(stats_after != stats_before && stats_after.find("\"voice\"") != std::string::npos);
         ZYBVoiceStatus* again = [box.session takeVoiceStatus];
         CHECK(again.state == ZYBVoiceStateIdle && again.text.length == 0);
 

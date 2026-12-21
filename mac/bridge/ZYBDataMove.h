@@ -123,7 +123,8 @@ constexpr std::uint64_t kSpareBytes = 64ull * 1024 * 1024;
 // (the write probe and a folder it had to make are removed again).
 Check check(const Context& context, const std::string& chosen, bool to_default, Mode mode);
 
-// Something the input method keeps in `dir` (default.json, the learning files, input_state.json),
+// Something the input method keeps in `dir` (default.json, the learning files, input_state.json,
+// and since 1.9.0 the Traditional and 粵拼 dictionary files and profile_stats.json),
 // and no ".zhiyi-incomplete" (a copy into it that did not finish).
 bool has_zhiyi_data(const std::string& dir);
 // Bytes of the regular files under `dir` (links are not followed).

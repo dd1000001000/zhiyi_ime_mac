@@ -78,12 +78,14 @@ bool decode_presentation(const ProcessKeyResult& result, DecodedPresentation* ou
         cxxime::preedit_presentation_flag(cxxime::PreeditPresentationFlag::AuxError);
     constexpr std::uint32_t kNoHighlightFlag =
         cxxime::preedit_presentation_flag(cxxime::PreeditPresentationFlag::NoHighlight);
+    constexpr std::uint32_t kCompositionOnlyFlag =
+        cxxime::preedit_presentation_flag(cxxime::PreeditPresentationFlag::CompositionOnly);
     if (result.converted_prefix_bytes > result.preedit_cursor || focused_start > focused_end ||
         focused_start < result.converted_prefix_bytes || focused_end > preedit.size() ||
         !valid_text(preedit) || preedit.size() >= kPreeditFieldSize ||
         (result.preedit_presentation_flags &
          ~(kSyllableBoundaryFlag | kLetterLabelsFlag | kAuxSuffixFlag | kAuxErrorFlag |
-           kNoHighlightFlag)) != 0) {
+           kNoHighlightFlag | kCompositionOnlyFlag)) != 0) {
         return false;
     }
     // The aux suffix, as engine_response.cpp checks it: flag and length together (AuxError only
@@ -100,6 +102,7 @@ bool decode_presentation(const ProcessKeyResult& result, DecodedPresentation* ou
     out->has_syllable_boundaries =
         (result.preedit_presentation_flags & kSyllableBoundaryFlag) != 0;
     out->letter_labels = (result.preedit_presentation_flags & kLetterLabelsFlag) != 0;
+    out->composition_only = (result.preedit_presentation_flags & kCompositionOnlyFlag) != 0;
 
     // The logical preedit: the display one without the boundary apostrophes after the converted
     // prefix (they are the engine's marks, not typed). `logical_offsets` maps a byte of the display
@@ -519,6 +522,12 @@ KeyDispatchOutput dispatch_set_chinese_mode(SessionManager& sessions, uint32_t s
                          decode_process_key_result(sessions.set_chinese_mode(session_id, chinese_mode)));
 }
 
+KeyDispatchOutput dispatch_set_language(SessionManager& sessions, uint32_t session_id,
+                                        cxxime::LanguageCommand language) {
+    return with_expanded(sessions, session_id,
+                         decode_process_key_result(sessions.set_language(session_id, language)));
+}
+
 StatusOutput dispatch_get_status(SessionManager& sessions, uint32_t session_id) {
     return status_output(sessions.get_ime_status(session_id));
 }
@@ -542,13 +551,29 @@ StatusOutput dispatch_switch_input_mode(SessionManager& sessions, uint32_t sessi
 
 StatusOutput dispatch_set_input_style(SessionManager& sessions, uint32_t session_id,
                                       uint32_t bits) {
-    // Bit 1 with bit 0 is English word completion; without bit 0 it was the initials style, which
-    // Windows 1.8.3 removed (#79): it reads as full pinyin.
-    return status_output(
-        (bits & 1u) != 0
-            ? sessions.set_english_style(session_id, (bits & 2u) != 0)
-            : sessions.set_pinyin_style(session_id, (bits & 4u) != 0 ? cxxime::PinyinStyle::kShuangpin
-                                                                      : cxxime::PinyinStyle::kFull));
+    // server_app.cc SET_INPUT_STYLE, in its order. Bit 1 with bit 0 is English word completion;
+    // without bit 0 it was the initials style, which Windows 1.8.3 removed (#79): full pinyin.
+    const uint32_t table = bits >> 8;
+    if ((bits & 32u) != 0 && table >= cxxime::kStatusTableCount) {
+        StatusOutput out;  // a table this build does not know
+        out.status = cxxime::IPCStatus::ERR_UNKNOWN_COMMAND;
+        return out;
+    }
+    if ((bits & 1u) != 0) {
+        return status_output(sessions.set_english_style(session_id, (bits & 2u) != 0));
+    }
+    if ((bits & 32u) != 0) {
+        return status_output(
+            sessions.set_traditional_method(session_id, cxxime::kStatusTableMethods[table]));
+    }
+    if ((bits & 8u) != 0) {
+        return status_output(sessions.set_traditional_method(session_id, "zhuyin"));
+    }
+    if ((bits & 16u) != 0) {
+        return status_output(sessions.set_traditional_method(session_id, "jyutping"));
+    }
+    return status_output(sessions.set_pinyin_style(
+        session_id, (bits & 4u) != 0 ? cxxime::PinyinStyle::kShuangpin : cxxime::PinyinStyle::kFull));
 }
 
 StatusOutput dispatch_sync_caps_lock(SessionManager& sessions, uint32_t session_id,

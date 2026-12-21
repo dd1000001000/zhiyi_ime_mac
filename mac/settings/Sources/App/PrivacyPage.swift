@@ -11,6 +11,8 @@ struct PrivacyPage: View {
     @State private var confirmCollect = false
     @State private var confirmDelete = false
     @State private var deletedNotice = false
+    @State private var confirmClearProfile = false
+    @State private var profileCleared = false
 
     var body: some View {
         PageScaffold(title: text.tr("nav.privacy")) {
@@ -27,6 +29,18 @@ struct PrivacyPage: View {
                 if let url = URL(string: text.tr("privacy.doc_url")) {
                     WebLink(text.tr("privacy.doc_link"), destination: url)
                 }
+            }
+            // Issue #78: the Profile page's counts. Off keeps them; the button clears them through the
+            // input method (it is the one that writes the file).
+            Section(text.tr("privacy.card_profile")) {
+                HintedToggle(title: text.tr("profile.enabled"), hint: text.tr("privacy.profile_what"),
+                             isOn: model.boolBinding("profile.enabled"))
+                    .searchAnchor("profile-stats")
+                Button(text.tr("privacy.clear_profile"), role: .destructive) {
+                    profileCleared = false
+                    confirmClearProfile = true
+                }
+                if profileCleared { HintText(text.tr("privacy.profile_cleared")) }
             }
             Section(text.tr("privacy.card_records")) {
                 HStack {
@@ -50,6 +64,13 @@ struct PrivacyPage: View {
         .confirmationDialog(text.tr("privacy.delete_confirm"), isPresented: $confirmDelete, titleVisibility: .visible) {
             Button(text.tr("privacy.delete_logs"), role: .destructive) {
                 Task { if await model.perform(.deleteExperienceRecords) { deletedNotice = true } }
+            }
+            Button(text.tr("button.cancel"), role: .cancel) {}
+        }
+        .confirmationDialog(text.tr("privacy.clear_profile_confirm"), isPresented: $confirmClearProfile,
+                            titleVisibility: .visible) {
+            Button(text.tr("privacy.clear_profile"), role: .destructive) {
+                Task { if await model.perform(.clearProfileStats) { profileCleared = true } }
             }
             Button(text.tr("button.cancel"), role: .cancel) {}
         }

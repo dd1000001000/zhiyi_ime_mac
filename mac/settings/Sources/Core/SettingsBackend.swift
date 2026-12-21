@@ -17,6 +17,9 @@ enum SettingsAction: Equatable, Sendable {
     case clearLearningData
     /// "Delete all records" of the Privacy page.
     case deleteExperienceRecords
+    /// "Clear statistics" of the Privacy page (issue #78): the input method forgets the Profile
+    /// page's counts and deletes profile_stats.json (lexicon operation clear_profile_stats).
+    case clearProfileStats
 }
 
 protocol SettingsBackend: Sendable {

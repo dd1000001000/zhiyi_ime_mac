@@ -81,6 +81,11 @@ struct DecodedPresentation {
     std::size_t corrected_end_bytes = 0;
     bool has_syllable_boundaries = false;
     bool letter_labels = false;  // V mode: candidates labelled a, b, c ...
+    // PR #88 (PreeditPresentationFlag::CompositionOnly): nothing to offer but the text typed
+    // (English begun by Shift+letter, Zhuyin while its window is shut). Sent only to a session
+    // made with kClientCapabilityCompositionOnly; the shell then shows no candidate window while
+    // the marked text shows the typing.
+    bool composition_only = false;
     // The aux codes (PreeditText::aux_suffix) match no candidate: nothing is highlighted and
     // Enter commits the typed text.
     bool aux_error = false;
@@ -296,6 +301,12 @@ KeyDispatchOutput dispatch_focus_out(SessionManager& sessions, uint32_t session_
 KeyDispatchOutput dispatch_refresh_candidates(SessionManager& sessions, uint32_t session_id);
 KeyDispatchOutput dispatch_set_chinese_mode(SessionManager& sessions, uint32_t session_id,
                                             bool chinese_mode);
+// Issue #62 SET_LANGUAGE: Simplified, English, Traditional, or the next ticked language (kNext,
+// as a tapped Shift). Answered like SET_CHINESE_MODE: the letters being typed are committed as
+// they are. A language that is not ticked (or Traditional without its data) changes nothing; an
+// unknown value is left to the session manager, which changes nothing either.
+KeyDispatchOutput dispatch_set_language(SessionManager& sessions, uint32_t session_id,
+                                        cxxime::LanguageCommand language);
 
 // Requests that answer with the switch states only.
 struct StatusOutput {
@@ -309,9 +320,12 @@ StatusOutput dispatch_toggle_shape(SessionManager& sessions, uint32_t session_id
 StatusOutput dispatch_toggle_punct(SessionManager& sessions, uint32_t session_id);
 StatusOutput dispatch_switch_input_mode(SessionManager& sessions, uint32_t session_id,
                                         cxxime::InputMode mode);
-// SET_INPUT_STYLE: bit 0 English style (bit 1: word completion); else the pinyin style, bit 2
-// shuangpin, none full pinyin. Bit 1 without bit 0 was the initials style, which Windows 1.8.3
-// removed (#79): it reads as full pinyin.
+// SET_INPUT_STYLE (server_app.cc 1.9.0): bit 0 English style (bit 1: word completion); bit 5
+// Traditional's table method cxxime::kStatusTableMethods[bits >> 8] (issue #76 S11; a number
+// of kStatusTableCount or more is ERR_UNKNOWN_COMMAND and changes nothing); bit 3 Traditional's
+// zhuyin, bit 4 its 粵拼 (issue #62); else the pinyin style, bit 2 shuangpin, none full pinyin.
+// Bit 1 without bit 0 was the initials style, which Windows 1.8.3 removed (#79): it reads as
+// full pinyin. In that order: the first bit set decides.
 StatusOutput dispatch_set_input_style(SessionManager& sessions, uint32_t session_id,
                                       uint32_t bits);
 // The Caps Lock state the system reports (SYNC_CAPS_LOCK), as modifier bits (0x08).

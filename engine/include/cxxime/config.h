@@ -9,6 +9,7 @@
 #include <vector>
 
 #include <cxxime/diagnostics_config.h>
+#include <cxxime/input_methods.h>
 #include <cxxime/ipc_protocol.h>
 #include <cxxime/keyboard_shortcut.h>
 #include <cxxime/punct_types.h>
@@ -94,10 +95,13 @@ struct Config {
     // engine.auto_space (issue #28): in English mode, and for learning-mode translations, a word
     // of a language written with spaces (learning.space_languages; English words are "en")
     // committed with a number, the mouse or Enter gets a space after it. Committed with Space or
-    // a punctuation mark it gets that mark either way. In Chinese input (user 2026-12-11, with
-    // "en" among the languages: english_spaced) an English word gets one space between it and a
-    // Chinese character or another English word next to it (我用 python 写代码; word_gap.h).
+    // a punctuation mark it gets that mark either way.
     bool auto_space = true;
+    // Issue #62: in Chinese input (user 2026-12-11, with "en" among the languages: mixed_spaced) an
+    // English word gets one space between it and a Chinese character or another English word next
+    // to it (我用 python 写代码; word_gap.h). Not a key of its own: the pinyin method's mixed_space
+    // (methods.<language>.<method>.mixed_space), from engine.auto_space in a file without "methods".
+    bool mixed_space = true;
     // engine.emoji_candidates: on the pinyin pages, symbols and emoji follow the words they stand for
     // (上 then ↑, 笑 then 😄; symbols.json "symbol_words" (#59, hand-written, first) and "emoji_words"):
     // no limit per word, at most page_size / 2 a page, the rest open the next page (later_pages.h).
@@ -108,6 +112,32 @@ struct Config {
     bool wubi_commit_first_on_fifth_key = true;  // Commit the first choice before code 5.
     bool wubi_restart_on_fifth_after_miss = true;
     bool wubi_code_hint = false;  // Show the shortest remaining Wubi code in candidates.
+    // engine.wubi_pinyin_lookup: Wubi 86's temporary pinyin (` then pinyin, issue #76). The package
+    // file has it (true); a whole user file from before 1.9 (it has engine.wubi_auto_commit) does
+    // not, and reads as false (load_input_methods), so ` keeps typing · there.
+    bool wubi_pinyin_lookup = true;
+    // Issue #76: the settings of the table method in use (Wubi 86's in the base configuration;
+    // method_config puts another table's) and the table's own properties. The engine reads these;
+    // the wubi_* fields above stay in step with Wubi 86's for the code that reads them.
+    TableOptions table;
+    TableTraits table_traits;
+    // tables.import_max_entries / tables.import_max_bad_ratio: an imported table with more entries,
+    // or a larger share of lines that cannot be read, is refused (SHAPE_DESIGN §2).
+    int tables_import_max_entries = 1000000;
+    double tables_import_max_bad_ratio = 0.05;
+    // tables.import_utf8_bad_ratio: a UTF-8 table file with a smaller share of broken lines is still
+    // read as UTF-8 (those lines are bad lines), not as GB18030 / Big5.
+    double tables_import_utf8_bad_ratio = 0.01;
+    // tables.import_full_code_share: an imported table counts as an N-key table for its
+    // auto-commit defaults when at least this share of its codes have N keys or fewer.
+    double tables_import_full_code_share = 0.95;
+    // tables.pinyin_lookup_candidates: how many candidates temporary pinyin lists for its pages
+    // (whole-input words of the pinyin dictionary, each with its code in the table).
+    int tables_pinyin_lookup_candidates = 100;
+    // tables.auto_word_min_chars / tables.auto_word_max_chars: 造词 by typing (table_words.h) makes a
+    // word of this many single characters committed one after another from a table.
+    int tables_auto_word_min_chars = 2;
+    int tables_auto_word_max_chars = 4;
     bool candidate_learning = true;   // self-learning: picked candidates move up
     // User experience improvement program, two opt-in tiers (experience_log.h,
     // docs/privacy.md): privacy.experience_program logs versions, settings and health;
@@ -121,6 +151,16 @@ struct Config {
     // passes --autostart and the server exits at once when this is off); otherwise the input
     // method starts it the first time it is switched to.
     bool autostart = true;
+    // Issue #78: the counts of the Profile page (profile_stats.h, docs/privacy.md). On by default;
+    // off stops counting and keeps the file.
+    struct ProfileConfig {
+        bool enabled = true;
+        int keep_days = 400;      // days kept in profile_stats.json
+        int flush_seconds = 60;   // written at most this often while something changed
+        // The models' time per call is counted in buckets: < 2 ms, < 5 ms, ..., >= 500 ms.
+        std::vector<int> latency_bounds_ms = {2, 5, 10, 20, 50, 100, 200, 500};
+    };
+    ProfileConfig profile;
     // Learning mode (docs/learning-mode.md): the language of the translations shown after
     // Chinese and English candidates; empty: none. A language pack must be installed.
     std::string chinese_gloss_target;  // en ja ko fr de es ru
@@ -130,6 +170,8 @@ struct Config {
     std::vector<std::string> translation_space_languages = {"en", "ko", "fr", "de", "es", "ru"};
     // engine.auto_space for English words: on, and "en" among learning.space_languages.
     bool english_spaced() const;
+    // mixed_space for English words in Chinese input: on, and "en" among learning.space_languages.
+    bool mixed_spaced() const;
     // learning.digits_type_translation: 1..9 type the translation and Ctrl+1..9 the candidate
     // itself (Ctrl+1..9 type the translation by default).
     bool digits_type_translation = false;
@@ -165,6 +207,40 @@ struct Config {
     // "horizontal" without the user having chosen it (there was no setting), so load_user keeps
     // the default (vertical) for them.
     bool learning_section_loaded = false;
+    // Issue #62: the languages and each input method's own settings ("languages", "methods";
+    // input_methods.h). The flat fields here (fuzzy_pinyin, advanced.aux_code*, english.mixed_in_*,
+    // mixed_space, shuangpin_scheme, the wubi_* options, english.correction, auto_space) are
+    // Simplified full pinyin's (Simplified shuangpin's scheme, Wubi's, English words') settings;
+    // method_config puts another method's on them.
+    InputMethodsConfig input_methods;
+    // The Chinese script of a configuration from method_config (the base configuration: kHans).
+    Language script = Language::kHans;
+    // The method id of a configuration from method_config ("full" for the base configuration).
+    std::string method = "full";
+    // PR #88: what Shift+letter does with nothing typed (PinyinMethodSettings::shift_letter of the
+    // pinyin method in use; "english" for table methods, as before 1.9). Not a key of its own.
+    std::string shift_letter = "english";
+    // Tunables of zhuyin and jyutping (data/default.json "zhuyin" / "jyutping"; not in Settings).
+    // zhuyin.tone_relax: tones that leave no candidate are ignored. A candidate whose characters do not
+    // take the first tone a Space typed (tones optional): zhuyin.space_tone_demote places down in the
+    // engine's order, zhuyin.space_tone_penalty off its score in the model's word choice (0: not at
+    // all). jyutping.lazy_penalty: score
+    // taken off a reading matched through a lazy pair; jyutping.colloquial_boost: score added to a
+    // colloquial Cantonese word with 粵語口語優先 on.
+    bool zhuyin_tone_relax = true;
+    int zhuyin_space_tone_demote = 3;
+    double zhuyin_space_tone_penalty = 2.0;
+    // zhuyin.pick_max_syllables: the longest word Down lists at the caret (Z5); zhuyin.pick_char_limit:
+    // how many characters it lists for one syllable (逐字式 pages its own list).
+    int zhuyin_pick_max_syllables = 4;
+    int zhuyin_pick_char_limit = 60;
+    double jyutping_lazy_penalty = 1.5;
+    double jyutping_colloquial_boost = 0.8;
+    // zh_hant.extension_extra_chars (data/default.json; not in Settings): Traditional's pinyin methods
+    // (full, shuangpin, zhuyin, jyutping) list a word longer than the syllables typed only when it goes
+    // on by at most this many characters (頭髮上 for "toufa", not 頭髮花白; 我哋 for "ngodei", not
+    // 我哋食咩好). -1: no limit (Simplified's lists have none).
+    int hant_extension_extra_chars = 1;
     // Fuzzy pinyin: master switch and the enabled pairs (FuzzyGroup bits, spellings_index.h).
     bool fuzzy_pinyin = false;
     uint16_t fuzzy_groups = 0;
@@ -175,6 +251,25 @@ struct Config {
     // than the same keys as typed by more than this (ln). Larger = fewer corrections; 0-100
     // (100: in practice none). No control in the settings program (maintainer 2026-12-11: 18).
     double typo_composer_weight = kTypoComposerWeight;
+    // How many whole-input sentences the composer wrote lead the first page of pinyin (issue #80,
+    // #89; Engine move_extra_sentences_back); the others go after the parts of the input. No control
+    // in the settings program.
+    // engine.shown_sentences: at most this many when the last syllable is typed in full and the
+    // input is shorter than long_input_syllables (and at most kSentencesPerReading of one reading); 1-12.
+    int shown_sentences = 5;
+    // engine.unfinished_sentence_gap: the last syllable not typed in full (the last letters only
+    // begin one or two, "womenquchifanb", "...zaitl"), or a long input (long_input_syllables): one sentence, and a second only when its
+    // composer score (ln) is at most this much below the first's (as librime's
+    // sentence_cutoff_threshold); 0 = never a second; the others open the second page. 0-20.
+    double unfinished_sentence_gap = 1.5;
+    // engine.long_input_syllables: an input typed in full of at least this many syllables (the fewest
+    // any reading has; "womenquchifan" 5) gets the same one or two sentences (owner 2026-12-19, #89);
+    // a shorter one keeps engine.shown_sentences. 0 = off; 0-30. Not for Wubi or English.
+    int long_input_syllables = 4;
+    // engine.unfinished_prefix_sentence: in that state, the sentence of the syllables typed in full
+    // right after the whole-input sentences: the first one's characters for them (我们去吃饭 of
+    // 我们去吃饭吧 for "womenquchifanb").
+    bool unfinished_prefix_sentence = true;
 
     // Older versions' "initial_state" (width and punctuation a new session started with). The
     // server now saves the current state in input_state.json and reads these only when that file
@@ -235,7 +330,7 @@ struct Config {
     // (the voice input overlay). Empty otherwise.
     std::shared_ptr<const Config> unskinned_config;
 
-    // User model plugins (docs/model-plugins.md, experimental): programs under
+    // User model plugins (docs/model-plugins.md, off by default): programs under
     // <user data>\plugins that the server runs. Each needs the user's consent, kept on this
     // machine only (not here, so a backup never carries it).
     struct PluginsConfig {
@@ -332,7 +427,20 @@ struct Config {
     // 1.6.5 the CPU only: laya.device and laya.min_gpu_memory_mb are gone, the installer ships
     // only the one graph below).
     struct LayaConfig {
-        bool enable = true;
+        // Issue #95: three independent switches (Settings > General), each for the built-in model and the
+        // plugin chosen for its scenario (model_provider.h): rank = pick words by the context (the star, the
+        // model's order; off: the table / dictionary / learned order), compose = the model's sentences for long
+        // input (off: the dictionary composer's alone), next_words (below) = next words after a commit. The
+        // model is loaded only when one of them needs it (laya_needs). Before 1.9.1 one switch laya.enable
+        // held rank and compose (and next_words with them); a config with it and without these keys is
+        // migrated on load (config.cc).
+        bool rank = true;
+        bool compose = true;
+        // Issue #95: where the word the model (or the rank plugin) picks by the context goes, the star:
+        // 1 = first (as always); 2 = second when it is not the engine's own first word, which then stays
+        // first (Space still commits it); a pick that is the engine's first stays first. Words only, not
+        // sentences or next words (place_word_pick, laya_rerank.h). Other values read as 1.
+        int promote_position = 1;
         std::string model_dir = "laya";        // relative to the server executable's directory
         std::string onnx = "laya.int8g.onnx";
         int min_candidates = 2;   // fewer comparable candidates: keep the translator's order
@@ -457,7 +565,16 @@ struct Config {
         // 79 MB), weight tuned on choice2 dev; end to end with continuation_rerank (bench
         // e2e_choice2.py, new test set): Chinese words 86.2 -> 87.6%, long input 67.2 -> 74.5%.
         std::string ngram = "ngram/zh.ngram";
+        // Issue #62 P17: Traditional's word n-gram (ngram-ml-1024, all Taiwan forms: the candidates and the context
+        // are put in Taiwan forms before it reads them), used as laya.ngram is (ngram_weight_hant,
+        // model_sentence_ngram_weight) under Traditional. Loaded only while Traditional is ticked (or in use);
+        // "" or a missing file: Traditional goes without an n-gram.
+        std::string ngram_hant = "ngram/zh-Hant.ngram";
         double ngram_weight = 1.0;
+        // Issue #62 P17: ngram_weight under Traditional (with ngram_hant). Tuned on the Traditional pinyin dev rows
+        // (bench/data/ml/dev/zh_hant_luna_pinyin.jsonl, 1000 rows, tools/laya_smoke/hant_eval): without the n-gram
+        // 83.5%, weight 0.5 85.0, 0.7 85.2, 1.0 84.1 (Simplified's 1.0 is too much for it).
+        double ngram_weight_hant = 0.5;
         // With the n-gram loaded the pinyin word choice runs with nothing before the caret too
         // (the model alone has nothing to go on there; with the n-gram, bench neutral set rows
         // without context 72.2 -> 80.6).
@@ -487,6 +604,9 @@ struct Config {
         // compose_lm_weight 0.5 kept after tuning (dev/feather1206_ime/tune/TUNE.md: 0.7 within noise, 0.3 a
         // little worse).
         double compose_lm_weight = 0.5;
+        // Issue #62 P17: the same under Traditional (the composition then reads the <zh-Hant> tag; the model card's
+        // 0.3 for Traditional pinyin, Zhuyin and Jyutping).
+        double compose_lm_weight_hant = 0.3;
         int compose_beam = 8;
         int compose_sentences = 8;
     };
@@ -544,6 +664,20 @@ struct Config {
         std::string aux_code_key = "`";               // ` | /  (never ; ' or \)
         std::string aux_code_match = "last";          // last | any (which characters are looked at)
         bool aux_code_show = false;    // a single character's code after it in the list
+        // Issue #93 (docs/aux-code.md), shuangpin only. aux_direct: an odd key count also reads
+        // as the code and one aux letter at the end (vfj = zhen + j); its best candidates go in after
+        // the first. aux_gather_key ("/" or "`", never aux_code_key): typed after two aux
+        // letters it reads them as the last syllable's code (Xiaohe shape vfjb/). Off by default.
+        bool aux_direct = false;
+        std::string aux_gather_key = "/";
+        // How many candidates of that reading go in right after the first (0-3; not in Settings).
+        int aux_direct_slots = 2;
+        // The time that reading may take on a key (ms, 0-100; 0: the key's own deadline only); past
+        // it the key shows the usual page (not in Settings).
+        int aux_direct_budget_ms = 8;
+        // Not that reading past this many keys (0: no limit; not in Settings): on long input it rarely
+        // ends within its time and rarely changes the page.
+        int aux_direct_max_keys = 15;
         // Issue #57: long pinyin's pages after the first list the input's parts (words, the first
         // syllable's characters, the first sentence without its last word); not in Settings.
         bool later_page_segments = true;
@@ -551,9 +685,15 @@ struct Config {
     AdvancedConfig advanced;
 
     // Settings' custom punctuation (issue #43, punctuation.h, docs/punctuation.md): the keys set
-    // differently from data/punctuation.json, one entry per key. Written as one JSON array so a
-    // settings file replaces the whole list.
+    // differently from the language's default table, one entry per key. Written as one JSON array
+    // so a settings file replaces the whole list. Issue #62 (owner 2026-12-18): one table per
+    // language. punctuation.keys: Simplified's (as before 1.9); punctuation.zh_hant.keys:
+    // Traditional's, a copy of Simplified's while no file read had it (the migration);
+    // punctuation.en.keys: English's. punctuation_keys() in punctuation.h picks one.
     std::vector<PunctuationKeyConfig> punctuation;
+    std::vector<PunctuationKeyConfig> punctuation_hant;
+    std::vector<PunctuationKeyConfig> punctuation_en;
+    bool punctuation_hant_loaded = false;  // a layer read had punctuation.zh_hant
     // Issue #63 ("punctuation": {"auto_pair"}, auto_pair.h): an opening symbol is typed with its
     // closing one, the caret between them, where the text around the caret can be read.
     bool punctuation_auto_pair = false;

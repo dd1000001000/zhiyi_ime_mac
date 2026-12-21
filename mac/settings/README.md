@@ -17,7 +17,7 @@ tests of this folder do not show.
 Sources/Core/   Foundation + Combine only (no SwiftUI): the model and the logic of the controls
 Sources/App/    SwiftUI and AppKit: the window, the pages, `--selftest` (Bindings.swift is also built
                 into the tests; the rest compiles and is smoke-run by --selftest)
-Resources/      ui.mac.zh-CN.json, ui.mac.en-US.json: the macOS overlay of the strings
+Resources/      ui.mac.zh-CN.json, ui.mac.en-US.json, ui.mac.zh-TW.json: the macOS overlay of the strings
 Tests/          test runner and tests of Sources/Core (no XCTest); Tests/interop/: the C++ test server
                 and the C++ phrase file and switch key oracles, and stand-ins for llama-server and
                 zhiyi-asr-worker;
@@ -59,7 +59,13 @@ passed in `ZHIYI_PHRASE_ORACLE`; without it the test program says SKIPPED), buil
 oracle `<build>/switch-key-oracle` from `settings/switch_keys.cc`, the engine's configuration reader
 (as they are) and `Tests/interop/switch_key_oracle.cc` (`ZHIYI_SWITCH_KEY_ORACLE`, the same way),
 build the pack and punctuation oracles the same way (below, "Language packs and models" and
-"Custom punctuation"), build the stand-ins of the trial runs `<build>/trial-llama-server`
+"Custom punctuation"), the input oracle `<build>/input-oracle` from `settings/input_view_model.cc`
+(with `aux_code_data.h`, `settings_view_model.h`, all three and `settings/switch_keys.cc` byte for
+byte v1.9.1's) and `Tests/interop/input_oracle.cc` (`ZHIYI_INPUT_ORACLE`), and `<build>/zhiyi-table`
+from `tools/zhiyi_table` (`ZHIYI_TABLE_TOOL`). The table tool and the switch key, punctuation and
+input oracles are the comparisons with the C++ the Swift ports: when their sources are in the tree
+and they do not build, the run FAILS (with the end of the build log); only sources that are not in
+the tree are a skip, printed in a box of asterisks. Build the stand-ins of the trial runs `<build>/trial-llama-server`
 (`Tests/interop/trial_llama_server.cc`) and `<build>/trial-asr-worker`
 (`mac/voice/worker/worker_loop.cc` as it is, `Tests/interop/trial_asr_worker.cc`, and the sound
 cut out of `engine/src/voice_recognizer.cc`; `ZHIYI_TRIAL_LLAMA`, `ZHIYI_TRIAL_WORKER`; SKIPPED
@@ -147,14 +153,15 @@ not guessed: the window says it could not load (`EINVAL`).
 | `Core/LearningLogic.swift` | the Learning page's menus, preview, notes, translator controls, and what a download or removal changes in the settings (`LearningController`) |
 | `Core/VoiceLogic.swift` | the Voice input page: the two model rows, notes, the way to the Microphone pane, and what a download or removal changes in the settings (`VoiceController`) |
 | `Core/MyWordsFile.swift` | My words to a file and back: the exported text, the file's encodings, the boxes an import is added in (below, "My words") |
-| `Core/SchemeKeyboard.swift` | the legends of the General page's shuangpin keyboard, from zhiyi-scheme's key map (below, "Input schemes") |
+| `Core/SchemeKeyboard.swift` | the legends of a shuangpin panel's keyboard, from zhiyi-scheme's key map (below, "Input schemes") |
 | `Core/UpdateManifest.swift`, `UpdateFeed.swift` | the application's own releases: the signed `latest-mac.json`, where it is, fetching the package (below, "Updates") |
 | `Core/UpdateStore.swift`, `UpdateLogic.swift` | the skipped and pending versions and the downloads; what the Updates page does (`UpdateController`) |
 | `Core/GlossaryReader.swift` | looking a word up in a language pack, for the preview (a port of `cxxime::Glossary`) |
 | `Core/SwitchKeys.swift` | the switch keys: the rules of `shared/src/keyboard_shortcut.cc`, the boxes of `settings/switch_keys.cc`, what is written (below, "Switch keys") |
 | `Core/KeyRecording.swift`, `SwitchKeysLogic.swift` | one recording of a key from the keyboard's events; what the card does and says (`SwitchKeysEditor`, `SystemShortcutAdvice`) |
 | `Core/Punctuation.swift`, `PunctuationLogic.swift` | custom punctuation: the engine's rules; what the table does and writes (below, "Custom punctuation") |
-| `App/*.swift` | `SettingsApp` (launcher; `AppDelegate` owns the model and saves before quitting), `RootView`, one `<Name>Page.swift` per page, `Bindings`, `Components`, `GlassTheme` (the glassy window), `SelfTest`; `BackupViews` (the backup card: file dialogs and questions), `WordListViews` (the word lists page), `MyWordsViews` (the Add words and Edit dialogs), `PhraseViews` (the phrase list and its dialog), `SwitchKeyViews` (the switch key card of the Keys and Voice input pages), `LearningViews` (the Learning page's language menus, preview, pack rows, built-in translator and alerts), `VoiceViews` (the Voice input page's notes, model rows and microphone card), `ShuangpinKeyboardView` (the General page's keyboard), `SkinViews` (the skin list and its questions), `SchemeViews` (the Import and Manage buttons, the manager and its questions), `SearchViews` (the sidebar with the search box, the results, the mark on a row), `ModelsViews` (the Models page's rows, installed list and questions), `UpdateViews` (the Updates page's check and new version, and the reminder), `KeyRecorder` (the event monitor of a recording box) and `PunctuationViews` (the custom punctuation card and its table); `GuidePage`, `GuideViews` (the setup guide), `SystemInputSources` (reading the input sources), `DiagnosticsViews` (the About page's diagnostics card), `SystemFacts` (what the diagnostics ask the system) |
+| `Core/TableLogic.swift`, `TableTool.swift` | the shape-code tables: what a table's panel and the import do; the client of zhiyi-table (below, "Shape-code tables") |
+| `App/*.swift` | `SettingsApp` (launcher; `AppDelegate` owns the model and saves before quitting), `RootView`, one `<Name>Page.swift` per page, `Bindings`, `Components`, `GlassTheme` (the glassy window), `SelfTest`; `BackupViews` (the backup card: file dialogs and questions), `WordListViews` (the word lists page), `MyWordsViews` (the Add words and Edit dialogs), `PhraseViews` (the phrase list and its dialog), `SwitchKeyViews` (the switch key card of the Keys and Voice input pages), `LearningViews` (the Learning page's language menus, preview, pack rows, built-in translator and alerts), `VoiceViews` (the Voice input page's notes, model rows and microphone card), `ShuangpinKeyboardView` (a shuangpin panel's keyboard), `InputPanels` (the Languages & input page's list and sub-pages), `SkinViews` (the skin list and its questions), `SchemeViews` (the Import and Manage buttons, the manager and its questions), `SearchViews` (the sidebar with the search box, the results, the mark on a row), `ModelsViews` (the Models page's rows, installed list and questions), `UpdateViews` (the Updates page's check and new version, and the reminder), `KeyRecorder` (the event monitor of a recording box), `PunctuationViews` (the custom punctuation card and its table) and `TableViews` (a table's panel, the import sheet, the add-word sheet); `GuidePage`, `GuideViews` (the setup guide), `SystemInputSources` (reading the input sources), `DiagnosticsViews` (the About page's diagnostics card), `SystemFacts` (what the diagnostics ask the system) |
 
 A change to one page touches its `App/<Name>Page.swift` and `Core/Schema<Area>.swift`. Still shared
 by all pages: `PageLogic.swift` (`ControlRules`), `PageRegistry.swift`, the strings files and the
@@ -162,21 +169,38 @@ tables in the tests.
 
 ### The pages
 
-Sidebar: General, Skins, Fuzzy pinyin, Keys, Dictionaries, Word lists (with My words), Quick
-phrases, Voice input, Learning, Models, Advanced, Privacy, Updates, Setup guide, About (the order of
-the Windows 1.8.2 window; the setup guide is the Mac's own). The search box is above them.
+Sidebar: Languages & input, General, Skins, Keys, Dictionaries, Word lists (with My words), Quick
+phrases, Voice input, Learning, Models, Advanced, Profile, Privacy, Updates, Setup guide, About (the
+order of the Windows 1.9.0 window; the setup guide is the Mac's own). The search box is above them.
 
-Connected to configuration keys: General (input style, shuangpin scheme, aux codes and their
-scheme, English word mode and correction, auto space, English words inside pinyin sentences,
-emoji, the window's theme, interface language), Skins (the skin, the candidate box's colors, font
+Profile (Windows 1.9.0, #78; `ProfileLogic.swift`, `ProfileController.swift`, `ProfilePage.swift`,
+`ProfileViews.swift`): the counts of the input method's `profile_stats.json`, read from the data folder
+it says it uses (as the phrases), at most 64 MB: the account's name (`NSFullUserName`, else
+`NSUserName`) and day of use, the totals and streaks, the year's heatmap (daily, weekly, running
+total; Monday first), a card per model with its acceptance, helped, adoption and median / 95% speed
+over the period (today, yesterday, 7 or 30 days, this or last month, custom; Swift Charts), and the
+insights. The fake backend shows a made-up year (`ProfileSample`, the Windows `sample_stats` with
+real weekends). Privacy has the switch `profile.enabled` and "Clear statistics" (a destructive
+confirmation, then lexicon `clear_profile_stats`; nothing is deleted here when the input method does
+not answer).
+
+The setup guide asks, while the user's settings have no `languages`, for the languages and input
+methods and the simple settings of the Windows installer's two pages (`FirstRunLanguages.swift`,
+`GuideLanguagesView.swift`: shuangpin scheme, fuzzy pinyin region, Traditional's glyph forms and
+quotes, Traditional shuangpin, Zhuyin keyboard), preselected by the window's language and written once
+as `set-languages` writes them, with `languages.zh_hant.auto_variant` from the Mac's region and first
+preferred language. Its privacy card also asks about the Profile statistics.
+
+Connected to configuration keys: Languages & input (below), General (emoji, slash symbols,
+auto-pairing, the window's theme, interface language), Skins (the skin, the candidate box's colors, font
 size, layout and page size; Windows has these on its Skin page too, and a skin chosen there greys
 the color control), Models (which model serves word choice, sentences, next words, translation
 and voice, and the text before the caret each gets), Voice input (the switch, the voice key, the
 built-in models, language and numbers),
-Fuzzy pinyin (switch and ten pairs), Keys (the four switch keys, below "Switch keys", and the two page keys), Dictionaries (self-learning;
+Keys (the four switch keys, below "Switch keys", what the language key tapped alone does, and the
+two page keys), Dictionaries (self-learning;
 "clear learning data" is a `SettingsAction`), Quick phrases (switch and three built-ins), Advanced
-(U and V mode; the aux codes' lead key, which character, showing the code, and the folder of the
-user's own table), Privacy (improvement program, input log, "delete all records"). The
+(U and V mode), Privacy (improvement program, input log, "delete all records"). The
 Dictionaries page has the backup card (Export…, Import…) and the Word lists page its lists (switch,
 readings, Remove, Import…) and the My words row (switch, Remove). The Quick phrases page has the
 phrase list (below, "Quick phrases"), and the Word lists page adds and edits My words (below,
@@ -190,10 +214,29 @@ card goes away or 900 s have passed; a move it then finds under way is followed 
 refusal or failure is shown in red above the card's buttons (under them it appeared below the part
 of the page the window shows). Its
 folder dialog opens in the folder that holds the data folder in use (the folder the user chose:
-the data is `<chosen>/<name>/`). The General page has the three recommendation (`laya.*`) switches
-of the Windows page (below), with the line that says which model ranks, composes and suggests next
-words ("Change model" opens the Models page; a plugin that ranks or composes is named, as the
-switches do not cover it), and under the shuangpin scheme its keyboard (below, "Input schemes").
+the data is `<chosen>/<name>/`). The General page has the recommendation (`laya.*`) controls
+of the Windows 1.9.1 page (below), with the line that says which model ranks, composes and suggests
+next words ("Change model" opens the Models page; a plugin that ranks or composes is named with
+Windows' own `models.plugin_owns_laya`, unchanged although since 1.9.1 the switches cover plugins too).
+
+Languages & input (Windows 1.9.0; App/InputPage.swift and InputPanels.swift, the rules in
+Core/InputRules.swift, a port of `settings/input_view_model.cc`, and Core/InputLogic.swift): the
+switch card, then the languages, ticked (in the switch) and ordered, each with its methods, ticked,
+ordered and the one in use marked by a dot. A name opens its sub-page under a breadcrumb; ‹, Esc or
+⌘[ go back. Each language's sub-page has its own punctuation table (below, "Custom punctuation");
+Traditional's also the forms of the characters and its two punctuation presets. A pinyin or
+shuangpin method has its scheme (and keyboard), fuzzy pinyin, aux codes, the Shift+letter key and
+the English words (shuangpin also direct aux codes and the gather key, Windows 1.9.1 #93: the
+gather key is never the lead key, its list leaves the lead key out, and changing the lead key to it
+moves it to the other key; "Copy from…" keeps shuangpin's own; my table's row shows the file's format
+and links its explanation); zhuyin, jyutping and English words have their own settings; a table method has
+its own (below, "Shape-code tables"). "Copy from…" and "Restore defaults" (asked
+first) sit at the foot of a method. Every edit writes `languages` and `methods` whole (a partial
+object would merge with the file's older one) and the old flat keys of Simplified full pinyin
+(`flat_from_input_methods`). Traditional, zhuyin and jyutping are shown only when the input
+method's data manifest lists their files. The list's dot follows the input method's switches: it
+posts `<bundle id>.inputStateChanged` (a distributed notification) and the page reads
+`input_state.json` again. Tests/InputOracleTests.swift compares the rules with the Windows C++.
 The Learning page has the `learning.*` keys of "The Learning page", the Voice input page the
 `voice.*` keys of "Voice input". While
 a language pack or a model is being fetched or installed the data-folder card is disabled and says
@@ -213,15 +256,23 @@ so. The Windows
   the data folder is copying. A running input method keeps its "already recorded the start" flag,
   as on Windows.
 * **Open log folder** opens `<data folder>/logs/`, made when missing.
-* **Recommendation switches** (`laya.enable`, `laya.exact_pinyin_first`, `laya.next_words`): the
-  last two are greyed while the first is off, as in `settings/editor_general_panel.cc`; all
-  three are greyed when the input method around this app has no model, by the engine's rule
-  (`tokenizer.json`, a whole graph or a one graph with `unified_vocab.json`, ONNX Runtime). An app
-  that is not inside an input method (a build directory) cannot tell and leaves them enabled.
-  `laya.enable` also decides whether the input method reads the text before the caret. Offline
-  translation uses the end of that text as its context (`context.translate` on the Models page,
-  default 32 characters); with `laya.enable` off the context is what the input method committed
-  before.
+* **Recommendation controls** (Windows 1.9.1, issue #95; `general.js`, `settings_view_model.cc`
+  `general::enabled`): three independent switches, pick words by context (`laya.rank`), compose
+  long input by context (`laya.compose`) and next words (`laya.next_words`), each holding the
+  built-in model and the plugin chosen for its scenario; "Put the pick" first or second
+  (`laya.promote_position`, 1 or 2), greyed while `laya.rank` is off; "exact pinyin first", greyed
+  while both `laya.rank` and `laya.compose` are off. No switch greys another. Greyed rows keep
+  their value. All of them are greyed when the input method around this app has no model, by the
+  engine's rule (`tokenizer.json`, a whole graph or a one graph with `unified_vocab.json`, ONNX
+  Runtime), except the controls of a scenario a model plugin is chosen for
+  (`ControlRules.servedByPlugin`). An app that is not inside an input method (a build directory)
+  cannot tell and leaves them enabled. The packaged defaults are `mac/package/default.mac.json`'s
+  (all three on in a build with the model, off without). The master switch `laya.enable` of before
+  1.9.1 is no key of this program: the input method reads an old file's value as `laya.rank` and
+  `laya.compose` and reports those, and this program never writes `enable`. Any switch on makes the
+  input method read the text before the caret (`context_wanted`). Offline translation uses the end
+  of that text as its context (`context.translate` on the Models page, default 32 characters); with
+  all three off the context is what the input method committed before.
 * **Move progress**: "{MB copied} / {MB} MB", every 200 ms, as `editor_data_folder.cc`. The input
   method does not answer while it copies, so this program counts the files that have arrived in the
   new folder (`DataFolderMeasure`) as long as it has the input method's marker of an unfinished copy
@@ -326,8 +377,9 @@ The views only say which control edits which key; what a control does is in Core
   Learning and Voice input controls have rules of their own (their sections below). So have the
   box colors (greyed out while a `skin` is chosen) and the recommendation switches: a model plugin
   chosen for their scenario (`plugins.enable` and `plugins.rank` / `compose` / `next`) keeps them
-  usable without the built-in model. "Show the code" (Advanced) is not greyed out while aux codes
-  are off, unlike on Windows: their switch is on the General page.
+  usable without the built-in model. The aux code rows of a pinyin method's panel (Languages &
+  input) are greyed out while that method's aux codes are off, as on Windows 1.9.0
+  (`InputRules.enabled`).
 * A fuzzy pair toggle keeps the list in the engine's order (`kFuzzyGroupNames`) whatever the order
   of the clicks; the font size picker writes 12, 14 or 17 points and shows the nearest choice.
 * "Clear learning data" and "Delete all records" call `model.perform(action)` from their
@@ -339,9 +391,19 @@ The views only say which control edits which key; what a control does is in Core
 `ui.mac.<code>.json`. A key is looked up in `ui.mac.<lang>`, `ui.<lang>`, `ui.mac.en-US`,
 `ui.en-US`, then it is the key itself (settings/i18n.cc does the same without the overlays).
 Overlays are not languages (`ui.mac.zh-CN.json` has a dot in its code and is skipped by the language
-list). `ui.language` "auto" resolves through the system's preferred languages (zh-Hans-CN and zh-TW
-go to zh-CN, en-GB to en-US, anything else to English). `{0}` and `{name}` placeholders are
+list). The languages are listed as Windows lists them: the default first, then by code (简体中文,
+English, 繁體中文). `ui.language` "auto" resolves through the system's preferred languages: Chinese
+as the Windows `ui_table_for_locale` (zh-TW, zh-HK, zh-MO and zh-Hant-* go to zh-TW, other Chinese
+such as zh-Hans-CN and zh-SG to zh-CN; macOS's Cantonese yue-Hant-* to zh-TW), other languages by
+their first subtag (en-GB to en-US), anything else to English. `{0}` and `{name}` placeholders are
 replaced in one pass.
+
+`ui.mac.zh-TW.json` has the keys of `ui.mac.zh-CN.json`. It was made from it with OpenCC's
+Simplified-to-Traditional tables (`data/opencc`) and then put in Taiwan's terms, checked against
+`data/ui.zh-TW.json` (設定, 匯入/匯出, 資料夾, 檔案, 外掛, 快速鍵, 片語, 「」 quotes) and the macOS
+Traditional Chinese names (Finder, 垃圾桶, 系統設定, 選單列). `StringsTests` checks that it has the same
+keys and placeholders, no mainland term is left, and no text a page uses falls back to English. The
+search finds a setting by its text in all three languages and by pinyin.
 
 The overlay replaces texts that only make sense on Windows, and adds `mac.*` texts. Replaced keys,
 and why:
@@ -529,9 +591,17 @@ of their types; anything else is `.malformedReply`. A refused backup is `.server
 the file's language). Paths are at most 32768 bytes and not empty, ids at most 64 bytes and not
 empty; these are refused before anything is sent.
 
-* Backup: `export {path, components: 223}` (kPortableUserBackupComponents: not the settings of this
-  computer), `inspect {path}`, `import {path, components: 223}`, each with 60 s to answer
-  (`kBackupTimeoutMs`); word list requests use the default `requestTimeout`. Export… first saves
+* Backup: `export {path, components: 4063}` (kPortableUserBackupComponents of Windows 1.9.0,
+  0xFDF: not the settings of this computer; tables, schemes, skins and model plugins included),
+  `inspect {path}`, `import {path, components: 4063}`, each with 60 s to answer
+  (`kBackupTimeoutMs`; 30 minutes for an export with over 50 MB of plugins or the import of a
+  backup over 50 MB); word list requests use the default `requestTimeout`. When the data folder's
+  `plugins` hold over 50 MB, Export… first asks whether to take them (`backup.plugins_size`: with,
+  without = 0x7DF, or cancel). Back Up First… never takes them. After an import the message says
+  how many items this computer kept under the same name (`backup.imported_skipped`), that the
+  imported plugins must be allowed again (`backup.plugins_reconsent`), and names the new plugins whose
+  plugin.json has no `command_macos` (`mac.backup.plugins_not_mac`: a Windows plugin cannot run
+  here); the Skins, schemes and Models lists are read again. Export… first saves
   what the window has not saved (`ConfigModel.flush`), proposes `backup.file_prefix` +
   `YYYYMMDD-HHMM.zhiyi-backup` (local time; ` (2)`, ` (3)`... while the name is taken) in the last
   folder used, else Documents (`UserDefaults` key `backup.lastFolder`), and ends with "Exported to"
@@ -926,6 +996,29 @@ rules are tested, and that the views use them is read from the source); the tria
 stand-in, not llama-server and a model; Control+number; the "about 1 GB of memory" of the model's
 note is the Windows figure, not measured on a Mac.
 
+## Shape-code tables
+
+Issue #76 (Windows 1.9.0 `settings/web/input_tables.js`, `web_api_tables.cc`):
+`Core/TableLogic.swift`, `Core/TableTool.swift`, `App/TableViews.swift`. Wubi 86, Traditional's
+built-in tables and imported tables have one panel: name, file (import again, export, delete),
+code length and commit rows, select keys, short codes first, words, code hints, temporary pinyin and
+its lead key, and the table's own words. "Import a table…" under each Chinese language shows what
+`Contents/Helpers/zhiyi-table preview` read of the picked file (format, encoding, code keys,
+lengths, count, first lines, skipped lines and why), then imports it; the file panel allows every
+file. The helper does the file work only (tools/zhiyi_table: `preview`, `import`, `reimport`,
+`delete`, `discard`, `info`, `reset`, `words`, `word-code`, `add-word`, `delete-word`, `export-tsv`,
+`export-original`); the settings (`shape_tables`, the table's options, the lists) are written here.
+
+* An import that is not saved, or whose sheet was closed meanwhile, is removed again (`discard`).
+* Delete takes the table out of the settings first (the method in use moves to the first ticked
+  one), then moves its files to the Trash.
+* A table the settings have no options for is typed with its file's options (Cangjie 5: five
+  codes). The panel shows those, a change writes them whole with it, and "Restore defaults" writes
+  them again. A built-in table's "short codes first" is greyed, as Wubi 86's.
+
+Not covered by the tests: the file and save panels; the page on screen. The helper is tested on
+files made by the tests (Tests/TableToolTests.swift), not on the built-in tables.
+
 ## The Skins page
 
 `App/SkinPage.swift`, `App/SkinViews.swift`, `Core/SkinLogic.swift`; the contract is
@@ -951,6 +1044,11 @@ mac/bridge/README.md "Input schemes". This program reads no pack: it runs
 
 * A picked zip is imported from a staged copy and the scheme is chosen in its picker. A taken id is
   asked about: replace, keep both, or neither.
+* An aux scheme also takes a plain table (Windows 1.9.1, #91): the file panel offers packs and
+  tables (`.zip .txt .tsv .csv .yaml`) or any file; the tool converts it, and the message says how it
+  read (`aux_import.done`, a skipped line). A CSV of several schemes asks which (a button each,
+  `--column <n>`; the answer is kept for "replace or keep both"); a table the tool refuses says its
+  `aux_import.err_*`. A shuangpin scheme is still a zip only.
 * Deleting the pack in use first saves the default scheme, and removes nothing when that save
   failed.
 * Export writes into the staging area and moves the file to where the person chose.
@@ -965,7 +1063,7 @@ mac/bridge/README.md "Input schemes". This program reads no pack: it runs
   before is dropped.
 
 Not covered by the tests: the file panels; the sheet on screen apart from the alerts; the keyboard's
-look (the self-test only checks that the General page draws differently with it).
+look (the self-test only checks that the shuangpin panel draws differently from the full pinyin one).
 
 ## Settings search
 
@@ -1004,6 +1102,12 @@ Windows 1.8.2 `settings/web/pages/models.js` and the rules of `models_util.h` (R
   second time.
 * Import copies the zip to `<data>/plugins/.incoming/`; the input method unpacks and removes it.
 * Plugins do not work in terminal programs; the page says so.
+* Windows 1.9.1 (issue #95, `web_api_models.cc` `row_off`, `builtin_running`): a word row whose
+  General page switch is off is served by nothing, its plugin included. "Used for" lists it as off
+  ("Word choice (off)") like translation and voice, the built-in model shows "not running" unless a
+  switched-on word row has no plugin, and a chosen plugin whose switch is off adds
+  `plugins.rank_off`, `plugins.compose_off` or `plugins.next_words_off` to the status lines
+  (`ModelRules.rowOff`, `builtinWordModelRunning`).
 
 Not covered by the tests: the input method's side of the plugin requests (`FakeBackend` stands in);
 the confirmation window; the file panels; nothing is downloaded from the release server.
@@ -1112,9 +1216,17 @@ engine's own code in the oracle.
 
 ## Custom punctuation
 
-The card of the Advanced page and its table, `settings/editor_punctuation.cc`: the 31 keys of
-`punctuation.keys` (every printable ASCII symbol but `/`) with what each types at half and full
-width and what it does in the middle of pinyin. A click on a value cell edits it in place (two
+Each language's panel of the Languages & input page has its own table (Windows 1.9.0
+`settings/web/punct_drawer.js`, `punctuation_table.cc`): Simplified's `punctuation.keys`,
+Traditional's `punctuation.zh_hant.keys` (its defaults have 「」『』) and English's
+`punctuation.en.keys` (every key types itself by default; its columns are just half and full
+width). "Copy from…" fills the draft with what another language types. Traditional's panel has two
+presets for " ' [ ] { } (corner or curly quotes), written at once; neither is lit once those keys
+type something else. Until the user's file has Traditional's table, Traditional types Simplified's
+keys (`config.cc`); the first write of either Chinese table writes Traditional's too, with what it
+typed before, as the Windows program's first save does. A table has the 31 keys (every printable
+ASCII symbol but `/`) with what each types at half and full width and what it does in the middle
+of pinyin. A click on a value cell edits it in place (two
 values with a space between are a pair, empty is the default), a click on "In pinyin" switches it,
 "Reset all" asks first, OK saves at once, Cancel forgets. Return, Tab (also with Shift) and a
 click elsewhere keep a box's text and close it. The engine's rules are ported in
@@ -1142,7 +1254,8 @@ not read as what the input method uses.
 `build_settings.sh` also builds `<build>/punctuation-oracle` (`engine/src/config.cc`,
 `punctuation.cc` and what they need, `server/src/config_store.cc`, and
 `Tests/interop/punctuation_oracle.cc`; path in `ZHIYI_PUNCTUATION_ORACLE`). It compares the Swift
-port with the engine on made lists and puts what the table writes through the real settings store.
+port with the engine on made lists (each language's table and Traditional's presets too) and puts
+what the table writes through the real settings store.
 Like the other C++ helpers it is skipped with `--no-interop` or when it does not build, and the run
 says so.
 
@@ -1222,7 +1335,7 @@ the oracles or the stand-ins are skipped when these were not built; `ZHIYI_PACK_
 checks of the published files. The tests' folders and socket folders go under `$TMPDIR` when it is set
 (`NSTemporaryDirectory()` ignores `TMPDIR` on macOS), else the user's temporary folder (socket folders under `/private/tmp` when that
 path is too long for `sun_path`); they are removed when the run ends normally. A run that hangs is killed
-after `ZHIYI_TEST_TIMEOUT` seconds (default 240; the alert tests, which take about five minutes,
+after `ZHIYI_TEST_TIMEOUT` seconds (default 480, the input oracle's edits alone take two and a half minutes; the alert tests, which take about five minutes,
 600) and fails. The model tests do not depend on time:
 the debounce clock is a `ManualScheduler`, in-flight saves are held and released by the test
 (`FakeBackend.hold/release/releaseHeld/waitForPatches`), and the few waits for asynchronous work

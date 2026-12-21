@@ -3,9 +3,17 @@
 // Custom punctuation (docs/punctuation.md): what the settings program needs of the engine's rules,
 // written from engine/src/punctuation.cc and engine/src/config.cc (the program links no C++;
 // Tests/PunctuationOracleTests.swift compares the two), and how an edit is put into the user's
-// punctuation.keys list without losing what the editor does not show.
+// lists without losing what the editor does not show.
 //
-//   punctuation.keys   [{"key": ",", "half": ",", "full": ["「", "」"], "join_code": true}, ...]
+// One table per language (issue #62, Windows 1.9.0), each over its own defaults:
+//
+//   punctuation.keys            Simplified (data/punctuation.json)
+//   punctuation.zh_hant.keys    Traditional (the same, with the file's "zh_hant" keys: 「」『』)
+//   punctuation.en.keys         English (every key types itself; full width its full-width form)
+//
+// Each is [{"key": ",", "half": ",", "full": ["「", "」"], "join_code": true}, ...].
+// Until a settings file has "punctuation": {"zh_hant": ...}, Traditional's table is Simplified's
+// keys (config.cc: the upgrade from 1.8).
 //
 // A string types it, [left, right] is a pair. An item that is not an object, whose key cannot be
 // changed, or with no valid setting is ignored by the engine; of several items of one key the last
@@ -79,6 +87,82 @@ enum Punctuation {
         let scalars = text.unicodeScalars
         guard !scalars.isEmpty, scalars.count <= maxCharacters else { return false }
         return !scalars.contains { $0.value < 0x20 || $0.value == 0x7F || ($0.value >= 0x80 && $0.value < 0xA0) }
+    }
+
+    /// OutputComposer::to_full_width of a printable ASCII symbol.
+    static func fullWidth(_ key: UInt8) -> String { String(UnicodeScalar(UInt32(key) + 0xFEE0)!) }
+
+    /// The keys Traditional's two presets set (kHantPresetKeys).
+    static let hantPresetKeys: [UInt8] = Array("\"'[]{}".utf8)
+
+    /// The path of a language's table in the settings.
+    static func path(_ language: InputLanguage) -> [String] {
+        switch language {
+        case .hans: return ["punctuation", "keys"]
+        case .hant: return ["punctuation", "zh_hant", "keys"]
+        case .english: return ["punctuation", "en", "keys"]
+        }
+    }
+
+    /// punctuation_table.cc copy_keys: the settings that make a language whose defaults are
+    /// `defaults` type what `from` (another language's whole table) types, cell by cell.
+    static func copyKeys(from: PunctTable, toDefaults defaults: PunctTable) -> PunctSettings {
+        var settings: PunctSettings = [:]
+        for key in customKeys {
+            var setting = PunctSetting()
+            for fullWidth in [false, true] {
+                let entry = from.entry(key, fullWidth: fullWidth)
+                guard entry.kind != .alternatives, entry.texts.allSatisfy(validText),
+                      entry != defaults.entry(key, fullWidth: fullWidth) else { continue }
+                if fullWidth { setting.full = entry } else { setting.half = entry }
+            }
+            let joins = from.joins(key)
+            if joins != defaults.joins(key) { setting.join = joins }
+            if !setting.isEmpty { settings[key] = setting }
+        }
+        return settings
+    }
+
+    /// punctuation.cc apply_hant_punctuation_preset with punctuation_table.cc apply_hant_preset:
+    /// "curly" sets the six keys to Simplified's values, "corner" takes their values away (back to
+    /// 「」『』); a value equal to Traditional's default is then no setting. Nil for another preset.
+    static func applyingHantPreset(_ preset: String, to settings: PunctSettings, file: PunctTable) -> PunctSettings? {
+        guard preset == "corner" || preset == "curly" else { return nil }
+        let hans = file.defaults(for: .hans), hant = file.defaults(for: .hant)
+        var out = settings
+        for key in hantPresetKeys {
+            var setting = out[key] ?? PunctSetting()
+            if preset == "curly" {
+                setting.half = hans.half[key] ?? .commit(keyText(key))
+                setting.full = hans.full[key] ?? .commit(fullWidth(key))
+            } else {
+                setting.half = nil
+                setting.full = nil
+            }
+            out[key] = setting
+        }
+        for (key, var setting) in out {
+            if setting.half == hant.entry(key, fullWidth: false) { setting.half = nil }
+            if setting.full == hant.entry(key, fullWidth: true) { setting.full = nil }
+            out[key] = setting.isEmpty ? nil : setting
+        }
+        return out
+    }
+
+    /// punctuation_table.cc hant_preset: the preset whose choice changes none of the six keys of
+    /// Traditional's table now, else "custom".
+    static func hantPreset(of settings: PunctSettings, file: PunctTable) -> String {
+        let defaults = file.defaults(for: .hant)
+        let now = defaults.applying(settings)
+        for preset in ["corner", "curly"] {
+            guard let chosen = applyingHantPreset(preset, to: settings, file: file) else { continue }
+            let with = defaults.applying(chosen)
+            if hantPresetKeys.allSatisfy({ with.entry($0, fullWidth: false) == now.entry($0, fullWidth: false)
+                && with.entry($0, fullWidth: true) == now.entry($0, fullWidth: true) }) {
+                return preset
+            }
+        }
+        return "custom"
     }
 
     /// What separates the two values of a pair in a cell: space, tab, ideographic space.
@@ -195,16 +279,23 @@ struct PunctTable: Equatable, Sendable {
     var full: [UInt8: PunctEntry] = [:]
     /// The keys whose English value joins the code in the middle of pinyin.
     var joinCode: Set<UInt8> = Set(Punctuation.defaultJoinCodeKeys.utf8)
+    /// The file's "zh_hant" keys: what Traditional's defaults have instead of Simplified's.
+    var hantHalf: [UInt8: PunctEntry] = [:]
+    var hantFull: [UInt8: PunctEntry] = [:]
 
     static func parse(_ data: Data) -> PunctTable? {
         guard let json = try? JSONValue.parse(data), let members = json.objectValue else { return nil }
         var table = PunctTable()
         table.half = section(members["half_shape"])
         table.full = section(members["full_shape"])
+        if let hant = members["zh_hant"]?.objectValue {
+            table.hantHalf = section(hant["half_shape"])
+            table.hantFull = section(hant["full_shape"])
+        }
         if let keys = members["join_code"]?.stringValue { table.joinCode = Set(keys.utf8) }
         // The full-width form of every printable symbol where "full_shape" leaves it out.
         for key in UInt8(0x21)...UInt8(0x7E) where !isAlphanumeric(key) {
-            if table.full[key] == nil { table.full[key] = .commit(String(UnicodeScalar(UInt32(key) + 0xFEE0)!)) }
+            if table.full[key] == nil { table.full[key] = .commit(Punctuation.fullWidth(key)) }
         }
         return table
     }
@@ -238,6 +329,27 @@ struct PunctTable: Equatable, Sendable {
     }
 
     func joins(_ key: UInt8) -> Bool { joinCode.contains(key) }
+
+    /// default_punctuation: a language's own defaults over the file's table. English: every key
+    /// types itself (full width: its full-width form); its "In pinyin" keys stay the file's.
+    func defaults(for language: InputLanguage) -> PunctTable {
+        var table = self
+        switch language {
+        case .hans:
+            break
+        case .hant:
+            for (key, entry) in hantHalf { table.half[key] = entry }
+            for (key, entry) in hantFull { table.full[key] = entry }
+        case .english:
+            table.half = [:]
+            table.full = [:]
+            for key in Punctuation.customKeys {
+                table.half[key] = .commit(Punctuation.keyText(key))
+                table.full[key] = .commit(Punctuation.fullWidth(key))
+            }
+        }
+        return table
+    }
 
     /// apply_punctuation_config.
     func applying(_ settings: PunctSettings) -> PunctTable {
@@ -276,15 +388,56 @@ enum PunctUserFile {
     /// The list a change starts from: the file's, with what the engine does not understand in it;
     /// the input method's (`snapshot`) when the user's file has no list.
     static func list(file bytes: [UInt8]?, path: String, snapshot: [JSONValue]) throws -> [JSONValue] {
-        guard let bytes else { return snapshot }
-        guard bytes.count <= maxBytes, let json = try? JSONValue.parse(Data(bytes)), let root = json.objectValue else {
-            throw PunctError.unreadable(path: path)
+        try list(file: bytes, path: path, document: JSONValue.object([:]).setting(Punctuation.path(.hans), to: .array(snapshot)),
+                 language: .hans).items
+    }
+
+    /// A language's list a change starts from, as above; `document` is the input method's
+    /// configuration. `inherited`: the file has no Traditional table yet, so Traditional types
+    /// Simplified's keys (the items are then Simplified's list, and writing Traditional's or
+    /// Simplified's table must write Traditional's too, as the Windows program's first save does).
+    static func list(file bytes: [UInt8]?, path: String, document: JSONValue,
+                     language: InputLanguage) throws -> (items: [JSONValue], inherited: Bool) {
+        let snapshot = document.value(at: Punctuation.path(language))?.arrayValue ?? []
+        var root: [String: JSONValue] = [:]
+        if let bytes {
+            guard bytes.count <= maxBytes, let json = try? JSONValue.parse(Data(bytes)), let object = json.objectValue else {
+                throw PunctError.unreadable(path: path)
+            }
+            root = object
         }
-        guard let section = root["punctuation"], section != .null else { return snapshot }
-        guard let members = section.objectValue else { throw PunctError.notAList(path: path) }
-        guard let keys = members["keys"], keys != .null else { return snapshot }
-        guard let items = keys.arrayValue else { throw PunctError.notAList(path: path) }
-        guard PunctList.read(items) == PunctList.read(snapshot) else { throw PunctError.differs(path: path) }
-        return items
+        var section: [String: JSONValue] = [:]
+        if let value = root["punctuation"], value != .null {
+            guard let members = value.objectValue else { throw PunctError.notAList(path: path) }
+            section = members
+        }
+        // The Traditional table's own object; nil when the file has none.
+        var hant: [String: JSONValue]?
+        if let value = section["zh_hant"], value != .null {
+            guard let members = value.objectValue else { throw PunctError.notAList(path: path) }
+            hant = members
+        }
+        let inherited = bytes == nil || hant == nil
+        func items(_ members: [String: JSONValue]?, _ fallback: [JSONValue]) throws -> [JSONValue] {
+            guard let keys = members?["keys"], keys != .null else { return fallback }
+            guard let items = keys.arrayValue else { throw PunctError.notAList(path: path) }
+            return items
+        }
+        var english: [String: JSONValue]?
+        if let value = section["en"], value != .null {
+            guard let members = value.objectValue else { throw PunctError.notAList(path: path) }
+            english = members
+        }
+        let found: [JSONValue]
+        switch language {
+        case .hans: found = try items(section, snapshot)
+        case .english: found = try items(english, snapshot)
+        case .hant:
+            // Not in the file yet: Simplified's list, which is what Traditional types now.
+            found = hant == nil ? try items(section, document.value(at: Punctuation.path(.hans))?.arrayValue ?? [])
+                : try items(hant, snapshot)
+        }
+        guard PunctList.read(found) == PunctList.read(snapshot) else { throw PunctError.differs(path: path) }
+        return (found, inherited)
     }
 }

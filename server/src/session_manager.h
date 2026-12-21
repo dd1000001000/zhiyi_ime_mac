@@ -30,11 +30,26 @@
 #include <cxxime/output_composer.h>
 #include <cxxime/punct_types.h>
 #include <cxxime/symbol_table.h>
+#include <cxxime/dictionary_manifest.h>
+#include <cxxime/table_files.h>
 #include <cxxime/user_dict.h>
+
+#ifndef _WIN32
+#include <condition_variable>
+#include <thread>
+#endif
+
+#ifndef _WIN32
+namespace cxxime {
+struct ImeMenuChoices;
+}  // namespace cxxime
+#endif
 
 struct SharedResourceSnapshot {
     std::shared_ptr<const cxxime::EngineRuntimeState> runtime;
+    // The Chinese language's punctuation table, and English's (issue #62: one table per language).
     std::shared_ptr<const cxxime::PunctMapping> punct_mapping;
+    std::shared_ptr<const cxxime::PunctMapping> punct_mapping_en;
 };
 
 // Replaceable resources shared across all sessions.
@@ -47,6 +62,8 @@ private:
         std::shared_ptr<const cxxime::EngineRuntimeState> runtime;
         std::shared_ptr<const cxxime::Config> requested_config;
         std::shared_ptr<const cxxime::PunctMapping> punct_mapping;
+        std::shared_ptr<const cxxime::PunctMapping> punct_mapping_hant;
+        std::shared_ptr<const cxxime::PunctMapping> punct_mapping_en;
         std::uint64_t base_generation = 0;
     };
 
@@ -54,11 +71,44 @@ private:
     // data/punctuation.json, and the table sessions use: it with Settings' custom punctuation.
     std::shared_ptr<const cxxime::PunctMapping> punct_table;
     std::shared_ptr<const cxxime::PunctMapping> punct_mapping;
+    // Issue #62: Traditional's own table (punctuation.h language_punctuation): the default with
+    // 「」『』, then the user's Traditional keys (punctuation.zh_hant.keys).
+    std::shared_ptr<const cxxime::PunctMapping> punct_mapping_hant;
+    // English's (every key itself by default; punctuation.en.keys), for English input only.
+    std::shared_ptr<const cxxime::PunctMapping> punct_mapping_en;
     std::string punct_path;   // Stored for reload
     std::string dict_path;    // Stored for dictionary reload
     std::string wubi_dict_path;
     std::string manifest_path;
     std::optional<PendingRuntime> pending_runtime;
+    // snapshot_for's runtimes, by "<language>/<method>" (emptied whenever `runtime` is replaced).
+    std::map<std::string, std::shared_ptr<const cxxime::EngineRuntimeState>> method_runtimes;
+    // Issue #76: the shape-code tables opened so far (Simplified Wubi 86 aside: the runtime's own),
+    // by "<language>/<method>"; `table` is null when it could not be opened. Opened again when
+    // their source key changes (cxxime::table_source_key); emptied by reload_dictionaries.
+    struct TableSlot {
+        std::string source_key;
+        std::shared_ptr<const cxxime::LoadedTable> table;
+    };
+    std::map<std::string, TableSlot> tables;
+    std::shared_ptr<const cxxime::DictionaryManifest> manifest;  // the loaded one
+    // Issue #62 P16: the Traditional pinyin dictionary (hant_pinyin_dict), its 字形 id, and whether
+    // opening it failed with this manifest (not tried again until the dictionaries are reloaded).
+    std::shared_ptr<cxxime::Dict> hant_dict;
+    std::string hant_variant;
+    bool hant_failed = false;
+    std::mutex hant_load_mutex;  // the dictionary opened once
+    // Issue #62 Z4: the manifest zhuyin's tone table was read with (null: not read; hant_load_mutex).
+    std::shared_ptr<const cxxime::DictionaryManifest> zhuyin_tones_manifest;
+    // Issue #62 Z7: the method whose 字形 the Traditional dictionary has (zhuyin's "auto" is 台灣).
+    std::string hant_forms_method = "full";
+    // Issue #62 J4: 粵拼's dictionary (jyutping_* in the manifest, user files *_jyutping.tsv) with its
+    // spelling table and 字形 id, opened like hant_dict (hant_load_mutex), and whether that failed.
+    std::shared_ptr<cxxime::Dict> jyutping_dict;
+    std::shared_ptr<const cxxime::PinyinResourceSet> jyutping_resources;
+    std::string jyutping_variant;
+    bool jyutping_failed = false;
+    std::mutex table_load_mutex;  // one table opened (or compiled) at a time
     std::uint64_t generation = 0;
     mutable std::mutex mutex;
 
@@ -66,7 +116,45 @@ public:
     bool load(const std::string& dict_path,
         const std::shared_ptr<const cxxime::Config>& config);
     SharedResourceSnapshot snapshot() const;
+    // Issue #62: the resources for a Chinese method ("full", "shuangpin", "wubi"): the loaded runtime
+    // with that method's settings on its flat fields (cxxime::method_config), sharing its
+    // dictionaries and tables. Simplified full pinyin's is the loaded runtime itself when the saved
+    // style is full pinyin (its flat fields are that method's); another is made the first time it is
+    // asked for.
+    SharedResourceSnapshot snapshot_for(cxxime::Language chinese, const std::string& method);
     std::shared_ptr<cxxime::Dict> dict_for_kind(cxxime::UserDictKind kind) const;
+    // Issue #62: a language's dictionary of that kind: Simplified's as dict_for_kind; Traditional's
+    // pinyin one hant_pinyin_dict, its Wubi 86 the table's (table_for); null when not usable.
+    std::shared_ptr<cxxime::Dict> dict_for(cxxime::UserDictKind kind, cxxime::Language script);
+    // Issue #62 P16: the Traditional pinyin dictionary (pinyin-hant.*, user files *_pinyin_hant.tsv),
+    // opened the first time it is asked for while Traditional is ticked (languages.cycle) and its
+    // data is there (cxxime::hant_ready), with the 字形 of the loaded settings
+    // (languages.zh_hant.variant: another one replaces its HantForms, the dictionary stays). Null
+    // otherwise, and Traditional is then not offered.
+    // `method` ("full", "shuangpin", "zhuyin"): the 字形 is that method's (cxxime::hant_variant_for;
+    // zhuyin's "auto" is 台灣); empty: the method last asked for.
+    std::shared_ptr<cxxime::Dict> hant_pinyin_dict(const std::string& method = {});
+    // Issue #62 J4: 粵拼's dictionary (jyutping_dict / _idx / _topn / _spellings, user files
+    // *_jyutping.tsv), opened like hant_pinyin_dict while 粵拼 is ticked too and its data is in the
+    // manifest, with its 字形 (香港 for "auto") and the colloquial table (yue_colloquial). Null
+    // otherwise, and 粵拼 is then skipped like a table that cannot be opened.
+    std::shared_ptr<cxxime::Dict> jyutping_pinyin_dict();
+    // The Traditional pinyin dictionary (or 粵拼's) when it is open now; never opens it.
+    std::shared_ptr<cxxime::Dict> open_language_dict(bool jyutping) const;
+#ifndef _WIN32
+    // macOS: what the menu is built from (SessionManager::menu_choices). Opens nothing.
+    struct MenuView {
+        std::shared_ptr<const cxxime::EngineRuntimeState> runtime;
+        std::shared_ptr<const cxxime::DictionaryManifest> manifest;
+        bool hant_failed = false;  // the Traditional dictionary did not open with this manifest
+    };
+    MenuView menu_view() const;
+#endif
+    // Issue #76: a table method other than Simplified Wubi 86, opened the first time it is asked
+    // for (an imported table compiled into its cache first when that is missing or stale); null
+    // when it cannot be (logged once), and the method is then skipped like Wubi without its
+    // dictionary. Simplified Wubi 86: null (the runtime's wubi_dict).
+    std::shared_ptr<const cxxime::LoadedTable> table_for(cxxime::Language chinese, const std::string& method);
     bool load_punctuation(const std::string& path);
     bool prepare_config(const std::shared_ptr<const cxxime::Config>& next_config);
     bool commit_prepared_config(const std::shared_ptr<const cxxime::Config>& next_config);
@@ -114,6 +202,8 @@ public:
                                             std::uint64_t expected_version,
                                             bool* version_conflict);
     bool save_candidate_preferences(bool force);
+    // Freezes the picks of every dictionary in use (the runtime's and the opened tables').
+    void freeze_candidate_preferences();
     bool close_english_learning();
 };
 
@@ -144,6 +234,7 @@ struct SessionEntry {
     // computed for an older one is dropped.
     std::vector<std::string> next_words;
     std::string next_lang;
+    std::string next_provider;  // issue #78: who the next words are asked of (model_provider_key)
     uint64_t next_generation = 0;
     // The word the arrow keys moved the highlight to (Space types it); -1: no arrow key since the
     // page came in (no highlight).
@@ -244,6 +335,9 @@ class RankWorker;
 //    serialize on reload_mutex_ (one reload, import or apply at a time), which can be held for
 //    seconds, and write files (F_FULLFSYNC). Never call them from the main thread.
 //  * The save worker: save_candidate_preferences(bool), save_input_state.
+//  * The warm-up worker (started by initialize): opens what the sessions will ask for
+//    (warm_up_resources), so that the main thread finds it open. apply_config and
+//    reload_dictionaries do the same on their own threads before they align the sessions.
 //  * The continuation and next words workers: continuation_done and next_words_done, which call
 //    the RefreshNotifier.
 //
@@ -272,6 +366,9 @@ public:
     // it must only queue the patch (ConfigWriteCoordinator::enqueue_patch does), not wait for it.
     // Set while no session exists and cleared after the last one is gone (not thread-safe).
     using ConfigPatchHandler = std::function<void(const std::string& merge_patch_json)>;
+    // Issue #62: called after the language or a method was switched (the method's config patch
+    // already handed to the ConfigPatchHandler), so the settings window can follow it.
+    using InputSwitchHandler = std::function<void()>;
     // How to tell the client showing session `session_id` that its candidates changed; empty
     // when no client shows it (its page then stays as the key left it).
     // Called on a worker thread (not the main one), with no SessionManager lock held; so is the
@@ -298,6 +395,7 @@ public:
     void cancel_prepared_config();
     bool apply_config(const std::shared_ptr<const cxxime::Config>& config);
     void set_config_patch_handler(ConfigPatchHandler handler);
+    void set_input_switch_handler(InputSwitchHandler handler);
     cxxime::IPCStatus reload_dictionaries();
     bool reload_punctuation(const std::string& path);
 
@@ -310,10 +408,34 @@ public:
         std::string chinese, english;
     };
     SchemeNames get_scheme_names(uint32_t id);
-    // The names alone, without a session (macOS: the menu is built from a status snapshot).
+#ifndef _WIN32
+    // macOS: the names alone, without a session (the menu is built from a status snapshot).
     SchemeNames loaded_scheme_names() const;
+    // macOS: the languages and methods the menu offers (ime_menu.h ime_menu_items), as the Windows
+    // tray picks them (tsf input_indicator_controller.cpp ime_menu_choices): the ticked ones of the
+    // loaded settings, Traditional only when its data is installed and its dictionary did not
+    // fail to open. Any thread; opens no dictionary (the menu is built on the main thread).
+    cxxime::ImeMenuChoices menu_choices() const;
+    // macOS: an input source of the language was chosen, "知意" (`language` kHans) or
+    // "知意（繁體）" (kHant). What it needs before SET_LANGUAGE `language` can take effect:
+    // kTicked, it is ticked (Simplified also when nothing usable is: usable_cycle) and, for
+    // Traditional, its data usable (switch now); kNoData, Traditional's data is not installed
+    // (or its dictionary failed to open): nothing is written and nothing can change; kNotTicked
+    // (`write` false) it is not ticked. With `write`, the language not ticked: it is ticked as the
+    // settings program's Languages & input page ticks it (languages.cycle, the ticked ones in
+    // the order of languages.order, with `language`), by a settings patch queued like the style
+    // keys' (kQueued: SET_LANGUAGE works once the writer applied it; kNotSaved: no patch handler,
+    // no settings loaded, or a language other than kHans / kHant). Any thread; waits for nothing.
+    enum class LanguageTick { kTicked, kQueued, kNotTicked, kNoData, kNotSaved };
+    LanguageTick tick_language(cxxime::Language language, bool write);
+#endif
+    // TOGGLE_CHINESE (the language bar's button): the next ticked language.
     std::pair<cxxime::IPCStatus, cxxime::ImeStatus> toggle_chinese(uint32_t id);
+    // Chinese (the last Chinese language typed) or English.
     ProcessKeyResult set_chinese_mode(uint32_t id, bool chinese_mode);
+    // Issue #62 SET_LANGUAGE: a language, or the next ticked one. A language not ticked (or
+    // Traditional without its data) changes nothing.
+    ProcessKeyResult set_language(uint32_t id, cxxime::LanguageCommand language);
     std::pair<cxxime::IPCStatus, cxxime::ImeStatus> toggle_shape(uint32_t id);
     std::pair<cxxime::IPCStatus, cxxime::ImeStatus> toggle_punct(uint32_t id);
     std::pair<cxxime::IPCStatus, cxxime::ImeStatus> switch_input_mode(uint32_t id, cxxime::InputMode mode);
@@ -323,6 +445,11 @@ public:
     // Pinyin style (full pinyin or shuangpin), shared and saved as above.
     std::pair<cxxime::IPCStatus, cxxime::ImeStatus> set_pinyin_style(uint32_t id,
                                                                     cxxime::PinyinStyle style);
+    // Issue #62 Z7: Traditional's method ("full", "shuangpin", "zhuyin", "jyutping"; from the
+    // taskbar menu), shared and saved (languages.zh_hant.input_style); one not ticked or not usable
+    // gives way to the first ticked one. In Traditional set_pinyin_style comes here too.
+    std::pair<cxxime::IPCStatus, cxxime::ImeStatus> set_traditional_method(uint32_t id,
+                                                                          const std::string& method);
     cxxime::IPCStatus sync_ascii_mode(uint32_t id, bool ascii_mode);
     std::pair<cxxime::IPCStatus, cxxime::ImeStatus> sync_caps_lock(uint32_t id, bool caps_lock);
 
@@ -373,9 +500,17 @@ public:
     // there is no such session. Main thread.
     bool set_plugins_allowed(uint32_t id, bool allowed);
 #endif
-    // The punctuation table sessions use (Settings' custom punctuation applied); none without
-    // data/punctuation.json.
-    std::shared_ptr<const cxxime::PunctMapping> punctuation_table() const;
+    // Issue #78: voice text handed to session `id` (VOICE_STATUS), counted for the Profile page
+    // unless its box is private, for `provider` (ProfileStats::provider_key; a plugin's `name` noted), with
+    // the built-in model's recognition time `model_ms` when given.
+    void count_voice_commit(uint32_t id, const std::string& text, const std::string& provider = {},
+                            const std::string& name = {}, std::optional<std::uint32_t> model_ms = std::nullopt);
+    // The punctuation table session `id` uses (Settings' custom punctuation applied; Traditional's
+    // own in Traditional, issue #62), the Simplified one when there is no such session; none
+    // without data/punctuation.json. In English (typing_english): voice_english_punctuation.
+    std::shared_ptr<const cxxime::PunctMapping> punctuation_table(uint32_t id);
+    // Whether English is the language typed now (issue #62: English's punctuation table).
+    bool typing_english();
 #ifndef _WIN32
     // For tests and tools (zhiyi-cli): the query deadline of the engines of sessions created from
     // now on, in milliseconds (0: no deadline, so that the candidates do not depend on how fast
@@ -384,6 +519,11 @@ public:
     void set_query_deadline_ms(uint32_t milliseconds) {
         query_deadline_ms_.store(static_cast<int64_t>(milliseconds));
     }
+    // For tests: waits until the background warm-up asked for so far (warm_up_resources) is done.
+    void wait_for_resource_warm_up();
+    // For tests: how many times this thread opened the Traditional or 粵拼 dictionary or a table
+    // (SharedResources); the main thread should find them opened by the warm-up.
+    static std::uint64_t resource_loads_on_this_thread();
 #endif
 
     // Long pinyin with the continuation model in the background (laya_rerank.h): after a key of
@@ -478,10 +618,16 @@ public:
     // stop_background_continuation, freeze_and_save_candidate_preferences (and stop the save
     // worker), close_english_learning, save_input_state.
     bool freeze_and_save_candidate_preferences();
+    // Issue #62: whether the dictionary of a Traditional pinyin or 粵拼 user file (user_pinyin_hant.tsv,
+    // learning_jyutping.tsv, ...) is open now (merge_user_data then merges into it).
+    bool user_file_dictionary_open(const std::string& file_name);
+    // Issue #62: the open Traditional pinyin and 粵拼 dictionaries write what they hold to their user
+    // files (a backup reads those files).
+    bool save_language_user_data();
     bool close_english_learning();
-    // Chinese/English, punctuation and width (input_state.json in the user data folder): written
+    // The language, punctuation and width (input_state.json in the user data folder): written
     // when switched since the last call (the save worker calls it every second and at exit),
-    // read when the server starts.
+    // read when the server starts. Each language's method is in the settings (persist_*).
     bool save_input_state();
     // The settings file still holds "initial_state" from an older version (its values went into
     // input_state.json when that did not exist yet): remove it.
@@ -497,6 +643,10 @@ public:
     // main thread; see the lock order above.
     std::unique_lock<std::mutex> lock_reload() { return std::unique_lock<std::mutex>(reload_mutex_); }
 #endif
+    // Issue #62: a language's (SharedResources::dict_for).
+    std::shared_ptr<cxxime::Dict> dictionary(cxxime::UserDictKind kind, cxxime::Language script) {
+        return shared_.dict_for(kind, script);
+    }
 
 private:
     struct GlobalVisibleState {
@@ -505,12 +655,24 @@ private:
         bool english_words = true;  // English mode style (config english.word_mode)
         // Pinyin style (config engine.input_style with input_mode); kept while in Wubi mode.
         cxxime::PinyinStyle pinyin_style = cxxime::PinyinStyle::kFull;
-        // Chinese/English, full/half width and Chinese/English punctuation are shared by every
-        // program too (issue #23) and saved (save_input_state); a new install starts in Chinese
-        // with Chinese punctuation and half width.
-        bool chinese_mode = true;  // the switched language; Caps Lock and temporary ASCII aside
+        // The language, full/half width and Chinese/English punctuation are shared by every
+        // program too (issue #23) and saved (save_input_state); a new install starts in
+        // Simplified Chinese with Chinese punctuation and half width.
+        // The switched language (issue #62); Caps Lock and temporary ASCII aside.
+        cxxime::Language language = cxxime::Language::kHans;
+        // The Chinese language English goes back to (SET_CHINESE_MODE, Chinese punctuation).
+        cxxime::Language last_chinese = cxxime::Language::kHans;
+        // Traditional's method (languages.zh_hant.input_style); Simplified's is input_mode and
+        // pinyin_style above, with hans_table its table while input_mode is WUBI ("wubi" or
+        // "table:<id>", engine.input_style).
+        std::string hant_method = "full";
+        std::string hans_table = "wubi";
         bool full_shape = false;
         bool chinese_punct = true;
+
+        bool chinese() const { return language != cxxime::Language::kEnglish; }
+        // The Chinese language typed now, or in English the one to go back to.
+        cxxime::Language chinese_language() const { return chinese() ? language : last_chinese; }
 #ifndef _WIN32
         // macOS: what snapshot_global_state saw. A snapshot is changed and committed by one
         // thread while another (the config writer) can commit too, so commit_global_state
@@ -522,7 +684,10 @@ private:
             cxxime::InputMode input_mode = cxxime::InputMode::PINYIN;
             bool english_words = true;
             cxxime::PinyinStyle pinyin_style = cxxime::PinyinStyle::kFull;
-            bool chinese_mode = true;
+            cxxime::Language language = cxxime::Language::kHans;
+            cxxime::Language last_chinese = cxxime::Language::kHans;
+            std::string hant_method = "full";
+            std::string hans_table = "wubi";
             bool full_shape = false;
             bool chinese_punct = true;
         } seen;
@@ -564,13 +729,50 @@ private:
     static bool take_own_patch(std::deque<OwnPatch>& notes, const std::string& value);
     bool style_from_own_patch(const std::string& style_name);
     bool english_words_from_own_patch(bool value);
+    // Traditional's method (languages.zh_hant.input_style), noted the same way.
+    bool hant_method_from_own_patch(const std::string& method);
+    // engine.input_style as `config` has it ("wubi" / "table:<id>" for Simplified's table).
+    static std::string style_value(const cxxime::Config& config);
     std::deque<OwnPatch> style_patches_;
     std::deque<OwnPatch> english_words_patches_;
+    std::deque<OwnPatch> hant_patches_;
 #endif
-    // The style key in Chinese mode: full pinyin -> Wubi -> shuangpin -> full pinyin,
-    // skipping Wubi without its dictionary and shuangpin without its spelling table.
-    static void cycle_input_style(const cxxime::EngineRuntimeState* runtime,
-                                  GlobalVisibleState& state);
+    void persist_hant_input_style();
+    // Issue #78: the Profile page's typing counts of a commit of `entry` (profile_stats.h), typed
+    // in `typed` (the language and method before the key). `method`: the method's own name when
+    // null (an engine commit: custom phrases are not counted), else next / translate / voice.
+    // Nothing from private boxes.
+    // Issue #78: the profile key of who serves `scenario`: the chosen plugin ("plugin:<id>", its name
+    // noted), else the built-in model ("builtin:<model>"; "" while none is loaded).
+    std::string model_provider_key(const cxxime::Config& config, cxxime::ModelScenario scenario);
+    // ... of who translates: the translate plugin, else the built-in translator ("builtin:translator").
+    std::string translator_provider_key(const cxxime::Config& config);
+    // A pick's recommendation, counted for the model that set it (a rule's for none). Not in private boxes.
+    void count_model_pick(const SessionEntry& entry, const std::optional<cxxime::CandidatePick>& pick);
+    void count_typing(const SessionEntry& entry, const GlobalVisibleState& typed, const char* method,
+                      const std::string& text);
+    // Calls the InputSwitchHandler (after the persist_* of a method switch).
+    void tell_input_switched();
+    // The languages the switch keys go round (languages.cycle, Traditional only with its data).
+    std::vector<cxxime::Language> switch_languages(const cxxime::EngineRuntimeState* runtime);
+    // The state's language becomes `to` when `to` is among `usable`; false: no change.
+    static bool switch_language(GlobalVisibleState& state, cxxime::Language to,
+                                const std::vector<cxxime::Language>& usable);
+    // SET_CHINESE_MODE and SET_LANGUAGE: the letters typed are committed as they are when the
+    // language changes. No language (nullopt): the next ticked one.
+    ProcessKeyResult change_language(uint32_t id, std::optional<cxxime::Language> to);
+    // The style key in Chinese mode: the next of the Chinese language's ticked methods
+    // (languages.zh_hans.methods, in list order; by default full pinyin -> Wubi -> shuangpin),
+    // skipping Wubi without its dictionary, shuangpin without its spelling table and a table that
+    // cannot be opened. One method left: no change.
+    void cycle_input_style(const cxxime::EngineRuntimeState* runtime, GlobalVisibleState& state);
+    // The ticked methods of a Chinese language that can be typed with, in list order (none: full).
+    std::vector<std::string> usable_methods(const cxxime::EngineRuntimeState* runtime,
+                                            cxxime::Language chinese);
+    // The method of the state's Chinese language: "full", "shuangpin", "wubi", "table:<id>", and in
+    // Traditional "zhuyin" or "jyutping" (issue #62).
+    static std::string chinese_method(const GlobalVisibleState& state);
+    static void set_chinese_method(GlobalVisibleState& state, const std::string& method);
 
     // After a key or a pick: the composition's continuation work to the worker, if any.
     void schedule_continuation(uint32_t id, SessionEntry& entry);
@@ -610,8 +812,10 @@ private:
     uint32_t next_id_ = 1;
     std::mutex mutex_;
     std::mutex state_mutex_;
+    std::mutex save_mutex_;  // save_input_state: one file write at a time
     std::mutex reload_mutex_;
     ConfigPatchHandler config_patch_handler_;
+    InputSwitchHandler input_switch_handler_;
     std::mutex continuation_mutex_;
     std::unique_ptr<ContinuationWorker> continuation_worker_;
     std::unique_ptr<NextWordsWorker> next_words_worker_;  // under continuation_mutex_
@@ -624,6 +828,23 @@ private:
     std::unique_ptr<cxxime::PluginNextWords> next_words_plugin_;
 #ifndef _WIN32
     std::atomic<std::int64_t> query_deadline_ms_{-1};  // set_query_deadline_ms; -1: not set
+
+    // macOS: what align_session_to_global opens the first time it is asked for (the Traditional
+    // pinyin dictionary, 粵拼's, the ticked tables; an imported table is compiled first) would be
+    // opened by the main thread when a session is made or switched, and typing would wait for it
+    // (hundreds of milliseconds; seconds for a large imported table). So it is opened before that:
+    // by apply_config and reload_dictionaries (their threads are not the main one) before they
+    // align the sessions, and by a worker of its own after initialize (which the main thread
+    // calls). The same functions open the same things, so nothing else changes.
+    void warm_up_resources();          // opens them on the calling thread (never the main one)
+    void request_resource_warm_up();   // asks the worker to (any thread; never waits)
+    void stop_resource_warm_up();      // ends the worker (the destructor)
+    std::mutex warm_up_mutex_;
+    std::condition_variable warm_up_condition_;
+    std::thread warm_up_thread_;
+    bool warm_up_wanted_ = false;    // under warm_up_mutex_
+    bool warm_up_busy_ = false;      // under warm_up_mutex_
+    bool warm_up_stopping_ = false;  // under warm_up_mutex_
 #endif
 };
 

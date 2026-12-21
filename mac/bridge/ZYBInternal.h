@@ -101,13 +101,19 @@ struct StartParams {
     // Tests only: called on the main thread with the name of each step of the exit sequence as
     // it begins ("control", "plugins", "voice" (with voice input only), "translator", "continuation", "maintenance", "monitor", "phrases",
     // "aux_codes", "english_learning", "experience_log", "candidate_preferences", "saver", "input_state",
-    // "patch_handler", "writer").
+    // "profile_stats", "patch_handler", "writer").
     std::function<void(const char* step)> exit_step_hook;
     // Tests only: where a deleted or replaced plugin goes instead of the user's Trash.
     std::function<bool(const std::string& path)> trash_for_testing;
     // Tests only: whether the system appearance is light (skin_light / skin_dark), instead of
     // system_appearance_is_light. Called on any thread.
     std::function<bool()> light_mode_for_testing;
+    // Issue #62: the distributed notification posted after a language or method switch was saved
+    // while the settings program listens (Core::input_state_switched); empty: none. The service
+    // gives "<the app's bundle identifier>.inputStateChanged".
+    std::string input_state_notification;
+    // Tests only: called on the writer's thread after that save (and the notification).
+    std::function<void()> input_state_saved_for_testing;
 };
 
 // Whether the system appearance is light (the AppleInterfaceStyle preference is not "Dark"): the
@@ -115,9 +121,10 @@ struct StartParams {
 bool system_appearance_is_light();
 
 // Whether this build has the context model (-DZHIYI_LAYA=ON: the bridge is compiled with
-// ZYB_LAYA_MODEL_BUILT=1). Without it, settings that turn laya.enable on are logged at start.
+// ZYB_LAYA_MODEL_BUILT=1). Without it, settings that need the built-in model (laya_needs: laya.rank,
+// laya.compose or laya.next_words with no plugin chosen for it) are logged at start.
 bool laya_model_built();
-bool laya_enable_needs_log(bool laya_enable);
+bool laya_model_needs_log(bool model_needed);
 
 // The context model's loader before the process ends (cxxime::finish_model_loads_for_exit,
 // laya_rerank.h): true when exit() may run; true at once in a build without the model.
@@ -170,7 +177,7 @@ public:
     void stop();
 
     bool running() const { return running_.load(std::memory_order_acquire); }
-    // The last start() logged that laya.enable is on in a build without the model. Main thread.
+    // The last start() logged that the settings need the model (laya_needs) in a build without it. Main thread.
     bool logged_laya_not_built() const { return logged_laya_not_built_; }
     bool background_refresh() const { return background_refresh_; }
     SessionManager& sessions() { return mgr_; }
@@ -246,6 +253,10 @@ private:
     // ZYBDataMove.mm: query, check and move of the user data folder.
     bool handle_data_folder_request(const std::string& payload, std::string* response_payload);
     void exit_step(const char* name, const std::function<void()>& step);
+    // The input switch handler's work on the writer's thread: input_state.json, then the notice.
+    void input_state_switched();
+    std::string input_state_notification_;
+    std::function<void()> input_state_hook_;
     std::string user_dir_;
     std::string data_dir_;
     std::string data_folder_name_;
@@ -374,6 +385,9 @@ cxxime::ImeStatus engine_status_from(ZYBImeStatus* status);
 @property (nonatomic, copy, nullable) BOOL (^trashForTesting)(NSString* path);
 // StartParams::light_mode_for_testing.
 @property (nonatomic, copy, nullable) BOOL (^lightModeForTesting)(void);
+// Issue #62: called on the writer's thread after a language or method switch was saved for the
+// settings program (StartParams::input_state_saved_for_testing).
+@property (nonatomic, copy, nullable) void (^inputStateSavedForTesting)(void);
 @end
 
 @interface ZYBVoiceDevices ()

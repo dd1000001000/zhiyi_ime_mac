@@ -1,4 +1,4 @@
-# Model plugins (macOS, experimental)
+# Model plugins (macOS)
 
 [中文](model-plugins.md)
 
@@ -26,12 +26,15 @@ the model that comes with Zhiyi. It is chosen the same way as a plugin, but it i
 method, starts no other program, needs no confirmation, and cannot be deleted or renamed. With "Zhiyi
 built-in" in all three scenarios, no plugin runs.
 
-**The Translation and Voice rows** (since 2026-12-08) are the one place for those two models: their lists hold
-"Not used", the recommended built-in models (the Zhiyi translator V5; SenseVoice-Small and Qwen3-ASR-0.6B, each
-followed by not downloaded / the version downloaded / an update) and the plugins that declare `translate` /
-`voice`. "Not used" turns offline translation / voice input off. The built-in model's download, update and remove buttons
-and how it runs (the translator's device; for voice the recognition language and numbers) are in the cards further
-down the page. A voice plugin needs a second confirmation after the first one ("Confirm voice": the recording
+**The Translation and Voice rows** (since 2026-12-10) only choose which model is used: their lists hold the
+downloaded built-in models (the Zhiyi translator V5; SenseVoice-Small and Qwen3-ASR-0.6B) and the plugins that
+declare `translate` / `voice`; there is no "Not used". The switches, the built-in models' downloads and how they
+run are on the Learning page (translation) and the Voice input page (voice; recognition language, numbers and the
+voice key). While a feature is off, its chosen plugin is kept in `plugins.translate_paused` / `plugins.voice_paused`:
+the IME does not read these, so the plugin is not started and receives nothing; turning the switch on moves it back
+to `plugins.translate` / `plugins.voice`. A plugin that is gone or unusable is still shown in the row, marked
+"(missing)", with a "Fix" button that switches to a downloaded built-in model, or turns the feature off when there is
+none (saved at once); it never switches to another plugin. A voice plugin needs a second confirmation after the first one ("Confirm voice": the recording
 goes to the plugin; the dialog names its mode and whether it is `cloud`); until then the installed list says it needs the voice confirmation. A
 recognition language the plugin's `voice.languages` lacks is sent as `auto` when listed, otherwise the voice
 bar says "The plugin does not support this language". A translation plugin's targets come from its
@@ -79,7 +82,8 @@ about the interpreter, not the script). A signer's name is shown only for a cert
 says that who signed it cannot be told, or that there is no signer identity (ad-hoc), no signature, or an invalid one.
 
 The confirmation is kept on this computer in `~/Library/Application Support/ZhiyiIME/local/plugin_consent.json`, not in backups, and
-holds on this computer only. **It covers the whole plugin package**: any file in the plugin's folder added,
+holds on this computer only (the plugin folders themselves go with the export on the Dictionary page,
+which asks first when they are large; imported on another computer, they are confirmed again there). **It covers the whole plugin package**: any file in the plugin's folder added,
 removed, renamed or changed (scripts, programs, models, `plugin.json`), or another program path, needs a new
 confirmation (asked automatically on an update; after editing files by hand click "Reload"). This holds alike
 for imported plugins and folders you put there yourself. Folders named `__pycache__`, `.DS_Store` and `._*` files
@@ -236,7 +240,7 @@ composed sentence (that is `compose`'s job). Word choice only **reorders** dicti
 - `scores` has one entry per candidate, higher is better (logits or ln p); `null` means no opinion on
   that candidate. A `null` `result`, or a wrong length or type, means no opinion at all. **Only a
   candidate with a score can go first**; to keep the default order answer `"result": null`.
-- The scored candidate with the highest score goes first.
+- The scored candidate with the highest score goes first (with General > "Put the pick" set to Second, it goes second when it is not the default first candidate, which stays first; `laya.promote_position`).
 - Only the winner moves; the others keep their order, and ties keep the order they had. With "full
   pinyin first" on and candidates spelling the input in full, only those can win.
 - The default order is shown at once and refreshed when the plugin answers. If you typed on, paged

@@ -323,8 +323,12 @@ const char* mode_name(Mode mode) {
 bool has_zhiyi_data(const std::string& dir) {
     struct stat marker;
     if (lstat((with_slash(dir) + kIncompleteMarker).c_str(), &marker) == 0) return false;
+    // 1.9.0 adds Traditional's and 粵拼's dictionaries (the user's words and what was learned)
+    // and the profile's numbers (profile_stats.json): a folder with only those is data too.
     for (const char* name : {"default.json", "learning_pinyin.tsv", "user_pinyin.tsv",
-                             "learning_english.json", "input_state.json"}) {
+                             "learning_english.json", "input_state.json", "user_pinyin_hant.tsv",
+                             "learning_pinyin_hant.tsv", "user_jyutping.tsv", "learning_jyutping.tsv",
+                             "user_wubi_hant.tsv", "learning_wubi_hant.tsv", "profile_stats.json"}) {
         struct stat info;
         if (lstat((with_slash(dir) + name).c_str(), &info) == 0) return true;
     }

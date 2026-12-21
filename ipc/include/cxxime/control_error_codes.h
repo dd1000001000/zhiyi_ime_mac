@@ -50,7 +50,8 @@
 //   ERROR_INVALID_HANDLE                      EBADF            the backup service is not set up
 //   ERROR_OPERATION_ABORTED                   ECANCELED        a settings request dropped when the writer
 //                                                              stopped
-//   ERROR_WRITE_FAULT, ERROR_GEN_FAILURE      EIO              a write or another step failed and the
+//   ERROR_WRITE_FAULT, ERROR_GEN_FAILURE,
+//   ERROR_CANNOT_MAKE                         EIO              a write or another step failed and the
 //                                                              errno of the failure is not at hand
 //
 // These are the values the code in server/src sends (the constexpr blocks under #ifndef _WIN32 at

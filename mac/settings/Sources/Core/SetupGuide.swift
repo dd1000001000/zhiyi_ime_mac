@@ -99,10 +99,14 @@ final class InMemoryGuideMemory: GuideMemory {
 enum InputMethodNames {
     static func displayName(bundle: URL, language: String) -> String? {
         let contents = bundle.appendingPathComponent("Contents", isDirectory: true)
-        let folder = language.hasPrefix("zh") ? "zh-Hans.lproj" : "en.lproj"
-        let localized = contents.appendingPathComponent("Resources", isDirectory: true)
-            .appendingPathComponent(folder, isDirectory: true).appendingPathComponent("InfoPlist.strings")
-        for url in [localized, contents.appendingPathComponent("Info.plist")] {
+        // Traditional Chinese reads zh-Hant.lproj, and zh-Hans.lproj when an older build has none.
+        let folders = language == "zh-TW" ? ["zh-Hant.lproj", "zh-Hans.lproj"]
+            : language.hasPrefix("zh") ? ["zh-Hans.lproj"] : ["en.lproj"]
+        let localized = folders.map {
+            contents.appendingPathComponent("Resources", isDirectory: true)
+                .appendingPathComponent($0, isDirectory: true).appendingPathComponent("InfoPlist.strings")
+        }
+        for url in localized + [contents.appendingPathComponent("Info.plist")] {
             if let table = NSDictionary(contentsOf: url), let name = table["CFBundleDisplayName"] as? String, !name.isEmpty {
                 return name
             }

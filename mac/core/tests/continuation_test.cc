@@ -123,6 +123,10 @@ WorldOptions laya_world(int continuation_delay_ms = 0) {
     options.tweak = [continuation_delay_ms](cxxime::Config& config) {
         config.laya.continuation_delay_ms = continuation_delay_ms;
         config.laya.next_words = true;
+        // The fake model's pick is the composer's second sentence; these tests are about the
+        // continuation path, not how many sentences lead page 1: no long-input cut to one or two
+        // of them (issue #89, engine.long_input_syllables), as Windows' later_pages_test does.
+        config.long_input_syllables = 0;
     };
     return options;
 }
@@ -596,16 +600,67 @@ void test_next_words_session_ends_before_the_model_finishes() {
     CHECK(notes.asked_count() == 0 && notes.fired_count() == 0);
 }
 
-// The model switched off as a whole (laya.enable) while its next-words setting is still on: no
-// model work either.
-void test_next_words_with_the_model_switched_off_are_not_asked_for() {
+// Issue #95: laya.next_words is a switch of its own. With word choice and sentences off
+// (laya.rank, laya.compose) the model still answers a commit with next words.
+void test_next_words_without_rank_and_compose_are_still_shown() {
     fake_laya::reset();
     fake_laya::set_next_words(true, {"x"});
     Notifications notes;
     WorldOptions options = laya_world();
     options.tweak = [](cxxime::Config& config) {
-        config.laya.enable = false;
+        config.laya.rank = false;
+        config.laya.compose = false;
         config.laya.next_words = true;
+        config.long_input_syllables = 0;  // as laya_world
+    };
+    World world(options);
+    SessionManager& mgr = world.mgr();
+    mgr.start_background_continuation(notes.make());
+    Typist t(mgr, kNextWordsCapabilities);
+    commit_nihao(t);
+    CHECK(notes.wait_fired(1));
+    const KeyDispatchOutput page = t.refresh();
+    CHECK(page.predicting && (texts(page) == std::vector<std::string>{"x"}));
+    mgr.stop_background_continuation();
+    notes.closed = true;
+    CHECK(fake_laya::counters().next_words_started == 1);
+}
+
+// Issue #95: laya.rank and laya.compose off: typing asks the model for nothing (no word choice,
+// no sentence scoring, no continuation); laya.compose off alone: no sentence work either.
+void test_rank_and_compose_switched_off_ask_nothing() {
+    for (const bool rank : {false, true}) {
+        fake_laya::reset();
+        WorldOptions options = laya_world();
+        options.tweak = [rank](cxxime::Config& config) {
+            config.laya.rank = rank;
+            config.laya.compose = false;
+            config.laya.next_words = true;
+            config.long_input_syllables = 0;  // as laya_world
+        };
+        World world(options);
+        Typist t(world.mgr(), kNextWordsCapabilities);
+        t.text("nihao");
+        const auto counted = fake_laya::counters();
+        CHECK(counted.span_scorers == 0);
+        CHECK(counted.applies_lattice == 0);
+        CHECK(counted.works_taken == 0 && counted.computes_started == 0);
+        if (!rank) CHECK(counted.applies == 0);
+        t.end();
+    }
+}
+
+// laya.next_words off with the other two on: no model work for next words.
+void test_next_words_switched_off_are_not_asked_for() {
+    fake_laya::reset();
+    fake_laya::set_next_words(true, {"x"});
+    Notifications notes;
+    WorldOptions options = laya_world();
+    options.tweak = [](cxxime::Config& config) {
+        config.laya.rank = true;
+        config.laya.compose = true;
+        config.laya.next_words = false;
+        config.long_input_syllables = 0;  // as laya_world
     };
     World world(options);
     SessionManager& mgr = world.mgr();
@@ -1025,7 +1080,9 @@ int main() {
         {"next words: no decoder", test_next_words_without_a_decoder_are_not_asked_for},
         {"next words: no capability", test_next_words_for_a_client_without_the_capability_are_not_asked_for},
         {"next words: off in settings", test_next_words_switched_off_in_the_settings_are_not_asked_for},
-        {"next words: model off", test_next_words_with_the_model_switched_off_are_not_asked_for},
+        {"next words: without rank and compose (#95)", test_next_words_without_rank_and_compose_are_still_shown},
+        {"next words: switched off", test_next_words_switched_off_are_not_asked_for},
+        {"rank and compose switched off (#95)", test_rank_and_compose_switched_off_ask_nothing},
         {"next words: empty answer", test_next_words_empty_answer_tells_nobody},
         {"next words: session ends", test_next_words_session_ends_before_the_model_finishes},
         {"next words: earlier place dropped", test_next_words_for_an_earlier_place_are_dropped},

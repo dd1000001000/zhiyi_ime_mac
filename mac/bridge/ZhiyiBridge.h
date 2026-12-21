@@ -79,6 +79,11 @@ typedef NS_ENUM(NSInteger, ZYBStartStep) {
 };
 // An NSNumber holding a ZYBStartStep.
 FOUNDATION_EXPORT NSErrorUserInfoKey const ZYBStartStepErrorKey;
+// Issue #62: after a language or method switch, while the settings program is connected, the input
+// method saves input_state.json and posts a distributed notification named its bundle identifier
+// followed by this suffix (io.github.<...>.zhiyi.inputStateChanged), with no object and no
+// payload: an open settings window reads input_state.json and the settings again.
+FOUNDATION_EXPORT NSString *const ZYBInputStateChangedSuffix;
 // An NSArray<NSString *> of the paths the box lists, in its order; empty for the other steps.
 // A settings file: the package's default.json, the user's default.json, themes.json. The engine:
 // the pinyin dictionary, the package's default.json, the data folder, the user data folder.
@@ -119,6 +124,10 @@ typedef NS_OPTIONS(uint64_t, ZYBClientCapabilities) {
     // shell then tells with every key whether its window shows them (candidateWindowVisible) and
     // draws a next-word page with ZYBCandidatePage.highlighted -1 without a highlight.
     ZYBClientCapabilityNextWordKeys = 1ULL << 9,
+    // PR #88: the shell reads ZYBKeyResult.compositionOnly (nothing to offer but the text typed:
+    // English begun by Shift+letter, Zhuyin while its window is shut) and then shows no candidate
+    // window while the marked text shows the typing. Without it the flag is never set.
+    ZYBClientCapabilityCompositionOnly = 1ULL << 10,
 };
 
 // Issue #69: cxxime::ExpandedPanelAction, what the panel's button or the wheel on it asks.
@@ -222,14 +231,68 @@ typedef NS_ENUM(NSInteger, ZYBMenuCommand) {
     ZYBMenuCommandChinese = 8,
     ZYBMenuCommandEnglish = 9,
     ZYBMenuCommandPinyinInitials = 10,  // retired (#79): no longer in the menu
-    ZYBMenuCommandEnglishWords = 11,  // not in the menu
+    ZYBMenuCommandEnglishWords = 11,  // English mode: word completion
     ZYBMenuCommandChinesePunct = 12,
     ZYBMenuCommandFullShape = 13,
     ZYBMenuCommandExit = 14,          // not a state command: the shell quits the process
     ZYBMenuCommandShuangpin = 15,
     ZYBMenuCommandEnglishPunct = 16,
     ZYBMenuCommandHalfShape = 17,
+    // Issue #62: Traditional Chinese (listed once it is ticked and its data is installed).
+    ZYBMenuCommandTraditional = 18,
+    // English mode: letter by letter. With ZYBMenuCommandEnglishWords a choice of one.
+    ZYBMenuCommandEnglishLetters = 19,
+    // Traditional's methods (issue #62 Z7 / J4): -setTraditionalMethod:.
+    ZYBMenuCommandZhuyin = 20,
+    ZYBMenuCommandJyutping = 21,
+    // Traditional's built-in tables (issue #76 S11): -setTraditionalTable: with
+    // ZYBMenuCommandTableNumber; ZYBMenuCommandWubi in Traditional is its Wubi 86 (table 0).
+    ZYBMenuCommandCangjie5 = 22,
+    ZYBMenuCommandCangjie3 = 23,
+    ZYBMenuCommandQuick3 = 24,
+    ZYBMenuCommandArray30 = 25,
 };
+
+// Issue #62: cxxime::LanguageCommand, what -setLanguage: asks for.
+typedef NS_ENUM(uint32_t, ZYBLanguage) {
+    ZYBLanguageSimplified = 0,
+    ZYBLanguageEnglish = 1,
+    ZYBLanguageTraditional = 2,
+    // The next ticked language, as a tapped Shift.
+    ZYBLanguageNext = 0xFF,
+};
+
+// What -tickLanguage:write: found or did (SessionManager::LanguageTick).
+typedef NS_ENUM(NSInteger, ZYBLanguageTick) {
+    // The language is ticked (and Traditional's data usable): -setLanguage: switches.
+    ZYBLanguageTickTicked = 0,
+    // It was not ticked: the patch that ticks it is queued; -setLanguage: works once it is
+    // applied (the settings-changed callback follows).
+    ZYBLanguageTickQueued = 1,
+    // Not ticked (asked without writing).
+    ZYBLanguageTickNotTicked = 2,
+    // Traditional's data is not installed (or did not open): nothing is written, nothing can
+    // switch. Never for Simplified.
+    ZYBLanguageTickNoData = 3,
+    // Not saved: the session ended, the service has no settings writer, or the language is not
+    // Simplified or Traditional.
+    ZYBLanguageTickFailed = 4,
+};
+
+// Issue #62: Traditional's methods that are not pinyin (SET_INPUT_STYLE bits 3 and 4).
+typedef NS_ENUM(NSInteger, ZYBTraditionalMethod) {
+    ZYBTraditionalMethodZhuyin = 1,
+    ZYBTraditionalMethodJyutping = 2,
+};
+
+// Issue #76 S11: cxxime::kStatusTableMethods, the tables ZYBImeStatus.table numbers: 0 Wubi 86
+// (in either language), 1 Cangjie 5, 2 Cangjie 3, 3 Quick, 4 Array 30; 5 an imported table.
+FOUNDATION_EXPORT const NSUInteger ZYBTableCount;     // 5: the numbers -setTraditionalTable: takes
+FOUNDATION_EXPORT const NSUInteger ZYBTableImported;  // 5
+// The table number of a table menu command (ime_menu_table_number): ZYBMenuCommandWubi 0,
+// ZYBMenuCommandCangjie5 1 ... ZYBMenuCommandArray30 4; any other command ZYBTableImported.
+FOUNDATION_EXPORT NSUInteger ZYBMenuCommandTableNumber(ZYBMenuCommand command)
+    NS_SWIFT_NAME(menuTableNumber(_:));
 
 // cxxime::kVoice* (shared/include/cxxime/ipc_protocol.h): voice input of one session.
 typedef NS_ENUM(uint32_t, ZYBVoiceState) {
@@ -266,6 +329,14 @@ NS_SWIFT_SENDABLE
 @property (nonatomic, readonly) ZYBPinyinStyle pinyinStyle;
 // 0 Microsoft, 1 Xiaohe, 2 Ziranma, 3 Sogou, 4 Smart ABC, 5 Shoudao, 7 an imported scheme.
 @property (nonatomic, readonly) NSUInteger shuangpinScheme;
+// Issue #62: the Chinese typed is Traditional (chineseMode is YES too).
+@property (nonatomic, readonly) BOOL traditional;
+// Issue #62: Traditional's method is zhuyin or 粵拼 (inputMode then says pinyin).
+@property (nonatomic, readonly) BOOL zhuyin;
+@property (nonatomic, readonly) BOOL jyutping;
+// Issue #76 S11: with inputMode Wubi, the table typed with (ZYBTableCount numbering, or
+// ZYBTableImported).
+@property (nonatomic, readonly) NSUInteger table;
 @property (nonatomic, readonly) uint64_t revision;
 @property (nonatomic, readonly) uint32_t rawFlags;  // cxxime::ImeStatus::flags, for logs only
 - (instancetype)init NS_UNAVAILABLE;
@@ -277,7 +348,9 @@ NS_SWIFT_SENDABLE
 @property (nonatomic, copy, readonly) NSString *text;
 // The hint shown after the text (the Wubi code, a pinyin hint); empty when none.
 @property (nonatomic, copy, readonly) NSString *comment;
-@property (nonatomic, readonly) BOOL recommended;  // the reranking model's pick (off on macOS)
+// The context model's (or a plugin's) pick, drawn with a star: the first candidate, or the second
+// with laya.promote_position 2 when the engine's first word differs (issue #95).
+@property (nonatomic, readonly) BOOL recommended;
 @property (nonatomic, readonly) BOOL learned;
 // Learning mode translation, encoded as in candidate_presentation.h (senses "label\x1Ftext"
 // joined by "\x1E"); empty when none.
@@ -407,6 +480,9 @@ NS_SWIFT_SENDABLE
 @property (nonatomic, readonly) BOOL hasSyllableBoundaries;
 // The aux codes match no candidate: nothing is highlighted and Enter commits the typed text.
 @property (nonatomic, readonly) BOOL auxError;
+// PR #88: nothing to offer but the text typed (only for a session with
+// ZYBClientCapabilityCompositionOnly): no candidate window while the marked text shows it.
+@property (nonatomic, readonly) BOOL compositionOnly;
 // The page; empty items when neither composing nor predicting.
 @property (nonatomic, readonly) ZYBCandidatePage *page;
 // Send it back with a click on a candidate of this page (selectCandidateAtIndex:revision:).
@@ -567,6 +643,18 @@ NS_SWIFT_UI_ACTOR
 
 // An open composition is committed as typed (the result carries it), as a switch key does.
 - (ZYBKeyResult *)setChineseMode:(BOOL)chinese NS_SWIFT_NAME(setChineseMode(_:));
+// Issue #62 (SET_LANGUAGE): Simplified, English, Traditional or the next ticked language. An open
+// composition is committed as typed, as above. A language that is not ticked, or Traditional
+// without its data, changes nothing (the status in the answer says so).
+- (ZYBKeyResult *)setLanguage:(ZYBLanguage)language NS_SWIFT_NAME(setLanguage(_:));
+// An input source was chosen, "知意" (ZYBLanguageSimplified) or "知意（繁體）"
+// (ZYBLanguageTraditional), while its language may not be ticked: with `write` YES, the language
+// not ticked (and for Traditional its data installed), it is ticked in the settings
+// (languages.cycle, as the settings program's Languages & input page does; saved by the writer
+// thread). With NO only what is the case now is answered. Other languages: Failed. Waits for
+// nothing.
+- (ZYBLanguageTick)tickLanguage:(ZYBLanguage)language write:(BOOL)write
+    NS_SWIFT_NAME(tickLanguage(_:write:));
 - (ZYBStatusResult *)status;
 - (ZYBStatusResult *)toggleChinese;
 - (ZYBStatusResult *)toggleFullShape;
@@ -579,6 +667,14 @@ NS_SWIFT_UI_ACTOR
 - (ZYBStatusResult *)setPinyinStyle:(ZYBPinyinStyle)style NS_SWIFT_NAME(setPinyinStyle(_:));
 // English mode style: word completion (YES) or letter by letter (NO). Saved like the above.
 - (ZYBStatusResult *)setEnglishWords:(BOOL)wordCompletion NS_SWIFT_NAME(setEnglishWords(_:));
+// Issue #62: Traditional's zhuyin or 粵拼 (SET_INPUT_STYLE bits 3 / 4). Shared and saved
+// (languages.zh_hant.input_style); one that is not ticked or not installed gives way to the first
+// ticked one. Another value: ZYBStatusProcessFailed, nothing is sent and nothing changes.
+- (ZYBStatusResult *)setTraditionalMethod:(ZYBTraditionalMethod)method
+    NS_SWIFT_NAME(setTraditionalMethod(_:));
+// Issue #76 S11: Traditional's table method `table` (ZYBTableCount numbering; SET_INPUT_STYLE
+// bit 5). ZYBTableCount or more: ZYBStatusProcessFailed (the server's ERR_UNKNOWN_COMMAND), nothing changes.
+- (ZYBStatusResult *)setTraditionalTable:(NSUInteger)table NS_SWIFT_NAME(setTraditionalTable(_:));
 // The Caps Lock state the system reports, when it changed without a key (SYNC_CAPS_LOCK).
 - (ZYBStatusResult *)syncCapsLock:(BOOL)on NS_SWIFT_NAME(syncCapsLock(_:));
 
@@ -783,7 +879,8 @@ NS_SWIFT_UI_ACTOR
 // runsBackgroundWorkers and a controlChannel), the config patch handler, and (with
 // runsBackgroundWorkers) the dictionary monitor, the phrase service, the log maintenance and the
 // save worker; with backgroundRefresh the continuation workers. A build without the context model
-// (-DZHIYI_LAYA=OFF) logs when it finds laya.enable on; a build with it does not. YES on success;
+// (-DZHIYI_LAYA=OFF) logs when the settings need the built-in model (laya.rank, laya.compose or
+// laya.next_words with no plugin chosen for it); a build with it does not. YES on success;
 // NO and *error otherwise, with nothing left running. When userDataDirectory is the folder
 // +defaultUserDataDirectoryNamed: gave, the settings program can move it (kDataFolderRequest of
 // the control channel; mac/bridge/README.md): the service then stops, copies the data, switches the
@@ -852,8 +949,8 @@ NS_SWIFT_UI_ACTOR
 // `contextReadUnits`: how many UTF-16 units to read,
 // at most 1024; may be 0 while wanted. `voicePluginChosen`: the settings choose a voice plugin this
 // build can run (cxxime::voice_plugin_chosen): only then does a voice key press need the box.
-// `nextWordsWanted`: a commit may be answered with next words (laya.next_words, and the built-in
-// model is on or a plugin is chosen for them). NO and 0 when the service is not running. Any thread.
+// `nextWordsWanted`: a commit may be answered with next words (laya.next_words, the one switch of the
+// built-in model and a next-words plugin, issue #95). NO and 0 when the service is not running. Any thread.
 // `autoPairWanted` (issue #63, punctuation.auto_pair): read both neighbours of the caret for a key
 // that types a symbol (ZYBCaretTextRead). `caretBeforeWanted` (engine.auto_space with "en" among
 // learning.space_languages, Config::english_spaced): read the character before the caret for a
@@ -893,10 +990,13 @@ NS_SWIFT_UI_ACTOR
 
 // ---- Menu ----
 
-// The input method's menu for `status`, in the interface language (ime_menu.h): Chinese,
-// English, full pinyin, Wubi, shuangpin (with the scheme in the title), Chinese and
-// English punctuation, half and full width, Settings, About, Exit. The Settings item is included
-// only when `includeSettings` is YES.
+// The input method's menu for `status`, in the interface language (ime_menu.h ime_menu_items):
+// the languages ticked in the settings in their switch order (Traditional only when its data is
+// installed and its dictionary opened; 中文 reads 简体中文 next to it), the current language's
+// ticked methods (full pinyin, Wubi, shuangpin with the scheme in the title; in Traditional also
+// zhuyin, 粵拼 and the built-in tables; in English words / letters only), then Chinese and English
+// punctuation, half and full width, Settings, About, Exit. The Settings item is included only
+// when `includeSettings` is YES.
 - (NSArray<ZYBMenuItem *> *)menuItemsForStatus:(ZYBImeStatus *)status
                                includeSettings:(BOOL)includeSettings
     NS_SWIFT_NAME(menuItems(for:includeSettings:));

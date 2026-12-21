@@ -25,27 +25,29 @@ extension ConfigSchema {
     static let pageSizes = 3...10
 
     static let generalSpecs: [ConfigKeySpec] = [
-        .init("engine.input_style", .choice(inputStyles), default: .string("full"), from: .defaultsFile),
-        .init("engine.shuangpin_scheme", .scheme(shuangpinSchemes), default: .string("xiaohe_shuangpin"),
-              from: .engineCode(structName: nil, member: "shuangpin_scheme")),
-        .init("advanced.aux_code", .bool, default: .bool(false), from: .defaultsFile),
-        .init("advanced.aux_code_scheme", .scheme(auxSchemes), default: .string("components"), from: .defaultsFile),
         .init("ui.language", .languageCode, default: .string("auto"), from: .defaultsFile),
         .init("ui.settings_theme", .choice(settingsThemes), default: .string(""), from: .defaultsFile),
-        .init("english.word_mode", .bool, default: .bool(true), from: .engineCode(structName: "EnglishConfig", member: "word_mode")),
-        .init("english.correction", .bool, default: .bool(true), from: .engineCode(structName: "EnglishConfig", member: "correction")),
-        .init("english.mixed_in_sentence", .bool, default: .bool(false),
-              from: .engineCode(structName: "EnglishConfig", member: "mixed_in_sentence")),
-        .init("engine.auto_space", .bool, default: .bool(true), from: .defaultsFile),
         .init("engine.emoji_candidates", .bool, default: .bool(true), from: .defaultsFile),
         // "/" opens the symbol input; off, it types a slash (issue #63's neighbour, config.h).
         .init("engine.slash_symbols", .bool, default: .bool(true), from: .defaultsFile),
-        // The context recommendation. A build with the model has laya.enable true in its own
-        // default.json (mac/package/build_app.sh), which the input method's configuration reports.
-        .init("laya.enable", .bool, default: .bool(false), from: .macOverlay),
+        // Paired symbols typed together (issue #63, settings/basic_view_model.cc paths); on the
+        // General page since Windows 1.9.0.
+        .init("punctuation.auto_pair", .bool, default: .bool(false),
+              from: .engineCode(structName: nil, member: "punctuation_auto_pair")),
+        // The context recommendation, three independent switches since Windows 1.9.1 (issue #95: pick
+        // words, compose sentences, next words; each holds the built-in model and the plugin chosen for
+        // its scenario). A build with the model has them true in its own default.json
+        // (mac/package/build_app.sh), which the input method's configuration reports. The master switch
+        // laya.enable of before 1.9.1 is read by the engine as rank and compose and never written.
+        .init("laya.rank", .bool, default: .bool(false), from: .macOverlay),
+        .init("laya.compose", .bool, default: .bool(false), from: .macOverlay),
+        // Where the picked word goes: 1 first, 2 second after the engine's own first word (still
+        // starred). The engine reads any other value as 1 (config.cc).
+        .init("laya.promote_position", .int(1...2), default: .int(1),
+              from: .engineCode(structName: "LayaConfig", member: "promote_position")),
         .init("laya.exact_pinyin_first", .bool, default: .bool(false),
               from: .engineCode(structName: "LayaConfig", member: "exact_pinyin_first")),
-        .init("laya.next_words", .bool, default: .bool(true), from: .engineCode(structName: "LayaConfig", member: "next_words")),
+        .init("laya.next_words", .bool, default: .bool(false), from: .macOverlay),
     ]
 }
 

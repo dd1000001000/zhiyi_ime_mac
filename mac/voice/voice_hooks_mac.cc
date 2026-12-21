@@ -24,7 +24,8 @@ VoiceService::Sessions voice_sessions(SessionManager& sessions) {
             punctuation.chinese = ime_status.chinese_punct();
             punctuation.full_shape = ime_status.full_shape();
         }
-        punctuation.table = manager->punctuation_table();
+        punctuation.english = manager->typing_english();  // English's own table (issue #62)
+        punctuation.table = manager->punctuation_table(id);
         return punctuation;
     };
     return out;
@@ -150,11 +151,12 @@ void VoiceHooksMac::session_ended(uint32_t session_id) {
     punctuation_.erase(session_id);
 }
 
-uint32_t VoiceHooksMac::take_status(uint32_t session_id, std::string* text) {
+uint32_t VoiceHooksMac::take_status(uint32_t session_id, std::string* text,
+                                    VoiceService::Recognizer* recognizer) {
     text->clear();
     if (!running_) return cxxime::kVoiceIdle;
     check_secure_input();  // never hand text to a field that has become a password field
-    return service_.take_status(session_id, text);
+    return service_.take_status(session_id, text, recognizer);
 }
 
 void VoiceHooksMac::set_anchor(double x, double y, double width, double height, int32_t window_level) {

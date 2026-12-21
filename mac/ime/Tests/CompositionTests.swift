@@ -388,6 +388,22 @@ func registerCompositionTests() {
         T.expectEqual(r.window.displayedCandidateCount, 3)
     }
 
+    T.test("window: the star goes with the candidate the engine marks, the first or the second") {
+        // laya.promote_position 2 (issue #95): the engine keeps its own first word first and puts
+        // the model's differing pick second, still recommended; the highlight stays on the first.
+        for at in [0, 1] {
+            let r = Rig()
+            var out = Out.composing("tianqi", candidates: ["天启", "天气", "添起"])
+            out.page.input.items[at].recommended = true
+            r.answerKeyDowns([out])
+            r.key(KC.t)
+            guard let content = r.window.lastContent else { T.fail("the window was not updated"); return }
+            T.expectEqual(content.page.items.map { $0.text }, ["天启", "天气", "添起"])
+            T.expectEqual(content.page.items.map { $0.recommended }, (0..<3).map { $0 == at })
+            T.expectEqual(content.page.highlighted, 0)
+        }
+    }
+
     T.test("window: the window goes to the start of the marked text (index 0 counts from there)") {
         let r = Rig(text: "已有")
         r.answerKeyDowns([Out.composing("nihao", cursor: 2, candidates: ["你好"])])
@@ -512,6 +528,87 @@ func registerCompositionTests() {
         T.expectEqual(downs.map { $0.candidateWindowVisible }, [false, true, true, false])
         T.expectEqual(downs[1].visibleCandidateCount, 2)
         T.expectEqual(downs[2].visibleCandidateCount, 1)
+    }
+
+    // PR #88 / issue #62: composition-only answers and Zhuyin's composition.
+
+    T.test("composition only: the marked text shows the typing, no window") {
+        var out = Out.composing("Hello")
+        out.compositionOnly = true
+        let shown = MarkedTextBuilder.present(out, preeditType: "composition")
+        T.expectEqual(shown.marked.text, "Hello")
+        T.expectNil(shown.window)
+        // Zhuyin with its list shut: candidates in the answer, still no window.
+        var zhuyin = ImeStatus()
+        zhuyin.traditional = true
+        zhuyin.zhuyin = true
+        var shut = Out.composing("今天ㄕ", cursor: 1, candidates: ["今", "金"], ime: zhuyin)
+        shut.compositionOnly = true
+        let closed = MarkedTextBuilder.present(shut, preeditType: "composition")
+        T.expectEqual(closed.marked.text, "今天ㄕ")
+        T.expectEqual(closed.marked.cursor, 1, "the caret inside the sentence")
+        T.expectNil(closed.window)
+        // The list opened (Down): not composition only, the window shows.
+        shut.compositionOnly = false
+        T.expect(MarkedTextBuilder.present(shut, preeditType: "composition").window != nil)
+    }
+
+    T.test("composition only: the preview style's placeholder keeps the window") {
+        // "preview" with no candidate puts the placeholder inline: the window is the only place
+        // the letters are seen.
+        var out = Out.composing("Hello")
+        out.compositionOnly = true
+        let shown = MarkedTextBuilder.present(out, preeditType: "preview")
+        T.expectEqual(shown.marked.text, MarkedText.placeholder)
+        T.expect(shown.window?.preedit != nil)
+    }
+
+    T.test("zhuyin: the composition style whatever the settings say") {
+        var zhuyin = ImeStatus()
+        zhuyin.traditional = true
+        zhuyin.zhuyin = true
+        let out = Out.composing("今天ㄕ", cursor: 2, candidates: ["是", "時"], ime: zhuyin)
+        let shown = MarkedTextBuilder.present(out, preeditType: "preview")
+        T.expectEqual(shown.marked.text, "今天ㄕ", "not the highlighted candidate")
+        T.expectEqual(shown.marked.cursor, 2)
+        // Pinyin keeps the preview.
+        let pinyin = Out.composing("ni", candidates: ["你"])
+        T.expectEqual(MarkedTextBuilder.present(pinyin, preeditType: "preview").marked.text, "你")
+    }
+
+    T.test("composition only: the adapter hides the window") {
+        let r = Rig()
+        var first = Out.composing("H")
+        first.compositionOnly = true
+        r.answerKeyDowns([Out.composing("n", candidates: ["你"]), first])
+        r.key(KC.n)
+        T.expect(r.window.isVisible)
+        r.key(KC.h, Flags.shiftDown)
+        T.expect(!r.window.isVisible)
+        T.expectEqual(r.client.markedString, "H")
+    }
+
+    T.test("composition only: an application that shows no marked text keeps the window") {
+        // Windows composition_only_hides_window: not for a program that draws no composition
+        // (ui_element_only). On macOS: one that gives no marked range back.
+        var out = Out.composing("Hello")
+        out.compositionOnly = true
+        let shown = MarkedTextBuilder.present(out, preeditType: "composition", drawsMarkedText: false)
+        T.expectEqual(shown.marked.text, "Hello")
+        T.expect(shown.window?.preedit != nil, "the window shows the letters")
+        for invisible in [true, false] {
+            let r = Rig()
+            if invisible { r.client.marksAreInvisible = true } else { r.client.reportsMarkedRange = false }
+            var first = Out.composing("H")
+            first.compositionOnly = true
+            var second = Out.composing("He")
+            second.compositionOnly = true
+            r.answerKeyDowns([first, second])
+            r.key(KC.h, Flags.shiftDown)
+            T.expect(r.window.isVisible, "Shift+letter: the window shows it (\(invisible))")
+            r.key(KC.e)
+            T.expect(r.window.isVisible, "and keeps showing it (\(invisible))")
+        }
     }
 }
 

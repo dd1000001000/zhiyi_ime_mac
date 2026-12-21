@@ -12,6 +12,7 @@ struct GuidePage: View {
             GuideStateSection()
             GuideAddSection()
             GuideSwitchSection()
+            GuideLanguagesSection()
             GuidePrivacySection()
             GuideFinishSection()
         }

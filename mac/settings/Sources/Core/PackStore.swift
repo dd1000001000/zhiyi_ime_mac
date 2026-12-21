@@ -106,12 +106,13 @@ struct PackApplication: Sendable {
             self.init()
             return
         }
-        self.init(builtinGlossaries: contents.appendingPathComponent("Resources/data/glossary", isDirectory: true),
+        let data = InputMethodHost.dataDirectory(ofInputMethodAt: app)
+        self.init(builtinGlossaries: data.appendingPathComponent("glossary", isDirectory: true),
                   translatorServer: helpers.appendingPathComponent("llama-server"),
                   voiceWorker: helpers.appendingPathComponent("zhiyi-asr-worker"),
                   onnxRuntime: contents.appendingPathComponent("Frameworks/libonnxruntime.dylib"),
-                  builtinAuxCodes: contents.appendingPathComponent("Resources/data/auxcode", isDirectory: true),
-                  characterReadings: contents.appendingPathComponent("Resources/data/uv_chars.tsv"))
+                  builtinAuxCodes: data.appendingPathComponent("auxcode", isDirectory: true),
+                  characterReadings: data.appendingPathComponent("uv_chars.tsv"))
     }
 
     private static func isProgram(_ url: URL?) -> Bool {

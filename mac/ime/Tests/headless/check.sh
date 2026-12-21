@@ -59,6 +59,15 @@
 #                               base, and window, candidates, highlighted, page, glosses and
 #                               drawn_glosses. It runs on any app: no translation model is involved
 #                               (that is the translator check, above).
+#   hant  key_checklist_hant.txt -> key_checklist_hant.expected.txt   issue #62: Traditional, Zhuyin and
+#                               粵拼 typed with settings that tick Traditional (each case's @config).
+#                               The fields of base, and window and candidates_head. Only for an app
+#                               whose data folder has the Traditional data (pinyin-hant.dict.bin,
+#                               zhuyin-tones.bin, zhuyin_layouts.json and jyutping.dict.bin, next to
+#                               dictionary_manifest.json under Contents/Resources): otherwise it is
+#                               SKIPPED and says so (exit 77 with --set hant; a dev build made without
+#                               the table sources has none). With every set (no --set) it runs when
+#                               the app has the data.
 #   laya  key_checklist_laya.txt  (no expected file)   the Laya model smoke set: only for an app
 #                               that has the model (Contents/Frameworks/libonnxruntime.dylib and
 #                               Contents/Resources/laya/laya.feather.onnx, build_app.sh with
@@ -84,7 +93,8 @@
 #                               with --set laya, or with all sets without --match and --update.
 #
 # The goldens of base, m3 and m6 were recorded with the model off. So that they hold for an app with
-# the model as well, every case of these sets runs with laya.enable false in its user default.json
+# the model as well, every case of these sets runs with laya.rank, laya.compose and laya.next_words false
+# (issue #95: the model's three switches) in its user default.json
 # (merged into the @config of the case, if any; the expected files record only the @config).
 #
 # Every case runs in its own process with its own empty user data folder (ZHIYI_HOME, HOME and
@@ -118,7 +128,7 @@
 #                        not a case and is not counted; the expected file records what each case ran
 #                        with (config, files, clock).
 set -eu
-app=${1:?usage: check.sh APP.app [--update] [--set base|m3|m6|laya|voice|translator|all] [--match REGEX]}
+app=${1:?usage: check.sh APP.app [--update] [--set base|m3|m6|hant|laya|voice|translator|all] [--match REGEX]}
 shift
 mode=compare
 only=all
@@ -132,7 +142,7 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
-case $only in base | m3 | m6 | laya | voice | translator | all) ;; *) echo "check.sh: --set is base, m3, m6, laya, voice, translator or all" >&2; exit 2 ;; esac
+case $only in base | m3 | m6 | hant | laya | voice | translator | all) ;; *) echo "check.sh: --set is base, m3, m6, hant, laya, voice, translator or all" >&2; exit 2 ;; esac
 if { [ "$only" = laya ] || [ "$only" = translator ]; } && { [ -n "$match" ] || [ "$mode" = --update ]; }; then
     echo "check.sh: --set $only has no expected file: not with --match or --update" >&2
     exit 2
@@ -279,7 +289,7 @@ for line in open(sys.argv[1], encoding="utf-8"):
         CONFIG=$config /usr/bin/python3 -I -c '
 import json, os, sys
 config = json.loads(os.environ["CONFIG"]) if os.environ["CONFIG"] else {}
-config.setdefault("laya", {})["enable"] = False
+config.setdefault("laya", {}).update(rank=False, compose=False, next_words=False)
 # The UI language decides the wording of the Caps Lock indicator; the goldens were recorded in Chinese.
 # "auto" would follow the language of the machine that runs the check. An @config of the case wins.
 config.setdefault("ui", {}).setdefault("language", "zh-CN")
@@ -428,6 +438,17 @@ else:
     done
 }
 
+# Whether the app's data folder (the one of dictionary_manifest.json under Contents/Resources) has
+# the Traditional data the hant set types with.
+app_has_hant() {
+    manifest=$(/usr/bin/find "$app/Contents/Resources" -maxdepth 2 -name dictionary_manifest.json | /usr/bin/head -n 1)
+    [ -n "$manifest" ] || return 1
+    data=$(dirname "$manifest")
+    for name in pinyin-hant.dict.bin zhuyin-tones.bin zhuyin_layouts.json jyutping.dict.bin; do
+        [ -s "$data/$name" ] || return 1
+    done
+}
+
 # translator_check.py (see the top). Returns 1 when it fails, 0 when it passed or was not run
 # (translator_skipped=1 then).
 run_translator_check() {
@@ -451,6 +472,7 @@ run_translator_check() {
 
 status=0
 total=0
+hant_skipped=0
 laya_skipped=0
 translator_skipped=0
 if [ "$only" = translator ]; then
@@ -475,6 +497,16 @@ if [ "$only" = all ] || [ "$only" = m6 ]; then
     run_set m6 "$here/key_checklist_m6.txt" "$here/key_checklist_m6.expected.txt" \
         "line text marked composing passed indicator window candidates highlighted page glosses drawn_glosses panel" || status=1
 fi
+if [ "$only" = all ] || [ "$only" = hant ]; then
+    if app_has_hant; then
+        run_set hant "$here/key_checklist_hant.txt" "$here/key_checklist_hant.expected.txt" \
+            "line text marked composing passed indicator window candidates_head panel" || status=1
+    else
+        echo "check.sh: hant set SKIPPED: the app has no Traditional data (pinyin-hant.dict.bin, zhuyin-tones.bin, zhuyin_layouts.json or jyutping.dict.bin missing next to dictionary_manifest.json; build_app.sh makes it with ZHIYI_TABLE_SOURCES)"
+        hant_skipped=1
+    fi
+fi
+if [ "$only" = hant ] && [ "$hant_skipped" = 1 ]; then exit 77; fi
 # Only by name: it needs the voice test program (mac/ime/Tests/voice/build_and_check.sh), not a
 # built app.
 if [ "$only" = voice ]; then

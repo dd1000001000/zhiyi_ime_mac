@@ -255,6 +255,8 @@ nihao2nihao{space}
 {menu:shuangpin}nihk2
 # 18b. English words: typed in Chinese mode a word is a candidate after the Chinese ones; in English mode the menu's
 # "English words" switch gives the completions (off: the keys pass to the application).
+# Since 1.9.0 "English words" is one of English's two methods (word completion / letters), a choice and not a
+# switch (_handle_ime_menu_command): choosing it in English gives the completions (intended 1.9.0 behaviour).
 very
 very{space}
 user
@@ -488,6 +490,8 @@ d
 dh{bs}
 dh{esc}
 dh{enter}
+# Shift+D Shift+H begins English with nothing but the letters: composition only (PR #88, 1.9.0), so the
+# marked text shows it and the candidate window does not (intended 1.9.0 behaviour).
 DH
 dh,
 dh.
@@ -936,3 +940,46 @@ shi2{kp=}{bs}shi
 shi2{cmd+a}shi
 # The same key ends "a period right after a number is a decimal point".
 3{cmd+a}.
+
+# 18j. Issue #93 (1.9.1): shuangpin's direct aux codes (methods.<lang>.shuangpin.aux_direct with aux_code, off by
+# default). Every key of a composition goes to the engine, the gather key too (README "Key model"). The gather key
+# ('/' by default, advanced.aux_gather_key) after an even number of keys makes the last two letters the aux code:
+# vfjz/ has 镇 first and the suffix jz/ at the end of the marked text; letters after it are eaten; Backspace gives the
+# letters back, Esc clears the whole input (as on Windows), Space commits. Shift+/ is ? and no gather key. An odd
+# number of keys puts the readings of the direct aux code second and third (vfj: 镇 针 after 震惊). Two keys are too
+# few to gather (vf/ commits and types /), and with nothing composed / is the symbol menu as before.
+@config {"advanced":{"aux_code":true,"aux_direct":true},"methods":{"zh_hans":{"shuangpin":{"aux_code":true,"aux_direct":true}}}}
+{menu:shuangpin}vfjz
+{menu:shuangpin}vfjz/
+{menu:shuangpin}vfjz/j
+{menu:shuangpin}vfjz/{bs}
+{menu:shuangpin}vfjz/{esc}
+{menu:shuangpin}vfjz/{space}
+{menu:shuangpin}vfjz?
+{menu:shuangpin}vfj
+{menu:shuangpin}vfj2
+{menu:shuangpin}vf/
+{menu:shuangpin}/
+# 18j. The lead key / and so the gather key `.
+@config {"advanced":{"aux_code":true,"aux_direct":true,"aux_code_key":"/","aux_gather_key":"`"},"methods":{"zh_hans":{"shuangpin":{"aux_code":true,"aux_direct":true,"aux_code_key":"/","aux_gather_key":"`"}}}}
+{menu:shuangpin}vfjz`
+{menu:shuangpin}vfjz`{bs}
+{menu:shuangpin}vfjz`{esc}
+{menu:shuangpin}vfjz`{space}
+{menu:shuangpin}vfj
+# 18j. Direct aux codes off (aux codes on): / is what it was, an odd key count gets no aux readings.
+@config {"advanced":{"aux_code":true},"methods":{"zh_hans":{"shuangpin":{"aux_code":true}}}}
+{menu:shuangpin}vfjz/
+{menu:shuangpin}vfj
+@config
+
+# 18k. Issue #89 (1.9.1): the last syllable not typed in full, or a long input (engine.long_input_syllables, 4): one
+# whole sentence first, a second only when its score is close (engine.unfinished_sentence_gap), then the sentence of
+# the syllables typed in full; the other sentences open page 2. The window shows the engine's pages as they are.
+womenquchifanb
+womenquchifanb{pgdn}
+womenquchifanb2
+womenquchifan
+zhegewentiwomenmingtianzaitl
+hangbandeyuny
+nihaoma

@@ -50,6 +50,7 @@ registerModelsTests()
 registerSkinTests()
 registerSchemeManagerTests()
 registerSearchTests()
+registerInputRulesTests()
 registerTrialTests()
 registerOpeningTests()
 registerSwitchKeyTests()
@@ -62,6 +63,9 @@ registerUpdateTests()
 registerGuideTests()
 registerDiagnosticsTests()
 registerReduceTransparencyTests()
+registerTableLogicTests()
+registerProfileTests()
+registerFirstRunTests()
 // The interop tests need the C++ test server that build_settings.sh builds (Tests/interop/).
 if let interop = ProcessInfo.processInfo.environment["ZHIYI_INTEROP_SERVER"], !interop.isEmpty {
     registerInteropTests(server: interop)
@@ -107,6 +111,20 @@ if let oracle = ProcessInfo.processInfo.environment["ZHIYI_PUNCTUATION_ORACLE"],
     registerPunctuationOracleTests(oracle: oracle)
 } else {
     print("punctuation oracle: SKIPPED (ZHIYI_PUNCTUATION_ORACLE is not set: the C++ side was not built)")
+}
+
+// The Languages & input rules against the Windows program's and the engine's (Tests/interop/).
+if let oracle = ProcessInfo.processInfo.environment["ZHIYI_INPUT_ORACLE"], !oracle.isEmpty {
+    registerInputOracleTests(oracle: oracle)
+} else {
+    print("input oracle: SKIPPED (ZHIYI_INPUT_ORACLE is not set: the C++ side was not built)")
+}
+
+// zhiyi-table itself, which build_settings.sh builds (tools/zhiyi_table).
+if let tool = ProcessInfo.processInfo.environment["ZHIYI_TABLE_TOOL"], !tool.isEmpty {
+    registerTableToolTests(tool: tool)
+} else {
+    print("table tool: SKIPPED (ZHIYI_TABLE_TOOL is not set: zhiyi-table was not built)")
 }
 
 // The trial runs' clients against stand-ins for llama-server and zhiyi-asr-worker (Tests/interop/).

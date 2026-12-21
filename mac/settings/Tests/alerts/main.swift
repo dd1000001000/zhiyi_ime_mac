@@ -425,14 +425,15 @@ func phraseTransitions(_ dismissal: Dismissal, _ strings: URL) async {
     expect(await wait { s.window.attachedSheet == nil }, "the dialog stayed after Cancel")
 }
 
-/// Custom punctuation: why it did not open, the table as a sheet of the Advanced page, and, the
+/// Custom punctuation: why it did not open, the table as a sheet of the Languages & input page
+/// (Simplified Chinese's, Windows 1.9.0), and, the
 /// table shown by itself (its question is a sheet of the table), its edit box and the question of
 /// Reset all. The table's own buttons are drawn by SwiftUI, not NSButtons, and cannot be clicked
 /// here: what they call is checked by PunctuationViewTests.
 @MainActor
 func punctuationTransitions(_ dismissal: Dismissal, _ strings: URL) async {
     Tally.scenario = "punctuation, sheets \(dismissal.name)"
-    let s = await Screen(.advanced, dismissal, strings: strings, claimsVisible: true)
+    let s = await Screen(.input, dismissal, strings: strings, claimsVisible: true)
     defer { s.close() }
     let table = s.files.punctuation
     let file = s.dataFolder.appendingPathComponent("default.json")
@@ -1086,13 +1087,13 @@ func skinTransitions(_ dismissal: Dismissal, _ strings: URL) async {
     expect(!skins.listed.map(\.id).contains("sakura"), "not deleted")
 }
 
-/// The schemes' questions on the General page (replace or keep both, delete, what an import said)
+/// The schemes' questions on a pinyin panel (replace or keep both, delete, what an import said)
 /// and the manager's sheet.
 @MainActor
 func schemeTransitions(_ dismissal: Dismissal, _ strings: URL) async {
     Tally.scenario = "schemes, sheets \(dismissal.name)"
     // claimsVisible: SwiftUI presents a `.sheet` only then.
-    let s = await Screen(.general, dismissal, strings: strings, claimsVisible: true, schemeTool: FakeSchemeTool())
+    let s = await Screen(.input, dismissal, strings: strings, claimsVisible: true, schemeTool: FakeSchemeTool())
     defer { s.close() }
     let schemes = s.files.schemeManager
     await s.files.schemes.load()
@@ -1114,6 +1115,18 @@ func schemeTransitions(_ dismissal: Dismissal, _ strings: URL) async {
         if !after.isEmpty { await s.answer("button.ok", then: []) { schemes.message == nil } }
     }
     expect(imported().sorted() == ["moqi", "moqi-2"], "after the three answers: \(imported())")
+
+    // A table of several aux schemes (Windows 1.9.1): a button each, or none; the name of a
+    // column is the button's title (the key fallback of `answer` is the key itself).
+    let column = s.title("aux_import.pick_column")
+    for (button, after) in [("button.cancel", [String]()), ("zrm", [done])] {
+        await schemes.importPack(s.file("wanxiang.csv", "字,xhxm,zrm\n张,gc,zh\n"))
+        guard await s.appears(column) else { return }
+        await s.answer(button, then: after) { schemes.question == nil && !schemes.working }
+        if !after.isEmpty { await s.answer("button.ok", then: []) { schemes.message == nil } }
+    }
+    let tables = schemes.entries(.aux).filter { !$0.builtin }.map(\.packID)
+    expect(tables == ["wanxiang"], "the table chosen: \(tables)")
 
     // Deleting: one that is not in use, then the one in use (the fallback's message follows).
     s.model.set("engine.shuangpin_scheme", .string("custom:moqi"))

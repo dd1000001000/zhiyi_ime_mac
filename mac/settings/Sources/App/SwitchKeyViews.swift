@@ -6,13 +6,11 @@
 
 import SwiftUI
 
-/// The switch keys of one page (Windows 1.8.2): the Keys page's four, with a line that says where
-/// the voice key went; or the Voice input page's voice key, with how it is pressed (`voiceMode`,
+/// The switch keys of one page (Windows 1.8.2): the Keys page's four; or the Voice input page's voice key, with how it is pressed (`voiceMode`,
 /// given by that page). Each page restores only its own boxes.
 struct SwitchKeysCard<VoiceMode: View>: View {
     @EnvironmentObject var model: ConfigModel
     @EnvironmentObject var text: Localizer
-    @EnvironmentObject var router: Router
     let page: SettingsPage
     @StateObject private var editor: SwitchKeysEditor
     @StateObject private var recorder: KeyRecorder
@@ -36,15 +34,7 @@ struct SwitchKeysCard<VoiceMode: View>: View {
             }
             .searchAnchor(slot.searchAnchor)
         }
-        if page == .keys {
-            // The voice key is set on the Voice input page.
-            HStack {
-                HintText(text.tr("keys.voice_moved"))
-                Spacer()
-                Button(text.tr("models.go")) { router.show(.voice, anchor: "voice-key") }
-            }
-            HintText(text.tr("keys.capture_hint"))
-        }
+        if page == .keys { HintText(text.tr("keys.capture_hint")) }
         if editor.notKept {
             Label(text.tr("mac.keys.not_kept"), systemImage: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange)
@@ -174,5 +164,32 @@ struct SwitchKeyRow<Accessory: View>: View {
                         _ = editor.choose(slot, .tap(family, picked), in: model)
                     }
                 })
+    }
+}
+
+/// "When a key is tapped alone" (keys.js of Windows 1.9.0): what the language switch's tapped key does
+/// with the letters typed so far (ascii_composer.shift_action, written to each tapped key of the
+/// language switch: SwitchKeys.settingShiftAction). "Custom" is shown, never chosen. Caps Lock's row
+/// is not on the Mac: the system keeps that key for its own switch.
+struct TapAloneCard: View {
+    @EnvironmentObject var model: ConfigModel
+    @EnvironmentObject var text: Localizer
+
+    var body: some View {
+        let keys = SwitchKeys(document: model.document)
+        let action = keys.shiftAction
+        VStack(alignment: .leading, spacing: 3) {
+            Picker(text.tr("keys.shift_action"), selection: Binding(get: { action }, set: { chosen in
+                if let next = keys.settingShiftAction(chosen) { model.setSwitchKeys(next) }
+            })) {
+                Text(text.tr("keys.shift_code")).tag("code")
+                Text(text.tr("keys.shift_clear")).tag("clear")
+                Text(text.tr("keys.shift_candidate")).tag("candidate")
+                if action == "custom" { Text(text.tr("keys.custom_in_file")).tag("custom").selectionDisabled() }
+            }
+            .disabled(keys.languageTapKeys.isEmpty)
+            HintText(text.tr("keys.shift_action_hint"))
+        }
+        .searchAnchor("shift-action")
     }
 }

@@ -45,7 +45,8 @@ cxxime::TranslationResult candidates(const char* syllables, const std::vector<co
 // The configuration as shipped (relative paths), the model on.
 cxxime::Config shipped(bool with_ngram) {
     cxxime::Config config;
-    config.laya.enable = true;
+    config.laya.rank = true;
+    config.laya.compose = true;
     CHECK(config.laya.model_dir == "laya");
     CHECK(config.laya.ngram == "ngram/zh.ngram");
     if (!with_ngram) config.laya.ngram = "";
@@ -112,6 +113,26 @@ void test_relative(const std::string& resources) {
     for (const auto& w : next) std::printf(" %s", w.c_str());
     std::printf("\n  English after \"I would like to\": %s\n", english_pick(config).c_str());
     CHECK(english_pick(config) == "go");
+    // Issue #95, laya.promote_position 2: the engine's first word stays first, the model's pick
+    // (天气) goes second, still starred.
+    {
+        cxxime::Config second = config;
+        second.laya.promote_position = 2;
+        cxxime::TranslationResult result = candidates("tian:qi", {"天启", "天气", "添置"}, "tianqi");
+        CHECK(laya.apply(second, "今天的", "tianqi", result));
+        CHECK(result.entries.size() == 3);
+        if (result.entries.size() == 3) {
+            CHECK(result.entries[0].candidate.text == "天启" && !result.entries[0].candidate.recommended);
+            CHECK(result.entries[1].candidate.text == "天气" && result.entries[1].candidate.recommended);
+            CHECK(result.entries[2].candidate.text == "添置");
+        }
+        // laya.rank off: the order is left as it is.
+        cxxime::Config no_rank = config;
+        no_rank.laya.rank = false;
+        bool ran = true;
+        CHECK(key_pick(no_rank, &ran) == "天启");
+        CHECK(!ran);
+    }
     (void)resources;
 }
 
@@ -121,7 +142,9 @@ void test_threads() {
     const bool with_ngram = !ngram_path().empty();
     const cxxime::Config on = shipped(with_ngram);
     cxxime::Config off = on;
-    off.laya.enable = false;
+    off.laya.rank = false;
+    off.laya.compose = false;
+    off.laya.next_words = false;
     auto& laya = cxxime::LayaRerank::instance();
     const std::string key_ref = key_pick(on);
     const std::vector<std::string> next_ref = laya.next_words(on, "今天天气", "zh", 5);

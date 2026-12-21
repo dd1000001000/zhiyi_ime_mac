@@ -342,7 +342,8 @@ func registerOpeningTests() {
         TestKit.expect(link.contains(".contextMenu") && link.contains(#"text.tr("about.copy_link")"#))
         TestKit.expect(link.contains("Self.copy(url, to: .general)") && link.contains(#"text.tr("about.copy_failed")"#))
         // The links the Windows program gives that menu.
-        for (file, count) in [("AboutPage", 1), ("PrivacyPage", 1), ("UpdateViews", 1), ("LearningViews", 1),
+        // About: the program's links, and the Traditional data's source and licence (Windows 1.9.0).
+        for (file, count) in [("AboutPage", 3), ("PrivacyPage", 1), ("UpdateViews", 1), ("LearningViews", 1),
                               ("ModelsViews", 1)] {
             TestKit.expectEqual(allMatches(#"WebLink\("#, in: source("mac/settings/Sources/App/\(file).swift")).count, count, file)
         }

@@ -13,6 +13,8 @@ struct SchemeKeyboard: Equatable, Sendable {
     struct Legend: Equatable, Sendable {
         var initials: [String] = []
         var finals: [String] = []
+        /// A Zhuyin layout's tone marks (ZhuyinKeyboard); none for a shuangpin scheme.
+        var tones: [String] = []
     }
 
     /// By the key's character ("q", ";"); a key with nothing to show is not here.

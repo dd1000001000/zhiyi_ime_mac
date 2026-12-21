@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
-// The Custom punctuation card of the Advanced page and its table (settings/editor_punctuation.cc).
-// What they do is Core/PunctuationLogic.swift (PunctuationController). The Windows table edits a
+// The punctuation card of each language's panel (Languages & input) and its table
+// (settings/web/punct_drawer.js of Windows 1.9.0). What they do is Core/PunctuationLogic.swift
+// (PunctuationController). The Windows table edits a
 // cell on a click and puts the default back on a right click; here the right click (or a Control
 // click) opens a menu with that. Tests/PunctuationViewTests.swift reads this file to check what
 // each control calls, and Tests/alerts/ clicks the questions.
@@ -12,23 +13,66 @@ import SwiftUI
 struct PunctuationSection: View {
     @EnvironmentObject var model: ConfigModel
     @EnvironmentObject var text: Localizer
+    @EnvironmentObject var input: InputController
     @EnvironmentObject var punctuation: PunctuationController
+    var language: InputLanguage = .hans
 
     var body: some View {
-        Section(text.tr("punct.card")) {
-            HintText(text.tr("punct.hint"))
-                .searchAnchor("punctuation")
-            HStack {
-                Button(text.tr("punct.open")) { Task { await punctuation.open() } }
+        // A language's own panel of the Languages & input page (input_panels.js langHtml): each
+        // language has its own table; the auto-pair switch is on the General page since 1.9.0.
+        Section(text.tr("input.punct")) {
+            if language == .hant {
+                let preset = punctuation.hantPreset(of: model.document)
+                VStack(alignment: .leading, spacing: 3) {
+                    Picker(text.tr("input.hant_punct_preset"), selection: presetBinding) {
+                        Text(text.tr("input.hant_punct_corner_marks")).tag("corner")
+                        Text(text.tr("input.hant_punct_curly_marks")).tag("curly")
+                        // Neither is lit once the six keys type something else.
+                        if preset == "custom" { Text(text.tr("input.hant_punct_custom")).tag("custom") }
+                    }
+                    .pickerStyle(.segmented)
+                    .fixedSize()
                     .disabled(punctuation.busy)
-                Text(PunctuationController.status(of: model.document).resolve(text.strings))
+                    HintText(text.tr("input.hant_punct_preset_hint"))
+                    if let failure = punctuation.presetFailure {
+                        Text(failure.resolve(text.strings)).foregroundStyle(.red).textSelection(.enabled)
+                    }
+                }
+                .searchAnchor("punctuation-preset")
+            }
+            if language == .english {
+                HintText(text.tr(hintKey))
+                    .searchAnchor("punctuation-en")
+            } else {
+                HintText(text.tr(hintKey))
+                    .searchAnchor("punctuation")
+            }
+            HStack {
+                Button(text.tr("punct.edit")) {
+                    let sources = input.languages(input.state)
+                    Task { await punctuation.open(language, copySources: sources) }
+                }
+                .disabled(punctuation.busy)
+                Text(PunctuationController.status(of: model.document, language: language).resolve(text.strings))
                     .foregroundStyle(.secondary)
             }
-            // Issue #63: the input method pairs only where it can read the text around the caret.
-            HintedToggle(title: text.tr("punct.auto_pair"), hint: text.tr("punct.auto_pair_hint"),
-                         isOn: model.boolBinding("punctuation.auto_pair"))
-                .searchAnchor("auto-pair")
         }
+    }
+
+    private var hintKey: String {
+        switch language {
+        case .hans: return "input.punct_zh_hans_hint"
+        case .hant: return "input.punct_zh_hant_hint"
+        case .english: return "input.punct_en_hint"
+        }
+    }
+
+    private var presetBinding: Binding<String> {
+        Binding(get: { MainActor.assumeIsolated { punctuation.hantPreset(of: model.document) } },
+                set: { chosen in MainActor.assumeIsolated {
+                    guard chosen == "corner" || chosen == "curly" else { return }
+                    Task { await punctuation.choosePreset(chosen) }
+                } })
     }
 }
 
@@ -71,12 +115,16 @@ struct PunctuationSheet: View {
     @ObservedObject var text: Localizer
 
     var body: some View {
+        let language = punctuation.table?.language ?? .hans
         VStack(alignment: .leading, spacing: 8) {
-            Text(text.tr("punct.card")).font(.title2.bold())
+            Text(text.tr("punct.card") + " · " + text.tr(InputNames.language(language))).font(.title2.bold())
             HStack(spacing: 8) {
+                // English's columns are just half and full width.
                 Text(text.tr("punct.col_key")).frame(width: PunctColumns.key, alignment: .leading)
-                Text(text.tr("punct.col_half")).frame(width: PunctColumns.value, alignment: .leading)
-                Text(text.tr("punct.col_full")).frame(width: PunctColumns.value, alignment: .leading)
+                Text(text.tr(language == .english ? "punct.col_half_plain" : "punct.col_half"))
+                    .frame(width: PunctColumns.value, alignment: .leading)
+                Text(text.tr(language == .english ? "punct.col_full_plain" : "punct.col_full"))
+                    .frame(width: PunctColumns.value, alignment: .leading)
                 Text(text.tr("punct.col_join")).frame(width: PunctColumns.join, alignment: .leading)
             }
             .font(.headline)
@@ -90,7 +138,8 @@ struct PunctuationSheet: View {
             }
             .frame(height: 320)
             .border(.separator)
-            HintText(text.tr("punct.table_hint"))
+            HintText([language == .english ? text.tr("punct.hint_en") : language == .hant ? text.tr("punct.hint_zh_hant") : "",
+                      text.tr("punct.table_hint")].filter { !$0.isEmpty }.joined(separator: " "))
             if let notice = punctuation.notice {
                 Text(notice.resolve(text.strings))
                     .foregroundStyle(.red)
@@ -101,6 +150,16 @@ struct PunctuationSheet: View {
             HStack {
                 Button(text.tr("punct.reset_all")) { punctuation.askResetAll() }
                     .disabled(punctuation.busy || !punctuation.canResetAll)
+                let sources = punctuation.table?.copySources ?? []
+                if !sources.isEmpty {
+                    Menu(text.tr("punct.copy_from")) {
+                        ForEach(sources, id: \.self) { source in
+                            Button(text.tr(InputNames.language(source))) { Task { await punctuation.copy(from: source) } }
+                        }
+                    }
+                    .fixedSize()
+                    .disabled(punctuation.busy)
+                }
                 Spacer()
                 if punctuation.busy { ProgressView().controlSize(.small) }
                 Button(text.tr("button.cancel")) { punctuation.cancelPressed(byKey: pressedByKey) }

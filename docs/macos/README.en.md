@@ -5,9 +5,10 @@
 - [Building from source](build.md) (Chinese)
 - [Licence inventory](licenses.md) (Chinese)
 - [Privacy notes, macOS section](../privacy.en.md#macos)
-- Release notes for [1.8.3](../release-notes/1.8.3.en-US.md), [1.8.1](../release-notes/1.8.1.en-US.md) and [1.8.0](../release-notes/1.8.0.en-US.md)
+- Release notes for [1.9.1](../release-notes/1.9.1.en-US.md), [1.9.0](../release-notes/1.9.0.en-US.md), [1.8.3](../release-notes/1.8.3.en-US.md), [1.8.1](../release-notes/1.8.1.en-US.md) and [1.8.0](../release-notes/1.8.0.en-US.md)
 - Features: [Auxiliary codes](../aux-code.en.md), [Input scheme packs](../schemes.md) (Chinese), [Skins](../skins.en.md),
-  [Next words](../next-words.md) (Chinese), [Model plugins](../model-plugins.en.md)
+  [Next words](../next-words.md) (Chinese), [Model plugins](../model-plugins.en.md), [Zhuyin](../zhuyin.md),
+  [Jyutping](../jyutping.md) and [Shape-code tables](../shape-tables.md) (Chinese)
 
 The public releases are called **Zhiyi** (知意 on a Chinese
 system); the application is `ZhiyiIME.app`, the data folder name is `ZhiyiIME` and the bundle ID is
@@ -23,7 +24,9 @@ menu bar button, downloading the translation model and the SenseVoice model in S
 candidates and sentences, voice input with a real microphone, and typing in a browser, in Terminal, in
 WeChat and in a password field. **Uninstalling, upgrading from 1.7.4 beta and macOS 14 to 26 have not been
 tried.** The skins, auxiliary codes, imported schemes and model plugins new in 1.8.0 have automated tests but have
-not been tried one by one in an installed application. The rest of this page was written from the sources and packaging scripts; what is marked "unverified" has
+not been tried one by one in an installed application; nor have Traditional Chinese, the "Zhiyi (Traditional)"
+input source, Zhuyin, Jyutping, the shape-code tables, the "Languages & input" page, the Profile page and the
+setup guide's choice of languages, new in 1.9.0, nor the import of aux-code tables and the shuangpin direct aux codes, new in 1.9.1. The rest of this page was written from the sources and packaging scripts; what is marked "unverified" has
 not been tried.
 
 ## Requirements
@@ -39,8 +42,9 @@ left out is greyed out or empty in Settings.
 
 | Part | What it adds |
 |---|---|
-| Base | Pinyin, Wubi, shuangpin and English input, auxiliary codes (the data of the three built-in schemes), skins, the candidate window, the settings program, what runs model plugins, the command line tools `zhiyi-skin` and `zhiyi-scheme` |
-| Recommendation model and ONNX Runtime (word n-gram optional) | context-aware candidates, long-sentence composition, next words |
+| Base | Pinyin, Wubi, shuangpin and English input, auxiliary codes (the data of the three built-in schemes), imported shape-code tables, skins, the candidate window, the settings program, what runs model plugins, the command line tools `zhiyi-skin` and `zhiyi-scheme` |
+| Traditional Chinese data (in every released package; a build of your own needs the sources of the four built-in tables first, see [Building from source](build.md)) | Traditional pinyin, shuangpin, Zhuyin and Jyutping; Wubi 86 (Traditional), Cangjie 5, Cangjie 3, Quick and Array 30. It makes the package about 70 MB bigger, about 170 MB once installed |
+| Recommendation model and ONNX Runtime (word n-grams optional, one for Simplified and one for Traditional) | picking words by context, composing long input by context, next words (without the model the three are off by default and are only of use for a role with a plugin chosen) |
 | `llama-server` and the Chinese-English and English-Chinese language packs | the built-in packs of learning mode, offline translation (the model is downloaded separately) |
 | `zhiyi-asr-worker` and ONNX Runtime | voice input (the models are downloaded separately) |
 
@@ -82,6 +86,17 @@ that start with `zhiyi postinstall:`. A failed registration does not fail the in
 3. Choose it in the input menu of the menu bar. Control + Space or the Globe (fn) key switch input
    methods too; what they do is set in System Settings > Keyboard.
 
+For Traditional Chinese "Zhiyi" alone is enough: tick Traditional on the "Languages & input" page of Settings
+(or in the setup guide), and a tapped Shift cycles through the ticked languages. You can also add the input
+source "Zhiyi (Traditional)" (知意（繁体） or 知意（繁體） on a Chinese system): click "+", choose "Chinese, Traditional" on the
+left and find it. It is not added by default, and neither the installer nor the app adds or selects it.
+Choosing it switches Zhiyi to Traditional; when Traditional is not ticked, it is ticked for you on the "Languages & input" page first (as if you had ticked it, so it joins the Shift-tap rotation). Without the Traditional data nothing switches and a notice by the caret says so (once for the choice); choosing "Zhiyi" again while in
+Traditional goes back to Simplified (when Simplified is not ticked, for example after the setup guide preselected
+Traditional and English, it is ticked for you first the same way), and English stays English. A Shift tap to another language does **not**
+change the input source the system has selected (an input method cannot select one for you); the menu bar
+button's 中 / 英 / 繁 tells the language in use. Switching with the system shortcut when both input sources are
+added is **unverified**.
+
 macOS warns that the developer can access anything typed with this input method. An input method has
 to see your keys to work; this is so for input methods on macOS. Zhiyi asks for neither the
 Accessibility nor the Input Monitoring permission.
@@ -93,7 +108,16 @@ mention it (a result above 0):
 `grep -a -c "ZhiyiIME.app" /System/Library/Caches/com.apple.IntlDataCache.le.kbdx`
 
 Then choose "Settings…" in the input menu. The first time, the settings program shows the "Setup
-guide" page: whether the input method is added and in use, and the two privacy choices. After a first
+guide" page: whether the input method is added and in use, and the privacy choices (the two of the
+improvement program and the Profile statistics). While the settings have no language settings yet (a new
+install, or an upgrade from 1.8.x before the "Languages & input" page was touched), the guide also has a
+"Languages and input styles" part, the Mac's form of the Windows installer's "Languages and input styles" and
+"Quick setup" pages: tick the languages and input styles you use, pick the shuangpin scheme, fuzzy pinyin
+region, Traditional glyphs and punctuation, Traditional shuangpin, Zhuyin keyboard and more, and "Use these
+settings" saves them once; later they are changed on the "Languages & input" page. What is preselected follows
+the settings window's interface language: in Traditional Chinese, Traditional + English with Traditional first,
+else Simplified + English. Traditional's default glyphs follow the Mac's region (Taiwan: Taiwan; Hong Kong,
+Macao: Hong Kong), else the first preferred language, else general. After a first
 installation the installer script also tries to open that page itself; the window the
 installer opens checks neither for language pack updates nor for a new version of the application.
 
@@ -111,28 +135,30 @@ and offer to start it; "Setup guide", "Updates" and "About" still open.
 
 | Page | Contents |
 |---|---|
-| General | Chinese input style, shuangpin scheme (with a drawing of its keyboard below), the aux code switch and shape code (both with "Import..." and "Manage…" for scheme packs), English word mode and spelling correction, auto space, English words inside pinyin sentences, emoji and symbol candidates, "Slash opens symbol input"; the three recommendation switches (greyed without the model and without a plugin that takes over) and the model "In use"; the theme of the settings window itself, interface language; moving the data folder |
+| Languages & input | The first page. The language switch key; Simplified Chinese, English and Traditional Chinese, ticked (a tapped Shift cycles through the ticked ones) and in order, each with its input styles, ticked and in order, a dot marking the one in use; "Import table…". A language or style name opens its own page (a path like "Languages & input › Traditional Chinese › Zhuyin" at the top; ‹, Esc or Command + [ go back): a language's page has its punctuation table, Traditional's also the glyphs and two punctuation presets; pinyin and shuangpin pages have the scheme (shuangpin with its keyboard, "Import…" and "Manage…"), fuzzy pinyin (presets by region, "Save as preset"), aux codes, "Shift+letter" and English words; Zhuyin, Jyutping and English have their own settings; each table has its own settings, adding words and removal. Every style has "Copy from…" and "Restore defaults". An app without the Traditional data lists no Traditional, Zhuyin or Jyutping. See [Shape-code tables](../shape-tables.md), [Zhuyin](../zhuyin.md) and [Jyutping](../jyutping.md) (Chinese) |
+| General | emoji and symbol candidates, "Slash opens symbol input", auto-pairing of brackets and quotes; the recommendation switches: pick words by context (with "Put the pick" first or second), compose long input by context, exact pinyin first, next words (each on its own; greyed without the model and without a plugin chosen for it) and the model "In use"; the theme of the settings window itself, interface language (Simplified Chinese, English, Traditional Chinese); moving the data folder |
 | Skins | the built-in light and dark looks and imported skins (use, import, rename, delete, refresh, open the skins folder); "Follow the system's light / dark appearance" with a skin to "Use in light mode" and one to "Use in dark mode"; font size, horizontal / vertical, candidates per page, "Show pinyin in the candidate box", "Down opens more candidates (horizontal layout)". See [Skins](../skins.en.md) |
-| Fuzzy pinyin | the switch and ten fuzzy pairs; presets by region (Sichuan-Chongqing, Hubei-Hunan, Jiangsu-Zhejiang-Shanghai, Fujian-Taiwan, Guangdong), and your own ticks can be "Save as preset" (up to 20) |
-| Keys | the switch keys for Chinese/English, input style, punctuation and width, two paging keys (`-` and `=` by default); the voice key is on the Voice input page |
-| Dictionary | self-learning, clearing learned data, exporting and importing a backup (`.zhiyi-backup`: settings, lexicon and learning records; not skins, input scheme packs, model plugins or auxiliary code tables of your own) |
+| Keys | the switch keys for the language, input style, punctuation and width, what a key tapped alone does with the letters typed, two paging keys (`-` and `=` by default); the voice key is on the Voice input page |
+| Dictionary | self-learning, clearing learned data, exporting and importing a backup (`.zhiyi-backup`: settings, lexicon, learning records, and the imported scheme packs and tables, the skins and model plugins you installed; you are asked first when the plugins are big; not the Profile statistics) |
 | Word lists | switching, removing and importing word lists (`.scel`, `.yaml`, `.yml`, `.txt`, `.csv`, `.tsv`), adding, editing, exporting and importing your own words (UTF-8, UTF-16 or GBK) |
 | Phrases | custom phrases: on/off, add, edit, remove, position, import (Sogou phrases, Rime `custom_phrase.txt`), export, clear |
 | Learning | the translation language of Chinese and of English candidates, downloading / checking / importing language packs; the offline translation switch, downloading the built-in translation model, its device (Metal or CPU) and offline import. Translations are shown in both layouts |
 | Voice input | the voice input switch, the model in use and "Change model"; the voice key (tap / hold) with this page's own "Restore defaults"; downloading, using and deleting the two built-in voice models, offline import; recognition language and numbers; the microphone permission |
 | Models | which model serves word choice, sentences, next words, translation and voice (Zhiyi built-in or a plugin), and for the first four how much "Context" each gets; "Fix" on a row whose plugin is gone; importing, deleting, reloading and inspecting plugins. Only which model: the translation and voice switches are on their own pages. See [Model plugins](../model-plugins.en.md) |
-| Advanced | U and V modes; the aux code lead key, which character, showing the code and "My code table" (see [Auxiliary codes](../aux-code.en.md)); the custom punctuation table, auto-pairing of brackets and quotes |
-| Privacy | the two switches of the improvement program, deleting all records, opening the log folder; see the [privacy notes](../privacy.en.md#macos) |
+| Advanced | U and V modes |
+| Profile | a year's typing heatmap, characters typed and streaks, a card for every model used, Insights; the numbers come from the `profile_stats.json` the input method writes, up to a minute late |
+| Privacy | the two switches of the improvement program, the Profile statistics switch and "Clear statistics", deleting all records, opening the log folder; see the [privacy notes](../privacy.en.md#macos) |
 | Updates | the "Check for updates when Settings opens" switch, the current version, "Check now" and "Update now". In-app updates exist only in a build made with both an update address and the public key of the updates; otherwise (the developer build, and builds made before the key is in `product.env`) the page says "Updates are not available in this build.", no new version of the application is looked for and the switch is about the language packs only |
-| Setup guide | macOS only: the state of the input method and how to add it |
+| Setup guide | macOS only: the state of the input method and how to add it, the privacy choices; while the settings have no language settings, the choice of languages and input styles (see [Adding the input method](#adding-the-input-method)) |
 | About | version, project links, "Export Diagnostics…" |
 
 Changes apply at once; there are no "OK" or "Apply" buttons. Command + F searches the settings (by Chinese, English or pinyin
 initials).
 
-**Text before the caret**: the input method reads it when you start typing while context recommendation is on
-(the switch for recommending and composing by context on the "General" page, setting `laya.enable`), a model plugin
-is chosen, or learning mode uses the built-in translation model. How much each model gets is set by "Context" in the
+**Text before the caret**: the input method reads it when you start typing while any of "Pick words by context",
+"Compose long input by context" and "Show next words after a word" under "Recommendations by context" on the
+"General" page is on (settings `laya.rank`, `laya.compose`, `laya.next_words`; separate switches since 1.9.1, in place
+of the old master switch `laya.enable`), a model plugin is chosen, or learning mode uses the built-in translation model. How much each model gets is set by "Context" in the
 rows of the "Models" page (by default 128 for word choice, 128 for sentences, 256 for next words, 32 for translation).
 Nothing is read in terminal programs or in secure keyboard entry; see the [privacy notes](../privacy.en.md#macos).
 
@@ -161,10 +187,10 @@ copied or removed; a check for updates does not hold it up.
 
 | Action | macOS default | Windows default |
 |---|---|---|
-| Chinese / English | tap Shift | tap Shift |
+| Language (cycles through the ticked Simplified, English and Traditional) | tap Shift | tap Shift |
 | Zhiyi / system English (ABC) | tap Caps Lock | none |
 | Capitals locked | hold Caps Lock | Caps Lock |
-| Input style (full pinyin, Wubi, shuangpin; in English: words / letters) | **Control + ;** | Ctrl + Space |
+| Input style (the ticked styles of the language in use; in English: words / letters) | **Control + ;** | Ctrl + Space |
 | Chinese / English punctuation | Control + . | Ctrl + . |
 | Full / half width | Shift + Space | Shift + Space |
 | Voice input | none, set your own | none, set your own |
@@ -178,6 +204,8 @@ copied or removed; a check for updates does not hold it up.
 - Combinations with Command always go to the program and cannot be bound. Option is not used by
   default. F12, Caps Lock and shortcuts the system takes for itself cannot be recorded.
 - A modifier held longer than 0.5 s, or with the selection moved meanwhile, does not count as a tap.
+- Zhuyin and the shape-code tables read keys by their **position** (as on a US keyboard), whatever keyboard
+  layout is in use.
 - On a laptop keyboard Page Up / Page Down are fn + the arrow keys.
 - Candidates page with `-` and `=` by default ("Keys" page); if you saved "Not used" in 1.7.4 beta it stays so. In the English
   word mode only Page Up / Page Down turn the page; the character page keys type as punctuation.
@@ -189,7 +217,7 @@ copied or removed; a check for updates does not hold it up.
 
 - The states, Settings…, About and Exit are in the input menu of the menu bar. While Zhiyi is the selected input
   source, the menu bar also has a status button (the counterpart of the Windows taskbar button) showing
-  中 / 英 / A (Caps Lock): a click switches Chinese and English (what is being typed stays), a right click or
+  中 / 英 / 繁 / A (Caps Lock): a click switches Chinese and English (what is being typed stays), a right click or
   Control-click opens the state menu (with Settings…); it shows 知 while the engine is not running. The button
   cannot be turned off. The hint at the caret shows only 中 / 英 / 大写 (Chinese / English / Caps Lock): switching
   width or punctuation gives no hint.
@@ -245,7 +273,11 @@ copied or removed; a check for updates does not hold it up.
 - A "start at sign-in" switch.
 - Silent updates: an in-app update downloads the package and opens the system's Installer; you finish
   the installation (see "Updates" above).
-- Whether a backup made on Windows imports on macOS, or the other way round, is **unverified**.
+- Whether a backup made on Windows imports on macOS, or the other way round, is **unverified**. A model plugin in
+  a backup whose `plugin.json` gives no macOS command (`command_macos`) is imported but cannot run on the Mac;
+  such plugins are listed after the import.
+- The Windows installer's language, quick setup and Profile choices: the Mac installer has none; they are in the
+  setup guide of Settings. The installer itself has no Traditional Chinese interface.
 
 ## Microphone permission
 
@@ -315,6 +347,8 @@ The default data folder is `~/Library/Application Support/ZhiyiIME/`.
 | Voice models | `local/voice/` (SenseVoice), `local/voice-qwen3-asr/` |
 | Skins | `skins/` |
 | Imported shuangpin and aux code schemes | `schemes/` |
+| Imported shape-code tables (the original files), each table's user words and the words made | `tables/`; the compiled imported tables are in `local/tables/` |
+| Profile statistics | `profile_stats.json` |
 | My aux code tables | `auxcode/` |
 | Model plugins | `plugins/`; plugin data and the confirmations are in `local/` |
 | Logs and improvement program records | `logs/` |

@@ -376,9 +376,11 @@ final class ModelsController: ObservableObject {
         return .filled("models.plugin_owns_laya", [.joined(names, separator: "")])
     }
 
-    /// "A row with a plugin does not switch to the built-in model": nil without a plugin.
+    /// "A row with a plugin does not switch to the built-in model": nil without a plugin serving a
+    /// row (serving_plugin: none in a row switched off, Windows 1.9.1).
     var fallbackText: LocalText? {
-        let parts = ModelRole.allCases.filter { ModelRules.plugin($0, in: model.document) != nil }
+        let document = model.document
+        let parts = ModelRole.allCases.filter { ModelRules.plugin($0, in: document) != nil && !ModelRules.rowOff($0, in: document) }
             .map { LocalText.key($0.fallbackKey) }
         guard !parts.isEmpty else { return nil }
         var all: [LocalText] = [.key("models.fallback_head")]
@@ -633,14 +635,13 @@ final class ModelsController: ObservableObject {
 
     private var selectedPlugin: PluginRow? { plugins.first { $0.id == selected } }
 
-    /// The rows the plugin `id` (nil: the built-in models) is chosen for (used_for); a translation
-    /// or voice choice while its switch is off says so ("Translation (off)").
+    /// The rows the plugin `id` (nil: the built-in models) is chosen for (used_for); a row whose
+    /// switch is off says so ("Translation (off)"), the word rows by their General page switches
+    /// since Windows 1.9.1 (issue #95, row_off).
     private func usedFor(_ id: String?) -> [LocalText] {
         let document = model.document
-        let running = model.bool("laya.enable")
         var out: [LocalText] = []
         for role in ModelRole.allCases {
-            if id == nil && !role.hasBuiltinModels && !running { continue }
             let value = shown(role)
             let uses: Bool
             if let id {
@@ -651,14 +652,14 @@ final class ModelsController: ObservableObject {
                 uses = value == RoleValue.builtin
             }
             guard uses else { continue }
-            let off = role.feature.map { !ModelRules.featureOn($0, in: document) } ?? false
+            let off = ModelRules.rowOff(role, in: document)
             out.append(off ? .filled("models.used_off", [.key(role.titleKey)]) : .key(role.titleKey))
         }
         return out
     }
 
     var installedRows: [InstalledModelRow] {
-        let running = model.bool("laya.enable")
+        let running = ModelRules.builtinWordModelRunning(in: model.document)
         var out = [InstalledModelRow(id: Self.builtinID, name: .key("models.builtin"), version: "", isInvalid: false,
                                      capabilities: ModelRole.allCases.map { .key($0.titleKey) },
                                      usedFor: usedFor(nil),
@@ -695,7 +696,7 @@ final class ModelsController: ObservableObject {
             if let id = ModelRules.plugin(role, in: document), !ids.contains(id) { ids.append(id) }
         }
         if selected != Self.builtinID && !ids.contains(selected) { ids.insert(selected, at: 0) }
-        let idle = !model.bool("laya.enable")
+        let idle = !ModelRules.builtinWordModelRunning(in: document)
         var lines: [LocalText] = []
         if selected == Self.builtinID {
             var parts: [LocalText] = [.key("models.status_builtin")]
@@ -708,8 +709,12 @@ final class ModelsController: ObservableObject {
         } else {
             let builtinServes = [ModelRole.rank, .compose, .next].contains { ModelRules.plugin($0, in: document) == nil }
             if idle && builtinServes && selected != Self.builtinID { lines.append(.key("models.builtin_not_running")) }
-            if ModelRules.plugin(.next, in: document) != nil && !model.bool("laya.next_words") {
-                lines.append(.key("plugins.next_words_off"))
+            // A chosen plugin whose General page switch is off is not asked (issue #95).
+            let offKeys: [ModelRole: String] = [.rank: "plugins.rank_off", .compose: "plugins.compose_off",
+                                                .next: "plugins.next_words_off"]
+            for role in [ModelRole.rank, .compose, .next]
+            where ModelRules.plugin(role, in: document) != nil && ModelRules.rowOff(role, in: document) {
+                lines.append(.key(offKeys[role]!))
             }
         }
         return lines
@@ -721,11 +726,14 @@ final class ModelsController: ObservableObject {
         let hostState = entry?.value(at: ["state"])?.stringValue ?? ""
         var calls: [LocalText] = []
         if let count = entry?.value(at: ["calls"])?.intValue, count > 0 {
-            var milliseconds = entry?.value(at: ["p50_ms"])?.intValue ?? 0
-            if case let .double(median)? = entry?.value(at: ["p50_ms"]), median.isFinite, abs(median) < 1e12 {
-                milliseconds = Int(median.rounded())
+            // Whole milliseconds, the median and the 95th percentile (web_api_models.cc).
+            func milliseconds(_ key: String) -> String {
+                if case let .double(value)? = entry?.value(at: [key]), value.isFinite, abs(value) < 1e12 {
+                    return String(Int(value.rounded()))
+                }
+                return String(entry?.value(at: [key])?.intValue ?? 0)
             }
-            calls = [.key("plugins.status_calls", args: [String(count), String(milliseconds)])]
+            calls = [.key("plugins.status_calls", args: [String(count), milliseconds("p50_ms"), milliseconds("p95_ms")])]
         }
         var detail = ""
         let state: [LocalText]

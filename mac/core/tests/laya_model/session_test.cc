@@ -209,8 +209,8 @@ std::vector<std::string> head(const std::vector<std::string>& page) {
 }
 
 // With the model unavailable (no runtime, or no model folder): the leading candidates as without
-// it, none recommended, and typing and committing go on. (Further down the page laya.enable itself
-// changes what the composer lists, model or not: the reference has it off, so only the head is
+// it, none recommended, and typing and committing go on. (Further down the page laya.rank / laya.compose
+// change what the composer lists, model or not: the reference has them off, so only the head is
 // compared.)
 void check_without_model(const WorldOptions& options, const std::vector<std::vector<std::string>>& reference) {
     World world(options);

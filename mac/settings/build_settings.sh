@@ -17,9 +17,9 @@
 #                      logged-in session)
 #   --no-app           do not build the app bundle (the tests still build and run)
 #   --typecheck-only   type-check the sources and stop
-#   --no-interop       do not build the C++ interop server, the phrase, pack, switch key and
-#                      punctuation oracles and the stand-ins of the trial runs (their tests are then
-#                      skipped)
+#   --no-interop       do not build the C++ interop server, the phrase, pack, switch key,
+#                      punctuation and input oracles, zhiyi-table and the stand-ins of the trial runs
+#                      (their tests are then skipped)
 #
 # ZHIYI_PACK_DOWNLOADS=<folder> in the environment also verifies and imports the published language
 # packs and models found there (Tests/PackOracleTests.swift).
@@ -145,13 +145,16 @@ core="$here/Sources/Core/*.swift"
 app="$here/Sources/App/*.swift"
 
 # 1. The strings as the app bundle has them: the Windows files of data/ and the overlays together,
-# with the punctuation table of data/ (the defaults of the Custom punctuation table).
+# with the punctuation table of data/ (the defaults of the Custom punctuation table) and the Zhuyin
+# layouts.
 ui="$out/ui"
 rm -rf "$ui"
 mkdir -p "$ui"
 cp "$root"/data/ui.*.json "$ui/"
 cp "$here"/Resources/ui.mac.*.json "$ui/"
 cp "$root"/data/punctuation.json "$ui/"
+# And the Zhuyin layouts, for the Zhuyin panel's keyboard where no input method is around the app.
+cp "$root"/data/zhuyin_layouts.json "$ui/"
 
 # 2. Everything must type-check: the app (SwiftUI) as well as the core.
 # shellcheck disable=SC2086
@@ -262,11 +265,13 @@ fi
 # The two oracles below compile the engine's configuration code, which needs the schemes, the skins
 # (with miniz, which is C and whose export header CMake normally generates) and the platform layer.
 config_oracle() {
-    /usr/bin/c++ -std=c++17 -isysroot "$sdk" -mmacosx-version-min="$min_macos" -O1 -Wall -Wextra -Werror \
+    /usr/bin/c++ -std=c++17 -isysroot "$sdk" -mmacosx-version-min="$min_macos" -O1 -Wall -Wextra -Werror -Wno-missing-field-initializers \
         -DMINIZ_NO_ZLIB_COMPATIBLE_NAMES -I"$root/engine/include" -I"$root/engine/src" \
         -I"$root/shared/include" -I"$root/platform/include" -isystem "$root/third_party/nlohmann" \
         -I"$root/third_party/nlohmann" -I"$root/third_party/miniz" -I"$out/miniz" "$@" \
         "$root/engine/src/config.cc" "$root/engine/src/config_skin.cc" "$root/engine/src/context_budget.cc" \
+        "$root/engine/src/input_methods.cc" "$root/engine/src/zhuyin_layout.cc" \
+        "$root/shared/src/dictionary_manifest.cc" "$root/platform/macos/sha256.cc" \
         "$root/engine/src/model_provider.cc" "$root/engine/src/output_composer.cc" \
         "$root/engine/src/pinyin_scheme.cc" "$root/engine/src/punctuation.cc" \
         "$root/engine/src/scheme_package.cc" "$root/shared/src/data_path.cc" \
@@ -276,6 +281,22 @@ config_oracle() {
         "$root/platform/macos/plugin.cc" "$root/platform/macos/system.cc" "$root/platform/macos/unicode.cc" \
         "$out"/miniz/*.o \
         -framework CoreFoundation
+}
+# The oracles below (zhiyi-table, the switch key, punctuation and input oracles) check the Swift port
+# against the C++ it ports: when their sources are in this tree and they do not build, the run FAILS
+# (a skipped comparison must not pass for a good one). Only sources that are not here are a skip,
+# said loudly.
+oracle_failed() {
+    echo "$1: FAILED to build, though its sources are here (see $2):" >&2
+    tail -n 40 "$2" >&2
+    echo "build_settings.sh: FAILED ($1 did not build)" >&2
+    exit 1
+}
+oracle_absent() {
+    echo "************************************************************************" >&2
+    echo "** $1: SKIPPED: $2" >&2
+    echo "** its comparison with the C++ does NOT run" >&2
+    echo "************************************************************************" >&2
 }
 if [ "$interop" -eq 1 ]; then
     mkdir -p "$out/miniz"
@@ -288,29 +309,87 @@ if [ "$interop" -eq 1 ]; then
             -o "$out/miniz/$name.o" >> "$out/miniz-build.log" 2>&1 || true
     done
 fi
+# zhiyi-table (tools/zhiyi_table), the shape-code tables' helper the app runs from the input
+# method's Contents/Helpers, for Tests/TableToolTests.swift: the engine, the shared code and the
+# platform layer compiled into an archive here (the linker takes what the tool uses; a source that
+# does not build alone, such as one that needs the generated version header, is left out and only
+# matters when the link needs it). When tools/zhiyi_table is here it must build.
+table_tool=""
+if [ "$interop" -eq 1 ] && [ ! -f "$root/tools/zhiyi_table/table_tool.cc" ]; then
+    oracle_absent "table tool" "tools/zhiyi_table is not in this tree"
+elif [ "$interop" -eq 1 ]; then
+    lib="$out/table-tool"
+    rm -rf "$lib"
+    mkdir -p "$lib/obj"
+    {
+        for name in $(grep -oE 'src/[a-z_0-9]+\.(cc|mm)' "$root/engine/CMakeLists.txt" | sort -u); do echo "engine/$name"; done
+        for name in $(grep -oE 'src/[a-z_0-9]+\.(cc|mm)' "$root/shared/CMakeLists.txt" | sort -u); do echo "shared/$name"; done
+        for name in $(grep -oE 'macos/[a-z_0-9]+\.(cc|mm)' "$root/platform/CMakeLists.txt" | sort -u); do echo "platform/$name"; done
+    } > "$lib/sources"
+    ZHIYI_CXX_FLAGS="-std=c++17 -isysroot $sdk -mmacosx-version-min=$min_macos -O1 -w -DMINIZ_NO_ZLIB_COMPATIBLE_NAMES -I$root/engine/include -I$root/engine/src -I$root/shared/include -I$root/shared/src -I$root/platform/include -isystem $root/third_party/nlohmann -I$root/third_party/darts-clone/include -I$root/third_party/darts-clone -I$root/third_party/miniz -I$out/miniz -I$root/third_party/sqlite3" \
+        xargs -P "$(sysctl -n hw.ncpu 2>/dev/null || echo 4)" -n 1 sh -c '
+            object="$2/$(echo "$3" | tr / _).o"
+            case "$3" in *.mm) objc=-fobjc-arc ;; *) objc="" ;; esac
+            # shellcheck disable=SC2086
+            /usr/bin/c++ $ZHIYI_CXX_FLAGS $objc -c "$1/$3" -o "$object" > "$object.log" 2>&1 || rm -f "$object"
+        ' sh "$root" "$lib/obj" < "$lib/sources"
+    ar rcs "$lib/libtable-engine.a" "$lib"/obj/*.o "$out"/miniz/*.o 2> /dev/null || true
+    if /usr/bin/c++ -std=c++17 -isysroot "$sdk" -mmacosx-version-min="$min_macos" -O1 -Wall -Wextra -Werror \
+        -Wno-unused-lambda-capture -I"$root/engine/include" -I"$root/shared/include" -I"$root/shared/src" \
+        -I"$root/platform/include" -isystem "$root/third_party/nlohmann" \
+        "$root/tools/zhiyi_table/main.cc" "$root/tools/zhiyi_table/table_tool.cc" "$lib/libtable-engine.a" \
+        -framework CoreFoundation -framework Foundation -o "$out/zhiyi-table" > "$out/table-tool-build.log" 2>&1; then
+        table_tool="$out/zhiyi-table"
+        echo "table tool: $table_tool"
+    else
+        oracle_failed "table tool" "$out/table-tool-build.log"
+    fi
+fi
+
 # The engine's switch key rules and the Windows program's boxes as they are, for the differential
-# tests of the Swift port (Tests/SwitchKeyOracleTests.swift). Optional, as the interop server.
+# tests of the Swift port (Tests/SwitchKeyOracleTests.swift): settings/switch_keys.cc is v1.9.1's,
+# byte for byte. When it is here it must build.
 switch_oracle=""
-if [ "$interop" -eq 1 ]; then
+if [ "$interop" -eq 1 ] && [ ! -f "$root/settings/switch_keys.cc" ]; then
+    oracle_absent "switch key oracle" "settings/switch_keys.cc is not in this tree"
+elif [ "$interop" -eq 1 ]; then
     if config_oracle -I"$here/Tests/interop/windows_shim" -I"$root/settings" "$root/settings/switch_keys.cc" \
         "$here/Tests/interop/switch_key_oracle.cc" -o "$out/switch-key-oracle" > "$out/switch-oracle-build.log" 2>&1; then
         switch_oracle="$out/switch-key-oracle"
         echo "switch key oracle: $switch_oracle"
     else
-        echo "switch key oracle: SKIPPED (the C++ sources did not build; see $out/switch-oracle-build.log)"
+        oracle_failed "switch key oracle" "$out/switch-oracle-build.log"
     fi
 fi
 # The engine's custom punctuation and the input method's settings store as they are, for
-# Tests/PunctuationOracleTests.swift. Optional, as the interop server.
+# Tests/PunctuationOracleTests.swift. When its sources are here it must build.
 punctuation_oracle=""
-if [ "$interop" -eq 1 ]; then
+if [ "$interop" -eq 1 ] && [ ! -f "$root/server/src/config_store.cc" ]; then
+    oracle_absent "punctuation oracle" "server/src/config_store.cc is not in this tree"
+elif [ "$interop" -eq 1 ]; then
     if config_oracle -I"$root/ipc/include" -I"$root/server/src" "$root/server/src/config_store.cc" \
         "$root/server/src/skin_loader.cc" "$here/Tests/interop/punctuation_oracle.cc" \
         -o "$out/punctuation-oracle" > "$out/punctuation-oracle-build.log" 2>&1; then
         punctuation_oracle="$out/punctuation-oracle"
         echo "punctuation oracle: $punctuation_oracle"
     else
-        echo "punctuation oracle: SKIPPED (the C++ sources did not build; see $out/punctuation-oracle-build.log)"
+        oracle_failed "punctuation oracle" "$out/punctuation-oracle-build.log"
+    fi
+fi
+# The Windows program's Languages & input rules over the engine's configuration, for
+# Tests/InputOracleTests.swift: settings/input_view_model.{h,cc}, aux_code_data.h and
+# settings_view_model.h are v1.9.1's, byte for byte (input_oracle.cc has the four functions of
+# settings_view_model.cc it calls). When they are here it must build.
+input_oracle=""
+if [ "$interop" -eq 1 ] && [ ! -f "$root/settings/input_view_model.cc" ]; then
+    oracle_absent "input oracle" "settings/input_view_model.cc (v1.9.1) is not in this tree"
+elif [ "$interop" -eq 1 ]; then
+    if config_oracle -I"$root/settings" "$root/settings/input_view_model.cc" "$here/Tests/interop/input_oracle.cc" \
+        -o "$out/input-oracle" > "$out/input-oracle-build.log" 2>&1; then
+        input_oracle="$out/input-oracle"
+        echo "input oracle: $input_oracle"
+    else
+        oracle_failed "input oracle" "$out/input-oracle-build.log"
     fi
 fi
 # Stand-ins for llama-server and zhiyi-asr-worker, for the tests of the trial runs
@@ -334,13 +413,15 @@ if [ "$interop" -eq 1 ]; then
     fi
 fi
 # A test that hangs must fail the run, not wait for ever: the tests get ZHIYI_TEST_TIMEOUT seconds.
-limit="${ZHIYI_TEST_TIMEOUT:-240}"
+# 480 by default: the input oracle's comparison of more than a thousand edits with the C++ alone takes
+# about two and a half minutes in this -Onone build.
+limit="${ZHIYI_TEST_TIMEOUT:-480}"
 run_tests() {
     rm -f "$out/tests.timeout"
     if [ -n "$filter" ]; then
-        ZHIYI_INTEROP_SERVER="$interop_server" ZHIYI_PHRASE_ORACLE="$phrase_oracle" ZHIYI_PACK_ORACLE="$pack_oracle" ZHIYI_SWITCH_KEY_ORACLE="$switch_oracle" ZHIYI_PUNCTUATION_ORACLE="$punctuation_oracle" ZHIYI_TRIAL_LLAMA="$trial_llama" ZHIYI_TRIAL_WORKER="$trial_worker" "$out/settings-tests" "$root" "$ui" --filter "$filter" > "$out/tests.log" 2>&1 &
+        ZHIYI_INTEROP_SERVER="$interop_server" ZHIYI_PHRASE_ORACLE="$phrase_oracle" ZHIYI_PACK_ORACLE="$pack_oracle" ZHIYI_SWITCH_KEY_ORACLE="$switch_oracle" ZHIYI_PUNCTUATION_ORACLE="$punctuation_oracle" ZHIYI_INPUT_ORACLE="$input_oracle" ZHIYI_TABLE_TOOL="$table_tool" ZHIYI_TRIAL_LLAMA="$trial_llama" ZHIYI_TRIAL_WORKER="$trial_worker" "$out/settings-tests" "$root" "$ui" --filter "$filter" > "$out/tests.log" 2>&1 &
     else
-        ZHIYI_INTEROP_SERVER="$interop_server" ZHIYI_PHRASE_ORACLE="$phrase_oracle" ZHIYI_PACK_ORACLE="$pack_oracle" ZHIYI_SWITCH_KEY_ORACLE="$switch_oracle" ZHIYI_PUNCTUATION_ORACLE="$punctuation_oracle" ZHIYI_TRIAL_LLAMA="$trial_llama" ZHIYI_TRIAL_WORKER="$trial_worker" "$out/settings-tests" "$root" "$ui" > "$out/tests.log" 2>&1 &
+        ZHIYI_INTEROP_SERVER="$interop_server" ZHIYI_PHRASE_ORACLE="$phrase_oracle" ZHIYI_PACK_ORACLE="$pack_oracle" ZHIYI_SWITCH_KEY_ORACLE="$switch_oracle" ZHIYI_PUNCTUATION_ORACLE="$punctuation_oracle" ZHIYI_INPUT_ORACLE="$input_oracle" ZHIYI_TABLE_TOOL="$table_tool" ZHIYI_TRIAL_LLAMA="$trial_llama" ZHIYI_TRIAL_WORKER="$trial_worker" "$out/settings-tests" "$root" "$ui" > "$out/tests.log" 2>&1 &
     fi
     test_pid=$!
     ( sleep "$limit"; if kill -9 "$test_pid" 2>/dev/null; then : > "$out/tests.timeout"; fi ) >/dev/null 2>&1 &

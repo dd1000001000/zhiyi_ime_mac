@@ -22,16 +22,27 @@ struct VoiceOverlayContent: Equatable {
     var phase: Double = 0
     /// nil: light or dark by the view's appearance.
     var theme: VoiceOverlayPalette?
-    var english = false
+    var language = VoiceOverlayLanguage.simplified
     var fontFamily = ""
+
+    /// English or Simplified (the tests' switch); `language` says which table.
+    var english: Bool {
+        get { language == .english }
+        set { language = newValue ? .english : .simplified }
+    }
 }
 
 /// The font of the bar and the width of a line of it.
 struct VoiceOverlayType {
     let font: CTFont
-    let english: Bool
+    let language: VoiceOverlayLanguage
+    var english: Bool { language == .english }
 
     init(fontFamily: String, english: Bool) {
+        self.init(fontFamily: fontFamily, language: english ? .english : .simplified)
+    }
+
+    init(fontFamily: String, language: VoiceOverlayLanguage) {
         let size = VoiceOverlayMetrics.textSize
         var chosen = NSFont.systemFont(ofSize: size)
         // A family that is not installed (the configuration's Windows face) keeps the system font.
@@ -41,7 +52,7 @@ struct VoiceOverlayType {
             chosen = named
         }
         font = chosen as CTFont
-        self.english = english
+        self.language = language
     }
 
     func line(_ text: String, color: CGColor) -> CTLine {
@@ -50,7 +61,10 @@ struct VoiceOverlayType {
             NSAttributedString.Key(kCTForegroundColorAttributeName as String): color,
         ]
         // Chinese glyph forms for Chinese text, whatever the system's other languages are.
-        if !english { attributes[NSAttributedString.Key(kCTLanguageAttributeName as String)] = "zh-Hans" }
+        // Traditional text in Traditional forms (Windows: Microsoft JhengHei UI and zh-tw).
+        if let tag = language.textLanguage {
+            attributes[NSAttributedString.Key(kCTLanguageAttributeName as String)] = tag
+        }
         return CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes))
     }
 
@@ -122,9 +136,9 @@ final class VoiceOverlayView: NSView {
     /// Takes the new content and returns the width the bar has for it.
     @discardableResult
     func apply(_ newContent: VoiceOverlayContent) -> CGFloat {
-        if newContent.fontFamily != typeFamily || newContent.english != type.english {
+        if newContent.fontFamily != typeFamily || newContent.language != type.language {
             typeFamily = newContent.fontFamily
-            type = VoiceOverlayType(fontFamily: newContent.fontFamily, english: newContent.english)
+            type = VoiceOverlayType(fontFamily: newContent.fontFamily, language: newContent.language)
             fittedRoom = -1
         }
         if newContent.mode != content.mode { resetPointer() }
@@ -142,7 +156,7 @@ final class VoiceOverlayView: NSView {
         needsDisplay = true
     }
 
-    private var strings: VoiceOverlayStrings { content.english ? .english : .chinese }
+    private var strings: VoiceOverlayStrings { .of(content.language) }
 
     /// "Recognizing", with a plugin also the seconds waited and its name.
     var recognizingLabel: String {

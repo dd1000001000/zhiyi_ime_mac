@@ -70,9 +70,65 @@ struct ImeStatus: Equatable, Sendable {
     var pinyinStyle = PinyinStyle.full
     /// 0 Microsoft, 1 Xiaohe, 2 Ziranma, 3 Sogou, 4 Smart ABC, 5 Shoudao, 7 an imported scheme.
     var shuangpinScheme = 1
+    /// Issue #62: the Chinese typed is Traditional (`chineseMode` is true too).
+    var traditional = false
+    /// Issue #62: Traditional's method is zhuyin or 粵拼 (`inputMode` then says pinyin).
+    var zhuyin = false
+    var jyutping = false
+    /// Issue #76 S11: with `inputMode` .wubi, the table typed with (`TableNumber`).
+    var table = 0
     var revision: UInt64 = 0
 
     init() {}
+
+    /// The language shown: Simplified, Traditional or English (ime_status_language).
+    var language: Language {
+        if !chineseMode { return .english }
+        return traditional ? .traditional : .simplified
+    }
+}
+
+/// Issue #62: a language of the input method (cxxime::LanguageCommand; raw values are the same).
+enum Language: UInt32, Equatable, Sendable {
+    case simplified = 0
+    case english = 1
+    case traditional = 2
+    /// The next ticked language, as a tapped Shift.
+    case next = 0xFF
+}
+
+/// What `tickLanguage` found or did (ZYBLanguageTick; raw values are the same).
+enum LanguageTick: Int, Equatable, Sendable {
+    /// The language is ticked (and Traditional's data usable): SET_LANGUAGE switches.
+    case ticked = 0
+    /// It was not ticked: the settings patch that ticks it is queued; SET_LANGUAGE works once
+    /// it is applied (a settings change follows).
+    case queued = 1
+    /// Not ticked (asked without writing).
+    case notTicked = 2
+    /// Traditional's data is not installed: nothing is written, nothing can switch.
+    case noData = 3
+    /// Not saved (the session ended, no settings writer, or not Simplified / Traditional).
+    case failed = 4
+}
+
+/// Traditional's methods that are not pinyin (SET_INPUT_STYLE bits 3 and 4).
+enum TraditionalMethod: Int, Equatable, Sendable {
+    case zhuyin = 1
+    case jyutping = 2
+}
+
+/// Issue #76 S11: the numbers of cxxime::kStatusTableMethods (ImeStatus.table).
+enum TableNumber {
+    static let wubi = 0
+    static let cangjie5 = 1
+    static let cangjie3 = 2
+    static let quick3 = 3
+    static let array30 = 4
+    /// The numbers setTraditionalTable takes are below this.
+    static let count = 5
+    /// An imported table.
+    static let imported = 5
 }
 
 /// A composition as setMarkedText wants it. Every offset is in UTF-16 code units into `text`
@@ -174,6 +230,9 @@ struct KeyOutput: Equatable, Sendable {
     var hasSyllableBoundaries = false
     /// The aux codes match no candidate: nothing is highlighted, Enter commits the typed text.
     var auxError = false
+    /// PR #88: nothing to offer but the text typed (English begun by Shift+letter, Zhuyin while
+    /// its window is shut). No candidate window while the marked text shows the typing.
+    var compositionOnly = false
     var page = CandidatePage()
     /// To send back with a click on a candidate of this page.
     var candidateRevision: UInt64 = 0
@@ -277,6 +336,55 @@ enum MenuCommand: Int, Equatable, Sendable {
     case shuangpin = 15
     case englishPunct = 16
     case halfShape = 17
+    /// Issue #62: Traditional Chinese.
+    case traditional = 18
+    /// English mode: letter by letter (with `englishWords` a choice of one).
+    case englishLetters = 19
+    /// Traditional's methods (issue #62 Z7 / J4).
+    case zhuyin = 20
+    case jyutping = 21
+    /// Traditional's built-in tables (issue #76 S11); `wubi` in Traditional is its Wubi 86.
+    case cangjie5 = 22
+    case cangjie3 = 23
+    case quick3 = 24
+    case array30 = 25
+
+    /// The table number of a table command (ime_menu_table_number); nil for the others.
+    var tableNumber: Int? {
+        switch self {
+        case .wubi: return TableNumber.wubi
+        case .cangjie5: return TableNumber.cangjie5
+        case .cangjie3: return TableNumber.cangjie3
+        case .quick3: return TableNumber.quick3
+        case .array30: return TableNumber.array30
+        default: return nil
+        }
+    }
+
+    /// Whether the item is checked for `status` (ime_menu_command_checked): the language shown,
+    /// the method in use, the English style, punctuation and width.
+    func isChecked(in status: ImeStatus) -> Bool {
+        // Zhuyin and 粵拼 type on full pinyin's style: only their own item is checked.
+        let pinyin = status.inputMode == .pinyin && !status.zhuyin && !status.jyutping
+        switch self {
+        case .chinese: return status.language == .simplified
+        case .english: return status.language == .english
+        case .traditional: return status.language == .traditional
+        case .pinyin: return pinyin && status.pinyinStyle == .full
+        case .shuangpin: return pinyin && status.pinyinStyle == .shuangpin
+        case .zhuyin: return status.zhuyin
+        case .jyutping: return status.jyutping
+        case .wubi, .cangjie5, .cangjie3, .quick3, .array30:
+            return status.inputMode == .wubi && status.table == tableNumber
+        case .englishWords: return status.englishWords
+        case .englishLetters: return !status.englishWords
+        case .chinesePunct: return status.chinesePunct
+        case .englishPunct: return !status.chinesePunct
+        case .halfShape: return !status.fullShape
+        case .fullShape: return status.fullShape
+        case .settings, .about, .exit: return false
+        }
+    }
 }
 
 // MARK: - The session
@@ -313,6 +421,14 @@ protocol BridgeSession: AnyObject {
 
     /// An open composition is committed as typed (the output carries it).
     func setChineseMode(_ chinese: Bool) -> KeyOutput
+    /// Issue #62 (SET_LANGUAGE): a language, or the next ticked one. An open composition is
+    /// committed as typed (the output carries it). One not ticked changes nothing.
+    func setLanguage(_ language: Language) -> KeyOutput
+    /// The input source "知意" (`.simplified`) or "知意（繁體）" (`.traditional`) was chosen
+    /// (InputModeSwitch): with `write`, the language not ticked (and for Traditional its data
+    /// installed), it is ticked in the settings (languages.cycle, as the settings program's
+    /// Languages & input page does). Other languages: `.failed`. Waits for nothing.
+    func tickLanguage(_ language: Language, write: Bool) -> LanguageTick
     func status() -> StatusOutput
     func toggleChinese() -> StatusOutput
     func toggleFullShape() -> StatusOutput
@@ -320,6 +436,10 @@ protocol BridgeSession: AnyObject {
     func switchInputMode(_ mode: InputMode) -> StatusOutput
     func setPinyinStyle(_ style: PinyinStyle) -> StatusOutput
     func setEnglishWords(_ wordCompletion: Bool) -> StatusOutput
+    /// Issue #62: Traditional's zhuyin or 粵拼.
+    func setTraditionalMethod(_ method: TraditionalMethod) -> StatusOutput
+    /// Issue #76 S11: Traditional's table method (`TableNumber`).
+    func setTraditionalTable(_ table: Int) -> StatusOutput
     func syncCapsLock(_ on: Bool) -> StatusOutput
 
     /// `textRead`: the text was read (it replaces the context); false with `newInputBox`: another

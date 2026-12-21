@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
-// The Fuzzy pinyin page's keys, the pairs and their two columns. See ConfigSchema.swift.
+// The fuzzy pinyin keys (Simplified full pinyin's, on the Languages & input page since Windows 1.9.0), the pairs and their two columns. See ConfigSchema.swift.
 
 import Foundation
 

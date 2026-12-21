@@ -1,0 +1,19 @@
+# Issue #62: Traditional, Zhuyin and 粵拼 through the adapter and the real engine (check.sh, set
+# hant). Only on an app with the Traditional data; every case ticks Traditional in its @config (the
+# package's settings do not). Syntax: HeadlessTyping.swift.
+@config {"languages":{"cycle":["zh_hans","en","zh_hant"],"zh_hant":{"methods":["full","zhuyin","jyutping"]}}}
+# Traditional from the menu: its own dictionary, the 繁 indicator.
+{menu:traditional}toufa
+{menu:traditional}toufa{space}
+# A Shift tap goes on in the ticked order: Traditional -> Simplified.
+{menu:traditional}{shift}toufa
+# Zhuyin (大千): composition only while its list is shut, Down opens it.
+{menu:traditional}{menu:zhuyin}rup{space}
+{menu:traditional}{menu:zhuyin}rup{space}{down}
+{menu:traditional}{menu:zhuyin}rup{space}{enter}
+# 粵拼.
+{menu:traditional}{menu:jyutping}neihou
+{menu:traditional}{menu:jyutping}neihou{space}
+@config
+# Traditional not ticked: the menu's Traditional changes nothing.
+{menu:traditional}toufa

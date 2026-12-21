@@ -8,7 +8,7 @@
 import Foundation
 
 enum SettingsPage: String, CaseIterable, Sendable {
-    case general, skin, fuzzy, keys, dictionary, wordlists, phrases, voice, learning, models, advanced, privacy, update, guide, about
+    case input, general, skin, keys, dictionary, wordlists, phrases, voice, learning, models, advanced, profile, privacy, update, guide, about
 }
 
 struct PageInfo: Sendable {
@@ -25,14 +25,17 @@ struct PageInfo: Sendable {
 
 enum PageRegistry {
     static let all: [PageInfo] = [
+        // Languages & input (Windows 1.9.0, issue #62): the languages the switch key cycles through,
+        // each one's methods and each method's settings (Core/InputRules.swift). Its keys are written
+        // through the page's rules (ConfigModel.writeInput), not one by one.
+        PageInfo(page: .input, titleKey: "nav.input", symbol: "character.bubble",
+                 configKeys: ConfigSchema.inputPageKeys, isShown: true),
         PageInfo(page: .general, titleKey: "nav.general", symbol: "gearshape",
                  configKeys: ConfigSchema.generalSpecs.map(\.key),
                  isShown: true),
         // The candidate box's look: the skins and the built-in light and dark.
         PageInfo(page: .skin, titleKey: "nav.skin", symbol: "paintpalette",
                  configKeys: ConfigSchema.skinSpecs.map(\.key), isShown: true),
-        PageInfo(page: .fuzzy, titleKey: "nav.fuzzy", symbol: "waveform",
-                 configKeys: ConfigSchema.fuzzySpecs.map(\.key), isShown: true),
         PageInfo(page: .keys, titleKey: "nav.keys", symbol: "keyboard",
                  configKeys: ConfigSchema.keysSpecs.map(\.key), isShown: true),
         PageInfo(page: .dictionary, titleKey: "nav.dictionary", symbol: "books.vertical",
@@ -53,6 +56,9 @@ enum PageRegistry {
                  configKeys: ConfigSchema.modelsSpecs.map(\.key), isShown: true),
         PageInfo(page: .advanced, titleKey: "nav.advanced", symbol: "slider.horizontal.3",
                  configKeys: ConfigSchema.advancedSpecs.map(\.key), isShown: true),
+        // Issue #78: what the input method counted per day (Core/ProfileLogic.swift). Its switch,
+        // profile.enabled, is on the Privacy page.
+        PageInfo(page: .profile, titleKey: "nav.profile", symbol: "person.crop.circle", configKeys: [], isShown: true),
         PageInfo(page: .privacy, titleKey: "nav.privacy", symbol: "hand.raised",
                  configKeys: ConfigSchema.privacySpecs.map(\.key), isShown: true),
         PageInfo(page: .update, titleKey: "nav.update", symbol: "arrow.down.circle",
@@ -79,8 +85,8 @@ enum PageRegistry {
 final class Router: ObservableObject {
     @Published private(set) var selection: SettingsPage
 
-    init(initial: SettingsPage = .general) {
-        selection = PageRegistry.info(for: initial).isShown ? initial : .general
+    init(initial: SettingsPage = .input) {
+        selection = PageRegistry.info(for: initial).isShown ? initial : .input
     }
 
     /// Shows `page`; a page that is not in the sidebar is refused (false).
@@ -117,14 +123,17 @@ final class Router: ObservableObject {
     /// hidden pages are ignored.
     @discardableResult
     func select(id: String) -> Bool {
-        guard let page = SettingsPage(rawValue: id) else { return false }
+        guard let page = SettingsSearch.resolve(page: id, anchor: "")?.page else { return false }
         return select(page)
     }
 
+    /// The first page: `--page <id>` (an old id is its new page: fuzzy is Languages & input), else
+    /// Languages & input, the first of the sidebar (Windows 1.9.0 kWebPageIds).
     static func initialPage(arguments: [String]) -> SettingsPage {
         guard let flag = arguments.firstIndex(of: "--page"), flag + 1 < arguments.count,
-              let page = SettingsPage(rawValue: arguments[flag + 1]), PageRegistry.info(for: page).isShown else {
-            return .general
+              let page = SettingsSearch.resolve(page: arguments[flag + 1], anchor: "")?.page,
+              PageRegistry.info(for: page).isShown else {
+            return .input
         }
         return page
     }

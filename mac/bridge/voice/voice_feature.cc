@@ -68,8 +68,16 @@ public:
     void focus_out(std::uint32_t id) override { hooks_.focus_out(id); }
     void session_ended(std::uint32_t id) override { hooks_.session_ended(id); }
 
-    std::uint32_t take_status(std::uint32_t id, std::string* text) override {
-        return hooks_.take_status(id, text);
+    std::uint32_t take_status(std::uint32_t id, std::string* text, VoiceRecognizer* recognizer) override {
+        VoiceService::Recognizer who;
+        const std::uint32_t state = hooks_.take_status(id, text, &who);
+        if (recognizer) {
+            recognizer->plugin = who.plugin;
+            recognizer->id = who.id;
+            recognizer->name = who.name;
+            recognizer->model_ms = who.model_ms;
+        }
+        return state;
     }
     void set_anchor(double x, double y, double width, double height,
                     std::int32_t window_level) override {

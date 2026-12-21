@@ -17,8 +17,8 @@ Developer ID，`.pkg` 不签名、不公证），应用内更新用一把**只�
 
 | 文件 | 作用 |
 |---|---|
-| `mac/release/inputs.pins` | ONNX Runtime、llama.cpp 源码、内置语言包和清单的地址、大小、SHA-256 |
-| `scripts/fetch_model.py` | 推荐模型和词 n-gram 的地址与 SHA-256 |
+| `mac/release/inputs.pins` | ONNX Runtime、llama.cpp 源码、内置语言包和清单、繁體内置码表来源的地址、大小、SHA-256 |
+| `scripts/fetch_model.py` | 推荐模型和两个词 n-gram（简体、繁體）的地址与 SHA-256 |
 | `mac/release/fetch_inputs.sh` | 下载并核对上面这些文件；对不上就失败，构建读的位置不留下没核对通过的内容 |
 | `mac/release/build_release.sh` | 从源码到 `.pkg`、`SHA256SUMS` 和调试符号的整个过程 |
 | `mac/release/make_signing_cert.sh` | 发布者手动运行一次：生成签名证书文件 |
@@ -45,6 +45,9 @@ Developer ID，`.pkg` 不签名、不公证），应用内更新用一把**只�
 | 中英、英中语言包和 `glossary.json` | github.com/dd1000001000/zhiyi_ime 的 Release `glossary` | `inputs.pins` |
 | 推荐模型（4 个文件） | Hugging Face `zhiyi-ime/zhiyi-zhen-feather-E25M` 的固定提交 | `scripts/fetch_model.py` |
 | 词 n-gram `zh.ngram` | github.com/dd1000001000/zhiyi_models 的 Release `ngram-zh-1017` | `scripts/fetch_model.py` |
+| 繁體词 n-gram `zh-Hant.ngram`（下载后存为 `zh-Hant-free.ngram`） | github.com/dd1000001000/zhiyi_models 的 Release `ngram-ml-1024` | `scripts/fetch_model.py` |
+| 繁體词库、注音字调、粵拼词库、五笔 86（繁體） | 仓库 `data/` 里的压缩数据库和生成好的表，构建时生成运行时文件；`data/opencc/` 的转换表原样复制 | Git 提交 |
+| 倉頡五代、倉頡三代、速成、行列 30 | rime-cangjie、ibus-table-chinese、rime-array 固定提交里的 8 个源文件，构建时编译 | `inputs.pins` |
 
 翻译模型和语音模型**不在安装包里**，构建时也不下载，由用户在设置程序里下载。构建只取成品模型文件，
 不需要模型的训练或转换脚本。各项许可见[许可证清单](licenses.md)。

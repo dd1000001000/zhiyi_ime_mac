@@ -13,7 +13,8 @@ func registerSearchTests() {
     let readings = URL(fileURLWithPath: TestKit.repositoryRoot + "/data/uv_chars.tsv")
     let table = PinyinTable.load(readings, wanted: SearchIndex.characters(of: strings("zh-CN")))
     func index(_ language: String, pinyin: PinyinTable? = nil) -> SearchIndex {
-        SearchIndex(shown: strings(language), chinese: strings("zh-CN"), english: strings("en-US"), pinyin: pinyin ?? table)
+        SearchIndex(shown: strings(language), chinese: strings("zh-CN"), traditional: strings("zh-TW"), english: strings("en-US"),
+                    pinyin: pinyin ?? table)
     }
     func found(_ language: String, _ query: String) -> [String] { index(language).query(query).map(\.id) }
 
@@ -50,19 +51,30 @@ func registerSearchTests() {
         }
     }
 
+    TestKit.test("search: Traditional Chinese, and from it the other languages") {
+        TestKit.expectEqual(SearchIndex.clean(strings("zh-TW")("general.aux_code")), "輔助碼", "the Traditional table is there")
+        TestKit.expect(found("zh-TW", "輔助碼").contains("input/aux-code"))
+        TestKit.expect(found("zh-CN", "輔助碼").contains("input/aux-code"), "Traditional text from a Simplified interface")
+        TestKit.expect(found("zh-TW", "辅助码").contains("input/aux-code"), "Simplified text from a Traditional interface")
+        TestKit.expect(found("zh-TW", "fzm").contains("input/aux-code"), "pinyin too")
+        TestKit.expect(found("zh-TW", "aux").contains("input/aux-code"), "English too")
+        // Results are shown in the interface language.
+        TestKit.expectEqual(index("zh-TW").query("輔助碼").first?.title, SearchIndex.clean(strings("zh-TW")("general.aux_code")))
+    }
+
     TestKit.test("search: Chinese, English and pinyin, whatever the interface language") {
-        TestKit.expectEqual(found("zh-CN", "辅助码").first, "general/aux-code")
-        TestKit.expect(found("zh-CN", "fuzhuma").contains("general/aux-code"))
-        TestKit.expectEqual(found("zh-CN", "fzm").first, "general/aux-code")
-        TestKit.expect(found("en-US", "fzm").contains("general/aux-code"))
-        TestKit.expect(found("en-US", "辅助码").contains("general/aux-code"))
-        TestKit.expect(found("zh-CN", "shuangpin").contains("general/shuangpin-scheme"))
-        TestKit.expect(found("zh-CN", "Fuzzy").contains("fuzzy/fuzzy-enable"), "case does not matter")
+        TestKit.expectEqual(found("zh-CN", "辅助码").first, "input/aux-code")
+        TestKit.expect(found("zh-CN", "fuzhuma").contains("input/aux-code"))
+        TestKit.expectEqual(found("zh-CN", "fzm").first, "input/aux-code")
+        TestKit.expect(found("en-US", "fzm").contains("input/aux-code"))
+        TestKit.expect(found("en-US", "辅助码").contains("input/aux-code"))
+        TestKit.expect(found("zh-CN", "shuangpin").contains("input/shuangpin-scheme"))
+        TestKit.expect(found("zh-CN", "Fuzzy").contains("input/fuzzy-enable"), "case does not matter")
         // A character with several readings is found by each (重 zhong, chong).
         TestKit.expect(found("zh-CN", "chongzhi").contains("keys/keys-restore")
                        || found("zh-CN", "huifu").contains("keys/keys-restore"))
         // Several words: all of them.
-        TestKit.expect(found("zh-CN", "声母 翘舌").contains("fuzzy/fuzzy-initials"))
+        TestKit.expect(found("zh-CN", "声母 翘舌").contains("input/fuzzy-initials"))
         TestKit.expectEqual(found("zh-CN", "模糊 皮肤"), [])
         // Keywords and the config key.
         TestKit.expect(found("en-US", "modelscope").isEmpty == false || found("en-US", "download").contains("learning/packs"))
@@ -92,7 +104,7 @@ func registerSearchTests() {
         TestKit.expect(first.first?.snippet == nil)
         TestKit.expect(zip(first, first.dropFirst()).allSatisfy { $0.score >= $1.score })
         // Pinyin marks the characters it spells.
-        let pinyin = chinese.query("mhy").first { $0.id == "fuzzy/fuzzy-enable" }
+        let pinyin = chinese.query("mhy").first { $0.id == "input/fuzzy-enable" }
         TestKit.expect(pinyin?.marked.isEmpty == false, "\(String(describing: pinyin))")
         // Matched elsewhere: the line under it shows what, in the interface's language only.
         let keyword = chinese.query("telemetry").first { $0.id == "privacy/experience" }
@@ -133,12 +145,19 @@ func registerSearchTests() {
         search.move(1)
         search.query = "辅助码方案"
         TestKit.expectEqual(search.active, 0, "new results start at the first")
-        let router = Router()
-        let number = search.results.firstIndex { $0.id == "general/aux-scheme" }!
-        search.choose(number, router: router, hidden: ["aux-scheme"])
-        TestKit.expectEqual(router.selection, .general)
-        TestKit.expectEqual(router.target?.anchor, "aux-code", "the row that brings the hidden one")
+        let router = Router(initial: .general)
+        let number = search.results.firstIndex { $0.id == "input/aux-scheme" }!
+        search.choose(number, router: router, hidden: [])
+        TestKit.expectEqual(router.selection, .input)
+        TestKit.expectEqual(router.target?.anchor, "aux-scheme")
         TestKit.expect(!search.searching && search.results.isEmpty)
+        // A row of Traditional's zhuyin while its data is not installed: the page, no row.
+        search.query = "注音 声调"
+        let zhuyin = search.results.firstIndex { $0.id == "input/zy-tone" }!
+        search.choose(zhuyin, router: router,
+                      hidden: InputPlaces.hiddenAnchors(InputDataAvailability(hantReady: false, hantMissing: [])))
+        TestKit.expectEqual(router.selection, .input)
+        TestKit.expect(router.target == nil, "the page itself")
         let before = router.target
         search.query = "fzm"
         search.choose(0, router: router, hidden: [])
@@ -157,6 +176,31 @@ func registerSearchTests() {
         let requests = search.focusRequests
         search.focus()
         TestKit.expectEqual(search.focusRequests, requests + 1)
+    }
+
+    // search.js PAGE_ALIASES and ALIASES (Windows 1.9.0): the old places of the rows that moved.
+    TestKit.test("search: an old page or row is found where it is now") {
+        func place(_ page: String, _ anchor: String) -> String {
+            SettingsSearch.resolve(page: page, anchor: anchor).map { $0.page.rawValue + "/" + $0.anchor } ?? "-"
+        }
+        TestKit.expectEqual(place("fuzzy", ""), "input/")
+        TestKit.expectEqual(place("fuzzy", "fuzzy-region"), "input/fuzzy-region", "an old anchor keeps its name")
+        TestKit.expectEqual(place("general", "input-style"), "input/languages")
+        TestKit.expectEqual(place("general", "english-input"), "input/languages")
+        TestKit.expectEqual(place("general", "aux-code"), "input/aux-code")
+        TestKit.expectEqual(place("advanced", "aux-key"), "input/aux-key")
+        TestKit.expectEqual(place("advanced", "punctuation"), "input/punctuation")
+        TestKit.expectEqual(place("advanced", "auto-pair"), "general/auto-pair")
+        TestKit.expectEqual(place("general", "emoji"), "general/emoji")
+        TestKit.expectEqual(place("nope", ""), "-")
+        let rows = Set(SettingsSearch.rows.map { $0.page.rawValue + "/" + $0.anchor })
+        for (_, to) in SettingsSearch.aliases {
+            TestKit.expect(rows.contains(to.page.rawValue + "/" + to.anchor), "\(to) is a row")
+        }
+        // Every anchor of the Languages & input page is in a panel or on the list (InputPlaces).
+        for row in SettingsSearch.rows where row.page == .input {
+            TestKit.expect(InputPlaces.places[row.anchor] != nil, row.anchor)
+        }
     }
 
     TestKit.test("search: the mark goes after a moment") {

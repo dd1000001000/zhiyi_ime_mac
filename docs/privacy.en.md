@@ -86,6 +86,41 @@ as the recommendation model's.
 - Identity information such as user name, computer name, IP address or hardware serial numbers,
   and full file paths.
 
+## Profile statistics (on by default; not part of this program)
+
+The numbers on Settings > Profile are added up per **local date** by the background service in
+`%USERPROFILE%\zhiyi\profile_stats.json` (under `<data folder>\zhiyi\` when you chose another data folder).
+They **stay on this computer, are never uploaded and are not part of backups**; uninstalling with "Remove user data"
+deletes them. The switch and the "Clear statistics" button are on Settings > Privacy, config key `profile.enabled`
+(the installer's user experience improvement program page has the same box, checked by default). Turned off, nothing
+more is counted and the numbers stay until you clear them. Only the last `profile.keep_days` days (400) are kept.
+
+One entry per day, numbers only:
+
+| Field | Meaning |
+|---|---|
+| `typing.<language>.<method>.han` | Chinese characters committed |
+| `typing.<language>.<method>.latin` | English words committed (a run of Latin letters is one word) |
+| `typing.<language>.<method>.commits` | Commits (only those with Chinese characters or English words) |
+| `models.<provider>.word` / `sentence`: `use`, `top`, `helped` | Word choice, sentences: picks on a page with this model's recommendation (✦), picks of the ✦ one, and picks of the ✦ one that the model moved to the first place |
+| `models.<provider>.next`: `shown`, `taken`, `first` | Next-word pages shown, next words picked, picks of the first one |
+| `models.<provider>.translate.use` | Committed translations made by this translation model |
+| `models.<provider>.voice`: `use`, `han` | Voice commits and their Chinese characters |
+| `models.<provider>.<scene>.lat`, `timeout` | Calls per time bucket (`profile.latency_bounds_ms`). Built-in model: each real model run for word choice, sentences (while typing and in the background) and English words (cache hits are not counted) and each next-words list it made; the built-in translation model: each page of candidates it translated; the built-in voice recognizer: each recording it turned into text (neither counts loading the model); plugins: each successful answer. Plugin calls that timed out. The built-in model's times in private boxes are not kept |
+
+Also kept: `first_day` (the first day counted), `names` (plugin ids with the plugin name last seen) and
+`latency_bounds_ms` (the bucket bounds). Languages are `hans` / `hant` / `en`; methods `full`, `shuangpin`, `zhuyin`,
+`jyutping`, `wubi`, `table:<id>`, `english`, `voice`, `next` (next words), `translate` (committed translations);
+providers `builtin:<model name>` or `plugin:<plugin id>`.
+
+**Never recorded**: what you type, the words picked, the candidates; the program typed in; the time of day (only the
+date); anything in password and private input boxes; the text of custom phrases (and the built-in date and time).
+Punctuation, symbols, emoji, digits and spaces are not counted.
+
+Known limits: letters typed in English (ASCII) mode go to the program without the IME and are not counted; the counts
+are what the IME commits, also in the few old programs that drop a commit; when another plugin takes over a plugin id,
+their numbers add up.
+
 ## Context read by the recommendation model (not part of this program)
 
 To recommend candidates by context, the IME reads the text before the caret when you
@@ -94,15 +129,17 @@ largest "Context" of the Models page's rows that is in use (256 at most by defau
 model reads at most 512 for word choice, 640 for sentences). The text is only
 used in memory: **nothing is sent over the network or written to a file**; only tier 2 writes it to
 `laya_context` as listed above. Password fields and fields marked private are never read. Turning
-the recommendation model off (`laya.enable`) stops the reading too (unless a model plugin is chosen, see below, or
-learning mode uses the built-in translation model).
+off all three of picking words by context, composing long input by context and next words on the General page
+(`laya.rank`, `laya.compose`, `laya.next_words`; the old `laya.enable` of 1.9.0 and before is read as the first two)
+stops the reading too (unless a translation or voice plugin is chosen, see below, or learning mode uses the built-in
+translation model).
 When a graphics card is chosen as the device on the General page, the model runs on it through
 Microsoft's DirectML component; the text is still only processed in this computer's memory and
 video memory. The IME turns off ONNX Runtime's own usage events; under its license terms DirectML
 may collect usage information through Windows diagnostic data, which the Windows "Diagnostics &
 feedback" settings control. It does not go through the IME and does not contain what you type.
 
-## Model plugins (experimental, off by default; not part of this program)
+## Model plugins (off by default; not part of this program)
 
 "Settings > Models" lets a program you installed (a plugin, see
 [model-plugins.en.md](model-plugins.en.md)) choose among candidates or composed sentences, suggest next
@@ -165,7 +202,7 @@ GitHub or its ModelScope mirror only on "Download" or "Update" (see "Update chec
 
 ## Voice input (not part of this program)
 
-Only after voice input is turned on on the Voice input page (in the old settings window on 32-bit Windows: the Voice row of Settings > Models is not "Not used") and the voice key is pressed does the
+Only after voice input is turned on on the Voice input page and the voice key is pressed does the
 background service open the microphone; it closes it as soon as the key is pressed again, stop is
 clicked, Esc is pressed or the input box is left (the microphone icon on the taskbar shows exactly
 this time). The recording is turned into text in memory, **never saved and never sent anywhere**,
@@ -209,7 +246,7 @@ characters by auxiliary code happens on this computer.
 ## Backups (not part of this program)
 
 A backup made with "Export…" in Settings > Dictionary holds the settings, the lexicon and the
-learning records, so it holds words you typed; it is written only to the folder you choose and is
+learning records (and imported schemes, the skins and model plugins you installed), so it holds words you typed; it is written only to the folder you choose and is
 never uploaded. The two privacy choices are not in it: importing a backup from another computer
 does not change this computer's choices.
 
@@ -257,11 +294,26 @@ release (`ZhiyiIME`); a developer build of your own uses `ZhiyiDev`.
   the text before the caret and the calls to plugins stop; records and learning go on.
 - "Delete all records" deletes `experience.jsonl`, `experience.1.jsonl` and `input-*.jsonl`.
 
+### Profile statistics
+
+- The input method process counts them itself, in `profile_stats.json` in the data folder (by default
+  `~/Library/Application Support/ZhiyiIME/profile_stats.json`, or in the new place when the data folder was
+  moved). As on Windows only numbers per day are kept; they are not uploaded or put in backups.
+- The installer has no checkbox for them; the switch is in the setup guide (its privacy part) and on the Privacy
+  page of Settings, on by default. "Clear statistics" has the input method delete the file; nothing is deleted
+  while the input method is not running.
+- "Password and private boxes are not counted" above means, on macOS, secure keyboard entry only (keys do not
+  reach the engine then); a browser's private window is not recognised, and what is typed there is counted.
+- Uninstalling with the script's `--purge` deletes the default data folder, the statistics with it; in a moved data
+  folder they stay.
+
 ### Text before the caret, offline translation
 
 - The text before the caret is read when you start typing in any of these cases: context
-  recommendation is on (`laya.enable`; off by default in an application without the model), a model
-  plugin is chosen, or learning mode uses the built-in translation model. How much follows the
+  recommendation is on for any of picking words, composing long input or next words on the General page
+  (`laya.rank`, `laya.compose`, `laya.next_words`, separate switches since 1.9.1; all three off by default
+  in an application without the model), a model plugin is chosen, or learning mode uses the built-in
+  translation model. While one of the three is off, its model (built-in or plugin) reads no context. How much follows the
   "Context" of each row of the Models page (by default 128 for word choice, 128 for sentences, 256 for
   next words and 32 for translation, up to 1024; a built-in model uses only as much as it can read).
   The text is only used in memory; only with tier 2 on is the context given to the recommendation

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
 // Reading the text before the caret (README "Composition model" rule 8):
-// off by default (on with laya.enable), at most 256 UTF-16 units, cut on a character boundary, a
+// off by default (on with laya.rank, laya.compose or laya.next_words), at most 256 UTF-16 units, cut on a character boundary, a
 // fallback when the text cannot be read, never in a terminal and never in secure input; as the
 // Windows text service, only before a key that may start text input and only in Chinese mode or
 // English with word completion (tsf/src/text_service_key.cpp `_ProcessKeyEvent`).

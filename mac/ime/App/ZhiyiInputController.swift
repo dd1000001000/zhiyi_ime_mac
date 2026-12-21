@@ -101,6 +101,20 @@ final class ZhiyiInputController: IMKInputController {
         super.inputControllerWillClose()
     }
 
+    // MARK: Input mode
+
+    /// The system's input mode of this input method was chosen (issue #62: Simplified `.Hans` or
+    /// Traditional `.Hant`, Info.plist ComponentInputModeDict). IMK sends it with
+    /// kTextServiceInputModePropertyTag; other tags go to IMK.
+    override func setValue(_ value: Any!, forTag tag: Int, client sender: Any!) {
+        guard tag == kTextServiceInputModePropertyTag, let mode = value as? String else {
+            return super.setValue(value, forTag: tag, client: sender)
+        }
+        let client = ClientToken(value: sender)
+        let state = state
+        onMain { state.inputModeSelected(mode, client: client) }
+    }
+
     // MARK: Menu
 
     override func menu() -> NSMenu! {
@@ -169,6 +183,10 @@ final class ControllerState {
         AppEnvironment.current?.forget(adapter)
         self.adapter = nil
         textClient = nil
+    }
+
+    func inputModeSelected(_ mode: String, client token: ClientToken) {
+        adapter?.inputModeSelected(mode, client: bind(token))
     }
 
     // MARK: Menu

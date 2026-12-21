@@ -85,6 +85,10 @@ void test_unicode() {
     CHECK(!platform::decode_gbk_strict("\xD6", &utf8));
     CHECK(platform::decode_gb18030_strict("\x94\x39\xFC\x36", &utf8) && utf8 == "\xF0\x9F\x98\x80");
     CHECK(!platform::decode_gb18030_strict("\x81", &utf8));
+    // Big5: 中文, and a lead byte alone.
+    CHECK(platform::decode_big5_strict("\xA4\xA4\xA4\xE5", &utf8) &&
+          utf8 == "\xE4\xB8\xAD\xE6\x96\x87");
+    CHECK(!platform::decode_big5_strict("\xA4", &utf8));
 }
 
 void test_files(const std::string& root) {
@@ -143,6 +147,54 @@ void test_files(const std::string& root) {
     CHECK(platform::write_file_atomically(path, "abc"));
     CHECK(platform::sha256_file_hex(path, &hex) && hex == platform::sha256_hex("abc"));
     CHECK(!platform::sha256_file_hex(directory + "/missing", &hex));
+}
+
+// rename_exclusive never replaces anything at the target: a file, an empty folder, or a name that
+// differs only in case (the test folder's volume ignores case, as the startup volume does by
+// default). The same on a volume without the exclusive rename (exFAT, SMB), simulated.
+void test_rename_exclusive(const std::string& root) {
+    for (const bool unsupported : {false, true}) {
+        platform::set_rename_exclusive_unsupported_for_testing(unsupported);
+        const std::string directory = root + (unsupported ? "/rename-fallback" : "/rename");
+        CHECK(platform::create_directories(directory));
+        int error = -1;
+        CHECK(platform::write_file_atomically(directory + "/from", "moved"));
+        CHECK(platform::rename_exclusive(directory + "/from", directory + "/to", &error) && error == 0);
+        std::string contents;
+        CHECK(platform::read_file(directory + "/to", 100, &contents) && contents == "moved");
+        CHECK(!platform::file_exists(directory + "/from"));
+        // A file there: not replaced.
+        CHECK(platform::write_file_atomically(directory + "/from", "other"));
+        CHECK(!platform::rename_exclusive(directory + "/from", directory + "/to", &error) &&
+              error == EEXIST);
+        CHECK(platform::read_file(directory + "/to", 100, &contents) && contents == "moved");
+        CHECK(platform::read_file(directory + "/from", 100, &contents) && contents == "other");
+        // An empty folder there: rename() alone would replace it.
+        CHECK(platform::create_directories(directory + "/folder/inside"));
+        CHECK(platform::create_directory(directory + "/empty"));
+        CHECK(!platform::rename_exclusive(directory + "/folder", directory + "/empty", &error) &&
+              error == EEXIST);
+        CHECK(platform::directory_exists(directory + "/folder/inside"));
+        CHECK(!platform::directory_exists(directory + "/empty/inside"));
+        // A link there (even one to nothing) is something too.
+        CHECK(symlink("nowhere", (directory + "/link").c_str()) == 0);
+        CHECK(!platform::rename_exclusive(directory + "/from", directory + "/link", &error) &&
+              error == EEXIST);
+        // The same name in other case, on a volume that ignores case.
+        struct stat upper = {};
+        if (lstat((directory + "/TO").c_str(), &upper) == 0) {
+            CHECK(!platform::rename_exclusive(directory + "/from", directory + "/TO", &error) &&
+                  error == EEXIST);
+            CHECK(platform::read_file(directory + "/to", 100, &contents) && contents == "moved");
+        }
+        // Nothing to move.
+        CHECK(!platform::rename_exclusive(directory + "/missing", directory + "/new", &error) &&
+              error == ENOENT);
+        // A folder to a free name.
+        CHECK(platform::rename_exclusive(directory + "/folder", directory + "/moved", &error));
+        CHECK(platform::directory_exists(directory + "/moved/inside"));
+    }
+    platform::set_rename_exclusive_unsupported_for_testing(false);
 }
 
 // A dictionary is mapped for as long as the input method runs. How the file is replaced decides
@@ -360,6 +412,7 @@ int main() {
 
     test_unicode();
     test_files(root);
+    test_rename_exclusive(root);
     test_mapped_replacement(root);
     test_paths(root);
     test_system();

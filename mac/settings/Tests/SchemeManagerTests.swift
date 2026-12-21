@@ -53,9 +53,12 @@ private final class SchemeBench {
     }
 
     /// A zip as the file panel gives one; the fake takes the id from its name.
-    func zip(_ name: String) -> URL {
-        let url = makeTemporaryDirectory("picked").appendingPathComponent(name + ".zip")
-        writeFile("PK", to: url)
+    func zip(_ name: String) -> URL { file(name + ".zip", "PK") }
+
+    /// Any file as the file panel gives one (a table: .txt, .csv, ...).
+    func file(_ name: String, _ content: String = "张=gc\n") -> URL {
+        let url = makeTemporaryDirectory("picked").appendingPathComponent(name)
+        writeFile(content, to: url)
         return url
     }
 }
@@ -147,6 +150,55 @@ func registerSchemeManagerTests() {
         // An aux-code pack goes to the aux picker.
         await bench.schemes.importPack(bench.zip("auxone"))
         TestKit.expectEqual(bench.model.string("advanced.aux_code_scheme"), "custom:auxone")
+    }
+
+    TestKit.test("scheme manager: a plain table is converted, a CSV of several asks which, the answer goes on to replace or keep both") {
+        let english = strings("en-US"), chinese = strings("zh-CN")
+        let bench = await SchemeBench.make()
+        bench.schemes.importPath = nil
+        await bench.schemes.importPack(bench.file("myaux.txt"))
+        TestKit.expectEqual(bench.model.string("advanced.aux_code_scheme"), "custom:myaux")
+        // lists_view_model.cc scheme_import_done_text: the head, how it read, a line it skipped.
+        TestKit.expectEqual(bench.schemes.message?.resolve(english),
+                            "Scheme \"myaux\" imported and chosen.\n\u{2022} "
+                                + english.format("aux_import.done", ["txt", "UTF-8", "3", "1"]) + "\n\u{2022} "
+                                + english.format("aux_import.skipped_example", ["4: # x"]))
+        TestKit.expect(bench.schemes.message?.resolve(chinese).contains("从码表转换（txt，UTF-8）：3 字，跳过 1 行") == true,
+                       bench.schemes.message?.resolve(chinese) ?? "")
+        bench.schemes.message = nil
+
+        // Two schemes in one CSV: which one; none leaves nothing behind and asks the tool nothing more.
+        await bench.schemes.importPack(bench.file("wanxiang.csv", "字,xhxm,zrm\n张,gc,zh\n"))
+        TestKit.expectEqual(bench.schemes.question?.kind, .column(["xhxm", "zrm"]))
+        TestKit.expectEqual(bench.schemes.question?.text.resolve(english), english("aux_import.pick_column"))
+        TestKit.expect(bench.schemes.message == nil)
+        await bench.schemes.answerColumn(nil)?.value
+        TestKit.expect(bench.schemes.question == nil && bench.schemes.message == nil)
+        var commands = await bench.commands()
+        TestKit.expectEqual(commands.count, 2)
+        TestKit.expect(bench.schemes.answerExists("--replace") == nil, "not that question")
+
+        await bench.schemes.importPack(bench.file("wanxiang.csv"))
+        await bench.schemes.answerColumn(1)?.value
+        TestKit.expectEqual(bench.model.string("advanced.aux_code_scheme"), "custom:wanxiang")
+        commands = await bench.commands()
+        TestKit.expectEqual(Array(commands.last?.dropFirst(2) ?? []), ["--column", "1"])
+        bench.schemes.message = nil
+
+        // Again: the id is taken, and the answer keeps the column.
+        await bench.schemes.importPack(bench.file("wanxiang.csv"))
+        await bench.schemes.answerColumn(0)?.value
+        TestKit.expectEqual(bench.schemes.question?.kind, .exists)
+        await bench.schemes.answerExists("--rename")?.value
+        commands = await bench.commands()
+        TestKit.expectEqual(Array(commands.last?.dropFirst(2) ?? []), ["--rename", "--column", "0"])
+        TestKit.expectEqual(bench.model.string("advanced.aux_code_scheme"), "custom:wanxiang-2")
+        bench.schemes.message = nil
+
+        // A table the tool refuses: its aux_import.err_* text with the arguments.
+        await bench.schemes.importPack(bench.file("bad.txt"))
+        TestKit.expectEqual(bench.schemes.message?.resolve(english),
+                            english.format("scheme.import_failed", [english.format("aux_import.err_bad_lines", ["9", "10", "3: x y z"])]))
     }
 
     TestKit.test("scheme manager: what a refused import says, and a tool that is not there or says nothing") {
@@ -249,14 +301,15 @@ func registerSchemeManagerTests() {
 
     TestKit.test("scheme manager: the tool's words are this program's, and the window has them") {
         let source = readText(TestKit.repositoryRoot + "/tools/zhiyi_scheme/manage_mac.cc")
-        for word in ["list", "import", "export", "remove", "check", "view", "--replace", "--rename", "shuangpin", "aux"] {
+        for word in ["list", "import", "export", "remove", "check", "view", "--replace", "--rename", "--column", "shuangpin", "aux"] {
             TestKit.expect(source.contains("\"\(word)\""), word)
         }
         for field in ["ref", "id", "builtin", "label_key", "name", "name_en", "version", "author", "license", "format",
                       "folder", "state", "warnings", "error", "can_delete", "can_export", "selectable", "id_taken", "free_id",
                       "replaced", "issues", "ignored_files", "error_key", "error_args", "keys", "initials", "finals",
                       "zero_initials", "exceptions", "single_key_codes", "erhua_key", "lines_read", "skipped", "characters",
-                      "common_total", "common_covered", "max_code_len", "samples"] {
+                      "common_total", "common_covered", "max_code_len", "samples", "converted", "encoding", "chars",
+                      "skipped_examples", "needs_column", "columns"] {
             TestKit.expect(source.contains("\"\(field)\""), field)
         }
         TestKit.expect(ProcessHelperTool.scheme(inputMethod: makeTemporaryDirectory("noscheme")) == nil)
@@ -274,12 +327,15 @@ func registerSchemeManagerTests() {
         for call in ["manager.open(kind)", "manager.importPack(url)", "manager.answerExists(\"--replace\")",
                      "manager.answerExists(\"--rename\")", "manager.answerExists(nil)", "manager.answerDelete(true)",
                      "manager.answerDelete(false)", "manager.askDelete()", "manager.recheck()", "manager.view()",
-                     "manager.openChosenFolder()", "manager.export("] {
+                     "manager.openChosenFolder()", "manager.export(", "manager.answerColumn(index)", "manager.answerColumn(nil)",
+                     "scheme.pick_aux", "scheme.aux_file_type", "wordlists.filter_any"] {
             TestKit.expect(views.contains(call), call)
         }
-        let page = readText(root + "GeneralPage.swift")
-        for part in ["SchemeButtons(kind: .shuangpin)", "SchemeButtons(kind: .aux)", ".modifier(SchemeDialogs())"] {
-            TestKit.expect(page.contains(part), part)
+        // On each pinyin method's panel (Windows 1.9.0): an import is for that method's path.
+        let panels = readText(root + "InputPanels.swift")
+        for part in [#"SchemeButtons(kind: .shuangpin, path: p + "shuangpin_scheme")"#, #"SchemeButtons(kind: .aux, path: p + "aux_code_scheme")"#] {
+            TestKit.expect(panels.contains(part), part)
         }
+        TestKit.expect(readText(root + "InputPage.swift").contains(".modifier(SchemeDialogs())"))
     }
 }

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <new>
 #include <string>
 #include <utility>
@@ -13,6 +14,7 @@
 #include <windows.h>
 #endif
 
+#include <cxxime/hant_forms.h>
 #include <cxxime/logging.h>
 #include <cxxime/query_trace.h>
 
@@ -246,10 +248,15 @@ std::vector<Candidate> ShortCodeCache::lookup(const std::string& key, int limit,
         results.push_back(std::move(candidate));
     }
 
+    if (const auto forms = std::atomic_load(&hant_forms_)) forms->apply_topn(results);
     if (!results.empty() && trace != nullptr) {
         trace->cache_hit = true;
     }
     return results;
+}
+
+void ShortCodeCache::set_hant_forms(std::shared_ptr<const HantForms> forms) {
+    std::atomic_store(&hant_forms_, std::move(forms));
 }
 
 } // namespace cxxime

@@ -93,6 +93,23 @@ func registerKeyMapTests() {
         }
     }
 
+    // Issue #62 / #76: the Zhuyin layouts (data/zhuyin_layouts.json: dachen, eten, ibm, hsu,
+    // eten26) and the tables are keyed by the characters of the US keys, which the engine reads
+    // from the VK. Every such key, the punctuation keys included, gets the VK of its US character
+    // whatever input source is in front (the translation is by position).
+    T.test("keymap: every US key of the Zhuyin layouts and tables gets its Windows VK") {
+        let keys: [(Character, UInt16, UInt32)] = [
+            (",", 43, 0xBC), (".", 47, 0xBE), ("/", 44, 0xBF), (";", 41, 0xBA), ("-", 27, 0xBD),
+            ("'", 39, 0xDE), ("[", 33, 0xDB), ("]", 30, 0xDD), ("=", 24, 0xBB), ("`", 50, 0xC0),
+            ("\\", 42, 0xDC),
+            ("1", 18, 0x31), ("5", 23, 0x35), ("6", 22, 0x36), ("0", 29, 0x30),
+            ("q", 12, 0x51), ("a", 0, 0x41), ("z", 6, 0x5A), ("m", 46, 0x4D), ("p", 35, 0x50),
+        ]
+        for (character, code, vk) in keys {
+            T.expectEqual(KeyMap.virtualKey(forKeyCode: code), vk, "the key \(character)")
+        }
+    }
+
     T.test("keymap: the table does not depend on the shift state (Shift+1 is VK '1')") {
         // virtualKey takes a key code only: the character of the key is never looked at.
         T.expectEqual(KeyMap.virtualKey(forKeyCode: 18), 0x31)

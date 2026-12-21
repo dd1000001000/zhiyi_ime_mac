@@ -142,7 +142,7 @@
 - 候选只对应前一部分拼音时（`woshiyigeren` 里的“我”），打出它的翻译，剩下的拼音继续打；之前已经选定的
   部分（分段选词）和翻译一起上屏。
 - 翻译前面从不补空格。翻译的语言在 `learning.space_languages` 里（默认 `["en", "ko", "fr", "de", "es", "ru"]`，
-  即中文和日语以外）时，“常规”页勾了“自动添加空格”（`engine.auto_space`，默认）就在翻译后面加一个空格
+  即中文和日语以外）时，“语言与输入”页“打单词”的面板勾了“自动添加空格”（`methods.en.words.auto_space`，1.8 是 `engine.auto_space`；默认勾选）就在翻译后面加一个空格
   （issue #28）；不想加空格的语言从列表里去掉即可。
 - 打出翻译不算选了这个候选：不调整词频、不记推荐模型的选词统计。
 - 横排按 ↓ 展开的面板（[候选框](candidate-window.md)，issue #69）里，Ctrl+数字（对调后是数字）按高亮所在的那一行算：
@@ -170,6 +170,7 @@
   按读音查不到时退回按词查，取最常用的读音。
 - 英文候选按小写原词查（`Develop`、`DEVELOP` 都查 `develop`）；屈折形式单独成条，译文给原形的意思（went → 去）。
 - 只查当前页的候选（最多 9 个），查表在 `zhiyi-server` 里完成，结果随候选页一起发给候选窗口。
+- 繁體中文（#62）：语言包的词是简体，繁體候选先按词转成简体再查（說話 按 说话 查）；离线翻译模型拿到的是候选原样的繁體字。
 - 自学习排序、Laya 重排、候选顺序都不受学习模式影响。
 
 ## 语言包
@@ -227,8 +228,6 @@ value  1–3 个义项：{词性 u8, 译文 UTF-8 \0}，以词性 0xFF 结尾
   开关关着时选的插件记在 `plugins.translate_paused`，输入法不读它，插件收不到任何东西；打开时挪回 `plugins.translate`。
 - 目标语言列表里，翻译插件提供的语言标“（插件翻译）”；翻译关着时再标“（翻译已关闭）”。
 - 这一页的“从文件导入…”按包里的类型装成语言包或翻译模型。
-- 32 位 Windows 的旧设置窗口仍是 1.8.0 的做法：在“模型”页的“翻译”一行选“知意翻译模型 V5”就打开，选“不使用”就关闭，
-  下载和设备也在那一行下面。两个窗口写同一份配置。
 
 
 - **模型**（第 3 版）：从腾讯 Hy-MT2-7B 蒸馏出的小模型，Q4_K_M 量化（322 MB），由 llama.cpp 的 `llama-server.exe`
@@ -243,6 +242,8 @@ value  1–3 个义项：{词性 u8, 译文 UTF-8 \0}，以词性 0xFF 结尾
   （`shared/include/cxxime/translator_files.h`）。清单的 `prompt` 说明这个模型怎么问（第 2、3 版都是 `zhiyi-mt-1`：
   训练时的英文短提示词，原样经 `/completion` 发送；没有这一项的第 1 版用 Hy-MT2 自己的中文模板），
   `min_app` 让旧版输入法不会装上它用不了的模型（第 3 版和第 2 版一样是 1.3.0）。
+  可选的 `min_app_mac` 是给 macOS 版看的最低版本（两边共用这些清单），没有这一项时和 `min_app` 相同；Windows 版只看 `min_app`。
+  发布脚本 `bench/translator_release.py` 加 `--min-app-mac 1.9.0` 时才写这一项（语言包的 `bench/glossary/build_packs.py` 也一样）。
   “学习”页发现清单的版本比已装的新时显示“v<已装>，可更新到 v<版本>”，按钮变成“更新到 v<版本>”；装好后结束旧版本的模型服务、删掉它的文件夹，
   `zhiyi-server` 下一页要翻译时发现装的模型换了，就启动新模型、清空旧模型的译文缓存（1.5.7 及以前要等模型空闲卸载或重启输入法服务才换，缓存要重启才清）。
 - **显卡或 CPU**：在“学习”页的“运行在”选在哪里运行：Vulkan 能用、自带显存约 1 GB 以上的独立显卡，或 CPU（列在最后，没有独立显卡时只有它）。显卡列表直接问 Vulkan（`list_translator_gpus`，`engine/src/vulkan_gpus.cc`），名称和 llama-server 的 `--list-devices` 一致；推荐模型那套 Direct3D 12 的条件不适用；显存门槛在配置文件的 `learning.translator_min_gpu_memory_mb`（默认 1000 MB）。选了显卡后先试翻一个词，能用再在这块显卡和 CPU 上各翻三页常用词，提示两边一页的耗时，显卡更慢时建议改用 CPU。
@@ -268,14 +269,14 @@ value  1–3 个义项：{词性 u8, 译文 UTF-8 \0}，以词性 0xFF 结尾
   上文变了会重新翻译，词义和词性跟着上文走。不写入文件。
 - 实现：`engine/src/machine_translation.cc`（启动模型服务、按显卡名称找到 Vulkan 设备或用 CPU、按清单的
   `prompt` 拼提示词、并行请求），
-  `server/src/machine_translator.cc`（后台线程、缓存、空闲卸载），`settings/editor_translator.cc`（下载、试翻）。
+  `server/src/machine_translator.cc`（后台线程、缓存、空闲卸载），`settings/models_install.cc`、`settings/web_api_models.cc`（下载、导入、删除）。
 
 ## 下载与更新
 
 语言包放在 GitHub 上单独的 Release（tag `glossary`，不标记为 latest，不影响软件更新），同样的文件也放在魔搭镜像的 `releases/glossary/` 下（同时询问两边，用先答复的一边，见 [隐私说明](privacy.md)）：
 
 ```
-glossary.json          清单：每个包的 id、source、target、version、format、min_app、文件名、大小、SHA-256、词条数
+glossary.json          清单：每个包的 id、source、target、version、format、min_app、min_app_mac（可选）、文件名、大小、SHA-256、词条数
 glossary.json.sig      清单签名（与软件更新相同的 ECDSA P-256 密钥）
 zh-ja.v1.gloss         文件名带内容版本；发布新版时只上传新文件，旧版本保留在 Release 里
 …

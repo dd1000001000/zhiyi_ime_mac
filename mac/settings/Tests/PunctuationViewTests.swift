@@ -12,8 +12,14 @@ func registerPunctuationViewTests() {
     TestKit.test("views: the punctuation card, cells and buttons act on their own thing") {
         let text = source("PunctuationViews.swift")
         for wanted in [
-            #"Button(text.tr("punct.open")) { Task { await punctuation.open() } }"#,
-            #"Text(PunctuationController.status(of: model.document).resolve(text.strings))"#,
+            #"Button(text.tr("punct.edit")) {"#,
+            #"Task { await punctuation.open(language, copySources: sources) }"#,
+            #"Text(PunctuationController.status(of: model.document, language: language).resolve(text.strings))"#,
+            // Traditional's presets are written at once; "Copy from…" fills the table's draft.
+            #"Task { await punctuation.choosePreset(chosen) }"#,
+            #"Button(text.tr(InputNames.language(source))) { Task { await punctuation.copy(from: source) } }"#,
+            #"text.tr(language == .english ? "punct.col_half_plain" : "punct.col_half")"#,
+            #"text.tr(language == .english ? "punct.col_full_plain" : "punct.col_full")"#,
             #"Button(text.tr("punct.reset_all")) { punctuation.askResetAll() }"#,
             #".disabled(punctuation.busy || !punctuation.canResetAll)"#,
             #"Button(text.tr("button.cancel")) { punctuation.cancelPressed(byKey: pressedByKey) }"#,
@@ -37,9 +43,12 @@ func registerPunctuationViewTests() {
         ] {
             TestKit.expect(text.contains(wanted), "PunctuationViews.swift: \(wanted)")
         }
-        // The columns' headers and the hint.
-        for key in ["punct.col_key", "punct.col_half", "punct.col_full", "punct.col_join", "punct.table_hint", "punct.hint",
-                    "punct.card"] {
+        // The columns' headers and the hint (Windows 1.9.0: the row's own words, input_panels.js; the
+        // table of Simplified Chinese has no line of its own, punct_drawer.js).
+        for key in ["punct.col_key", "punct.col_half", "punct.col_full", "punct.col_join", "punct.table_hint", "input.punct",
+                    "input.punct_zh_hans_hint", "punct.card", "input.punct_zh_hant_hint", "input.punct_en_hint", "punct.hint_en",
+                    "punct.hint_zh_hant", "punct.copy_from", "input.hant_punct_preset", "input.hant_punct_preset_hint",
+                    "input.hant_punct_corner_marks", "input.hant_punct_curly_marks", "input.hant_punct_custom"] {
             TestKit.expect(text.contains("\"\(key)\""), "\(key) is not shown")
         }
         for word in ["requestJSON", "SocketBackend", "FakeBackend", "FileManager", "Data(", "setPunctuationKeys", "PunctList"] {
@@ -47,10 +56,15 @@ func registerPunctuationViewTests() {
         }
     }
 
-    TestKit.test("views: the Advanced page has the punctuation card and its dialogs") {
-        let page = source("AdvancedPage.swift")
-        TestKit.expect(page.contains("PunctuationSection()"))
-        TestKit.expect(page.contains(".modifier(PunctuationDialogs())"))
+    // Windows 1.9.0: each language's panel of the Languages & input page has its own punctuation.
+    TestKit.test("views: the Languages & input page has the punctuation card and its dialogs") {
+        let panels = source("InputPanels.swift")
+        TestKit.expect(panels.contains("case .hans:\n            PunctuationSection(language: .hans)"))
+        TestKit.expect(panels.contains("PunctuationSection(language: .hant)"))
+        TestKit.expect(panels.contains("case .english:\n            PunctuationSection(language: .english)"))
+        TestKit.expect(!panels.contains("mac.input.punct_later"), "no placeholder is left")
+        TestKit.expect(source("InputPage.swift").contains(".modifier(PunctuationDialogs())"))
+        TestKit.expect(!source("AdvancedPage.swift").contains("Punctuation"))
         TestKit.expect(source("RootView.swift").contains(".environmentObject(files.punctuation)"))
         TestKit.expect(source("SettingsApp.swift").contains("punctuationDefaults: AppResources.punctuationDefaults(arguments: arguments)"))
         let build = readText(TestKit.repositoryRoot + "/mac/package/build_app.sh")

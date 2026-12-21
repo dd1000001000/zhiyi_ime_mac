@@ -91,7 +91,8 @@ std::string dummy_model_dir(const std::string& root) {
 
 cxxime::Config laya_config(const std::string& model_dir) {
     cxxime::Config config;
-    config.laya.enable = true;
+    config.laya.rank = true;
+    config.laya.compose = true;
     config.laya.model_dir = model_dir;
     config.laya.ngram = "";  // the n-gram is not what is tested here
     config.laya.threads = 2;
@@ -232,17 +233,24 @@ void test_real() {
     // Nothing has opened the runtime yet: the engine is linked, the dylib is not.
     CHECK(!runtime_in_process());
 
-    // The model switched off: no runtime.
+    // The model switched off (issue #95: all three switches, laya.rank, laya.compose and
+    // laya.next_words): no runtime, and nothing is loaded.
     const std::string root = make_temp_dir("laya-runtime");
     cxxime::Config off = laya_config(root + "/no such folder");
-    off.laya.enable = false;
+    off.laya.rank = false;
+    off.laya.compose = false;
+    off.laya.next_words = false;
     laya.preload(off);
     check_untouched(off);
     CHECK(!runtime_in_process());
 
     // A model folder that is not there: failed at once, and still no runtime (the files are
-    // checked first, as the Windows build does before it touches onnxruntime.dll).
-    const cxxime::Config missing = laya_config(root + "/no such folder");
+    // checked first, as the Windows build does before it touches onnxruntime.dll). Next words alone
+    // (laya.rank and laya.compose off) need the model too: the load is tried.
+    cxxime::Config missing = laya_config(root + "/no such folder");
+    missing.laya.rank = false;
+    missing.laya.compose = false;
+    CHECK(missing.laya.next_words);
     laya.preload(missing);
     CHECK(laya.stats().model_failed);
     check_untouched(missing);

@@ -8,6 +8,7 @@ struct AboutPage: View {
     @EnvironmentObject var model: ConfigModel
     @EnvironmentObject var text: Localizer
     @EnvironmentObject var updates: UpdateController
+    @EnvironmentObject var input: InputController
 
     var body: some View {
         PageScaffold(title: text.tr("nav.about")) {
@@ -20,12 +21,37 @@ struct AboutPage: View {
                 HintText(text.tr("about.tagline"))
             }
             Section(text.tr("about.card_links")) {
-                linkRow(text.tr("about.project"), AboutLinks.project)
+                linkRow(text.tr("about.website"), AboutLinks.website)
                     .searchAnchor("about-links")
+                linkRow(text.tr("about.project"), AboutLinks.project)
                 linkRow(text.tr("about.based_on"), AboutLinks.upstream)
                 linkRow(text.tr("about.glossary"), AboutLinks.glossary)
             }
+            // Traditional's third-party data, once it is installed (about.js dataCard): each source
+            // with its authors, its licence (CC BY 4.0 asks for a link) and what was changed.
+            if input.availability.hantReady {
+                Section(text.tr("about.card_data")) {
+                    dataRow(AboutLinks.dataSources[0]).searchAnchor("about-data")
+                    ForEach(AboutLinks.dataSources.dropFirst(), id: \.title) { source in dataRow(source) }
+                    HintText(text.tr("about.data_notices"))
+                }
+            }
             DiagnosticsSection()
+        }
+    }
+
+    @ViewBuilder
+    private func dataRow(_ source: AboutLinks.DataSource) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Text(text.tr(source.title))
+                Spacer()
+                if let url = URL(string: source.address) { WebLink(source.shown, destination: url) }
+                if let licence = source.licence, let url = URL(string: licence.address) {
+                    WebLink(licence.shown, destination: url)
+                }
+            }
+            HintText(text.tr(source.detail))
         }
     }
 

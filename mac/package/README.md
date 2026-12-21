@@ -24,7 +24,8 @@
 | `translation_files.py`、`translation/` | `build_app.sh` 做离线翻译那一步用：按 `glossary.json` 检查语言包、从 llama.cpp 源码抄出第三方许可证；`translation/` 是翻译模型和语言包的声明文件（见“离线翻译”） |
 | `license_files.sh` | 每个 app 都必须带的许可证清单、写入和核对（`build_app.sh`、`make_pkg.sh` 都读它，清单只写在这里，见“许可证”） |
 | `dsyms.sh` | 调试符号：列出 app 里的原生二进制、按 UUID 核对 dSYM（两个脚本共用，见“调试符号”） |
-| `dictionary_inputs.sh` | 词典准备（`scripts/prepare_dictionary_bundle.py`）读的全部文件和由它们算出的戳；`build_app.sh` 在戳不变时沿用构建目录里已生成的词典，清单只写在这里 |
+| `dictionary_inputs.sh` | 词典准备（`scripts/prepare_dictionary_bundle.py`）读的全部文件和由它们算出的戳；`build_app.sh` 在戳不变时沿用构建目录里已生成的词典，清单只写在这里。繁体数据的形码表来源（`ZHIYI_TABLE_SOURCES`）也在戳里 |
+| `data_checks.sh` | 共用校验器不做的数据目录检查：包内 `default.json` 不得有 `languages`/`methods`/`shape_tables`；整个 app 里不得有 rime-cantonese 的地名文件（ODbL）或提到它的文本；繁体数据缺哪些来源 |
 | `package_common.sh` | 三个安装类脚本共用：读身份、检查名字、`--dry-run` / `DESTDIR`、登记缓存检查、结束进程 |
 | `signing.sh` | 签名时的 hardened runtime 和 entitlement，及其核对（`build_app.sh`、`make_pkg.sh` 用），见“hardened runtime” |
 | `app_processes.sh` | 按 **app 的路径**找出并结束它的进程（输入法、设置程序、`llama-server`、`zhiyi-asr-worker`），见“结束已安装 app 的进程”；`make_pkg.sh` 把它的全文放进 `preinstall`/`postinstall` |
@@ -82,7 +83,7 @@ Swift 编译器的模块缓存（`-module-cache-path`）和 `TMPDIR` 都指到�
 所以不会写 `/var/folders` 下的每用户缓存，也不会在 `TMPDIR` 里留下 `TemporaryDirectory.*`。
 
 签名前先 `xattr -cr` 整个 `.app`（从 Finder 碰过的源文件 `cp` 过来会带上 `com.apple.FinderInfo`，`codesign` 拒绝这种“detritus”），
-然后由内到外签：ONNX Runtime 的 dylib（有模型或语音时）→ `llama-server`（有翻译时）→ `zhiyi-asr-worker`（有语音时）→ `zhiyi-plugin-guard` → `zhiyi-skin` → `zhiyi-scheme` → 嵌套的设置程序 → 外层；每一次 `codesign` 都用 `SIGN_IDENTITY`（默认临时签名），都带 hardened runtime（见“hardened runtime”一节）。
+然后由内到外签：ONNX Runtime 的 dylib（有模型或语音时）→ `llama-server`（有翻译时）→ `zhiyi-asr-worker`（有语音时）→ `zhiyi-plugin-guard` → `zhiyi-skin` → `zhiyi-scheme` → `zhiyi-table` → 嵌套的设置程序 → 外层；每一次 `codesign` 都用 `SIGN_IDENTITY`（默认临时签名），都带 hardened runtime（见“hardened runtime”一节）。
 
 ### 许可证
 
@@ -116,6 +117,22 @@ Swift 编译器的模块缓存（`-module-cache-path`）和 `TMPDIR` 都指到�
 - 构建末尾检查：每个原生二进制都有 UUID 相同的 dSYM；本项目那几个确实有 Swift/C++ 的行号。`make_pkg.sh`：app 旁边有 `dSYMs/` 就必须逐个对得上；
   没有时 dev 频道只警告、不带符号，release 频道拒绝出包。`--nest-settings`/`--embed-*` 在已有 `dSYMs/` 时更新自己换掉的那几个。
 
+### 繁体中文数据（每个包都有）
+
+完整构建用 `prepare_dictionary_bundle.py --with-hant --table-sources <来源>` 生成繁体数据，和简体词典放在同一个数据目录：
+`pinyin-hant.*`（拼写表与简体逐字节相同，否则准备失败）、`wubi86-hant.*`、`tables/{cangjie5,cangjie3,quick3,array30}.*`、`zhuyin-tones.bin`、
+`jyutping.*`、`yue_colloquial.txt`、`pinyin-hant.regions.tsv`；另外照原样复制 `data/opencc/` 的六个表和 `zhuyin_layouts.json`（每个包都复制）。
+四个形码表的来源（8 个文件，按 Windows `scripts/deps.lock.json` 的 SHA-256 固定在 `mac/release/inputs.pins`）由
+`mac/release/fetch_inputs.sh --only hant` 下载到 `build-mac/release/cache/tables/<仓库>/`，也就是 `ZHIYI_TABLE_SOURCES` 的默认值。
+
+- release 频道或 `ZHIYI_REQUIRE_HANT=1`（`build_release.sh` 这样给）时缺任何来源都在 CMake 之前停下并列出缺的文件；
+  dev 构建缺来源时说明后不带繁体数据继续。
+- 生成了繁体数据就用 `verify_dictionary_bundle.py --require-hant` 检查全部文件及其相互绑定。
+- 包内 `default.json` 不得有 `languages`、`methods`、`shape_tables`；整个 app 不得有 rime-cantonese 的 `jyut6ping3.maps*`（ODbL）或提到它的文本。
+- 大小：繁体数据约 170 MB（未压缩；pkg 里压缩后约 70 MB），准备词典从约 1 分钟变成约 2 分钟。
+- Info.plist 另声明输入模式 `<BUNDLE_ID>.Hant`（zh-Hant，`smTradChinese`，图标 `menu-hant.tiff`，**默认关**），让繁体用户在“繁体中文”下也能找到知意；
+  安装器和程序都不会启用或选中它。
+
 ### Laya 模型（可选）
 
 模型和 ONNX Runtime 都不在仓库里，只经环境变量给出（路径不写进任何受版本管理的文件）：
@@ -124,6 +141,7 @@ Swift 编译器的模块缓存（`-module-cache-path`）和 `TMPDIR` 都指到�
 LAYA_ORT_DIR=<ONNX Runtime for macOS 的根目录> \
 ZHIYI_LAYA_MODEL_DIR=<有 laya.feather.onnx、tokenizer.json、unified_vocab.json、next_rows.json 的目录> \
 ZHIYI_NGRAM_PATH=<zh.ngram，可选> \
+ZHIYI_NGRAM_HANT_PATH=<繁体的 zh-Hant-free.ngram，可选> \
     mac/package/build_app.sh
 mac/package/build_app.sh --embed-laya <app>   # 只做这一步（不编译）：按环境变量放入或移除模型，重签、验证
 ```
@@ -131,12 +149,13 @@ mac/package/build_app.sh --embed-laya <app>   # 只做这一步（不编译）�
 - 有这两个变量时：CMake 用 `-DZHIYI_LAYA=ON -DLAYA_ORT_DIR=…`；输入法可执行文件链接时加 `-rpath @executable_path/../Frameworks`；
   dylib 放到 `Contents/Frameworks/libonnxruntime.dylib`（必须是这个名字：引擎 `dlopen("@rpath/libonnxruntime.dylib")`，不链接它；通用二进制会被瘦身成 arm64），
   模型四个文件放到 `Contents/Resources/laya/`，n-gram 放到 `Contents/Resources/ngram/zh.ngram`，ONNX Runtime 的 `LICENSE` 和 `ThirdPartyNotices.txt`
-  放进 `licenses/`（`onnxruntime-LICENSE.txt`、`onnxruntime-ThirdPartyNotices.txt`），包内 `default.json` 写 `laya.enable = true`、
-  `laya.model_dir = "laya"`、`laya.ngram = "ngram/zh.ngram"`（没给 n-gram 时是 `""`）。dylib 用自己的签名标识符 `<BUNDLE_ID>.onnxruntime`。
-- 没有这两个变量时（默认）：`ZHIYI_LAYA=OFF`，没有 rpath、没有 `Frameworks`、没有模型文件，`laya.enable = false`（`default.mac.json` 本来就这么写）。
-  例外是带语音输入的包（见“语音输入”）：只给 `LAYA_ORT_DIR`、不给模型时 `ZHIYI_LAYA=ON`、有 rpath 和 ONNX Runtime 及其许可证，但没有模型文件，`laya.enable` 仍是 `false`。
+  放进 `licenses/`（`onnxruntime-LICENSE.txt`、`onnxruntime-ThirdPartyNotices.txt`），包内 `default.json` 写 `laya.rank`、`laya.compose`、`laya.next_words` 都为 `true`（#95 的三个开关；不再写旧的 `laya.enable`）、
+  `laya.model_dir = "laya"`、`laya.ngram = "ngram/zh.ngram"`（没给 n-gram 时是 `""`）。给了 `ZHIYI_NGRAM_HANT_PATH` 时繁体 n-gram 放到
+  `Contents/Resources/ngram/zh-Hant.ngram`，`laya.ngram_hant = "ngram/zh-Hant.ngram"`（没给时 `""`）；引擎只在有模型、且勾选或正在用繁体时载入它。dylib 用自己的签名标识符 `<BUNDLE_ID>.onnxruntime`。
+- 没有这两个变量时（默认）：`ZHIYI_LAYA=OFF`，没有 rpath、没有 `Frameworks`、没有模型文件，三个开关都是 `false`（`default.mac.json` 本来就这么写）。
+  例外是带语音输入的包（见“语音输入”）：只给 `LAYA_ORT_DIR`、不给模型时 `ZHIYI_LAYA=ON`、有 rpath 和 ONNX Runtime 及其许可证，但没有模型文件，三个开关仍是 `false`。
   对带语音的包做 `--embed-laya`：不给 `LAYA_ORT_DIR` 时保留包里的运行库（只放入或移除模型），给了就换掉它。
-  `laya.enable` 按“有模型才 true”检查（`verify_laya`，两个方向都查）。
+  三个开关按“有模型才 true”检查（`verify_laya`，两个方向都查）。
 - 构建之前就检查输入，出错时给出明确的原因，什么都不编译：只给了其中一个变量（带语音时只给 `LAYA_ORT_DIR` 是允许的）、n-gram 单独给、相对路径、缺模型文件或文件为空、
   dylib 不是 Mach-O / 没有 arm64（报出它的架构）/ 没有 `OrtGetApiBase` / 要求的 macOS 比 `MIN_MACOS` 新、缺许可证文件。
 - 构建之后 `verify_laya` 检查：`otool -l` 里有 `LC_RPATH @executable_path/../Frameworks` 且没有别的 rpath（`/usr/lib/swift` 除外）；`otool -L` 里没有任何东西链接
@@ -433,7 +452,7 @@ DESTDIR=$SCRATCH/root mac/package/uninstall.sh --purge --yes
   设置程序的编译缓存（不变不重编、源文件/参数/SDK 改了就重编）、旧的嵌套 app 被删掉、扩展属性被清掉、`SIGN_IDENTITY` 用在每一次签名上、
   `make_pkg.sh --resign` 之后的包，以及脚本副本的改坏测试；第 8 节是 `build_app.sh --embed-laya`：用小 C 程序当可执行文件（带或不带
   `@rpath/libonnxruntime.dylib`、rpath、链接 dylib）、用导出 `OrtGetApiBase` 的假 dylib 当 ONNX Runtime（arm64、x86_64、通用、没有符号、要求 macOS 26、文本文件）、
-  几字节的假模型文件，检查布局、`laya.enable` 两个方向、rpath、只 dlopen、签名和顺序、大小打印、各种拒绝（完整构建在跑 CMake 之前就拒绝），每个防御都有变异；
+  几字节的假模型文件，检查布局、三个 laya 开关两个方向、rpath、只 dlopen、签名和顺序、大小打印、各种拒绝（完整构建在跑 CMake 之前就拒绝），每个防御都有变异；
   第 8b 节是 `build_app.sh --embed-translation`：用小 C 程序当 `llama-server`（带或不带补丁的字符串、x86_64、通用、要求 macOS 26、链接系统外的库、
   带 rpath、带构建路径、dylib、文本文件）、假的 llama.cpp 许可证目录、用测试词表现做的语言包和清单，检查布局、许可证、两个方向、各种拒绝、
   签名顺序、`--nest-settings`/`--embed-laya`/`make_pkg.sh` 里对 `llama-server` 的处理和变异；
@@ -504,6 +523,7 @@ DESTDIR=$SCRATCH/root mac/package/uninstall.sh --purge --yes
   “User skins”）。完整构建一定要有它，并在临时 HOME 里跑一次 `list --json`；皮肤格式和模板（`data/skins`）随数据目录进包；模板里给 AI 助手看的 `AGENTS.md` 换成 macOS 版（`mac/package/skins`）。
 - 输入方案命令行工具在 `Contents/Helpers/zhiyi-scheme`（755，签名标识符 `<BUNDLE_ID>.scheme-tool`），设置程序用它导入、检查、导出和删除双拼与辅助码方案包
   （`mac/bridge/README.md` “Input schemes”）。完整构建一定要有它，并在临时 HOME 里跑一次 `list`；准备词库时也用它编译内置双拼表。
+- 形码码表工具在 `Contents/Helpers/zhiyi-table`（755，签名标识符 `<BUNDLE_ID>.table-tool`，`tools/zhiyi_table`），设置程序用它预览、导入、导出和删除码表文件。完整构建一定要有它。
 - `mac/ime/Tests/headless/check.sh` 的 `@clock` 用 `DYLD_INSERT_LIBRARIES`，hardened runtime 的程序忽略它：这些用例在临时目录里复制一份应用、
   去掉 hardened runtime 重新临时签名后运行，被检查的应用本身不改动。
 - 还没有做：Developer ID 签名、`--timestamp`、公证和 staple、`.pkg` 签名。

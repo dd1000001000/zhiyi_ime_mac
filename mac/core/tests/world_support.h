@@ -101,7 +101,10 @@ inline bool write_file(const std::string& path, const std::string& bytes) {
 }
 
 struct WorldOptions {
-    bool laya = false;       // config.laya.enable (the model is the fake one in the tests that link it)
+    // The model's switches (issue #95), the fake one in the tests that link it: true turns laya.rank and
+    // laya.compose on (laya.next_words as default.json has it); false turns all three off, as the package
+    // overlay of a build without the model does.
+    bool laya = false;
     bool store = false;      // ConfigStore + ConfigWriteCoordinator, as ServerApp wires them
     std::function<void(cxxime::Config&)> tweak;  // before the first start
 };
@@ -130,7 +133,9 @@ public:
                 std::exit(1);
             }
         }
-        config_->laya.enable = options_.laya;
+        config_->laya.rank = options_.laya;
+        config_->laya.compose = options_.laya;
+        if (!options_.laya) config_->laya.next_words = false;
         if (options_.tweak) options_.tweak(*config_);
         start();
     }

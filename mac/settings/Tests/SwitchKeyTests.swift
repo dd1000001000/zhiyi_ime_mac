@@ -430,7 +430,8 @@ func registerSwitchKeyTests() {
         TestKit.expectEqual(SwitchKeyText.name(of: .none, zh), "无")
         TestKit.expectEqual(SwitchKeyText.side(.either, of: .shift, zh), "左右都可")
         TestKit.expectEqual(SwitchKeyText.side(.left, of: .control, en), "Left Control only")
-        TestKit.expectEqual(SwitchKeyText.refusal(.takenBy(.inputStyle), zh), "已被“输入方式切换”使用，未更改")
+        // Windows 1.9.0 named the two switches "switch language" and "switch input method".
+        TestKit.expectEqual(SwitchKeyText.refusal(.takenBy(.inputStyle), zh), "已被“切换输入方式”使用，未更改")
         TestKit.expectEqual(SwitchKeyText.refusal(.takenBy(.voice), en), "Used by \"Voice input\", not changed")
         for strings in [zh, en] {
             var keys = SwitchSlot.allCases.map(\.labelKey) + SwitchSlot.allCases.compactMap(\.hintKey)
@@ -524,7 +525,7 @@ func registerSwitchKeyTests() {
     }
 
     // Windows 1.8.2: four boxes on the Keys page, the voice key's on the Voice input page; each page
-    // restores its own.
+    // restores its own. 1.9.0 added what the language key tapped alone does.
     TestKit.test("switch keys: the cards are on the Keys and Voice input pages and their controls call the editor") {
         let page = readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/KeysPage.swift")
         TestKit.expect(page.contains("SwitchKeysCard(page: .keys)"))
@@ -533,7 +534,9 @@ func registerSwitchKeyTests() {
         TestKit.expectEqual(SwitchSlot.allCases.filter { $0.page == .voice }, [.voice])
         let views = readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/SwitchKeyViews.swift")
         TestKit.expect(views.contains("ForEach(SwitchSlot.allCases.filter { $0.page == page })"), "the page's boxes")
-        TestKit.expect(views.contains("router.show(.voice, anchor: \"voice-key\")"), "the way to the voice key")
+        // Windows 1.9.0 dropped the Keys page's line that pointed to the voice key; the tap card took its place.
+        TestKit.expect(!views.contains("keys.voice_moved"), "no line to the voice key")
+        TestKit.expect(page.contains("TapAloneCard()") && views.contains("keys.settingShiftAction(chosen)"), "the tap card")
         TestKit.expect(views.contains("recorder.record(slot, into: editor, in: model)"), "the box")
         let recorder = readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/KeyRecorder.swift")
         TestKit.expect(recorder.contains("start(slot) { slot, pressed in editor.choose(slot, pressed, in: model) }"))

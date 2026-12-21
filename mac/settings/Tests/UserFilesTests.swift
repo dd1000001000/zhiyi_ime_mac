@@ -52,7 +52,7 @@ enum FilesTest {
 
     /// A backup file made by the fake's export, at `url`.
     static func writeBackup(_ config: JSONValue, to url: URL) {
-        let summary = #"{"format_version":1,"components":223,"app_version":"1.7.4","created_at_utc":"2026-10-07T06:30:00Z","entry_count":3,"total_size":2048}"#
+        let summary = #"{"format_version":1,"components":4063,"app_version":"1.7.4","created_at_utc":"2026-10-07T06:30:00Z","entry_count":3,"total_size":2048}"#
         let file = #"{"fake_backup":1,"summary":"# + summary + #","config":"# + config.serialized() + "}"
         writeFile(file, to: url)
     }
@@ -229,7 +229,7 @@ func registerUserFilesTests() {
         TestKit.expectEqual(requests.count, 1)
         TestKit.expectEqual(requests.first?.kind, .userBackup)
         TestKit.expectEqual(requests.first?.value.value(at: ["operation"]), .string("export"))
-        TestKit.expectEqual(requests.first?.value.value(at: ["components"]), .int(223))
+        TestKit.expectEqual(requests.first?.value.value(at: ["components"]), .int(4063))
         TestKit.expectEqual(requests.first?.timeout, 60)
         let path = requests.first?.value.value(at: ["path"])?.stringValue ?? ""
         TestKit.expect(path.hasPrefix(s.staging.root!.path + "/"), "written into the staging area: \(path)")
@@ -257,7 +257,7 @@ func registerUserFilesTests() {
         TestKit.expectEqual(FilesTest.staged(s.staging).count, 0)
         // The input method says done but wrote nothing: export_failed.
         await s.fake.scriptAnswer(.userBackup, SocketTest.json(
-            #"{"operation":"export","succeeded":true,"error_code":0,"summary":{"format_version":1,"components":223,"app_version":"x","created_at_utc":"t","entry_count":0,"total_size":0}}"#))
+            #"{"operation":"export","succeeded":true,"error_code":0,"summary":{"format_version":1,"components":4063,"app_version":"x","created_at_utc":"t","entry_count":0,"total_size":0}}"#))
         await s.backup.export(to: destination)
         TestKit.expectEqual(s.backup.prompt, .failed(.key("backup.export_failed")))
         TestKit.expectEqual(FilesTest.staged(s.staging).count, 0)
@@ -332,7 +332,7 @@ func registerUserFilesTests() {
         requests = await s.fake.requests
         TestKit.expectEqual(requests.map { $0.value.value(at: ["operation"])?.stringValue ?? "" }, ["inspect", "import"])
         TestKit.expectEqual(requests.last?.value.value(at: ["path"])?.stringValue, path, "the same staged copy")
-        TestKit.expectEqual(requests.last?.value.value(at: ["components"]), .int(223))
+        TestKit.expectEqual(requests.last?.value.value(at: ["components"]), .int(4063))
         TestKit.expectEqual(requests.last?.timeout, 60)
         TestKit.expectEqual(s.model.document.value(at: ["theme"]), .string("moon_dark"), "the window shows the imported settings")
         TestKit.expectEqual(s.model.document.value(at: ["engine", "page_size"]), .int(7))
@@ -368,6 +368,126 @@ func registerUserFilesTests() {
         // The other answers do nothing once the import was dropped.
         await t.backup.importWithoutBackup()
         TestKit.expectEqual(await t.fake.requests.count, 2)
+    }
+
+    TestKit.test("files: Back Up First never takes the plugins (Windows 1.9.0)") {
+        let s = await FilesTest.setup()
+        let picked = s.documents.appendingPathComponent("in.zhiyi-backup")
+        FilesTest.writeBackup(SocketTest.json(#"{"theme":"moon_dark"}"#), to: picked)
+        await s.backup.beginImport(from: picked)
+        s.backup.confirmImport()
+        await s.backup.backUpFirst(to: s.documents.appendingPathComponent("before.zhiyi-backup"))
+        let requests = await s.fake.requests
+        TestKit.expectEqual(requests.map { $0.value.value(at: ["components"])?.intValue ?? -1 }, [-1, 0xFDF & ~0x800, 0xFDF],
+                            "inspect has none; the backup before leaves the plugins out; the import takes all")
+        TestKit.expectEqual(BackupOps.withoutPlugins, 0x7DF)
+        TestKit.expectEqual(BackupOps.pluginsComponent, 1 << 11, "user_backup.h kPlugins")
+    }
+
+    TestKit.test("files: over 50 MB of plugins, Export… asks first: with them, without them, or not at all") {
+        let s = await FilesTest.setup()
+        let plugins = makeTemporaryDirectory("plugins")
+        let folder = plugins.appendingPathComponent("big/model", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        // A sparse file: its size counts, its blocks are not written.
+        let model = folder.appendingPathComponent("weights.bin")
+        FileManager.default.createFile(atPath: model.path, contents: nil)
+        let handle = try? FileHandle(forWritingTo: model)
+        try? handle?.truncate(atOffset: 50 * 1024 * 1024)
+        try? handle?.close()
+        s.backup.pluginsFolder = { plugins }
+        // Exactly 50 MB: no question (Windows asks above it).
+        TestKit.expectEqual(BackupPlugins.size(of: plugins), 50 * 1024 * 1024)
+        TestKit.expect(await s.backup.beginExport(), "the save dialog comes at once")
+        TestKit.expectEqual(s.backup.prompt, nil)
+        writeFile(String(repeating: "x", count: 2048), to: plugins.appendingPathComponent("big/plugin.json"))
+        TestKit.expect(!(await s.backup.beginExport()), "the question first")
+        TestKit.expectEqual(s.backup.prompt, .askPlugins(size: "50.0 MB"))
+        // Without: the export leaves them out, in the usual time.
+        s.backup.choosePlugins(false)
+        TestKit.expectEqual(s.backup.prompt, nil)
+        let destination = s.documents.appendingPathComponent("a.zhiyi-backup")
+        await s.backup.export(to: destination)
+        var last = await s.fake.requests.last
+        TestKit.expectEqual(last?.value.value(at: ["components"]), .int(BackupOps.withoutPlugins))
+        TestKit.expectEqual(last?.timeout, 60)
+        // With: all of it, and time for the copying.
+        TestKit.expect(!(await s.backup.beginExport()))
+        s.backup.choosePlugins(true)
+        await s.backup.export(to: destination)
+        last = await s.fake.requests.last
+        TestKit.expectEqual(last?.value.value(at: ["components"]), .int(BackupOps.portableComponents))
+        TestKit.expectEqual(last?.timeout, BackupOps.largeTimeout)
+        // The next export asks again; a small folder or none (the fake backend) does not.
+        try? FileManager.default.removeItem(at: plugins.appendingPathComponent("big"))
+        TestKit.expect(await s.backup.beginExport())
+        await s.backup.export(to: destination)
+        last = await s.fake.requests.last
+        TestKit.expectEqual(last?.value.value(at: ["components"]), .int(BackupOps.portableComponents), "small: taken without asking")
+        TestKit.expectEqual(last?.timeout, 60)
+        s.backup.pluginsFolder = nil
+        TestKit.expect(await s.backup.beginExport())
+        s.backup.pluginsFolder = { throw SettingsError.serverUnavailable }
+        TestKit.expect(await s.backup.beginExport(), "the folder is not known: no question")
+    }
+
+    TestKit.test("files: what \"imported\" says: items kept, plugins to allow again, plugins that cannot run on a Mac") {
+        let summary = BackupSummary(formatVersion: 2, components: BackupOps.withoutPlugins, appVersion: "1.9.0",
+                                    createdAtUTC: "t", entryCount: 1, totalSize: 1)
+        var result = BackupImportResult(summary: summary, importedCount: 3, skippedCount: 0)
+        TestKit.expect(!result.plugins)
+        TestKit.expectEqual(BackupController.importedMessage(result, notForMac: ["x"]), .key("backup.imported"),
+                            "no plugins in the backup: nothing about them")
+        result.skippedCount = 2
+        TestKit.expectEqual(BackupController.importedMessage(result, notForMac: []),
+                            .key("backup.imported_skipped", named: ["count": .literal("2")]))
+        result.summary.components = BackupOps.portableComponents
+        TestKit.expect(result.plugins)
+        let english = UIStrings.load(language: "en-US", from: URL(fileURLWithPath: TestKit.stagedStringsDirectory))
+        let text = BackupController.importedMessage(result, notForMac: ["Win Rank", "Other"]).resolve(english)
+        TestKit.expect(text.contains("2") && text.contains(english("backup.plugins_reconsent")), text)
+        TestKit.expect(text.contains("Win Rank、Other") || text.contains("Win Rank, Other") || text.contains("Win Rank"), text)
+        TestKit.expect(text.contains("command_macos"), text)
+        TestKit.expect(!BackupController.importedMessage(result, notForMac: []).resolve(english).contains("command_macos"))
+
+        // The plugins of a folder: by their plugin.json, with or without a macOS command.
+        let folder = makeTemporaryDirectory("plugin-list")
+        func plugin(_ id: String, _ manifest: String?) {
+            let dir = folder.appendingPathComponent(id, isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            if let manifest { writeFile(manifest, to: dir.appendingPathComponent("plugin.json")) }
+        }
+        plugin("mac", #"{"name":"Mac Rank","command":["rank.exe"],"command_macos":["./rank"]}"#)
+        plugin("win", #"{"name":"Win Rank","command":["rank.exe"]}"#)
+        plugin("noname", #"{"command":["a.exe"]}"#)
+        plugin("empty", nil)
+        let before = ["mac": BackupPlugins.Plugin(name: "Mac Rank", runsOnMac: true)]
+        let after = BackupPlugins.list(in: folder)
+        TestKit.expectEqual(after.keys.sorted(), ["mac", "noname", "win"], "a folder without plugin.json is not a plugin")
+        TestKit.expectEqual(after["mac"]?.runsOnMac, true)
+        TestKit.expectEqual(after["win"], BackupPlugins.Plugin(name: "Win Rank", runsOnMac: false))
+        TestKit.expectEqual(BackupPlugins.notForMac(before: before, after: after), ["Win Rank", "noname"], "new ones only, by name")
+        TestKit.expectEqual(BackupPlugins.notForMac(before: after, after: after), [], "nothing new")
+        TestKit.expectEqual(BackupPlugins.list(in: folder.appendingPathComponent("none")), [:])
+    }
+
+    TestKit.test("files: an import reads the other pages' lists again and says what it brought") {
+        let s = await FilesTest.setup()
+        let picked = s.documents.appendingPathComponent("in.zhiyi-backup")
+        FilesTest.writeBackup(SocketTest.json(#"{"theme":"moon_dark"}"#), to: picked)
+        let reloaded = FilesTest.Count()
+        s.backup.afterImport = { reloaded.value += 1 }
+        await s.backup.beginImport(from: picked)
+        s.backup.confirmImport()
+        await s.backup.importWithoutBackup()
+        TestKit.expectEqual(s.backup.prompt, .imported)
+        TestKit.expectEqual(reloaded.value, 1)
+        TestKit.expectEqual(await s.fake.requests.last?.timeout, 60, "a small backup: the usual time")
+        // The fake's backup has every portable part, the plugins too: they wait to be allowed.
+        guard case let .joined(parts, _) = s.backup.importedMessage else {
+            return TestKit.fail("\(s.backup.importedMessage)")
+        }
+        TestKit.expectEqual(parts.first, .key("backup.imported"))
     }
 
     TestKit.test("files: a cancelled import question sends nothing more and deletes the copy") {

@@ -5,7 +5,7 @@
 // checks. The page remembers what was chosen while the pairs stay what it chose; a change of the
 // pairs from elsewhere shows the region or preset with those pairs, else Custom. "Save as preset"
 // writes engine.fuzzy_presets (replacing a preset of the same name), "Delete preset" removes the
-// chosen one and keeps its checks as Custom. The view is App/FuzzyViews.swift.
+// chosen one and keeps its checks as Custom. The view is the fuzzy box of each pinyin panel (App/InputPanels.swift).
 
 import Foundation
 

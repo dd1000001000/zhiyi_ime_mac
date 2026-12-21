@@ -48,7 +48,13 @@ actor PunctServer: SettingsBackend {
         for name in ["page_up", "page_down"] {
             if let saved = user.value(at: ["shortcuts", name]) { document = document.setting(["shortcuts", name], to: saved) }
         }
+        // Traditional's table follows Simplified's while the file has none (config.cc).
+        let hant = user.value(at: ["punctuation", "zh_hant"])
+        let hantItems = hant?.isObject == true ? hant?.value(at: ["keys"])?.arrayValue ?? [] : items
+        let english = user.value(at: ["punctuation", "en", "keys"])?.arrayValue ?? []
         return document.setting(["punctuation", "keys"], to: .array(punctEngineKeys(items)))
+            .setting(Punctuation.path(.hant), to: .array(punctEngineKeys(hantItems)))
+            .setting(Punctuation.path(.english), to: .array(punctEngineKeys(english)))
     }
 
     func loadConfig() async throws -> JSONValue { snapshot() }
@@ -166,7 +172,10 @@ func registerPunctuationControllerTests() {
         await other.table.okPressed(byKey: false)
         TestKit.expectEqual(other.table.table, nil, "saved")
         TestKit.expect(other.text.contains("」"), other.text)
-        TestKit.expect(!other.text.contains("join_code"), other.text)
+        TestKit.expect(!JSONValue.array(other.items).serialized().contains("join_code"), other.text)
+        // Traditional's table, written for the first time, keeps what it typed before (the 1.8 upgrade).
+        same((try? JSONValue.parse(other.text))?.value(at: Punctuation.path(.hant))?.arrayValue ?? [],
+             #"[{"key": "[", "join_code": true}]"#)
     }
 
     TestKit.test("punct table: OK writes the changed cells into the user's list; the rest stays") {
@@ -405,6 +414,121 @@ func registerPunctuationControllerTests() {
                                           defaultsURL: URL(fileURLWithPath: TestKit.repositoryRoot + "/data/punctuation.json"))
         await table.open()
         TestKit.expectEqual(table.openFailure, .lines([.key("mac.punct.error_open"), .failure(.serverUnavailable)]))
+    }
+
+    TestKit.test("punct table: each language has its own table over its own defaults") {
+        let w = await PunctWindow(#"{"punctuation": {"keys": [{"key": ",", "half": "x"}]}}"#)
+        await w.table.open(.english, copySources: [.hans, .english, .hant])
+        TestKit.expectEqual(w.table.table?.language, .english)
+        TestKit.expectEqual(w.table.table?.copySources, [.hans, .hant], "not itself")
+        TestKit.expectEqual(w.table.value(code(","), fullWidth: false), ",", "English types the key itself")
+        TestKit.expectEqual(w.table.value(code(","), fullWidth: true), "，")
+        TestKit.expect(!w.table.canResetAll)
+        await w.enter(".", "。")
+        await w.table.okPressed(byKey: false)
+        let written = try? JSONValue.parse(w.text)
+        same(written?.value(at: ["punctuation", "en", "keys"])?.arrayValue ?? [], #"[{"key": ".", "half": "。"}]"#)
+        same(w.items, #"[{"key": ",", "half": "x"}]"#, "Simplified's list stays")
+        TestKit.expectEqual(written?.value(at: ["punctuation", "zh_hant"]), nil, "an English edit does not freeze Traditional's")
+        TestKit.expectEqual(PunctuationController.status(of: w.model.document, language: .english),
+                            .key("punct.changed", named: ["count": .literal("1")]))
+
+        await w.table.open(.hant)
+        TestKit.expectEqual(w.table.value(code("["), fullWidth: false), "「", "Traditional's corner brackets")
+        TestKit.expectEqual(w.table.value(code(","), fullWidth: false), "x", "it follows Simplified's keys until it has its own")
+        w.table.cancelPressed(byKey: false)
+    }
+
+    TestKit.test("punct table: the first write of a Chinese table writes Traditional's too (the 1.8 upgrade)") {
+        // Simplified edited: Traditional keeps what it typed before (Simplified's old list).
+        let w = await PunctWindow(#"{"punctuation": {"keys": [{"key": ",", "half": "x"}]}}"#)
+        await w.table.open(.hans)
+        await w.enter(".", "y")
+        await w.table.okPressed(byKey: false)
+        var written = try? JSONValue.parse(w.text)
+        same(w.items, #"[{"key": ",", "half": "x"}, {"key": ".", "half": "y"}]"#)
+        same(written?.value(at: Punctuation.path(.hant))?.arrayValue ?? [], #"[{"key": ",", "half": "x"}]"#,
+             "Traditional's table is what it was")
+        // Then Simplified alone changes.
+        await w.table.open(.hans)
+        await w.enter(";", "z")
+        await w.table.okPressed(byKey: false)
+        written = try? JSONValue.parse(w.text)
+        same(written?.value(at: Punctuation.path(.hant))?.arrayValue ?? [], #"[{"key": ",", "half": "x"}]"#)
+
+        // Traditional edited first: its table starts from Simplified's.
+        let v = await PunctWindow(#"{"punctuation": {"keys": [{"key": ",", "half": "x"}]}}"#)
+        await v.table.open(.hant)
+        await v.enter(".", "y")
+        await v.table.okPressed(byKey: false)
+        written = try? JSONValue.parse(v.text)
+        same(written?.value(at: Punctuation.path(.hant))?.arrayValue ?? [], #"[{"key": ",", "half": "x"}, {"key": ".", "half": "y"}]"#)
+        same(v.items, #"[{"key": ",", "half": "x"}]"#)
+    }
+
+    TestKit.test("punct table: copy from another language, and Traditional's presets") {
+        let w = await PunctWindow(#"{"punctuation": {"keys": [{"key": ",", "half": "x"}], "zh_hant": {"keys": []}}}"#)
+        TestKit.expectEqual(w.table.hantPreset(of: w.model.document), "corner")
+        await w.table.open(.hant, copySources: [.hans, .english, .hant])
+        await w.table.copy(from: .hans)
+        TestKit.expectEqual(w.table.value(code(","), fullWidth: false), "x")
+        TestKit.expectEqual(w.table.value(code("["), fullWidth: false), "【", "Simplified's bracket")
+        TestKit.expectEqual(w.table.notice, .filled("punct.copied", [.key("input.lang_zh_hans")]))
+        w.table.cancelPressed(byKey: false)
+        TestKit.expectEqual(w.text.contains("【"), false, "a copy is only a draft")
+
+        await w.table.choosePreset("curly")
+        TestKit.expectEqual(w.table.presetFailure, nil)
+        TestKit.expectEqual(w.table.hantPreset(of: w.model.document), "curly")
+        let file = repositoryPunctTable()
+        let hant = PunctList.read((try? JSONValue.parse(w.text))?.value(at: Punctuation.path(.hant))?.arrayValue ?? [])
+        TestKit.expectEqual(file.defaults(for: .hant).applying(hant).entry(code("\""), fullWidth: false),
+                            file.entry(code("\""), fullWidth: false), "curly quotes as Simplified's")
+        await w.table.choosePreset("corner")
+        TestKit.expectEqual(w.table.hantPreset(of: w.model.document), "corner")
+        same((try? JSONValue.parse(w.text))?.value(at: Punctuation.path(.hant))?.arrayValue ?? [], "[]")
+        // A key of the six changed by hand: neither is lit.
+        await w.table.open(.hant)
+        await w.enter("[", "〔")
+        await w.table.okPressed(byKey: false)
+        TestKit.expectEqual(w.table.hantPreset(of: w.model.document), "custom")
+    }
+
+    TestKit.test("punct: the language defaults, copy and presets (punctuation_table.cc)") {
+        let file = repositoryPunctTable()
+        let hans = file.defaults(for: .hans), hant = file.defaults(for: .hant), english = file.defaults(for: .english)
+        TestKit.expectEqual(hans, file)
+        TestKit.expectEqual(hant.entry(code("\""), fullWidth: true), .pair("「", "」"))
+        TestKit.expectEqual(hant.entry(code(","), fullWidth: false), file.entry(code(","), fullWidth: false))
+        TestKit.expectEqual(english.entry(code("@"), fullWidth: false), .commit("@"))
+        TestKit.expectEqual(english.entry(code("@"), fullWidth: true), .commit("＠"))
+        TestKit.expectEqual(english.joinCode, file.joinCode, "English keeps the file's In pinyin keys")
+        // Copying a table onto its own defaults is no setting; onto another's, every cell that differs.
+        TestKit.expectEqual(Punctuation.copyKeys(from: hant, toDefaults: hant).count, 0)
+        let fromHans = Punctuation.copyKeys(from: hans, toDefaults: hant)
+        TestKit.expectEqual(Set(fromHans.keys), Set(Punctuation.hantPresetKeys))
+        let back = hant.applying(fromHans)
+        for key in Punctuation.customKeys {
+            TestKit.expectEqual(back.entry(key, fullWidth: false), hans.entry(key, fullWidth: false), "half \(key)")
+            TestKit.expectEqual(back.entry(key, fullWidth: true), hans.entry(key, fullWidth: true), "full \(key)")
+        }
+        let copied = english.applying(Punctuation.copyKeys(from: hant, toDefaults: english))
+        for key in Punctuation.customKeys {
+            TestKit.expectEqual(copied.entry(key, fullWidth: false), hant.entry(key, fullWidth: false), "half \(key)")
+            TestKit.expectEqual(copied.entry(key, fullWidth: true), hant.entry(key, fullWidth: true), "full \(key)")
+        }
+        // The presets and their detection.
+        TestKit.expectEqual(Punctuation.hantPreset(of: [:], file: file), "corner")
+        TestKit.expectEqual(Punctuation.applyingHantPreset("corner", to: fromHans, file: file), [:])
+        TestKit.expectEqual(Punctuation.applyingHantPreset("curly", to: [:], file: file), fromHans)
+        TestKit.expectEqual(Punctuation.applyingHantPreset("square", to: [:], file: file), nil)
+        TestKit.expectEqual(Punctuation.hantPreset(of: fromHans, file: file), "curly")
+        var mixed = fromHans
+        mixed[code("[")] = nil
+        TestKit.expectEqual(Punctuation.hantPreset(of: mixed, file: file), "custom")
+        // A key outside the six keeps its value through a preset.
+        let other: PunctSettings = [code(","): PunctSetting(half: .commit("x"))]
+        TestKit.expectEqual(Punctuation.applyingHantPreset("curly", to: other, file: file)?[code(",")], PunctSetting(half: .commit("x")))
     }
 
     TestKit.test("punct table: the app's context carries the table of data/ (UserFiles)") {

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
 // The cards of the setup guide: where the input source stands, adding it, switching to it, the
-// privacy question of the Windows setup and "Done". The
+// privacy question of the Windows setup and "Done" (the languages card is GuideLanguagesView.swift). The
 // privacy switches are those of the Privacy page: the same keys, the same confirmation before the
 // input log is turned on (GuideTests reads this file for both).
 
@@ -81,6 +81,9 @@ struct GuidePrivacySection: View {
                              isOn: model.boolBinding("privacy.experience_program"))
                 HintedToggle(title: text.tr("privacy.collect_input"), hint: text.tr("privacy.input_what"),
                              isOn: model.boolBinding("privacy.collect_input", confirm: { confirmCollect = true }))
+                // The setup's third question (Windows 1.9.0): the Profile page's statistics, on by default.
+                HintedToggle(title: text.tr("profile.enabled"), hint: text.tr("privacy.profile_what"),
+                             isOn: model.boolBinding("profile.enabled"))
             } else {
                 Text(text.tr("mac.guide.privacy_waiting")).fixedSize(horizontal: false, vertical: true)
                 if let starter = guide.starter { StartInputMethodButton(starter: starter) }

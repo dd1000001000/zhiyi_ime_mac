@@ -2,8 +2,9 @@
 //
 // The helpers of the input method that this program runs, from Contents/Helpers of the input
 // method around it (each finds that input method's data and user data folder by itself): zhiyi-skin
-// for the Skins page (mac/bridge/README.md "User skins") and zhiyi-scheme for the scheme manager
-// (mac/bridge/README.md "Input schemes"). The answer is one JSON value on standard output; exit
+// for the Skins page (mac/bridge/README.md "User skins"), zhiyi-scheme for the scheme manager
+// (mac/bridge/README.md "Input schemes") and zhiyi-table for the shape-code tables
+// (tools/zhiyi_table). The answer is one JSON value on standard output; exit
 // status 0 is success.
 //
 // A helper is a child process with a limit of time and of answer size; a skin or scheme zip and its
@@ -39,6 +40,10 @@ struct ProcessHelperTool: HelperTool {
     /// The helpers of the input method at `application`; nil when it has none.
     static func skin(inputMethod application: URL) -> ProcessHelperTool? { named("zhiyi-skin", in: application) }
     static func scheme(inputMethod application: URL) -> ProcessHelperTool? { named("zhiyi-scheme", in: application) }
+    /// A big table takes long to read and compile: ten minutes.
+    static func table(inputMethod application: URL) -> ProcessHelperTool? {
+        named("zhiyi-table", in: application).map { var tool = $0; tool.timeout = 600; return tool }
+    }
 
     private static func named(_ name: String, in application: URL) -> ProcessHelperTool? {
         let url = application.appendingPathComponent("Contents/Helpers/\(name)")

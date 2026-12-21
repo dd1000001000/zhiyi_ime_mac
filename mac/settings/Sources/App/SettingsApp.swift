@@ -48,6 +48,15 @@ enum AppResources {
     static func punctuationDefaults(arguments: [String]) -> URL {
         stringsDirectory(arguments: arguments).appendingPathComponent("punctuation.json")
     }
+
+    /// The Zhuyin layouts (data/zhuyin_layouts.json): the input method's own data when this program
+    /// is inside one, else the copy beside the strings files (a build directory).
+    static func zhuyinLayouts(arguments: [String], inputMethod: URL?) -> URL {
+        if let inputMethod {
+            return InputMethodHost.dataDirectory(ofInputMethodAt: inputMethod).appendingPathComponent("zhuyin_layouts.json")
+        }
+        return stringsDirectory(arguments: arguments).appendingPathComponent("zhuyin_layouts.json")
+    }
 }
 
 /// Everything the window needs, made once.
@@ -118,6 +127,8 @@ final class AppContext: ObservableObject {
             memory: DefaultsGuideMemory(), starter: inputMethod)
         // The diagnostics: nothing with the fake backend (its window reads nothing of the user's).
         let diagnostics = DiagnosticsController(gather: fake != nil ? nil : AppContext.gatherDiagnostics(requester: requester, host: host))
+        var inputData: (@Sendable () -> InputDataAvailability)?
+        if let url = host?.url { inputData = { InputDataAvailability.of(inputMethodAt: url) } }
         files = UserFiles(requester: requester, staging: staging, folders: DefaultsFolderMemory(), model: model,
                           punctuationDefaults: AppResources.punctuationDefaults(arguments: arguments),
                           packApplication: application,
@@ -130,7 +141,15 @@ final class AppContext: ObservableObject {
                           // The skins are the input method's own tool's work; none with the fake
                           // backend, whose window reads and writes nothing of the user's.
                           skinTool: fake != nil ? FakeSkinTool() : host.flatMap { ProcessHelperTool.skin(inputMethod: $0.url) },
-                          schemeTool: fake != nil ? FakeSchemeTool() : host.flatMap { ProcessHelperTool.scheme(inputMethod: $0.url) })
+                          schemeTool: fake != nil ? FakeSchemeTool() : host.flatMap { ProcessHelperTool.scheme(inputMethod: $0.url) },
+                          // Which Traditional data the input method has: its own manifest (with the
+                          // fake backend, or without an input method around this program: all of it).
+                          inputData: inputData,
+                          // The tables' files: none with the fake backend (its panels show the settings only).
+                          tableTool: fake != nil ? nil : host.flatMap { ProcessHelperTool.table(inputMethod: $0.url) },
+                          zhuyinLayouts: AppResources.zhuyinLayouts(arguments: arguments, inputMethod: host?.url))
+        // The switch keys move the language or method in use: the input method says so.
+        if let host { files.input.follow(inputMethod: host.bundleIdentifier) }
         // No check of the language packs or of the application's version in the window the installer
         // opens (--guide).
         files.packs.opened(arguments: arguments)

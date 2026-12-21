@@ -41,6 +41,8 @@ std::string decode_gbk(std::string_view bytes);
 bool decode_gbk_strict(std::string_view bytes, std::string* utf8);
 // Code page 54936 (GB18030).
 bool decode_gb18030_strict(std::string_view bytes, std::string* utf8);
+// Code page 950 (Big5).
+bool decode_big5_strict(std::string_view bytes, std::string* utf8);
 
 } // namespace platform
 } // namespace zhiyi

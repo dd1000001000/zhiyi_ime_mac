@@ -306,6 +306,12 @@ final class SocketBackend: SettingsBackend, @unchecked Sendable {
             // As Windows: the settings program deletes the logs itself; the input method only
             // says where its data folder is (ExperienceRecords.swift).
             try await ExperienceRecords.delete(asking: DataFolderClient(transport: self))
+        case .clearProfileStats:
+            // web_api_basic.cc profile.clear. Unlike Windows, nothing is deleted here when the input
+            // method does not answer: only it knows which data folder is in use.
+            let request = JSONValue.object(["operation": .string("clear_profile_stats"), "kind": .string("pinyin"),
+                                            "resource": .string("user_lexicon")])
+            try Self.checkSucceeded(try await requestJSON(.lexicon, request))
         }
     }
 

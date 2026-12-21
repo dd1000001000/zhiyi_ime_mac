@@ -64,7 +64,7 @@ enum Fixture {
         }
         VoiceOverlayHandle.makeEnvironment = {
             VoiceOverlayEnvironment(screens: { testScreens }, focusedScreen: { 0 },
-                                    systemPrefersChinese: { true }, messageDuration: messageDuration)
+                                    systemLocale: { "zh-Hans-CN" }, messageDuration: messageDuration)
         }
     }
 
@@ -171,6 +171,11 @@ func registerWindowTests() {
         Fixture.pump()
         T.expect(window.view.content.english)
         T.expectEqual(window.view.content.mode, .listening, "the configuration keeps the state")
+        zy_voice_overlay_update_config(overlay, "zh-TW", nil, nil)
+        Fixture.pump()
+        T.expectEqual(window.view.content.language, .traditional, "zh-TW: the Traditional table")
+        zy_voice_overlay_update_config(overlay, "en-US", nil, nil)
+        Fixture.pump()
 
         zy_voice_overlay_show_recognizing(overlay)
         Fixture.pump(0.1)

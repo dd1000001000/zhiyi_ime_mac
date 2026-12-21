@@ -78,8 +78,10 @@ public:
     void focus_out(uint32_t session_id) override;
     void session_ended(uint32_t session_id) override;
 
-    // The pipe's VOICE_STATUS: kVoice*, and when done the text (UTF-8), once.
-    uint32_t take_status(uint32_t session_id, std::string* text);
+    // The pipe's VOICE_STATUS: kVoice*, and when done the text (UTF-8), once, and who recognized
+    // it when `recognizer` is given (issue #78).
+    uint32_t take_status(uint32_t session_id, std::string* text,
+                         VoiceService::Recognizer* recognizer = nullptr);
     // Where the caret is (screen coordinates, y upward) and the level of the client's window,
     // before a voice key is handled.
     void set_anchor(double x, double y, double width, double height, int32_t window_level);

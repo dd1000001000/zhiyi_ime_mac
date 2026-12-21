@@ -9,10 +9,13 @@
 #   core     the C++ libraries with recommendation model, translation and voice input compiled in
 #            (ONNX Runtime fetched and checked), ctest, the voice key checklist, the bridge header
 #   swift    the adapter, scenario, candidate window, snapshot and settings tests
-#   app      the app without the optional parts (build_app.sh), its key checklists, a package
+#   app      the app without the optional parts (build_app.sh), its key checklists, a package;
+#            without the sources of the Traditional shape tables, so without the Traditional data
 #   release-app
 #            the same for the release identity of product.env (what is published), and that the app
-#            and the package carry it; signed ad-hoc (no certificate here)
+#            and the package carry it; signed ad-hoc (no certificate here). With the Traditional data:
+#            its table sources are fetched (pinned, about 5 MB) and the build checks all of it
+#            (verify_dictionary_bundle.py --require-hant), as a release must
 #   scripts  the checks of the scripts (packaging, release, headless runner, llama-server build)
 #
 # No model is downloaded (the tests that need one skip themselves and say so), no window is shown,
@@ -87,8 +90,9 @@ app_and_package() {
     name=$(ZHIYI_CHANNEL="$channel" "$root/mac/package/product_env.sh" get PRODUCT_NAME)
     step "the $channel app without the optional parts"
     # The stage and build folders are fixed: inside the repository they must be under build-mac/.
+    # The Traditional data is built when $work/cache/tables has its sources (part_release_app).
     ZHIYI_CHANNEL="$channel" ZHIYI_APP_DIR="$folder/stage" ZHIYI_BUILD_DIR="$work/app/build" \
-        "$root/mac/package/build_app.sh"
+        ZHIYI_TABLE_SOURCES="$work/cache/tables" "$root/mac/package/build_app.sh"
     step "key checklists ($channel)"
     # A shell that cannot parse check.sh can end with status 0 without running a case, so the run
     # must also say how many cases matched.
@@ -103,7 +107,9 @@ app_and_package() {
 part_app() { app_and_package "$("$root/mac/package/product_env.sh" channel)" "$work"; }
 
 part_release_app() {
-    local out="$work/release-identity" name id app version
+    local out="$work/release-identity" name id app version data
+    step "the sources of the Traditional shape tables (pinned)"
+    "$here/fetch_inputs.sh" --only hant "$work/cache"
     app_and_package release "$out"
     step "the release identity is in the app and in the package"
     release_value() { ZHIYI_CHANNEL=release "$root/mac/package/product_env.sh" get "$1"; }
@@ -121,6 +127,10 @@ part_release_app() {
         die "the settings program has another update address"
     [ "$(plist "$app/Contents/Helpers/ZhiyiSettings.app" ZhiyiUpdatePublicKey)" = "$(release_value UPDATE_PUBLIC_KEY)" ] ||
         die "the settings program has another update key"
+    data="$app/Contents/Resources/$(release_value DATA_SUBDIR)"
+    for file in pinyin-hant.dict.bin tables/array30.dict.bin jyutping.dict.bin zhuyin-tones.bin opencc/TWVariants.txt; do
+        [ -s "$data/$file" ] || die "the release app lacks the Traditional data's $file"
+    done
     version=$(plist "$app" CFBundleShortVersionString)
     rm -rf -- "${out:?}/expanded"
     pkgutil --expand "$out/pkg/$name-v$version.pkg" "$out/expanded"

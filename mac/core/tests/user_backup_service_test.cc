@@ -19,7 +19,12 @@
 //    of the file size, RLIMIT_FSIZE, with SIGXFSZ ignored: write() answers EFBIG), after which no
 //    temporary file is left and the old destination is as it was;
 //  * every error code is an errno of ipc/include/cxxime/control_error_codes.h (the test reads the
-//    table in that header).
+//    table in that header);
+//  * the folders of 1.9.0 (tables, schemes, skins, plugins) file by file: the Finder's files left
+//    out, a plugin's program executable again after an import and marked when the backup was
+//    downloaded, items already there kept (also on a volume without the exclusive rename), names
+//    that clash in case, imports at the same time, the export's own temporary file; and a table
+//    the settings tick is opened off the thread that makes the session.
 //
 // The archives are written by this file, not by the code under test: a zip writer and reader of
 // stored entries, and the manifest, so that any single flaw can be made on its own.
@@ -30,6 +35,7 @@
 #include <signal.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -48,6 +54,7 @@
 #include <thread>
 #include <vector>
 
+#include <zhiyi/file.h>
 #include <zhiyi/sha256.h>
 #include <zhiyi/unicode.h>
 
@@ -80,6 +87,13 @@ using namespace world_support;
 using namespace cxxime;
 
 constexpr std::uint32_t kAll = kAllUserBackupComponents;
+// 1.9.0: the folders copied file by file (tables, schemes, skins, plugins) are in kAll, and each is
+// left out of a backup that has none of its files; the worlds here have none.
+constexpr std::uint32_t kFolderParts = user_backup_component_flag(UserBackupComponent::kTables) |
+                                       user_backup_component_flag(UserBackupComponent::kSchemes) |
+                                       user_backup_component_flag(UserBackupComponent::kSkins) |
+                                       user_backup_component_flag(UserBackupComponent::kPlugins);
+constexpr std::uint32_t kAllButFolders = kAll & ~kFolderParts;
 constexpr std::uint32_t kLexiconPart = user_backup_component_flag(UserBackupComponent::kUserLexicon);
 constexpr std::uint32_t kSettingsPart = user_backup_component_flag(UserBackupComponent::kSettings);
 constexpr std::uint32_t kDevicePart = user_backup_component_flag(UserBackupComponent::kDeviceSettings);
@@ -732,7 +746,7 @@ void test_round_trip_into_another_world() {
     CHECK(inspected.result.succeeded);
     CHECK(inspected.result.error_code == 0);
     CHECK(inspected.result.summary.format_version == kUserBackupFormatVersion);
-    CHECK(inspected.result.summary.components == kAll);
+    CHECK(inspected.result.summary.components == kAllButFolders);
     CHECK(inspected.result.summary.entry_count == parts.size() - 1);
     CHECK(!inspected.result.summary.app_version.empty());
     CHECK(inspected.result.summary.created_at_utc.size() == 20);
@@ -756,7 +770,7 @@ void test_round_trip_into_another_world() {
     CHECK(imported.result.skipped_count == 0);
     // The import says which backup it read: the summary inspect gives.
     CHECK(imported.result.summary.format_version == inspected.result.summary.format_version);
-    CHECK(imported.result.summary.components == kAll);
+    CHECK(imported.result.summary.components == kAllButFolders);
     CHECK(imported.result.summary.entry_count == inspected.result.summary.entry_count);
     CHECK(imported.result.summary.app_version == inspected.result.summary.app_version);
     CHECK(imported.result.summary.created_at_utc == inspected.result.summary.created_at_utc);
@@ -1019,7 +1033,7 @@ void test_a_backup_without_word_lists_or_phrases() {
     const std::string path = temp_name("empty") + ".zip";
     const Out done = export_to(empty.service, path, kAll);
     CHECK(done.result.succeeded);
-    CHECK(done.result.summary.components == (kAll & ~kListsAndPhrases));
+    CHECK(done.result.summary.components == (kAllButFolders & ~kListsAndPhrases));
     std::set<std::string> names;
     std::vector<ZipEntry> files;
     for (const ZipEntry& part : parse_zip(read_file(path))) {
@@ -1037,7 +1051,7 @@ void test_a_backup_without_word_lists_or_phrases() {
         if (!all.result.succeeded) std::printf("  import all of a backup without lists: error %u\n", all.result.error_code);
         CHECK(all.result.succeeded);
         CHECK(all.result.error_code == 0);
-        CHECK(all.result.summary.components == (kAll & ~kListsAndPhrases));
+        CHECK(all.result.summary.components == (kAllButFolders & ~kListsAndPhrases));
         CHECK(all.result.imported_count == 0);  // there was nothing to take
         CHECK(holdings(other.world) == before);
         // only the parts it does not have: nothing to take, and no error
@@ -1062,18 +1076,22 @@ void test_a_backup_without_word_lists_or_phrases() {
         CHECK(import_from(other.service, lacking, kAll & ~kDevicePart).result.succeeded);
     }
     {
-        // The settings writer has stopped (the input method is going away): an import whose
-        // settings change nothing does not need it and goes through; one with settings to apply
-        // answers ECANCELED and takes nothing else either (the settings go first).
+        // The settings writer has stopped (the input method is going away). Since 1.9.0
+        // (import_backup, Release 1.9.0 812a2cb2) an import that takes the settings or the tables
+        // first reads this computer's settings through the writer (snapshot_user_config), to
+        // merge the tables and keep the methods: so even one whose settings change nothing
+        // answers ECANCELED now, and takes nothing. 1.8 did not need the writer there.
         const Exported filled = make_export();
         Rig other;
         other.world.writer().stop();
         const Out nothing_to_apply = import_from(other.service, path, kAll);
-        if (!nothing_to_apply.result.succeeded) {
-            std::printf("  an import with no settings to apply needed the writer: error %u\n",
-                        nothing_to_apply.result.error_code);
-        }
-        CHECK(nothing_to_apply.result.succeeded);
+        CHECK(!nothing_to_apply.result.succeeded);
+        CHECK(seen(nothing_to_apply.result.error_code) == ECANCELED);
+        // Without the settings the writer is not asked, and the rest goes in. The request still
+        // has kTables, but this archive has no table: import_backup drops a folder part the
+        // backup has none of (request->components &= ...) before it decides to read the
+        // settings, so the tables do not ask the writer either.
+        CHECK(import_from(other.service, path, kAll & ~kSettingsPart & ~kDevicePart).result.succeeded);
         const Out with_settings = import_from(other.service, filled.path, kAll);
         CHECK(!with_settings.result.succeeded);
         CHECK(seen(with_settings.result.error_code) == ECANCELED);
@@ -1107,7 +1125,7 @@ void test_archives_that_are_wrong() {
         const Out good = inspect(rig.service, path);
         if (!good.result.succeeded) std::printf("  the forged archive is not read: error %u\n", good.result.error_code);
         CHECK(good.result.succeeded);
-        CHECK(good.result.summary.components == kAll);
+        CHECK(good.result.summary.components == kAllButFolders);
         // the text fields of the manifest at their limit (128 bytes) are read as they are
         ManifestOptions longest;
         longest.app_version = std::string(128, 'v');
@@ -1418,7 +1436,7 @@ void test_what_the_reader_accepts_that_it_need_not() {
         const std::string path = write_archive(forge(fewer));
         const Out out = inspect(rig.service, path);
         CHECK(out.result.succeeded);
-        CHECK(out.result.summary.components == (kAll & ~kSettingsPart));
+        CHECK(out.result.summary.components == (kAllButFolders & ~kSettingsPart));
         const Holdings before = holdings(rig.world);
         const Out all = import_from(rig.service, path, kAll);
         CHECK(!all.result.succeeded);
@@ -1449,7 +1467,8 @@ void test_what_the_reader_accepts_that_it_need_not() {
     }
 }
 
-// The size limits of one entry (64 MiB) and of the manifest (64 KiB) are checked on the sizes the
+// The size limits of one entry (64 MiB) and of the manifest (32 MiB since 1.9.0, which lists up to
+// 50000 entries: shared/src/user_backup.cc kMaxManifestSize) are checked on the sizes the
 // archive announces, with entries that really are that large: at the limit is read, one byte
 // more is not. (An entry that only announces a size is caught by the unpacking either way.)
 void test_the_size_limits_of_an_entry_and_the_manifest() {
@@ -1498,9 +1517,10 @@ void test_the_size_limits_of_an_entry_and_the_manifest() {
         return build_zip(all);
     };
     {
-        CHECK(write_file(path, with_manifest_of(64 * 1024)));
+        constexpr std::size_t kManifestLimit = 32 * 1024 * 1024;
+        CHECK(write_file(path, with_manifest_of(kManifestLimit)));
         CHECK(inspect(rig.service, path).result.succeeded);
-        CHECK(write_file(path, with_manifest_of(64 * 1024 + 1)));
+        CHECK(write_file(path, with_manifest_of(kManifestLimit + 1)));
         const Out out = inspect(rig.service, path);
         CHECK(!out.result.succeeded);
         CHECK(seen(out.result.error_code) == EILSEQ);
@@ -1510,12 +1530,12 @@ void test_the_size_limits_of_an_entry_and_the_manifest() {
     CHECK(holdings(rig.world) == before);
 }
 
-// The 80 MB limit on what an archive unpacks to, over all its entries together
-// (shared/src/user_backup.cc, extracted_total): two entries that each keep the 64 MiB limit,
-// compressed so that the archive itself is small, which together with the rest unpack to exactly
-// 80 MiB are read; one byte more is not. Then the export's own limits (valid_entries), on the
-// writer that the export uses: an entry over 64 MiB, or entries over 80 MiB together, are refused
-// before an archive is made, and nothing is written.
+// The 80 MB limit on what the entries read into memory unpack to, together (shared/src/
+// user_backup.cc, memory_total; since 1.9.0 the manifest and the "files/" entries are not counted):
+// two entries that each keep the 64 MiB limit, compressed so that the archive itself is small,
+// which together with the rest unpack to exactly 80 MiB are read; one byte more is not. Then the
+// export's own limits (valid_entries), on the writer that the export uses: an entry over 64 MiB,
+// or entries over 80 MiB together, are refused before an archive is made, and nothing is written.
 void test_the_total_size_limits() {
     const Exported exported = make_export();
     std::vector<ZipEntry> files;
@@ -1528,9 +1548,7 @@ void test_the_total_size_limits() {
     ::mkdir(dir.c_str(), 0700);
     const std::string path = dir + "/total.zip";
 
-    // Everything unpacked: the manifest and every entry. The manifest lists each entry's size in
-    // decimal, so its own size follows the sizes of the two large entries (a SHA-256 is always 64
-    // characters): it is worked out from a manifest of the same files with one byte in each.
+    // Every entry unpacked, the manifest aside.
     const auto with_total = [&](std::uint64_t total) {
         std::vector<ZipEntry> changed = files;
         std::size_t first = changed.size(), second = changed.size();
@@ -1549,18 +1567,12 @@ void test_the_total_size_limits() {
         for (std::size_t i = 0; i < changed.size(); ++i) {
             if (i != first && i != second) others += changed[i].data.size();
         }
-        const std::uint64_t small_manifest = make_manifest(changed, {}).size();
         const std::uint64_t first_size = kMaxUserBackupEntrySize;
-        std::uint64_t second_size = 0;
-        for (int round = 0; round < 4; ++round) {  // the digits of the second size settle at once
-            const std::uint64_t manifest = small_manifest + std::to_string(first_size).size() - 1 +
-                                           std::to_string(second_size).size() - 1;
-            second_size = total - others - manifest - first_size;
-        }
+        const std::uint64_t second_size = total - others - first_size;
         changed[first].data.assign(first_size, '\0');
         changed[second].data.assign(second_size, '\0');
         CHECK(second_size < kMaxUserBackupEntrySize);
-        std::uint64_t unpacked = make_manifest(changed, {}).size();
+        std::uint64_t unpacked = 0;
         for (const ZipEntry& file : changed) unpacked += file.data.size();
         CHECK(unpacked == total);
         return forge(changed);
@@ -1619,7 +1631,7 @@ void test_the_total_size_limits() {
         CHECK(!leftover_temporaries(dir));
     }
     {  // each entry within 64 MiB, together one byte over 80 MiB: refused before the archive is
-       // made (EILSEQ; the archive's own size check after it would say EFBIG)
+       // made (EILSEQ)
         unsigned long error = 0;
         UserBackupSummary summary;
         const bool done = write_user_backup_archive(
@@ -1630,17 +1642,19 @@ void test_the_total_size_limits() {
         CHECK(seen(static_cast<std::uint32_t>(error)) == EILSEQ);
         CHECK(!file_exists(written));
     }
-    {  // together exactly 80 MiB: the entries pass, the archive (headers and manifest added) is
-       // over the limit: EFBIG, nothing written
+    {  // together exactly 80 MiB: written (since 1.9.0 the archive itself has no size limit: the
+       // headers and the manifest come on top), and read back
         unsigned long error = 0;
         UserBackupSummary summary;
         const bool done = write_user_backup_archive(
             wide, lexicon(kMaxUserBackupEntrySize, kMaxUserBackupArchiveSize - kMaxUserBackupEntrySize),
             &summary, &error);
-        CHECK(!done);
-        CHECK(seen(static_cast<std::uint32_t>(error)) == EFBIG);
-        CHECK(!file_exists(written));
+        CHECK(done);
+        CHECK(error == 0);
+        CHECK(summary.total_size == kMaxUserBackupArchiveSize);
+        CHECK(inspect(rig.service, written).result.succeeded);
         CHECK(!leftover_temporaries(dir));
+        ::unlink(written.c_str());
     }
 }
 
@@ -1741,7 +1755,7 @@ void test_flipped_and_truncated_archives() {
         } else {
             // only bytes no check reads (the time stamps, the version fields): the same backup,
             // and the import took what the backup has
-            CHECK(looked.result.summary.components == kAll);
+            CHECK(looked.result.summary.components == kAllButFolders);
             CHECK(imported.result.succeeded);
             CHECK(holdings(rig.world).pinyin_entries == exported.holdings.pinyin_entries);
             before = holdings(rig.world);
@@ -1840,7 +1854,9 @@ void test_errors_of_the_backup_file() {
         CHECK(::symlink((dir + "/nowhere").c_str(), dangling.c_str()) == 0);
         CHECK(seen(inspect(rig.service, dangling).result.error_code) == ENOENT);
     }
-    // over the size limit (80 MB), made sparse
+    // larger than the 80 MB of the entries read into memory, made sparse: since 1.9.0 the archive
+    // itself has no size limit (its "files/" entries are streamed), so it is read, and found not
+    // to be a backup, at that size and at one byte more
     {
         const std::string path = dir + "/huge.zip";
         const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
@@ -1849,9 +1865,8 @@ void test_errors_of_the_backup_file() {
         ::close(fd);
         const Out out = inspect(rig.service, path);
         CHECK(!out.result.succeeded);
-        CHECK(seen(out.result.error_code) == EFBIG);
-        CHECK(seen(import_from(rig.service, path).result.error_code) == EFBIG);
-        // exactly at the limit it is read (and found not to be a backup)
+        CHECK(seen(out.result.error_code) == EILSEQ);
+        CHECK(seen(import_from(rig.service, path).result.error_code) == EILSEQ);
         const int fd2 = ::open(path.c_str(), O_WRONLY);
         CHECK(::ftruncate(fd2, static_cast<off_t>(kMaxUserBackupArchiveSize)) == 0);
         ::close(fd2);
@@ -2160,6 +2175,299 @@ void test_requests_at_the_same_time() {
     CHECK(inspect(rig.service, dir + "/t0.zip").result.succeeded);
 }
 
+// ---- the folders (1.9.0): tables, schemes, skins and plugins, file by file ----
+
+// Writes `bytes` to `path`, making its folders first.
+bool put(const std::string& path, const std::string& bytes, mode_t mode = 0600) {
+    const std::size_t slash = path.rfind('/');
+    return zhiyi::platform::create_directories(path.substr(0, slash)) && write_file(path, bytes) &&
+           ::chmod(path.c_str(), mode) == 0;
+}
+
+mode_t mode_of(const std::string& path) {
+    struct stat status = {};
+    return ::lstat(path.c_str(), &status) == 0 ? status.st_mode & 07777 : 0;
+}
+
+bool quarantined(const std::string& path) {
+    return ::getxattr(path.c_str(), "com.apple.quarantine", nullptr, 0, 0, XATTR_NOFOLLOW) > 0;
+}
+
+// The start of a 64-bit Mach-O program: all that plugin_admin.cc looks at to give it its x bit.
+const std::string kMachO = std::string("\xCF\xFA\xED\xFE", 4) + std::string(60, '\0');
+const char kTable[] = "aa\t\xE5\xB7\xA5\nab\t\xE5\xBC\x8F\n";  // 工, 式
+const char kTableEntry[] =
+    R"({"id":"mytab","name":"Mine","lang":"zh_hans","file":"tables/mytab/source/mine.txt"})";
+const char kSkin[] = R"({"schema_version":1,"name":"Blue"})";
+const char kPlugin[] =
+    R"({"protocol":0,"name":"Fake","version":"1","command":["fake.exe"],)"
+    R"("command_macos":["bin/tool","--fast"],"capabilities":["next"]})";
+const char kModelName[] = "models/\xE6\xA8\xA1\xE5\x9E\x8B.bin";  // 模型.bin
+
+// The xiaohe scheme of the source tree (the test bundle has no schemes); "" when it is not there.
+std::string xiaohe_scheme() {
+    std::string tree = __FILE__;
+    for (int up = 0; up < 4 && tree.rfind('/') != std::string::npos; ++up) tree.erase(tree.rfind('/'));
+    return read_file(tree + "/data/schemes/shuangpin/xiaohe_shuangpin/scheme.json");
+}
+
+// A World's user folders with something of each: a table (with a half-written file that is not
+// one of its files), a scheme, a skin and a plugin with a program and a model, an aux-code file,
+// and the Finder's files that must stay out.
+void fill_folders(Rig& rig) {
+    const std::string user = rig.world.user_dir();
+    CHECK(put(user + "/tables/mytab/source/mine.txt", kTable));
+    CHECK(put(user + "/tables/mytab.user.tsv", ""));
+    CHECK(put(user + "/tables/mytab.words.tsv", "aaab\t\xE5\xB7\xA5\xE5\xBC\x8F\n"));
+    CHECK(put(user + "/tables/mytab.tmp", "half written"));
+    std::string applied;
+    unsigned long error = 0;
+    CHECK(rig.world.writer().submit(UserConfigMutationKind::kMergePatch,
+                                    std::string(R"({"shape_tables":[)") + kTableEntry + "]}", &applied,
+                                    &error));
+    const std::string scheme = xiaohe_scheme();
+    if (!scheme.empty()) CHECK(put(user + "/schemes/shuangpin/xiaohe_shuangpin/scheme.json", scheme));
+    CHECK(put(user + "/skins/blue/skin.json", kSkin));
+    CHECK(put(user + "/skins/blue/.DS_Store", "finder"));
+    CHECK(put(user + "/skins/blue/._skin.json", "apple double"));
+    CHECK(put(user + "/plugins/fake/plugin.json", kPlugin));
+    CHECK(put(user + "/plugins/fake/bin/tool", kMachO, 0755));
+    CHECK(put(user + "/plugins/fake/" + kModelName, "weights", 0644));
+    CHECK(put(user + "/plugins/fake/.DS_Store", "finder"));
+    CHECK(put(user + "/auxcode/aux_user.tsv", "\xE5\xA5\xBD\tnz\n"));
+}
+
+std::set<std::string> names_of(const std::string& archive) {
+    std::set<std::string> names;
+    for (const ZipEntry& part : parse_zip(read_file(archive))) names.insert(part.name);
+    return names;
+}
+
+// Exports a filled World's folders; the archive's path.
+std::string export_folders() {
+    Rig rig;
+    fill_folders(rig);
+    const std::string path = temp_name("folders") + ".zip";
+    const Out out = export_to(rig.service, path, kAll);
+    CHECK(out.result.succeeded);
+    CHECK((out.result.summary.components & kFolderParts) == kFolderParts);
+    return path;
+}
+
+// What the import of export_folders() leaves in a World.
+void check_imported_folders(const std::string& user) {
+    CHECK(read_file(user + "/tables/mytab/source/mine.txt") == kTable);
+    CHECK(file_exists(user + "/tables/mytab.user.tsv"));
+    CHECK(read_file(user + "/tables/mytab.words.tsv") == "aaab\t\xE5\xB7\xA5\xE5\xBC\x8F\n");
+    CHECK(!file_exists(user + "/tables/mytab.tmp"));
+    if (!xiaohe_scheme().empty()) {
+        CHECK(read_file(user + "/schemes/shuangpin/xiaohe_shuangpin/scheme.json") == xiaohe_scheme());
+    }
+    CHECK(read_file(user + "/skins/blue/skin.json") == kSkin);
+    CHECK(!file_exists(user + "/skins/blue/.DS_Store") && !file_exists(user + "/skins/blue/._skin.json"));
+    CHECK(read_file(user + "/plugins/fake/plugin.json") == kPlugin);
+    CHECK(read_file(user + "/plugins/fake/" + kModelName) == "weights");
+    CHECK(!file_exists(user + "/plugins/fake/.DS_Store"));
+    CHECK(read_file(user + "/auxcode/aux_user.tsv") == "\xE5\xA5\xBD\tnz\n");
+    CHECK(!file_exists(user + "/.backup-staging"));
+}
+
+// Export and import of the folders between two Worlds: the files the backup carries, not the
+// Finder's; a plugin's program comes back executable (the format keeps no x bits) and the model
+// beside it does not; a downloaded backup's quarantine goes on the plugin's files; an item the
+// World has already is kept, also an empty folder of that name.
+void test_folders_round_trip() {
+    const std::string path = export_folders();
+    const std::set<std::string> names = names_of(path);
+    for (const char* name :
+         {"files/tables/mytab/source/mine.txt", "files/tables/mytab.user.tsv", "files/tables/mytab.words.tsv",
+          "files/skins/blue/skin.json", "files/plugins/fake/plugin.json", "files/plugins/fake/bin/tool",
+          "files/auxcode/aux_user.tsv"}) {
+        if (names.count(name) == 0) std::printf("  not in the backup: %s\n", name);
+        CHECK(names.count(name) == 1);
+    }
+    CHECK(names.count(std::string("files/plugins/fake/") + kModelName) == 1);
+    CHECK(names.count("files/tables/mytab.tmp") == 0);
+    for (const std::string& name : names) {
+        CHECK(name.find(".DS_Store") == std::string::npos && name.find("/._") == std::string::npos);
+    }
+    if (!xiaohe_scheme().empty()) {
+        CHECK(names.count("files/schemes/shuangpin/xiaohe_shuangpin/scheme.json") == 1);
+    }
+    // Downloaded: the backup carries the quarantine mark (a copy, so the first stays without it).
+    const std::string downloaded = temp_name("downloaded") + ".zip";
+    CHECK(write_file(downloaded, read_file(path)));
+    const char mark[] = "0083;00000000;Safari;";
+    CHECK(::setxattr(downloaded.c_str(), "com.apple.quarantine", mark, sizeof(mark) - 1, 0, 0) == 0);
+
+    {
+        Rig other;
+        const std::string user = other.world.user_dir();
+        const Out out = import_from(other.service, path, kAll);
+        if (!out.result.succeeded) std::printf("  folder import: error %u\n", out.result.error_code);
+        CHECK(out.result.succeeded);
+        check_imported_folders(user);
+        CHECK((mode_of(user + "/plugins/fake/bin/tool") & S_IXUSR) != 0);
+        CHECK((mode_of(user + "/plugins/fake/" + kModelName) & 0111) == 0);
+        CHECK(!quarantined(user + "/plugins/fake/bin/tool"));  // the backup had no mark
+        std::string config;
+        unsigned long error = 0;
+        CHECK(other.world.writer().snapshot_user_config(&config, &error));
+        CHECK(config.find("\"mytab\"") != std::string::npos);
+        // Again: every item is here now and stays as it is; the program keeps its x bit.
+        CHECK(::chmod((user + "/plugins/fake/bin/tool").c_str(), 0700) == 0);
+        CHECK(put(user + "/skins/blue/skin.json", R"({"schema_version":1,"name":"Mine"})"));
+        const Out again = import_from(other.service, path, kAll);
+        CHECK(again.result.succeeded);
+        CHECK(again.result.skipped_count >= 4);  // the table, the skin, the plugin, aux_user.tsv
+        CHECK(read_file(user + "/skins/blue/skin.json") == R"({"schema_version":1,"name":"Mine"})");
+        CHECK(mode_of(user + "/plugins/fake/bin/tool") == 0700);
+    }
+    {
+        // From the downloaded copy: the plugin's files are marked, as a downloaded plugin's are.
+        Rig other;
+        const std::string user = other.world.user_dir();
+        CHECK(import_from(other.service, downloaded, kAll).result.succeeded);
+        CHECK((mode_of(user + "/plugins/fake/bin/tool") & S_IXUSR) != 0);
+        CHECK(quarantined(user + "/plugins/fake/bin/tool"));
+        CHECK(quarantined(user + "/plugins/fake/plugin.json"));
+        CHECK(quarantined(user + "/plugins/fake/" + kModelName));
+    }
+    {
+        // Only some parts: without the plugins nothing of them comes in.
+        Rig other;
+        const std::string user = other.world.user_dir();
+        const std::uint32_t skins = user_backup_component_flag(UserBackupComponent::kSkins);
+        CHECK(import_from(other.service, path, skins).result.succeeded);
+        CHECK(read_file(user + "/skins/blue/skin.json") == kSkin);
+        CHECK(!file_exists(user + "/plugins/fake"));
+        CHECK(!file_exists(user + "/tables/mytab"));
+    }
+    for (const bool exclusive_rename : {true, false}) {
+        // An empty folder where an item goes is this World's: not replaced (rename() alone would
+        // replace it). The same on a volume without the exclusive rename (exFAT, SMB), simulated.
+        zhiyi::platform::set_rename_exclusive_unsupported_for_testing(!exclusive_rename);
+        Rig other;
+        const std::string user = other.world.user_dir();
+        CHECK(zhiyi::platform::create_directories(user + "/skins/blue"));
+        const Out out = import_from(other.service, path, kAll);
+        CHECK(out.result.succeeded);
+        CHECK(files_in(user + "/skins/blue").empty());
+        CHECK(read_file(user + "/plugins/fake/plugin.json") == kPlugin);
+        CHECK((mode_of(user + "/plugins/fake/bin/tool") & S_IXUSR) != 0);
+        CHECK(!file_exists(user + "/.backup-staging"));
+        zhiyi::platform::set_rename_exclusive_unsupported_for_testing(false);
+    }
+}
+
+// Two "files/" entries that are one file on a volume that ignores case: the second cannot be
+// made (O_EXCL), so the import fails and takes nothing, as on Windows. A path that would go
+// through a link the backup itself made cannot exist (a backup holds no links).
+void test_folder_entries_that_clash() {
+    Rig rig;
+    const std::string user = rig.world.user_dir();
+    const long sensitive = ::pathconf(user.c_str(), _PC_CASE_SENSITIVE);
+    if (sensitive != 0) {
+        std::printf("  (the test folder's volume tells case apart: the clash is not tried)\n");
+        return;
+    }
+    const std::string path = temp_name("clash") + ".zip";
+    CHECK(write_file(path, forge({file_entry("files/skins/blue/skin.json", kSkin),
+                                  file_entry("files/skins/blue/SKIN.json", kSkin)})));
+    const Out out = import_from(rig.service, path, user_backup_component_flag(UserBackupComponent::kSkins));
+    CHECK(!out.result.succeeded);
+    CHECK(out.result.error_code != 0);
+    CHECK(!file_exists(user + "/skins/blue"));
+    CHECK(!file_exists(user + "/.backup-staging"));
+}
+
+// Imports of the folders at the same time (each request on a thread of its own): one at a time
+// through the one staging folder, every one succeeds, and the items come in once.
+void test_folder_imports_at_the_same_time() {
+    const std::string path = export_folders();
+    Rig rig;
+    const std::string user = rig.world.user_dir();
+    std::atomic<int> succeeded{0};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 4; ++t) {
+        threads.emplace_back([&] {
+            const Out out = import_from(rig.service, path, kAll & ~kSettingsPart & ~kDevicePart);
+            if (out.result.succeeded) ++succeeded;
+        });
+    }
+    for (std::thread& thread : threads) thread.join();
+    CHECK(succeeded == 4);
+    CHECK(read_file(user + "/skins/blue/skin.json") == kSkin);
+    CHECK((mode_of(user + "/plugins/fake/bin/tool") & S_IXUSR) != 0);
+    CHECK(!file_exists(user + "/.backup-staging"));
+}
+
+// The export's temporary file is its own (O_EXCL, a new name each time): a file at the old fixed
+// name "<path>.tmp" is left alone, and the archive replaced keeps its permissions.
+void test_export_temporary_file() {
+    Rig rig;
+    fill_folders(rig);
+    const std::string dir = temp_name("temporary");
+    ::mkdir(dir.c_str(), 0700);
+    const std::string path = dir + "/backup.zip";
+    CHECK(write_file(path + ".tmp", "someone else's"));
+    CHECK(export_to(rig.service, path, kAll).result.succeeded);
+    CHECK(mode_of(path) == 0600);  // a new file is private
+    CHECK(read_file(path + ".tmp") == "someone else's");
+    CHECK(::chmod(path.c_str(), 0644) == 0);
+    CHECK(export_to(rig.service, path, kAll).result.succeeded);
+    CHECK(mode_of(path) == 0644);  // replaced, with the permissions it had
+    CHECK(inspect(rig.service, path).result.succeeded);
+    // Nothing of the export's own is left: the archive, and the file the test put there.
+    std::vector<std::string> left = files_in(dir);
+    std::sort(left.begin(), left.end());
+    CHECK((left == std::vector<std::string>{"backup.zip", "backup.zip.tmp"}));
+}
+
+// A table the settings tick is opened (an imported one compiled) before a session needs it, and
+// not by the thread that makes or switches the session (the main thread of the input method):
+// apply_config opens it on the settings writer's thread, initialize leaves it to a worker of its
+// own (session_manager.h, warm_up_resources). This is the table a backup brings in.
+void test_tables_are_opened_off_the_calling_thread() {
+    const char* const kTicked =
+        R"("languages":{"zh_hans":{"methods":["full","table:mytab"]}},"engine":{"input_style":"table:mytab"})";
+    {
+        Rig rig;
+        CHECK(put(rig.world.user_dir() + "/tables/mytab/source/mine.txt", kTable));
+        std::string applied;
+        unsigned long error = 0;
+        CHECK(rig.world.writer().submit(UserConfigMutationKind::kMergePatch,
+                                        std::string(R"({"shape_tables":[)") + kTableEntry + "]," + kTicked + "}",
+                                        &applied, &error));
+        const std::uint64_t before = SessionManager::resource_loads_on_this_thread();
+        Typist typist(rig.world.mgr());
+        typist.text("aa");
+        CHECK(typist.committed() == "\xE5\xB7\xA5");  // 工 (two codes: committed): the table is in use
+        typist.end();
+        CHECK(SessionManager::resource_loads_on_this_thread() == before);
+        // The control: a reload opens it again on the thread that reloads (a control thread),
+        // before the sessions are aligned, and the counter sees that.
+        CHECK(rig.world.mgr().reload_dictionaries() == cxxime::IPCStatus::OK);
+        CHECK(SessionManager::resource_loads_on_this_thread() == before + 1);
+    }
+    {
+        // Started with the table ticked: initialize (on this thread) asks the worker.
+        WorldOptions options;
+        options.tweak = [&](Config& config) {
+            CHECK(put(cxxime::user_data_path("tables/mytab/source/mine.txt"), kTable));
+            CHECK(config.load_user_json(std::string(R"({"shape_tables":[)") + kTableEntry + "]," + kTicked + "}"));
+        };
+        World world(options);
+        world.mgr().wait_for_resource_warm_up();
+        const std::uint64_t before = SessionManager::resource_loads_on_this_thread();
+        Typist typist(world.mgr());
+        typist.text("aa");
+        CHECK(typist.committed() == "\xE5\xB7\xA5");
+        typist.end();
+        CHECK(SessionManager::resource_loads_on_this_thread() == before);
+    }
+}
+
 void test_every_code_is_in_the_table() {
     CHECK(!table_codes().empty());
     for (const std::uint32_t code : seen_codes()) {
@@ -2206,6 +2514,11 @@ int main() {
         {"export keeps the user's files", test_export_never_replaces_the_users_own_files},
         {"export runs out of room", test_export_that_runs_out_of_room},
         {"requests at the same time", test_requests_at_the_same_time},
+        {"folders round trip", test_folders_round_trip},
+        {"folder entries that clash", test_folder_entries_that_clash},
+        {"folder imports at the same time", test_folder_imports_at_the_same_time},
+        {"export temporary file", test_export_temporary_file},
+        {"tables opened off the calling thread", test_tables_are_opened_off_the_calling_thread},
         {"every code is in the table", test_every_code_is_in_the_table},
     };
     const char* only = std::getenv("ZHIYI_TEST_ONLY");

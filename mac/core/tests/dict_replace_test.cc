@@ -156,7 +156,9 @@ std::shared_ptr<cxxime::Config> load_config() {
         std::printf("cannot load %s\n", cxxime::data_path("default.json").c_str());
         std::exit(1);
     }
-    config->laya.enable = false;
+    config->laya.rank = false;
+    config->laya.compose = false;
+    config->laya.next_words = false;
     return config;
 }
 

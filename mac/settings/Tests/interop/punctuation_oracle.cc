@@ -12,7 +12,10 @@
 //
 // Both files are records of a 32-bit little-endian length and that many bytes. Each output is
 // {"ok":false} or {"ok":true,"keys":<punctuation.keys of the runtime snapshot>,
-// "half":{key:[kind,text...]},"full":{...},"join":"<keys, sorted>"}.
+// "half":{key:[kind,text...]},"full":{...},"join":"<keys, sorted>", "langs":{...}}: "half", "full"
+// and "join" are Simplified's table; "langs" has each language's ("zh_hans", "zh_hant", "en"):
+// {"keys":<its list in the snapshot>,"half","full","join"} of language_punctuation, and for
+// "zh_hant" also "corner" and "curly": its table after that preset (apply_hant_punctuation_preset).
 
 #include <algorithm>
 #include <cstdint>
@@ -24,6 +27,7 @@
 #include <json.hpp>
 
 #include <cxxime/config.h>
+#include <cxxime/input_methods.h>
 #include <cxxime/problem_log.h>
 #include <cxxime/punctuation.h>
 
@@ -77,6 +81,31 @@ std::string describe(const cxxime::Config& config, const std::string& data_dir) 
     std::string join = table.join_code;
     std::sort(join.begin(), join.end());
     out["join"] = join;
+    const nlohmann::json snapshot = nlohmann::json::parse(config.to_runtime_json())["punctuation"];
+    const auto table_json = [](const cxxime::PunctMapping& mapping) {
+        nlohmann::json described;
+        for (const auto& [key, entry] : mapping.half_shape) described["half"][key] = entry_json(entry);
+        for (const auto& [key, entry] : mapping.full_shape) described["full"][key] = entry_json(entry);
+        std::string keys = mapping.join_code;
+        std::sort(keys.begin(), keys.end());
+        described["join"] = keys;
+        return described;
+    };
+    const std::pair<const char*, cxxime::Language> languages[] = {
+        {"zh_hans", cxxime::Language::kHans}, {"zh_hant", cxxime::Language::kHant}, {"en", cxxime::Language::kEnglish}};
+    for (const auto& [name, language] : languages) {
+        nlohmann::json described = table_json(cxxime::language_punctuation(*defaults, config, language));
+        const std::string id = name;
+        described["keys"] = id == "zh_hans" ? snapshot["keys"] : snapshot[id]["keys"];
+        if (language == cxxime::Language::kHant) {
+            for (const char* preset : {"corner", "curly"}) {
+                cxxime::Config chosen = config;
+                if (!cxxime::apply_hant_punctuation_preset(*defaults, preset, chosen.punctuation_hant)) continue;
+                described[preset] = table_json(cxxime::language_punctuation(*defaults, chosen, language));
+            }
+        }
+        out["langs"][id] = described;
+    }
     return out.dump();
 }
 

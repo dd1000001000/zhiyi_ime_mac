@@ -39,6 +39,15 @@ if(CXXIME_BUILD_TESTS)
         ZHIYI_DEFAULT_JSON="${CMAKE_SOURCE_DIR}/data/default.json")
     add_test(NAME mac_core_shortcut_defaults_test COMMAND mac_core_shortcut_defaults_test)
 
+    # Issue #95: the three context switches (laya.rank, laya.compose, laya.next_words; laya.enable
+    # migrated), what each needs of the model and of the text before the caret, and where the pick goes
+    # (laya.promote_position). No dictionaries.
+    add_executable(mac_core_laya_switches_test tests/laya_switches_test.cc)
+    target_link_libraries(mac_core_laya_switches_test PRIVATE cxxime-mac-core)
+    target_compile_definitions(mac_core_laya_switches_test PRIVATE
+        ZHIYI_DEFAULT_JSON="${CMAKE_SOURCE_DIR}/data/default.json")
+    add_test(NAME mac_core_laya_switches_test COMMAND mac_core_laya_switches_test)
+
     # What a refused settings change leaves in problems.log: the error's tag, nothing that was in
     # the change. No dictionaries.
     add_executable(mac_core_problem_log_test tests/problem_log_test.cc)
@@ -166,6 +175,22 @@ if(CXXIME_BUILD_TESTS)
                     -DMAP=${CMAKE_CURRENT_BINARY_DIR}/mac_core_continuation_test.map
                     -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/fake_laya_link_check.cmake)
     endif()
+
+    # The engine features of Windows 1.9.1 called directly: plain aux-code tables (#91, every format
+    # and encoding), custom phrases a number of days away (#92), the settings of #89 and #93,
+    # shuangpin's direct aux codes over a made-up dictionary (#93), and the first page's sentences
+    # over the bundle's dictionaries (#89).
+    add_executable(mac_core_engine_features_test tests/engine_features_test.cc)
+    target_link_libraries(mac_core_engine_features_test PRIVATE cxxime-mac-core iconv)
+    target_include_directories(mac_core_engine_features_test PRIVATE ${CMAKE_SOURCE_DIR}/engine/src)
+    target_compile_definitions(mac_core_engine_features_test PRIVATE ZHIYI_SOURCE_DATA="${CMAKE_SOURCE_DIR}/data")
+    target_compile_options(mac_core_engine_features_test PRIVATE ${ZHIYI_W2_WARNINGS})
+    add_test(NAME mac_core_engine_features_test COMMAND mac_core_engine_features_test)
+    set_tests_properties(mac_core_engine_features_test PROPERTIES
+        FIXTURES_REQUIRED mac_core_data
+        ENVIRONMENT "ZHIYI_TEST_DATA_DIR=${ZHIYI_TEST_DATA_DIR}"
+        TIMEOUT 900
+        SKIP_RETURN_CODE 77)
 
     # The encodings of the files a user brings (word lists, .scel, phrase files). No dictionaries.
     add_executable(mac_core_text_encoding_test tests/text_encoding_test.cc)

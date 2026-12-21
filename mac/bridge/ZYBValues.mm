@@ -12,6 +12,13 @@
 NSErrorDomain const ZYBErrorDomain = @"ZhiyiBridgeErrorDomain";
 NSErrorUserInfoKey const ZYBStartStepErrorKey = @"ZYBStartStep";
 NSErrorUserInfoKey const ZYBStartPathsErrorKey = @"ZYBStartPaths";
+NSString* const ZYBInputStateChangedSuffix = @".inputStateChanged";
+const NSUInteger ZYBTableCount = cxxime::kStatusTableCount;
+const NSUInteger ZYBTableImported = cxxime::kStatusImportedTable;
+
+NSUInteger ZYBMenuCommandTableNumber(ZYBMenuCommand command) {
+    return cxxime::ime_menu_table_number(static_cast<cxxime::ImeMenuCommand>(command));
+}
 
 // ---------------------------------------------------------------------------------------------
 // The value classes
@@ -33,6 +40,10 @@ NSErrorUserInfoKey const ZYBStartPathsErrorKey = @"ZYBStartPaths";
         _inputMode = static_cast<ZYBInputMode>(status.input_mode);
         _pinyinStyle = static_cast<ZYBPinyinStyle>(status.pinyin_style());
         _shuangpinScheme = status.shuangpin_scheme();
+        _traditional = status.traditional();
+        _zhuyin = status.zhuyin();
+        _jyutping = status.jyutping();
+        _table = status.table();
         _revision = status.revision;
         _rawFlags = status.flags;
     }
@@ -185,6 +196,7 @@ NSErrorUserInfoKey const ZYBStartPathsErrorKey = @"ZYBStartPaths";
         _logicalPreedit = [[ZYBPreedit alloc] initWithPreedit:output.presentation.logical_preedit];
         _hasSyllableBoundaries = output.presentation.has_syllable_boundaries;
         _auxError = output.presentation.aux_error;
+        _compositionOnly = output.presentation.composition_only;
         _page = [[ZYBCandidatePage alloc] initWithPresentation:output.presentation];
         _candidateRevision = output.candidate_revision;
         _imeStatus = zyb::ime_status_from(output.ime_status);

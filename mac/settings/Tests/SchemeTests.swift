@@ -285,23 +285,39 @@ func registerSchemeTests() {
     }
 
     TestKit.test("recommendations: a chosen model plugin keeps its switch usable without the built-in model") {
-        @MainActor func model(_ plugins: [String: JSONValue], hasModel: Bool = false) async -> ConfigModel {
-            let f = await Fixture.make(initial: ConfigSchema.defaultDocument().setting(["plugins"], to: .object(plugins)))
+        @MainActor func model(_ plugins: [String: JSONValue], laya: [String: JSONValue] = [:], hasModel: Bool = false) async -> ConfigModel {
+            var document = ConfigSchema.defaultDocument().setting(["plugins"], to: .object(plugins))
+            for (key, value) in laya { document = document.setting(["laya", key], to: value) }
+            let f = await Fixture.make(initial: document)
             f.model.contextModelCheck = { _, _ in hasModel }
             return f.model
         }
-        @MainActor func usable(_ model: ConfigModel) -> [Bool] {
-            ["laya.enable", "laya.exact_pinyin_first", "laya.next_words"].map { model.isEnabled($0) }
-        }
-        TestKit.expectEqual(usable(await model([:])), [false, false, false])
-        TestKit.expectEqual(usable(await model(["enable": .bool(true), "rank": .string("my-rank")])), [false, true, false])
-        TestKit.expectEqual(usable(await model(["enable": .bool(true), "compose": .string("x")])), [false, true, false])
-        TestKit.expectEqual(usable(await model(["enable": .bool(true), "next": .string("x")])), [false, false, true])
-        TestKit.expectEqual(usable(await model(["enable": .bool(true), "translate": .string("x")])), [false, false, false])
-        TestKit.expectEqual(usable(await model(["enable": .bool(false), "next": .string("x")])), [false, false, false])
-        TestKit.expectEqual(usable(await model(["enable": .bool(true), "next": .string("Not An Id")])), [false, false, false])
-        // With the model and the switch off, the plugin's switch is still usable.
-        TestKit.expectEqual(usable(await model(["enable": .bool(true), "next": .string("x")], hasModel: true)), [true, false, true])
+        let keys = ["laya.rank", "laya.promote_position", "laya.compose", "laya.exact_pinyin_first", "laya.next_words"]
+        @MainActor func usable(_ model: ConfigModel) -> [Bool] { keys.map { model.isEnabled($0) } }
+        let allOn: [String: JSONValue] = ["rank": .bool(true), "compose": .bool(true), "next_words": .bool(true)]
+        TestKit.expectEqual(usable(await model([:], laya: allOn)), [false, false, false, false, false])
+        // Each plugin keeps its own scenario's controls; the switches still grey their rows (issue #95).
+        TestKit.expectEqual(usable(await model(["enable": .bool(true), "rank": .string("my-rank")], laya: allOn)),
+                            [true, true, false, true, false])
+        TestKit.expectEqual(usable(await model(["enable": .bool(true), "compose": .string("x")], laya: allOn)),
+                            [false, false, true, true, false])
+        TestKit.expectEqual(usable(await model(["enable": .bool(true), "next": .string("x")], laya: allOn)),
+                            [false, false, false, false, true])
+        TestKit.expectEqual(usable(await model(["enable": .bool(true), "translate": .string("x")], laya: allOn)),
+                            [false, false, false, false, false])
+        TestKit.expectEqual(usable(await model(["enable": .bool(false), "next": .string("x")], laya: allOn)),
+                            [false, false, false, false, false])
+        TestKit.expectEqual(usable(await model(["enable": .bool(true), "next": .string("Not An Id")], laya: allOn)),
+                            [false, false, false, false, false])
+        // A plugin no longer keeps a row usable while its switch is off (settings_view_model.cc general::enabled).
+        TestKit.expectEqual(usable(await model(["enable": .bool(true), "rank": .string("my-rank")],
+                                               laya: ["rank": .bool(false), "compose": .bool(false)])),
+                            [true, false, false, false, false])
+        // With the model, the switches never grey; what they guard follows them.
+        TestKit.expectEqual(usable(await model([:], laya: ["rank": .bool(false), "compose": .bool(false), "next_words": .bool(false)],
+                                               hasModel: true)), [true, false, true, false, true])
+        TestKit.expectEqual(usable(await model([:], laya: ["rank": .bool(false), "compose": .bool(true)], hasModel: true)),
+                            [true, false, true, true, true])
     }
 
     // ST03, Windows 1.8.2 (scheme_keyboard_json, general.js): the General page's shuangpin keyboard.
@@ -364,13 +380,15 @@ func registerSchemeTests() {
         let alone = SchemeCatalog(locator: FixedPhraseFolder(folder: data), builtInAuxFolder: nil) { _ in true }
         await alone.loadKeyboard("microsoft_shuangpin")
         TestKit.expectEqual(alone.keyboard, SchemeKeyboard())
-        // The page shows it under the scheme while shuangpin is chosen, and asks per scheme.
-        let page = readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/GeneralPage.swift")
-        TestKit.expect(page.contains(#"if model.string("engine.input_style") == "shuangpin" {"#))
+        // A shuangpin method's panel shows it under the scheme (Windows 1.9.0), and asks per scheme.
+        let page = readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/InputPanels.swift")
+        TestKit.expect(page.contains(#"if panel.method == "shuangpin" {"#))
         TestKit.expect(page.contains("ShuangpinKeyboardView(keyboard: schemes.keyboard)"))
-        TestKit.expect(page.contains(#".task(id: model.string("engine.shuangpin_scheme"))"#))
+        TestKit.expect(page.contains(".task(id: scheme) { await schemes.loadKeyboard(scheme) }"))
         let view = readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/ShuangpinKeyboardView.swift")
-        TestKit.expect(view.contains(#"text.tr("general.shuangpin_zero_key")"#) && view.contains(#"text.tr("general.shuangpin_keyboard")"#))
+        // Its name is the shuangpin keyboard's unless a panel gives another (the Zhuyin keyboard).
+        TestKit.expect(view.contains(#"text.tr("general.shuangpin_zero_key")"#) && view.contains(#"var labelKey = "general.shuangpin_keyboard""#)
+                       && view.contains(".accessibilityLabel(text.tr(labelKey))"))
     }
 
 }

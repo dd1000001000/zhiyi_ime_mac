@@ -8,6 +8,9 @@ extension ConfigSchema {
     static let privacySpecs: [ConfigKeySpec] = [
         .init("privacy.experience_program", .bool, default: .bool(false), from: .defaultsFile),
         .init("privacy.collect_input", .bool, default: .bool(false), from: .defaultsFile),
+        // Issue #78: the Profile page's counts. keep_days, flush_seconds and latency_bounds_ms have
+        // no control, on Windows either.
+        .init("profile.enabled", .bool, default: .bool(true), from: .defaultsFile),
     ]
 }
 

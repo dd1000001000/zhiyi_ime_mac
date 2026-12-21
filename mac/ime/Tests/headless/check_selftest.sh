@@ -10,7 +10,8 @@
 #    wrong answer. It must: pass a --match that selects a case, fail when the answer differs, FAIL
 #    when --match selects no case (exit 1, "nothing was compared": a mistyped pattern must not look
 #    like a green run), refuse --match with --update (exit 2). The stand-in also reads the user
-#    default.json check.sh wrote for the case: unless laya.enable is false there (the pin of the
+#    default.json check.sh wrote for the case: unless laya.rank, laya.compose and laya.next_words are
+#    false there (the pin of the
 #    goldens) and the case's @config is in it, its answer differs; a copy of check.sh without the pin
 #    must fail.
 # 1b. The Laya smoke set against stand-ins: an app without the model is SKIPPED (exit 77 with --set
@@ -26,6 +27,7 @@
 #    linked folder that logs the unresolved model folder passes. The stand-ins that "crash" exit
 #    with status 139, they are not killed by a signal: the scripts see the same status, and macOS
 #    writes no crash report and shows no dialog.
+#    The hant set on an app without the Traditional data is SKIPPED (exit 77 with --set hant).
 # 1c. The run with no --set on an app with the model, with one-case base, m3 and m6 sets of its own:
 #    the smoke set runs after them and decides the exit status; not with --match or --update.
 # 1d. When the translator check runs, with a stand-in translator_check.py that writes down how it
@@ -76,7 +78,7 @@ try:
     written = json.load(open(user, encoding="utf-8"))
 except (OSError, ValueError):
     written = {}
-pinned = isinstance(written.get("laya"), dict) and written["laya"].get("enable") is False
+pinned = isinstance(written.get("laya"), dict) and all(written["laya"].get(k) is False for k in ("rank", "compose", "next_words"))
 def contains(big, small):
     if isinstance(small, dict):
         return isinstance(big, dict) and all(k in big and contains(big[k], v) for k, v in small.items())
@@ -154,18 +156,18 @@ else
 fi
 
 # The pin: a case with an @config (its expected row records it) passes only when check.sh wrote the
-# @config AND laya.enable false into the case's user default.json.
+# @config AND the three laya switches false into the case's user default.json.
 cfg_case='^nihao\{tab\}$'
 run_check "$scratch/p1" "$replay" --set m3 --match "$cfg_case"
 if [ "$rc" -eq 0 ] && /usr/bin/grep -q '^check.sh: 1 m3 key cases match$' "$scratch/p1.out"; then
-    ok "a case with an @config: its user default.json has the @config and laya.enable false (exit 0)"
+    ok "a case with an @config: its user default.json has the @config and the laya switches false (exit 0)"
 else
     fail "the pin with an @config case: exit $rc"; /bin/cat "$scratch/p1.out" "$scratch/p1.err" >&2
 fi
-# A copy of check.sh without the pin (the line that sets laya.enable) must fail on the same case.
+# A copy of check.sh without the pin (the line that sets the laya switches) must fail on the same case.
 /bin/mkdir -p "$scratch/nopin"
 /bin/cp -R "$here/" "$scratch/nopin/"
-/usr/bin/sed -i '' '/config.setdefault("laya", {})\["enable"\] = False/d' "$scratch/nopin/check.sh"
+/usr/bin/sed -i '' '/config.setdefault("laya", {}).update(rank=False, compose=False, next_words=False)/d' "$scratch/nopin/check.sh"
 if /usr/bin/cmp -s "$here/check.sh" "$scratch/nopin/check.sh"; then
     fail "the mutant of check.sh without the pin differs from check.sh"
 fi
@@ -256,6 +258,13 @@ if [ "$rc" -eq 77 ] && /usr/bin/grep -q 'laya smoke set SKIPPED: the app has no 
     ok "--set laya on an app without the model: SKIPPED, and says so (exit 77)"
 else
     fail "--set laya without the model: exit $rc"; /bin/cat "$scratch/l0.out" "$scratch/l0.err" >&2
+fi
+# The hant set (issue #62) on an app without the Traditional data: SKIPPED, and said so.
+run_check "$scratch/h0" "$scratch/lnomodel.app" --set hant
+if [ "$rc" -eq 77 ] && /usr/bin/grep -q 'hant set SKIPPED: the app has no Traditional data' "$scratch/h0.out"; then
+    ok "--set hant on an app without the Traditional data: SKIPPED, and says so (exit 77)"
+else
+    fail "--set hant without the Traditional data: exit $rc"; /bin/cat "$scratch/h0.out" "$scratch/h0.err" >&2
 fi
 make_laya_app lgood good model
 LAYA_SMOKE_CASES=12 run_check "$scratch/l1" "$scratch/lgood.app" --set laya

@@ -249,7 +249,18 @@ enum SchemeText {
 
     static func importDone(_ result: JSONValue) -> LocalText {
         let head: LocalText = .key("scheme.import_done", args: [result.value(at: ["id"])?.stringValue ?? ""])
-        var lines = (result.value(at: ["issues"])?.arrayValue ?? []).filter { !isError($0) }.prefix(mostWarnings).map(issue)
+        var lines: [LocalText] = []
+        if result.value(at: ["converted"]) == .bool(true) {
+            // A table file made into a pack (Windows 1.9.1, issue #91; lists_view_model.cc
+            // scheme_import_done_text): how it read, and a line it skipped.
+            func text(_ key: String) -> String { oneLine(result.value(at: [key])?.stringValue ?? "", most: 40) }
+            func number(_ key: String) -> String { String(result.value(at: [key])?.intValue ?? 0) }
+            lines.append(.key("aux_import.done", args: [text("format"), text("encoding"), number("chars"), number("skipped")]))
+            if let example = result.value(at: ["skipped_examples"])?.arrayValue?.first?.stringValue {
+                lines.append(.key("aux_import.skipped_example", args: [oneLine(example)]))
+            }
+        }
+        lines += (result.value(at: ["issues"])?.arrayValue ?? []).filter { !isError($0) }.prefix(mostWarnings).map(issue)
         let ignored = (result.value(at: ["ignored_files"])?.arrayValue ?? []).compactMap(\.stringValue)
         if !ignored.isEmpty {
             lines.append(.key("scheme.warn_ignored_files", args: [oneLine(ignored.joined(separator: ", "))]))
@@ -275,6 +286,9 @@ struct SchemeQuestion: Equatable, Sendable {
     enum Kind: Equatable, Sendable {
         /// A pack of this id is imported: replace it, keep both, or neither.
         case exists
+        /// A table of several aux schemes (a CSV of a column each, Windows 1.9.1): import which one,
+        /// or none.
+        case column([String])
         case delete(SchemeKind, String)
     }
     var kind: Kind
@@ -301,8 +315,14 @@ final class SchemeController: ObservableObject {
     /// What an import or another action had to say, to be acknowledged.
     @Published var message: LocalText?
 
-    /// An import waiting for "replace or keep both".
+    /// The Languages & input page (Core/InputLogic.swift): an import from a method's panel is chosen
+    /// for that method (`importPath`, one of its methods.<l>.<m>.*_scheme paths).
+    weak var input: InputController?
+    var importPath: String?
+
+    /// An import waiting for "replace or keep both", or for the column of a table; the column chosen.
     private var held: StagingArea.Item?
+    private var heldColumn: Int?
     private var watching: AnyCancellable?
 
     init(model: ConfigModel, catalog: SchemeCatalog, tool: (any HelperTool)?, staging: StagingArea,
@@ -381,7 +401,7 @@ final class SchemeController: ObservableObject {
 
     // MARK: Importing
 
-    /// A zip picked in the file panel. It is copied to the staging area first: this program was
+    /// A zip, or an aux-code table (Windows 1.9.1: the tool converts it), picked in the file panel. It is copied to the staging area first: this program was
     /// given the file, the tool was not.
     func importPack(_ url: URL) async {
         guard let tool else {
@@ -398,15 +418,28 @@ final class SchemeController: ObservableObject {
             message = .filled("scheme.import_failed", [.literal(Self.reason(error))])
             return
         }
-        await runImport(tool, item: item, mode: nil)
+        await runImport(tool, item: item, mode: nil, column: nil)
     }
 
-    private func runImport(_ tool: any HelperTool, item: StagingArea.Item, mode: String?) async {
-        let answer = await tool.run(["import", item.path] + (mode.map { [$0] } ?? []))
+    /// `column`: the scheme of a table of several (`--column`, 0 = the first), as chosen; kept for the
+    /// answer to "replace or keep both" (web_api_lists.cc PendingImport.column).
+    private func runImport(_ tool: any HelperTool, item: StagingArea.Item, mode: String?, column: Int?) async {
+        let answer = await tool.run(["import", item.path] + (mode.map { [$0] } ?? [])
+                                    + (column.map { ["--column", String($0)] } ?? []))
         let value = answer.flatMap { try? JSONValue.parse($0.output) }
         func text(_ key: String) -> String { value?.value(at: [key])?.stringValue ?? "" }
+        if column == nil, value?.value(at: ["needs_column"]) == .bool(true) {
+            let columns = (value?.value(at: ["columns"])?.arrayValue ?? []).map { SchemeText.oneLine($0.stringValue ?? "", most: 60) }
+            if !columns.isEmpty {
+                held = item
+                heldColumn = nil
+                question = SchemeQuestion(kind: .column(columns), text: .key("aux_import.pick_column"))
+                return
+            }
+        }
         if mode == nil, value?.value(at: ["id_taken"]) == .bool(true), !text("free_id").isEmpty {
             held = item
+            heldColumn = column
             question = SchemeQuestion(kind: .exists,
                                       text: .key("scheme.import_exists_sheet", args: [text("id"), text("free_id")]))
             return
@@ -427,7 +460,13 @@ final class SchemeController: ObservableObject {
         // Read before choosing it: a pack that was in use and has been replaced is read again.
         let wasInUse = SchemeKind.allCases.contains { inUse($0) == ref }
         await catalog.load()
-        model.set(kind.configKey, .string(ref))
+        if let path = importPath, let input {
+            // Imported from a method's panel: that method uses it (input_panels.js schemeButtons).
+            input.set(path, .string(ref))
+        } else {
+            model.set(kind.configKey, .string(ref))
+        }
+        importPath = nil
         await model.flush()
         if value.value(at: ["replaced"]) == .bool(true) && wasInUse { await model.reloadFiles() }
         message = SchemeText.importDone(value)
@@ -438,15 +477,36 @@ final class SchemeController: ObservableObject {
     @discardableResult
     func answerExists(_ mode: String?) -> Task<Void, Never>? {
         guard question?.kind == .exists, let held, let tool else { return nil }
+        let column = heldColumn
         question = nil
         self.held = nil
+        heldColumn = nil
         guard let mode else {
             staging.discard(held)
             return nil
         }
         working = true
         return Task {
-            await self.runImport(tool, item: held, mode: mode)
+            await self.runImport(tool, item: held, mode: mode, column: column)
+            self.working = false
+        }
+    }
+
+    /// The answer to "import which scheme of this table": the index of its column, or nil for none
+    /// (schemes.js ask "column"). The question leaves the screen before this returns.
+    @discardableResult
+    func answerColumn(_ index: Int?) -> Task<Void, Never>? {
+        guard case let .column(columns)? = question?.kind, let held, let tool else { return nil }
+        question = nil
+        self.held = nil
+        heldColumn = nil
+        guard let index, columns.indices.contains(index) else {
+            staging.discard(held)
+            return nil
+        }
+        working = true
+        return Task {
+            await self.runImport(tool, item: held, mode: nil, column: index)
             self.working = false
         }
     }
@@ -524,7 +584,7 @@ final class SchemeController: ObservableObject {
         guard question == nil, !working, let entry = chosen, entry.canDelete else { return }
         selected[tab] = entry.ref
         let name = SchemeText.name(entry)
-        let text: LocalText = inUse(tab) == entry.ref
+        let text: LocalText = model.schemeRefs(tab).contains(entry.ref)
             ? .filled("scheme.delete_in_use", [name, .key(tab.fallbackNameKey)])
             : .filled("scheme.delete_confirm", [name])
         question = SchemeQuestion(kind: .delete(tab, entry.ref), text: text)
@@ -541,13 +601,14 @@ final class SchemeController: ObservableObject {
 
     private func delete(_ entry: SchemeEntry, kind: SchemeKind, with tool: any HelperTool) async {
         defer { working = false }
-        let used = inUse(kind) == entry.ref
+        // The old key, and every method that uses it (input_view_model.cc replace_scheme).
+        let used = model.schemeRefs(kind).contains(entry.ref)
         if used {
             let failedBefore = model.failedSaves
-            model.set(kind.configKey, .string(kind.fallbackRef))
+            model.replaceScheme(kind, from: entry.ref, to: kind.fallbackRef)
             await model.flush()
             // Not removed while the input method may still use it (the failed save was reported).
-            guard model.failedSaves == failedBefore, inUse(kind) == kind.fallbackRef else { return }
+            guard model.failedSaves == failedBefore, !model.schemeRefs(kind).contains(entry.ref) else { return }
         }
         let value = await run(tool, ["remove", kind.word, entry.ref])
         await catalog.load()

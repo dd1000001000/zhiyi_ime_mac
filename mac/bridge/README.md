@@ -76,6 +76,29 @@ method process**, moving the user data folder, and their tests.
 called as the other session calls (one session from one thread at a time); `autoPairWanted`,
 `caretBeforeWanted` and `systemAppearanceDidChange` from any thread.
 
+## What 1.9.0 adds for the client
+
+* **Languages (issues #62, #76).** `ZYBImeStatus.traditional`, `zhuyin`, `jyutping`, `table`
+  (the table number while a table is in use). `-setLanguage:` (`ZYBLanguage`: Simplified, English,
+  Traditional, Next; SET_LANGUAGE) answers a `ZYBKeyResult`: an open composition is committed as
+  typed. A language that is not ticked changes nothing. `-tickLanguage:write:` (the input sources "知意" for
+  Simplified and "知意（繁體）" for Traditional; `ZYBLanguageTick`): with YES and the language not
+  ticked (Traditional: its data installed), the settings patch that ticks it (`languages.cycle`)
+  is queued (`Queued`; `-setLanguage:` works once it is applied); `NoData` without Traditional's
+  data (nothing written); `Failed` for English / Next; NO only reports. `-setTraditionalMethod:` (Zhuyin, 粵拼, else
+  pinyin) and `-setTraditionalTable:` (`ZYBMenuCommandTableNumber`; a number of `ZYBTableCount` or
+  more fails) are SET_INPUT_STYLE bits 3-5 (`dispatch_set_input_style`, as server_app.cc reads them).
+  Menu commands 18-25: Traditional, English letters, Zhuyin, 粵拼, Cangjie 5, Cangjie 3, Quick 3,
+  Array 30. The menu holds the ticked languages and methods only.
+* **Composition only (PR #88).** `ZYBClientCapabilityCompositionOnly`; `ZYBKeyResult.compositionOnly`
+  when the answer has nothing to offer but the text typed.
+* **The settings program is told of a switch.** While a control subscriber is connected (the
+  settings window is open), a language or method switch saves `input_state.json` after the settings
+  writes queued before it, then posts the distributed notification `<bundle id>` +
+  `ZYBInputStateChangedSuffix` (no object, no payload; none for a process without a bundle id).
+* **Voice (issue #78).** The text `takeVoiceStatus` hands over is counted for the Profile page
+  (`SessionManager::count_voice_commit`), with who recognized it and the built-in model's time.
+
 ## Voice input (ZYBVoice.mm, voice/)
 
 `zhiyi-bridge` itself knows only the interfaces of `zyb_voice.h` and links nothing of
@@ -215,7 +238,7 @@ scheme or `custom:<id>`; the engine loads the pack from `<data folder>/schemes/`
 | command | answer |
 | --- | --- |
 | `list` | `ok`, `shuangpin` and `aux`: `ref` (the setting's value), `id`, `builtin`, `label_key`, `name`, `name_en`, `version`, `author`, `license`, `format`, `folder`, `state` (`ok`, `warnings`, `failed`, `changed`, `not_checked`, `no_data`), `warnings`, `error`, `can_delete`, `can_export`, `selectable` |
-| `import <zip> [--replace\|--rename]` | `ok`, `kind` (`shuangpin`, `aux`), `id`, `ref`, `id_taken` with `free_id` (ask: replace or keep both), `replaced`, `renamed`, `issues` (`error`, `key`, `args`, `where`), `ignored_files`, `error_key`, `error_args` |
+| `import <zip\|table> [--replace\|--rename] [--column <n>]` | `ok`, `kind` (`shuangpin`, `aux`), `id`, `ref`, `id_taken` with `free_id` (ask: replace or keep both), `replaced`, `renamed`, `issues` (`error`, `key`, `args`, `where`), `ignored_files`, `error_key`, `error_args`. A file that is not a zip (by its first bytes and its name) is a plain aux-code table (Windows 1.9.1, #91), converted with the settings' `tables.import_max_bad_ratio`: then also `converted`, `format`, `encoding`, `chars`, `skipped`, `skipped_examples`; a CSV of several schemes answers `needs_column` and `columns` (nothing done; ask which, then import again with `--column <index>`, 0 = the first) |
 | `export <kind> <ref> <zip>` | `ok`, `error_key`, `error_args` |
 | `remove <kind> <ref>` | `ok`, `fallback`. The folder goes to the Trash |
 | `check <kind> <ref>` | `ok`, `issues` |
@@ -299,7 +322,7 @@ never binds the user's temporary folder. Every wait that must end is bounded (`H
 | `control_failures_do_not_stop_typing` | folder 0755 (`EACCES`), bad channel (`EINVAL`), a file at the path (`EEXIST`), no channel (no server): the engine starts, types and applies patches, and `control_socket_path()` is the path it tried (empty for a bad or no channel); no background workers: no server; stop and start again: the socket is made again |
 | `socket_path_choice` | `control_socket_path_for`: no folder -> the user's temporary folder (`confstr`, read by the test on its own) + `zhiyi-<channel>.sock`; a folder -> that folder; a channel that is not a name -> empty. Nothing is bound |
 | `apply_failure_publishes_nothing` | a patch whose apply fails (test hook `failApplyForTesting`) is written to `default.json`, but there is no `configDidChange`, no snapshot to a subscriber, no new revision, and a new composition pages by the old size; a later patch is applied and published |
-| `laya_log_only_without_the_model` | "the context model is not built" is logged only by a build without the model, and only with `laya.enable` on |
+| `laya_log_only_without_the_model` | "the context model is not built" is logged only by a build without the model, and only when `laya.rank`, `laya.compose` or `laya.next_words` needs the built-in model (an old `laya.enable` reads as the first two) |
 | `zhiyi_bridge_control_leaks` | (ctest, Release builds only) the patch, request and stop tests under `leaks --atExit`: no leaked block |
 | `zhiyi_bridge_bundle_link_check` | the merged archive alone links (a library missing from its list is a build failure) |
 

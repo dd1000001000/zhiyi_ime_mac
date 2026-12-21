@@ -222,7 +222,8 @@ func registerMenuBarTests() {
         bar.button.refresh()
         bar.item.pick = .english
         bar.item.clicked?(.menu)
-        T.expect(r.session.has(.setChineseMode(false)), "中文 / 英文 commit, like a switch key")
+        // Windows 1.9.0: the language items send SET_LANGUAGE.
+        T.expect(r.session.has(.setLanguage(.english)), "中文 / 英文 commit, like a switch key")
         T.expectEqual(r.client.insertedTexts, ["ni"])
         bar.item.pick = .fullShape
         bar.item.clicked?(.menu)

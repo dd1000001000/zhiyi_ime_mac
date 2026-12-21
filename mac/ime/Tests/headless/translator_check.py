@@ -87,7 +87,7 @@ class App:
         version = os.path.join(user, "translator", "v1")
         os.makedirs(version)
         config = dict(config)
-        config["laya"] = {"enable": False}
+        config["laya"] = {"rank": False, "compose": False, "next_words": False}
         with open(os.path.join(user, "default.json"), "w", encoding="utf-8") as file:
             json.dump(config, file)
         name = os.path.basename(self.model) if self.model else "model.gguf"

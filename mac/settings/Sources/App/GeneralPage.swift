@@ -16,91 +16,45 @@ import SwiftUI
 struct GeneralPage: View {
     @EnvironmentObject var model: ConfigModel
     @EnvironmentObject var text: Localizer
-    /// The schemes to pick from (the imported ones are in the data folder).
-    @EnvironmentObject var schemes: SchemeCatalog
     /// The models of the "now using" line (the installed plugins are read on this page too).
     @EnvironmentObject var models: ModelsController
 
     var body: some View {
         PageScaffold(title: text.tr("nav.general")) {
-            Section(text.tr("general.card_input")) {
-                // A picker's hint and buttons are in its row, as a toggle's are.
-                VStack(alignment: .leading, spacing: 3) {
-                    Picker(text.tr("general.chinese_input"), selection: model.inputStyleBinding("engine.input_style")) {
-                        ForEach(ConfigSchema.inputStyles, id: \.self) { style in
-                            Text(text.tr(InputStyleChoice.titleKey(for: style))).tag(style)
-                        }
-                    }
-                    .searchAnchor("input-style")
-                    HintText(text.tr("general.input_style_hint"))
-                }
-                VStack(alignment: .leading, spacing: 6) {
-                    Picker(text.tr("general.shuangpin_scheme"), selection: model.choiceBinding("engine.shuangpin_scheme")) {
-                        ForEach(schemes.choices(.shuangpin, configured: model.string("engine.shuangpin_scheme"),
-                                                language: text.strings.language), id: \.value) { choice in
-                            Text(choice.title.resolve(text.strings)).tag(choice.value)
-                        }
-                    }
-                    .searchAnchor("shuangpin-scheme")
-                    .disabled(!model.isEnabled("engine.shuangpin_scheme"))
-                    SchemeButtons(kind: .shuangpin)
-                }
-                // The scheme's key map while shuangpin is the input style (Windows 1.8.2).
-                if model.string("engine.input_style") == "shuangpin" {
-                    ShuangpinKeyboardView(keyboard: schemes.keyboard)
-                        .task(id: model.string("engine.shuangpin_scheme")) {
-                            await schemes.loadKeyboard(model.string("engine.shuangpin_scheme"))
-                        }
-                }
-                HintedToggle(title: text.tr("general.aux_code"), hint: text.tr("general.aux_code_hint"),
-                             isOn: model.boolBinding("advanced.aux_code"))
-                    .searchAnchor("aux-code")
-                // The scheme only while aux codes are on, as on Windows.
-                if model.bool("advanced.aux_code") {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Picker(text.tr("advanced.aux_code_scheme"), selection: model.choiceBinding("advanced.aux_code_scheme")) {
-                            ForEach(schemes.choices(.aux, configured: model.string("advanced.aux_code_scheme"),
-                                                    language: text.strings.language), id: \.value) { choice in
-                                Text(choice.title.resolve(text.strings)).tag(choice.value)
-                            }
-                        }
-                        .searchAnchor("aux-scheme")
-                        if let status = schemes.auxStatus(configured: model.string("advanced.aux_code_scheme")) {
-                            HintText(status.resolve(text.strings))
-                        }
-                        SchemeButtons(kind: .aux)
-                    }
-                }
-                VStack(alignment: .leading, spacing: 3) {
-                    Picker(text.tr("general.english_input"), selection: model.boolBinding("english.word_mode")) {
-                        Text(text.tr("general.english_words")).tag(true)
-                        Text(text.tr("general.english_letters")).tag(false)
-                    }
-                    .searchAnchor("english-input")
-                    HintText(text.tr("general.english_input_hint"))
-                }
-                HintedToggle(title: text.tr("general.english_correction"), hint: text.tr("general.english_correction_hint"),
-                             isOn: model.boolBinding("english.correction"))
-                    .disabled(!model.isEnabled("english.correction"))
-                    .searchAnchor("english-correction")
-                HintedToggle(title: text.tr("general.auto_space"), hint: text.tr("general.auto_space_hint"),
-                             isOn: model.boolBinding("engine.auto_space"))
-                    .searchAnchor("auto-space")
-                HintedToggle(title: text.tr("general.english_mixed"), hint: text.tr("general.english_mixed_hint"),
-                             isOn: model.boolBinding("english.mixed_in_sentence"))
-                    .searchAnchor("english-mixed")
+            // The input methods and their settings are on the Languages & input page since Windows
+            // 1.9.0 (InputPage.swift); the symbols are here.
+            Section(text.tr("general.card_symbols")) {
                 HintedToggle(title: text.tr("general.emoji_candidates"), hint: text.tr("general.emoji_hint"),
                              isOn: model.boolBinding("engine.emoji_candidates"))
                     .searchAnchor("emoji")
                 HintedToggle(title: text.tr("general.slash_symbols"), hint: text.tr("general.slash_symbols_hint"),
                              isOn: model.boolBinding("engine.slash_symbols"))
                     .searchAnchor("slash")
+                // Issue #63: the input method pairs only where it can read the text around the caret.
+                HintedToggle(title: text.tr("punct.auto_pair"), hint: text.tr("punct.auto_pair_hint"),
+                             isOn: model.boolBinding("punctuation.auto_pair"))
+                    .searchAnchor("auto-pair")
             }
             Section(text.tr("general.card_recommend")) {
-                HintedToggle(title: text.tr("general.laya_enable"), hint: text.tr("general.laya_hint"),
-                             isOn: model.boolBinding("laya.enable"))
-                    .disabled(!model.isEnabled("laya.enable"))
+                // Windows 1.9.1 (issue #95, general.js): three independent switches, no master (each
+                // also holds the plugin chosen for its scenario), and where the starred word goes.
+                HintedToggle(title: text.tr("general.laya_rank"), hint: text.tr("general.laya_rank_hint"),
+                             isOn: model.boolBinding("laya.rank"))
+                    .disabled(!model.isEnabled("laya.rank"))
                     .searchAnchor("laya")
+                VStack(alignment: .leading, spacing: 3) {
+                    Picker(text.tr("general.promote_position"), selection: model.intBinding("laya.promote_position")) {
+                        Text(text.tr("general.promote_first")).tag(1)
+                        Text(text.tr("general.promote_second")).tag(2)
+                    }
+                    .disabled(!model.isEnabled("laya.promote_position"))
+                    .searchAnchor("promote-position")
+                    HintText(text.tr("general.promote_position_hint"))
+                }
+                HintedToggle(title: text.tr("general.laya_compose"), hint: text.tr("general.laya_compose_hint"),
+                             isOn: model.boolBinding("laya.compose"))
+                    .disabled(!model.isEnabled("laya.compose"))
+                    .searchAnchor("laya-compose")
                 HintedToggle(title: text.tr("general.exact_pinyin"), hint: text.tr("general.exact_pinyin_hint"),
                              isOn: model.boolBinding("laya.exact_pinyin_first"))
                     .disabled(!model.isEnabled("laya.exact_pinyin_first"))
@@ -109,8 +63,8 @@ struct GeneralPage: View {
                              isOn: model.boolBinding("laya.next_words"))
                     .disabled(!model.isEnabled("laya.next_words"))
                     .searchAnchor("next-words")
-                // Not while a model plugin keeps one of them usable (ControlRules.servedByPlugin).
-                if !model.hasContextModel && !model.isEnabled("laya.exact_pinyin_first") && !model.isEnabled("laya.next_words") {
+                // Not while a model plugin keeps one of the switches usable (ControlRules.servedByPlugin).
+                if !model.hasContextModel && !["laya.rank", "laya.compose", "laya.next_words"].contains(where: model.isEnabled) {
                     HintText(text.tr("mac.general.no_model"))
                 }
                 LayaUsingLine()
@@ -131,19 +85,9 @@ struct GeneralPage: View {
             }
             DataFolderCard()
         }
-        .modifier(SchemeDialogs())
-        .task { await schemes.load() }
         .task { await models.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            Task {
-                await schemes.load()
-                await models.refresh()
-                // A scheme imported again under its name meanwhile.
-                schemes.forgetKeyboard()
-                if model.string("engine.input_style") == "shuangpin" {
-                    await schemes.loadKeyboard(model.string("engine.shuangpin_scheme"))
-                }
-            }
+            Task { await models.refresh() }
         }
     }
 }

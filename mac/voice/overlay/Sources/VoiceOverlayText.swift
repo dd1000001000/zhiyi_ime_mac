@@ -78,13 +78,65 @@ struct VoiceOverlayStrings: Sendable {
             "Voice input is off during secure input (such as a password field)",
         ],
         pluginWait: " {0} s · {1} · Esc cancels")
+
+    /// data/ui.zh-TW.json (Windows 1.9.0 voice_bar_text("zh-TW")), with this system's pages named
+    /// as in `chinese`.
+    static let traditional = VoiceOverlayStrings(
+        recognizing: "正在辨識",
+        messages: [
+            "沒有偵測到人聲", "沒有辨識出文字", "沒有找到麥克風",
+            "麥克風權限已關閉（系統設定 > 隱私權與安全性 > 麥克風）",
+            "麥克風無法使用", "請先在設定中下載語音模型", "語音輸入未開啟（設定 >「語音輸入」頁）",
+            "請重新啟動這個程式後再使用語音輸入", "語音辨識失敗",
+            "語音外掛還不能用，請到設定裡檢查", "語音外掛還在載入，請稍後再說", "語音外掛出錯了",
+            "語音外掛沒有及時回應", "這裡不能使用語音外掛（密碼框，或還不知道是什麼輸入框）",
+            "語音外掛的設定改了，這一段已取消", "外掛不支援該語言，請在設定裡換一種辨識語言",
+            "請允許使用麥克風，然後再按一次語音輸入快捷鍵",
+            "安全輸入（如密碼框）時不能使用語音輸入",
+        ],
+        pluginWait: " {0} 秒 · {1} · Esc 取消")
+
+    static func of(_ language: VoiceOverlayLanguage) -> VoiceOverlayStrings {
+        switch language {
+        case .simplified: return .chinese
+        case .traditional: return .traditional
+        case .english: return .english
+        }
+    }
+}
+
+/// The string table of the bar: cxxime::ime_ui_table (shared/include/cxxime/ui_language.h),
+/// "zh-CN", "zh-TW" or "en-US".
+enum VoiceOverlayLanguage: Equatable, Sendable {
+    case simplified, traditional, english
+
+    /// The CoreText language of the text (Chinese glyph forms for Chinese text, whatever the
+    /// system's other languages are); nil for English.
+    var textLanguage: String? {
+        switch self {
+        case .simplified: return "zh-Hans"
+        case .traditional: return "zh-Hant"
+        case .english: return nil
+        }
+    }
+}
+
+/// ime_ui_table of the Windows window: ui.language when it names Chinese or English, else the
+/// system's language (`systemLocale`, as Locale.preferredLanguages gives it: "zh-Hant-TW").
+/// Traditional for zh-TW, zh-HK, zh-MO and zh-Hant (ui_table_for_locale), Simplified for any other
+/// Chinese, English for the rest.
+func voiceOverlayLanguage(uiLanguage: String, systemLocale: String) -> VoiceOverlayLanguage {
+    let code = uiLanguage.hasPrefix("zh") || uiLanguage.hasPrefix("en") ? uiLanguage : systemLocale
+    guard code == "zh" || code.hasPrefix("zh-") else { return .english }
+    for traditional in ["zh-TW", "zh-HK", "zh-MO", "zh-Hant"] where code.hasPrefix(traditional) {
+        return .traditional
+    }
+    return .simplified
 }
 
 /// english_ui of the Windows window: ui.language, else the system's language.
 func voiceOverlayUsesEnglish(uiLanguage: String, systemPrefersChinese: Bool) -> Bool {
-    if uiLanguage.hasPrefix("en") { return true }
-    if uiLanguage.hasPrefix("zh") { return false }
-    return !systemPrefersChinese
+    voiceOverlayLanguage(uiLanguage: uiLanguage, systemLocale: systemPrefersChinese ? "zh-Hans" : "en") == .english
 }
 
 /// The text while speaking as one line: line breaks and tabs become spaces.

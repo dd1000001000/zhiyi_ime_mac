@@ -125,8 +125,18 @@ func registerSchemaTests() {
         TestKit.expect(ConfigSchema.pageUpKeys.contains(""), "none is a choice")
         TestKit.expectEqual(Set(ConfigSchema.pageDownKeys.filter { !$0.isEmpty }), Set("=.]".map(String.init)))
         // Input styles.
+        // 1.9.0 (issue #76): the engine reads a table style ("wubi", "table:<id>") with
+        // is_table_method(style) and the pinyin styles by name; the same check against that source.
+        let methods = readText(repoPath("engine/src/input_methods.cc"))
+        TestKit.expect(loader.contains("if (is_table_method(style))"), "config.cc reads table styles with is_table_method")
+        TestKit.expect(methods.contains(#"return method == "wubi" || !table_id_of(method).empty();"#),
+                       "is_table_method takes \"wubi\" and table:<id>")
         for style in ConfigSchema.inputStyles {
-            TestKit.expect(loader.contains("style == \"\(style)\""), "the engine does not know input_style \(style)")
+            if InputMethods.isTableMethod(style) {
+                TestKit.expect(style == "wubi", "the engine does not know input_style \(style)")
+            } else {
+                TestKit.expect(loader.contains("style == \"\(style)\""), "the engine does not know input_style \(style)")
+            }
         }
         // Ranges the engine clamps to.
         TestKit.expect(loader.contains("config.page_size < 1"), "page size lower bound")

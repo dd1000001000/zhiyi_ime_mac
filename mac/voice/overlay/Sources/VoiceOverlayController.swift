@@ -12,14 +12,15 @@ struct VoiceOverlayEnvironment {
     var screens: () -> [VoiceOverlayScreen]
     /// The index in `screens` of the screen with the keyboard focus.
     var focusedScreen: () -> Int?
-    var systemPrefersChinese: () -> Bool
+    /// The system's first preferred language ("zh-Hant-TW", "en-US").
+    var systemLocale: () -> String
     var messageDuration = VoiceOverlayMetrics.messageDuration
 
     static var system: VoiceOverlayEnvironment {
         VoiceOverlayEnvironment(
             screens: { NSScreen.screens.map { VoiceOverlayScreen(frame: $0.frame, visibleFrame: $0.visibleFrame) } },
             focusedScreen: { NSScreen.main.flatMap { NSScreen.screens.firstIndex(of: $0) } },
-            systemPrefersChinese: { Locale.preferredLanguages.first?.lowercased().hasPrefix("zh") ?? false })
+            systemLocale: { Locale.preferredLanguages.first ?? "" })
     }
 }
 
@@ -89,8 +90,8 @@ final class VoiceOverlayController {
         content.wait = state.mode == .recognizing ? state.wait : nil
         content.phase = phase
         content.theme = state.config.theme
-        content.english = voiceOverlayUsesEnglish(uiLanguage: state.config.uiLanguage,
-                                                  systemPrefersChinese: environment.systemPrefersChinese())
+        content.language = voiceOverlayLanguage(uiLanguage: state.config.uiLanguage,
+                                                systemLocale: environment.systemLocale())
         content.fontFamily = state.config.fontFamily
         let width = presenter.view.apply(content)
 

@@ -251,8 +251,8 @@ final class MenuBarIndicator {
         return engine.syncCapsLock(lock) ?? status
     }
 
-    /// The icon as `CLangBarItemButton::GetIcon` picks it (caps, else Chinese, else English), the
-    /// tooltip as `GetTooltipString` words it.
+    /// The icon as `CLangBarItemButton::GetIcon` picks it (caps, else English, else Traditional
+    /// 繁 or Simplified 中: issue #62), the tooltip as `GetTooltipString` words it.
     private func currentFace() -> Face {
         let chinese = engine.uiLanguageIsChinese
         let name = chinese ? "知意 - " : "Zhiyi - "
@@ -260,8 +260,18 @@ final class MenuBarIndicator {
             return Face(title: Self.unavailableTitle,
                         tooltip: name + (chinese ? "引擎未运行" : "the engine is not running"))
         }
-        let title = status.capsLock ? "A" : (status.chineseMode ? "中" : "英")
+        let title = status.capsLock ? "A" : Self.languageTitle(status)
         return Face(title: title, tooltip: name + engine.summary())
+    }
+
+    /// The language as one character: 繁 (Traditional), 中 (Simplified) or 英 (English). The same
+    /// glyphs whatever the interface language, as the Windows icons.
+    static func languageTitle(_ status: ImeStatus) -> String {
+        switch status.language {
+        case .traditional: return "繁"
+        case .english: return "英"
+        default: return "中"
+        }
     }
 
     /// Without an engine there are no states to switch: the way to the settings and out. The titles

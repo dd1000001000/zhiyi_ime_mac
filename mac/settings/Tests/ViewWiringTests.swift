@@ -196,12 +196,10 @@ func pageBodies() -> [String: String] {
 }
 
 /// The section views a page shows that hold controls of the page's own keys, by page: file and
-/// struct (the punctuation card is PunctuationViews.swift's, with the table it opens; the fuzzy
-/// regions and presets are FuzzyViews.swift's, with their buttons and the name row; the built-in
-/// translator's card, with its device, is LearningViews.swift's).
+/// struct (the built-in translator's card, with its device, is LearningViews.swift's). The Languages
+/// & input page's parts (InputPanels.swift) bind the paths of its rules, not keys: InputPage holds
+/// none of their controls.
 let pageSections: [String: [(file: String, name: String)]] = [
-    "AdvancedPage": [("PunctuationViews.swift", "PunctuationSection")],
-    "FuzzyPage": [("FuzzyViews.swift", "FuzzyPresetSection")],
     "LearningPage": [("LearningViews.swift", "TranslatorModelRows")],
 ]
 
@@ -236,20 +234,19 @@ func registerViewWiringTests() {
 
     /// Title (text key, or the expression of a title that is not a text) -> configuration key, per page.
     let expected: [String: [String: String]] = [
-        "GeneralPage": ["general.chinese_input": "engine.input_style", "general.shuangpin_scheme": "engine.shuangpin_scheme",
-                        "general.aux_code": "advanced.aux_code", "advanced.aux_code_scheme": "advanced.aux_code_scheme",
-                        "general.english_mixed": "english.mixed_in_sentence",
-                        "general.english_input": "english.word_mode", "general.english_correction": "english.correction",
-                        "general.auto_space": "engine.auto_space", "general.emoji_candidates": "engine.emoji_candidates",
-                        "general.slash_symbols": "engine.slash_symbols",
+        // Windows 1.9.0: the input methods and their settings are on the Languages & input page; the
+        // auto-pair switch moved here from the punctuation card.
+        "InputPage": [:],
+        "GeneralPage": ["general.emoji_candidates": "engine.emoji_candidates", "general.slash_symbols": "engine.slash_symbols",
+                        "punct.auto_pair": "punctuation.auto_pair",
                         "general.settings_theme": "ui.settings_theme", "general.language": "ui.language",
-                        "general.laya_enable": "laya.enable", "general.exact_pinyin": "laya.exact_pinyin_first",
+                        // Windows 1.9.1 (issue #95): three switches and where the pick goes.
+                        "general.laya_rank": "laya.rank", "general.promote_position": "laya.promote_position",
+                        "general.laya_compose": "laya.compose", "general.exact_pinyin": "laya.exact_pinyin_first",
                         "general.next_words": "laya.next_words"],
         "SkinPage": ["general.font_size": "style.font_point", "general.layout": "style.layout",
                      "skin.pinyin_in_box": "style.pinyin_in_candidates", "skin.expand_on_down": "style.expand_on_down",
                      "mac.general.page_size": "engine.page_size"],
-        "FuzzyPage": ["fuzzy.enable": "engine.fuzzy_pinyin", "FuzzyLayout.label": "engine.fuzzy_groups",
-                      "fuzzy.region": "engine.fuzzy_groups"],
         // The voice key and how it is pressed moved to the Voice input page (Windows 1.8.2).
         "KeysPage": ["keys.page_up": "shortcuts.page_up", "keys.page_down": "shortcuts.page_down"],
         "VoicePage": ["voice.enable": "voice.enable", "keys.voice": "voice.key_mode", "voice.language": "voice.language",
@@ -258,10 +255,10 @@ func registerViewWiringTests() {
         "WordListsPage": [:],
         "PhrasesPage": ["phrases.enable": "phrases.enable", "phrases.builtin_date": "phrases.builtin_date",
                         "phrases.builtin_time": "phrases.builtin_time", "phrases.builtin_week": "phrases.builtin_week"],
-        "AdvancedPage": ["advanced.u_mode": "advanced.u_mode", "advanced.v_mode": "advanced.v_mode",
-                         "advanced.aux_code_key": "advanced.aux_code_key", "advanced.aux_code_match": "advanced.aux_code_match",
-                         "advanced.aux_code_show": "advanced.aux_code_show", "punct.auto_pair": "punctuation.auto_pair"],
-        "PrivacyPage": ["privacy.experience": "privacy.experience_program", "privacy.collect_input": "privacy.collect_input"],
+        "AdvancedPage": ["advanced.u_mode": "advanced.u_mode", "advanced.v_mode": "advanced.v_mode"],
+        "PrivacyPage": ["privacy.experience": "privacy.experience_program", "privacy.collect_input": "privacy.collect_input",
+                        "profile.enabled": "profile.enabled"],
+        "ProfilePage": [:],
         "AboutPage": [:],
         "LearningPage": ["learning.chinese": "learning.chinese_target", "learning.english": "learning.english_target",
                          "learning.digits_translation": "learning.digits_type_translation",
@@ -360,8 +357,9 @@ func registerViewWiringTests() {
             + ModelRole.allCases.map(\.pluginKey.description) + ModelRole.allCases.compactMap { $0.contextKey?.description },
                       "VoicePage": ["voice.model"],
                       "SkinPage": ["theme"],
-                      // "Save as preset" / "Delete preset" (FuzzyViews.swift), buttons.
-                      "FuzzyPage": ["engine.fuzzy_presets"]]
+                      // Written through the page's rules (ConfigModel.writeInput) and, for the saved fuzzy
+                      // presets, by "Save as preset" / "Delete preset" of InputPanels.swift.
+                      "InputPage": ConfigSchema.inputPageKeys.map(\.description)]
         // The table covers every key a page edits, on its page.
         for info in PageRegistry.sidebar {
             let name = expected.keys.first { $0.lowercased().hasPrefix(info.page.rawValue) } ?? "?"
@@ -386,7 +384,7 @@ func registerViewWiringTests() {
                 TestKit.expectEqual(control.disabled, [], "\(control.title) (\(key)) is never greyed out")
             }
         }
-        TestKit.expectEqual(guardedInSections, 2, "the fuzzy region list (with the pairs), the translator's device; the auto-pair switch is never greyed")
+        TestKit.expectEqual(guardedInSections, 1, "the translator's device")
         for control in scanControls(source) {
             guard let key = control.key else { continue }
             if ControlRules.canBeGreyed(ConfigKey(key)) {
@@ -396,10 +394,9 @@ func registerViewWiringTests() {
                 TestKit.expectEqual(control.disabled, [], "\(control.title) (\(key)) is never greyed out")
             }
         }
-        TestKit.expectEqual(guardedControls, 16,
-                            "shuangpin scheme, Down expands (horizontal only), correction, the pair toggle, three phrases, three recommendation switches, "
-                            + "digits type the translation, the translation and voice switches (R3), the language and digits of voice input, "
-                            + "show code (aux codes)")
+        TestKit.expectEqual(guardedControls, 14,
+                            "Down expands (horizontal only), three phrases, the five recommendation controls, "
+                            + "digits type the translation, the translation and voice switches (R3), the language and digits of voice input")
         // The model rows: each binds its own key and is greyed by its rule (ControlRules.isModelRow).
         let row = sectionBody("ModelsViews.swift", "ModelRoleRow")
         TestKit.expect(row.contains("Picker(text.tr(role.titleKey), selection: model.roleBinding(role.pluginKey.description))"), row)
@@ -417,6 +414,7 @@ func registerViewWiringTests() {
             "dictionary.clear_confirm": Expect(page: "DictionaryPage", performs: [".clearLearningData"], turnsOnInputLog: false),
             "privacy.delete_confirm": Expect(page: "PrivacyPage", performs: [".deleteExperienceRecords"], turnsOnInputLog: false),
             "privacy.input_confirm": Expect(page: "PrivacyPage", performs: [], turnsOnInputLog: true),
+            "privacy.clear_profile_confirm": Expect(page: "PrivacyPage", performs: [".clearProfileStats"], turnsOnInputLog: false),
         ]
         let turnOn = #"model.set("privacy.collect_input", .bool(true))"#
         var seen: Set<String> = []
@@ -442,7 +440,7 @@ func registerViewWiringTests() {
         }
         TestKit.expectEqual(seen, Set(dialogs.keys), "every dialog is there")
         // Nothing outside the dialogs performs an action, writes a key directly or talks to the backend.
-        TestKit.expectEqual(SourceReader(source).calls("perform").count, 2, "the two actions, each in its dialog")
+        TestKit.expectEqual(SourceReader(source).calls("perform").count, 3, "the three actions, each in its dialog")
         TestKit.expectEqual(SourceReader(source).calls("set", prefix: "model.").count, 1, "the input log, in its dialog")
         TestKit.expect(!source.contains("backend."), "a page goes through the model (it reports failures)")
     }
@@ -463,7 +461,7 @@ func registerViewWiringTests() {
 
     TestKit.test("views: the window shows each page for its own sidebar entry") {
         let root = readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/RootView.swift")
-        for (page, name) in [("general", "GeneralPage"), ("skin", "SkinPage"), ("fuzzy", "FuzzyPage"), ("keys", "KeysPage"),
+        for (page, name) in [("input", "InputPage"), ("general", "GeneralPage"), ("skin", "SkinPage"), ("keys", "KeysPage"),
                              ("dictionary", "DictionaryPage"), ("wordlists", "WordListsPage"), ("phrases", "PhrasesPage"),
                              ("advanced", "AdvancedPage"), ("privacy", "PrivacyPage"), ("about", "AboutPage"),
                              ("learning", "LearningPage"), ("models", "ModelsPage"), ("voice", "VoicePage"), ("update", "UpdatePage"),

@@ -40,6 +40,9 @@ struct BackupImportResult: Equatable, Sendable {
     var summary: BackupSummary
     var importedCount: Int
     var skippedCount: Int
+
+    /// The backup brought model plugins (data_services.cc import_backup): they wait to be allowed here.
+    var plugins: Bool { summary.components & BackupOps.pluginsComponent != 0 }
 }
 
 /// A kept word list, or the file a preview read (word_list_control.h WordListInfo).
@@ -77,10 +80,21 @@ struct WordListRefusal: Error, Equatable, Sendable {
 
 enum BackupOps {
     /// kPortableUserBackupComponents (user_backup.h): settings, user lexicon, candidate order,
-    /// learning, disabled system words, word lists, phrases; not the settings of this computer.
-    static let portableComponents = 0b1101_1111
+    /// learning, disabled system words, word lists, phrases, and the folders of the imported
+    /// tables, the schemes, the skins and the model plugins; not the settings of this computer.
+    static let portableComponents = 0b1111_1101_1111
+    /// UserBackupComponent::kPlugins.
+    static let pluginsComponent = 1 << 11
+    /// An export without the model plugins ("without plugins", and the backup taken before an
+    /// import: the import keeps this computer's plugins).
+    static let withoutPlugins = portableComponents & ~pluginsComponent
+    /// Over this the export asks whether to take the plugins (dictionary.js ASK_PLUGINS_BYTES).
+    static let askPluginsBytes = 50 * 1024 * 1024
     /// settings/editor_backup.cc kBackupTimeoutMs: a large user lexicon takes a while to merge.
     static let timeout: TimeInterval = 60
+    /// macOS: the answer time of an export that takes more than askPluginsBytes of plugins, and of
+    /// an import of a backup over that size (gigabytes of plugins take longer than a minute).
+    static let largeTimeout: TimeInterval = 30 * 60
     /// The extension of a backup file.
     static let fileExtension = "zhiyi-backup"
     /// The longest path a request may carry (user_backup_control.cc, word_list_control.cc).

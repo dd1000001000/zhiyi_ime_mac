@@ -104,17 +104,17 @@ func registerGuideTests() {
         TestKit.expect(guide.isFirstRun)
         TestKit.expectEqual(guide.initialPage(arguments: ["app"]), .guide)
         TestKit.expectEqual(guide.initialPage(arguments: ["app", "--page", "keys"]), .keys)
-        TestKit.expectEqual(guide.initialPage(arguments: ["app", "--page", "bogus"]), .general)
+        TestKit.expectEqual(guide.initialPage(arguments: ["app", "--page", "bogus"]), .input)
         TestKit.expectEqual(guide.initialPage(arguments: ["app"]), .guide, "looking does not finish it")
         guide.finish()
         TestKit.expect(memory.finished && !guide.isFirstRun)
-        TestKit.expectEqual(guide.initialPage(arguments: ["app"]), .general)
+        TestKit.expectEqual(guide.initialPage(arguments: ["app"]), .input)
         TestKit.expectEqual(guide.initialPage(arguments: ["app", "--guide"]), .guide, "the installer's start")
         TestKit.expectEqual(guide.initialPage(arguments: ["app", "--page", "keys", "--guide"]), .guide)
         // Not inside an input method (a build directory, the fake backend): never by itself.
         let outside = recorder.controller(memory: InMemoryGuideMemory(), withQuery: false)
         TestKit.expect(!outside.isFirstRun)
-        TestKit.expectEqual(outside.initialPage(arguments: ["app"]), .general)
+        TestKit.expectEqual(outside.initialPage(arguments: ["app"]), .input)
         TestKit.expectEqual(outside.initialPage(arguments: ["app", "--guide"]), .guide)
         outside.refresh()
         TestKit.expectEqual(outside.state, .unknown)
@@ -147,6 +147,12 @@ func registerGuideTests() {
                   to: resources.appendingPathComponent("zh-Hans.lproj/InfoPlist.strings"))
         TestKit.expectEqual(InputMethodNames.displayName(bundle: bundle, language: "en-US"), "Zhiyi (Dev)")
         TestKit.expectEqual(InputMethodNames.displayName(bundle: bundle, language: "zh-CN"), "知意(开发)")
+        TestKit.expectEqual(InputMethodNames.displayName(bundle: bundle, language: "zh-TW"), "知意(开发)", "no zh-Hant.lproj: Simplified")
+        try! FileManager.default.createDirectory(at: resources.appendingPathComponent("zh-Hant.lproj"), withIntermediateDirectories: true)
+        writeFile("CFBundleName = \"知意(開發)\";\nCFBundleDisplayName = \"知意(開發)\";\n",
+                  to: resources.appendingPathComponent("zh-Hant.lproj/InfoPlist.strings"))
+        TestKit.expectEqual(InputMethodNames.displayName(bundle: bundle, language: "zh-TW"), "知意(開發)")
+        TestKit.expectEqual(InputMethodNames.displayName(bundle: bundle, language: "zh-CN"), "知意(开发)")
         let empty = makeTemporaryDirectory("noname")
         TestKit.expectEqual(InputMethodNames.displayName(bundle: empty, language: "en-US"), nil)
         let guide = GuideController(name: { InputMethodNames.displayName(bundle: empty, language: $0) })
@@ -178,9 +184,11 @@ func registerGuideTests() {
     TestKit.test("guide: the privacy switches are the Privacy page's, and the input log asks first") {
         let views = source("App/GuideViews.swift")
         let controls = scanControls(views)
+        // Windows 1.9.0 asks about the Profile page's statistics with them.
         TestKit.expectEqual(Dictionary(controls.map { ($0.title, $0.key ?? "?") }, uniquingKeysWith: { a, _ in a }),
-                            ["privacy.experience": "privacy.experience_program", "privacy.collect_input": "privacy.collect_input"])
-        TestKit.expectEqual(controls.count, 2)
+                            ["privacy.experience": "privacy.experience_program", "privacy.collect_input": "privacy.collect_input",
+                             "profile.enabled": "profile.enabled"])
+        TestKit.expectEqual(controls.count, 3)
         let dialogs = scanDialogs(views)
         TestKit.expectEqual(dialogs.map(\.title), ["privacy.input_confirm"])
         let turnOn = #"model.set("privacy.collect_input", .bool(true))"#

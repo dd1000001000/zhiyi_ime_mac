@@ -140,20 +140,34 @@ struct UIStrings: Sendable {
 
     /// `setting` is the value of ui.language: "auto" or a code. An available code is used as it
     /// is; "auto" (and a code that has no file) takes the first of the system's preferred
-    /// languages that has a file (the same code, or the same language in another region:
-    /// zh-Hans-CN, zh-TW -> zh-CN, en-GB -> en-US), else English.
+    /// languages that has a file (the same code; Chinese by script or region, as the Windows
+    /// program's ui_table_for_locale; else the same language in another region: en-GB -> en-US),
+    /// else English.
     static func resolveLanguage(setting: String, available: [UILanguage], systemLanguages: [String]) -> String {
         func has(_ code: String) -> Bool { available.contains { $0.code == code } }
         if setting != autoLanguage, has(setting) { return setting }
         for system in systemLanguages {
             if has(system) { return system }
+            if let table = chineseTable(for: system), has(table) { return table }
             let primary = primarySubtag(system)
-            // zh-Hans-CN and zh-Hant-TW: macOS spells the script, the files spell the region.
             if let match = available.first(where: { primarySubtag($0.code) == primary }) {
                 return match.code
             }
         }
         return fallbackLanguage
+    }
+
+    /// The Chinese table of a system language (ui_language.h ui_table_for_locale): Traditional
+    /// script, Taiwan, Hong Kong and Macau read zh-TW; other Chinese (zh-Hans-*, zh-CN, zh-SG)
+    /// reads zh-CN. macOS also lists Cantonese (yue-Hant-HK): it reads zh-TW, or zh-CN when
+    /// written in Simplified. nil: not Chinese.
+    static func chineseTable(for locale: String) -> String? {
+        if locale == "yue" || locale.hasPrefix("yue-") {
+            return locale.hasPrefix("yue-Hans") ? "zh-CN" : "zh-TW"
+        }
+        guard locale == "zh" || locale.hasPrefix("zh-") else { return nil }
+        let traditional = ["zh-TW", "zh-HK", "zh-MO", "zh-Hant"].contains { locale.hasPrefix($0) }
+        return traditional ? "zh-TW" : "zh-CN"
     }
 
     static func primarySubtag(_ code: String) -> String {

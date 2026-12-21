@@ -33,8 +33,9 @@ skin="/Library/Input Methods/ZhiyiIME.app/Contents/Helpers/zhiyi-skin"
 - `@light` and `@dark` are the built-in looks. A skin is one look, with no light / dark choice
   (choosing it sets the candidate window's mode to its `base`).
 - Where a skin gives spacing and sizes, they win over yours; the font size stays your setting.
-- Backups do not include the skins folder: copy it yourself when moving to another computer. When
-  the chosen skin is missing, the built-in theme is used.
+- The export on the Dictionary page takes the skins you installed (the skin folders in `skins`);
+  importing keeps a skin this computer already has under the same id. When the chosen skin is
+  missing, the built-in theme is used.
 - Pictures in a skin may be under copyright; check where they come from before sharing or using them.
 
 ## Making a skin

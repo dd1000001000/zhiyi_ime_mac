@@ -7,6 +7,7 @@
 #include <string>
 
 #include <cxxime/user_backup.h>
+#include <cxxime/user_backup_control.h>
 
 class ConfigWriteCoordinator;
 class SessionManager;
@@ -18,7 +19,8 @@ class SessionManager;
 // reads the user data and writes an archive (with a flush to the disk on macOS), an import waits
 // for the configuration writer thread (ConfigWriteCoordinator::submit, which reloads the
 // dictionaries the new settings need) and merges the data through SessionManager, which takes
-// the session locks one at a time. Two requests may overlap; nothing is held across a request.
+// the session locks one at a time. Two requests may overlap; nothing is held across a request,
+// but imports run one at a time (they share the staging folder <user data>/.backup-staging).
 // On macOS the error codes in the result are errno values (ENOENT, EILSEQ, EACCES, ...).
 class UserBackupService {
 public:
@@ -29,6 +31,9 @@ public:
 private:
     bool export_backup(const std::wstring& path, std::uint32_t components,
                        cxxime::UserBackupSummary* summary, unsigned long* error);
+    // The import after the request was read; the folders' files are unpacked to `staging`.
+    void import_backup(const std::wstring& path, cxxime::UserBackupControlRequest* request,
+                       const std::wstring& staging, cxxime::UserBackupControlResult* result);
 
     SessionManager* session_manager_;
     ConfigWriteCoordinator* config_writer_;

@@ -9,7 +9,7 @@ import SwiftUI
 @MainActor
 func registerBindingTests() {
     // fuzzy.js: only the list chooses a region; checking the pairs by hand until they are a region's
-    // still shows Custom (FuzzyPage passes each change to FuzzySelection.manual).
+    // still shows Custom (the fuzzy box passes each change to FuzzySelection.manual).
     TestKit.test("bindings: pairs checked by hand show Custom, even when they make a region") {
         let f = await Fixture.make()
         let selection = FuzzySelection()
@@ -24,8 +24,9 @@ func registerBindingTests() {
         TestKit.expectEqual(Set(f.model.stringList("engine.fuzzy_groups")), Set(southwest))
         TestKit.expectEqual(selection.shown(groups: f.model.stringList("engine.fuzzy_groups"), presets: []), .custom)
         TestKit.expectEqual(FuzzyRules.choice(for: southwest, presets: []), .region(0), "the list itself would name it")
-        let page = readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/FuzzyPage.swift")
-        TestKit.expect(page.contains("{ selection.manual($0) }") && page.contains("FuzzyPresetSection(selection: selection)"))
+        // Each pinyin method's fuzzy box (InputPanels.swift, Windows 1.9.0) does the same over its path.
+        let page = readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/InputPanels.swift")
+        TestKit.expect(page.contains("{ selection.manual($0) }") && page.contains("selection.choose(choice, groups:"))
     }
 
     TestKit.test("bindings: a switch, a choice and a number read the document and write through the checks") {

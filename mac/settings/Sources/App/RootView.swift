@@ -37,6 +37,9 @@ struct SettingsRootView: View {
                 }
             }
         }
+        // What Traditional data the input method has, at the start: the setup guide, About and the
+        // search need it before the Languages & input page is opened.
+        .task { await files.input.loadAvailability() }
         .environment(\.searchTarget, router.target)
         // Light or dark as General > Settings window theme says, also for its questions and panels.
         .onChange(of: model.windowLook, initial: true) { _, look in
@@ -64,25 +67,31 @@ struct SettingsRootView: View {
         .environmentObject(files.skins)
         .environmentObject(files.guide)
         .environmentObject(files.diagnostics)
+        .environmentObject(files.input)
+        .environmentObject(files.tables)
+        .environmentObject(files.profile)
         .environmentObject(router)
         .frame(minWidth: 720, minHeight: 480)
         .glassWindow()
         .navigationTitle(text.tr("window.title"))
     }
 
-    /// The rows a search result may name that are not on their page as things are.
+    /// The rows a search result may name that are not on their page as things are: the rows of
+    /// Traditional's methods and About's data sources while their data is not installed (search.js
+    /// leaves them out).
     private func hiddenRows() -> Set<String> {
-        var hidden: Set<String> = []
-        if !model.bool("advanced.aux_code") { hidden.insert("aux-scheme") }
+        var hidden = InputPlaces.hiddenAnchors(files.input.availability)
+        // About's data sources card is shown with Traditional's data only (about.js).
+        if !files.input.availability.hantReady { hidden.insert("about-data") }
         return hidden
     }
 
     @ViewBuilder
     func pageView(_ page: SettingsPage) -> some View {
         switch page {
+        case .input: InputPage()
         case .general: GeneralPage()
         case .skin: SkinPage()
-        case .fuzzy: FuzzyPage()
         case .keys: KeysPage()
         case .dictionary: DictionaryPage()
         case .wordlists: WordListsPage()
@@ -91,6 +100,7 @@ struct SettingsRootView: View {
         case .learning: LearningPage()
         case .models: ModelsPage()
         case .advanced: AdvancedPage()
+        case .profile: ProfilePage()
         case .privacy: PrivacyPage()
         case .about: AboutPage()
         case .update: UpdatePage()

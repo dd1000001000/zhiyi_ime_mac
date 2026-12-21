@@ -27,7 +27,9 @@
 //       prints "ready <epoch> <revision>", then reads commands, one per line, on stdin:
 //         publish <json>       the configuration changed elsewhere: publish_snapshot
 //         dump                 prints "config <json>"
-//         counts               prints "counts lexicon=<n> clear_pinyin=<n> clear_wubi=<n> patches=<n>"
+//         counts               prints "counts lexicon=<n> clear_pinyin=<n> clear_wubi=<n> clear_profile=<n>
+//                              patches=<n>" (clear_profile: clear_profile_stats with the kind and
+//                              resource lexicon_control.cc decode_lexicon_request asks for)
 //         lexicon-fail <code>  lexicon results say "failed" with this error code from now on
 //         features             prints "features wordlist" (+ " backup" when the backup codec was
 //                              built: it needs shared/include on the include path)
@@ -130,6 +132,7 @@ struct State {
     int lexicon_requests = 0;
     int clear_pinyin = 0;
     int clear_wubi = 0;
+    int clear_profile = 0;
     int patches = 0;
     unsigned long lexicon_fail = 0;
     std::vector<cxxime::WordListInfo> lists;
@@ -541,6 +544,10 @@ int serve(const std::string& socket_path, const std::string& initial) {
                         if (kind == "pinyin") ++state.clear_pinyin;
                         if (kind == "wubi") ++state.clear_wubi;
                     }
+                    if (operation == "clear_profile_stats" && fail == 0 && request.value("kind", "") == "pinyin" &&
+                        request.value("resource", "") == "user_lexicon") {
+                        ++state.clear_profile;
+                    }
                 }
                 json result = {{"operation", operation.empty() ? "unknown" : operation},
                                {"succeeded", fail == 0},
@@ -600,7 +607,8 @@ int serve(const std::string& socket_path, const std::string& initial) {
         } else if (line == "counts") {
             std::lock_guard<std::mutex> lock(state.mutex);
             std::cout << "counts lexicon=" << state.lexicon_requests << " clear_pinyin=" << state.clear_pinyin
-                      << " clear_wubi=" << state.clear_wubi << " patches=" << state.patches << std::endl;
+                      << " clear_wubi=" << state.clear_wubi << " clear_profile=" << state.clear_profile
+                      << " patches=" << state.patches << std::endl;
         } else if (line.rfind("lexicon-fail ", 0) == 0) {
             std::lock_guard<std::mutex> lock(state.mutex);
             state.lexicon_fail = std::strtoul(line.c_str() + 13, nullptr, 10);

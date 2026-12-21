@@ -38,7 +38,7 @@ struct BackupSection: View {
             HintText(text.tr("backup.hint"))
                 .searchAnchor("backup")
             HStack {
-                Button(text.tr("backup.export")) { chooseExportFile() }
+                Button(text.tr("backup.export")) { startExport() }
                 Button(text.tr("backup.import")) { chooseBackupToImport() }
                 if backup.busy {
                     ProgressView().controlSize(.small)
@@ -47,6 +47,11 @@ struct BackupSection: View {
             }
             .disabled(backup.busy)
         }
+        .alert(prompt.title, isPresented: shows(.askPlugins), actions: {
+            Button(text.tr("backup.plugins_with")) { exportChoosing(plugins: true) }
+            Button(text.tr("backup.plugins_without")) { exportChoosing(plugins: false) }
+            Button(text.tr("button.cancel"), role: .cancel) { backup.prompt = nil }
+        }, message: { Text(prompt.message) })
         .alert(prompt.title, isPresented: shows(.confirmImport), actions: {
             Button(text.tr("mac.backup.import_button")) { backup.confirmImport() }
             Button(text.tr("button.cancel"), role: .cancel) { backup.cancelImport() }
@@ -72,10 +77,11 @@ struct BackupSection: View {
         }, message: { Text(prompt.message) })
     }
 
-    private enum Kind { case confirmImport, backupFirst, exported, imported, packsMissing, failed }
+    private enum Kind { case askPlugins, confirmImport, backupFirst, exported, imported, packsMissing, failed }
 
     private func kind(of prompt: BackupController.Prompt) -> Kind {
         switch prompt {
+        case .askPlugins: return .askPlugins
         case .confirmImport: return .confirmImport
         case .backupFirst: return .backupFirst
         case .exported: return .exported
@@ -102,10 +108,11 @@ struct BackupSection: View {
 
     private var prompt: PromptText {
         switch backup.prompt {
+        case let .askPlugins(size)?: return PromptText(text.format("backup.plugins_size", named: ["size": size]))
         case let .confirmImport(question)?: return PromptText(question.resolve(text.strings))
         case .backupFirst?: return PromptText(text.tr("backup.backup_first"))
         case let .exported(path)?: return PromptText(text.format("backup.exported", named: ["path": path]))
-        case .imported?: return PromptText(text.tr("backup.imported"))
+        case .imported?: return PromptText(backup.importedMessage.resolve(text.strings))
         case let .packsMissing(question)?: return PromptText(question.resolve(text.strings))
         case let .failed(reason)?: return PromptText(reason.resolve(text.strings))
         case nil: return PromptText("")
@@ -125,6 +132,22 @@ struct BackupSection: View {
             panel.allowedContentTypes = [type]
         }
         return panel
+    }
+
+    /// Export…: the plugins question first when they are big (BackupController.beginExport), else
+    /// the save dialog.
+    private func startExport() {
+        Task {
+            if await backup.beginExport() { chooseExportFile() }
+        }
+    }
+
+    /// The plugins question answered: it is left first, then the save dialog.
+    private func exportChoosing(plugins: Bool) {
+        backup.choosePlugins(plugins)
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated { chooseExportFile() }
+        }
     }
 
     private func chooseExportFile() {

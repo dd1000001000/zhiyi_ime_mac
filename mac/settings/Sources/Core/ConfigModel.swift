@@ -105,13 +105,25 @@ final class ConfigModel: ObservableObject {
     }
 
     /// The patch the next save will send, nil when the window and the backend agree. The switch
-    /// keys go together (SwitchKeys.completing), and so do the numbers of the text before the caret
-    /// (ModelRules.completing).
+    /// keys go together (SwitchKeys.completing), so do the numbers of the text before the caret
+    /// (ModelRules.completing), and so do the languages and the input methods (InputMethods.completing).
     var pendingPatch: JSONValue? {
-        MergePatch.diff(from: confirmed, to: document).map {
-            ModelRules.completing(SwitchKeys.completing($0, from: document), from: document)
+        var patch = MergePatch.diff(from: confirmed, to: document).map {
+            InputMethods.completing(ModelRules.completing(SwitchKeys.completing($0, from: document), from: document),
+                                    from: document)
         }
+        // Values written even though the snapshot already shows them (setPunctuationKeys).
+        for path in forced.sorted(by: { $0.joined(separator: ".") < $1.joined(separator: ".") }) {
+            guard let value = document.value(at: path) else { continue }
+            patch = (patch ?? .object([:])).setting(path, to: value)
+        }
+        return patch
     }
+
+    /// Paths the next save sends whatever the snapshot says: Traditional's punctuation list while
+    /// it only follows Simplified's (the snapshot has it, the user's file does not). A failed save
+    /// drops them with the edit it carried.
+    private var forced: Set<[String]> = []
     var hasUnsavedChanges: Bool { pendingPatch != nil }
 
     // MARK: Loading
@@ -214,6 +226,35 @@ final class ConfigModel: ObservableObject {
         return true
     }
 
+    /// Writes the Languages & input page's state (Core/InputRules.swift) as one edit: the methods
+    /// whole when they changed, and the method in use of each language. False, and nothing changes,
+    /// when nothing is loaded.
+    @discardableResult
+    func writeInput(_ state: InputState, before: InputState) -> Bool {
+        guard loadState == .ready else { return false }
+        let next = state.writing(to: document, comparedWith: before)
+        guard next != document else { return true }
+        document = next
+        scheduleSave()
+        return true
+    }
+
+    /// Writes the setup guide's languages and input methods as one edit: FirstRunLanguages.applying
+    /// over the document, so "languages", "methods" and "shape_tables" go whole, made from the
+    /// settings as the engine reads them now (an upgrading user's old flat keys stay what they
+    /// mean). False, and nothing changes, when nothing is loaded, the choice is incomplete or the
+    /// settings have languages already (set in Settings or by an earlier guide: they stay).
+    @discardableResult
+    func writeFirstRun(_ choice: FirstRunChoice, withHant: Bool) -> Bool {
+        guard loadState == .ready, FirstRunLanguages.needed(document: document),
+              let next = FirstRunLanguages.applying(choice, withHant: withHant, to: document) else { return false }
+        if next != document {
+            document = next
+            scheduleSave()
+        }
+        return true
+    }
+
     /// Writes what choosing a row of the Models page, a translation or voice switch, or a fallback
     /// says (ModelRules) as one edit, with none of the rules by which single controls move other keys
     /// (ModelRules is the one source of them). False, and nothing changes, when a value is not one the page may write or nothing is
@@ -298,14 +339,21 @@ final class ConfigModel: ObservableObject {
         return true
     }
 
-    /// Replaces punctuation.keys and schedules the save. Not a key of ConfigSchema (no control has
-    /// it): the list is composed by the punctuation table (Core/PunctuationLogic.swift), which keeps
-    /// in it what the engine does not report. False, and nothing changes, when nothing is loaded.
+    /// Replaces a language's punctuation list (punctuation.keys, punctuation.zh_hant.keys,
+    /// punctuation.en.keys) and schedules the save; `hant` also writes Traditional's list (its
+    /// first write, while it still follows Simplified's). Not keys of ConfigSchema (no control has
+    /// them): the lists are composed by the punctuation table (Core/PunctuationLogic.swift), which
+    /// keeps in them what the engine does not report. False, and nothing changes, when nothing is
+    /// loaded.
     @discardableResult
-    func setPunctuationKeys(_ items: [JSONValue]) -> Bool {
+    func setPunctuationKeys(_ items: [JSONValue], language: InputLanguage = .hans, hant: [JSONValue]? = nil) -> Bool {
         guard loadState == .ready else { return false }
-        let next = document.setting(["punctuation", "keys"], to: .array(items))
-        guard next != document else { return true }
+        var next = document.setting(Punctuation.path(language), to: .array(items))
+        if let hant, language != .hant { next = next.setting(Punctuation.path(.hant), to: .array(hant)) }
+        // The snapshot shows Traditional's list even before the file has it: it is written anyway.
+        let force = hant != nil || language == .hant
+        if force { forced.insert(Punctuation.path(.hant)) }
+        guard next != document || force else { return true }
         document = next
         scheduleSave()
         return true
@@ -367,6 +415,7 @@ final class ConfigModel: ObservableObject {
         firstEditAt = nil
         isSaving = true
         sentBase = document
+        forced = []
         inFlight = Task { @MainActor [weak self] in
             await self?.save(patch)
         }

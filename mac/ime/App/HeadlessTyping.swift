@@ -18,7 +18,11 @@
 //   {select:N}                               a click on the Nth candidate (from 1) of the window
 //   {menu:NAME}                              a choice of the input method's menu: pinyin, wubi,
 //                                            shuangpin, chinese, english, englishwords,
-//                                            cpunct, epunct, full, half
+//                                            cpunct, epunct, full, half, and those of issue #62:
+//                                            traditional, englishletters, zhuyin, jyutping,
+//                                            cangjie5, cangjie3, quick3, array30 (Traditional's
+//                                            items do something only where the settings tick
+//                                            Traditional and its data is there)
 //   {wait:gloss}                             waits (at most 60 s, running the main run loop, as
 //                                            the input method does between keys) until every row of
 //                                            the window that holds a letter (Chinese characters
@@ -307,6 +311,9 @@ private let menuCommands: [String: MenuCommand] = [
     "pinyin": .pinyin, "wubi": .wubi, "shuangpin": .shuangpin,
     "chinese": .chinese, "english": .english, "englishwords": .englishWords,
     "cpunct": .chinesePunct, "epunct": .englishPunct, "full": .fullShape, "half": .halfShape,
+    "traditional": .traditional, "englishletters": .englishLetters, "zhuyin": .zhuyin,
+    "jyutping": .jyutping, "cangjie5": .cangjie5, "cangjie3": .cangjie3, "quick3": .quick3,
+    "array30": .array30,
 ]
 
 /// kVK codes by position on a US keyboard.
@@ -551,10 +558,12 @@ enum HeadlessTyping {
 
     /// The switch states (Chinese, width, punctuation) are shared by every session of the process, so
     /// a case that toggles one would change the next: every case starts from Chinese, half width,
-    /// Chinese punctuation.
+    /// Chinese punctuation. A case left in Traditional (issue #62) goes back to Simplified first:
+    /// Simplified's input mode and pinyin style are the ones put back.
     private static func resetSwitchStates(_ host: ServiceHost) {
         guard let session = host.makeSession() else { return }
         defer { session.end() }
+        if session.status().imeStatus.traditional { _ = session.setLanguage(.simplified) }
         let status = session.status().imeStatus
         let before = settingsApplied
         defer { if status.inputMode != .pinyin || status.pinyinStyle != .full { waitForSettings(after: before) } }

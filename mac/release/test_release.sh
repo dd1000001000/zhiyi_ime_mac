@@ -186,6 +186,56 @@ expect "empty folders are taken" fetch "$scratch/u6" "$scratch/pins-gloss" gloss
 expect "... and its own folders again on the next run" fetch "$scratch/u6" "$scratch/pins-gloss" glossary
 expect "... with the glossary there" cmp "$served/zh-en.v2.gloss" "$scratch/u6/glossary/zh-en.v2.gloss"
 
+# The hant part: the sources of the Traditional shape tables, made-up files under the real names,
+# laid out as data/tools/build_builtin_tables.py reads them.
+hant_names="cangjie5.dict.yaml cangjie5.base.dict.yaml cangjie5.stem.dict.yaml cangjie5.extended.dict.yaml cangjie3.txt quick3.txt array30_main.dict.yaml array30_phrases.dict.yaml"
+for name in $hant_names; do
+    printf 'made up %s' "$name" >"$served/$name"
+    pin_line "$name" "$served/$name"
+done >"$scratch/pins-hant"
+# laid_out CACHE: every file build_builtin_tables.TABLES names is under CACHE/tables/<repository>/,
+# with the bytes served under its name.
+laid_out() {
+    /usr/bin/python3 -I - "$root/data/tools" "$1/tables" "$served" <<'PY'
+import filecmp, os, sys
+sys.path.insert(0, sys.argv[1])
+from build_builtin_tables import TABLES
+for table in TABLES.values():
+    names = set(table["files"]) | ({table["encoder_file"]} if table.get("encoder_file") else set())
+    for name in names:
+        path = os.path.join(sys.argv[2], table["repository"], name)
+        if not os.path.isfile(path) or not filecmp.cmp(path, os.path.join(sys.argv[3], name), shallow=False):
+            sys.exit("not laid out: " + path)
+PY
+}
+expect "the hant part fetches the table sources" fetch "$scratch/h1" "$scratch/pins-hant" hant
+expect "... laid out as build_builtin_tables.py reads them" laid_out "$scratch/h1"
+expect "... in folders that carry the marker of this script" test -f "$scratch/h1/tables/.zhiyi-fetch-inputs" -a -f "$scratch/h1/tables/rime-cangjie/.zhiyi-fetch-inputs" -a -f "$scratch/h1/tables/ibus-table-chinese/.zhiyi-fetch-inputs" -a -f "$scratch/h1/tables/rime-array/.zhiyi-fetch-inputs"
+expect "... with the times of the checked downloads (the dictionaries' stamp reads them)" test "$(stat -f %m "$scratch/h1/tables/rime-array/array30_main.dict.yaml")" = "$(stat -f %m "$scratch/h1/downloads/array30_main.dict.yaml")"
+expect "... and again on the next run" fetch "$scratch/h1" "$scratch/pins-hant" hant
+cp "$served/quick3.txt" "$scratch/good-quick3"
+printf 'MADE UP quick3.txt' >"$served/quick3.txt" # same size, other bytes
+expect "a table source with other bytes is refused" refused "$scratch/h2" "$scratch/pins-hant" hant
+expect "... and no tables folder is left" test ! -e "$scratch/h2/tables"
+expect "... nor the file" test ! -e "$scratch/h2/downloads/quick3.txt"
+cp "$scratch/good-quick3" "$served/quick3.txt"
+theirs "$scratch/h3/tables/rime-array/mine"
+expect "a table folder it did not make is refused" refused "$scratch/h3" "$scratch/pins-hant" hant
+expect "... and left as it was" kept "$scratch/h3/tables/rime-array/mine"
+# A folder or file of someone's own next to the three, in a tables folder this script made: refused,
+# and nothing in it removed.
+expect "control: a tables folder of this script's" fetch "$scratch/h4" "$scratch/pins-hant" hant
+theirs "$scratch/h4/tables/my-own-tables/mine"
+theirs "$scratch/h4/tables/notes.txt"
+expect "an unknown folder in the tables folder is refused" refused "$scratch/h4" "$scratch/pins-hant" hant
+expect "... and left as it was, with the file next to it" test "$(kept "$scratch/h4/tables/my-own-tables/mine" && kept "$scratch/h4/tables/notes.txt" && echo yes)" = yes
+expect "... and the table sources too" laid_out "$scratch/h4"
+rm -rf "$scratch/h4/tables/my-own-tables"
+expect "an unknown file alone in it is refused too" refused "$scratch/h4" "$scratch/pins-hant" hant
+expect "... and left" kept "$scratch/h4/tables/notes.txt"
+rm -f "$scratch/h4/tables/notes.txt"
+expect "without them it runs again" fetch "$scratch/h4" "$scratch/pins-hant" hant
+
 # The model: scripts/fetch_model.py writes a file before it checks it. A copy of fetch_inputs.sh
 # with, as its fetch_model.py, the real one with made-up pins and a stand-in for the download.
 tree="$scratch/model-tree"
@@ -201,6 +251,8 @@ with open(os.environ["REAL_FETCH_MODEL"], encoding="utf-8") as f:
     exec(compile(f.read().replace('if __name__ == "__main__":', "if False:"), os.environ["REAL_FETCH_MODEL"], "exec"))
 FILES = {name: sha256(os.path.join(os.environ["GOOD"], name)) for name in FILES}
 NGRAM_SHA256 = sha256(os.path.join(os.environ["GOOD"], NGRAM_FILE))
+HANT_NGRAM_SHA256 = sha256(os.path.join(os.environ["GOOD"], HANT_NGRAM_FILE))
+HANT_NGRAM_ZIP_SHA256 = sha256(os.path.join(os.environ["GOOD"], HANT_NGRAM_ASSET))
 urllib.request.urlopen = lambda url, timeout=None: open(os.path.join(os.environ["SERVED"], url.rsplit("/", 1)[1]), "rb")
 if __name__ == "__main__":
     sys.exit(fetch())
@@ -214,6 +266,16 @@ serve_model() { # every file as pinned
     done
     printf 'made up n-gram' >"$model_good/zh.ngram"
     serve_ngram "$model_good/zh.ngram"
+    printf 'made up Traditional n-gram' >"$model_good/zh-Hant-free.ngram"
+    hant_zip "$model_good/zhiyi-ngram-zh-Hant-1024.zip" "$model_good/zh-Hant-free.ngram"
+    cp "$model_good/zhiyi-ngram-zh-Hant-1024.zip" "$model_served/"
+}
+hant_zip() { # zip, file stored in it as zh-Hant.ngram
+    /usr/bin/python3 -I -c '
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    z.write(sys.argv[2], "zh-Hant.ngram")
+' "$1" "$2"
 }
 serve_ngram() { # file served as zh.ngram
     /usr/bin/python3 -I -c '
@@ -232,13 +294,15 @@ nothing_unverified() { # nothing under a name the build reads that is not the pi
     for name in $model_files; do
         [ ! -e "$tree/models/laya/$name" ] || cmp -s "$tree/models/laya/$name" "$model_good/$name" || return 1
     done
-    [ ! -e "$tree/models/ngram/zh.ngram" ] || cmp -s "$tree/models/ngram/zh.ngram" "$model_good/zh.ngram"
+    [ ! -e "$tree/models/ngram/zh.ngram" ] || cmp -s "$tree/models/ngram/zh.ngram" "$model_good/zh.ngram" || return 1
+    [ ! -e "$tree/models/ngram/zh-Hant-free.ngram" ] || cmp -s "$tree/models/ngram/zh-Hant-free.ngram" "$model_good/zh-Hant-free.ngram"
 }
 no_staging() { [ -z "$(find "$tree/models" -name '.fetch-*')" ]; }
 all_there() {
     local name
     for name in $model_files; do cmp -s "$tree/models/laya/$name" "$model_good/$name" || return 1; done
-    cmp -s "$tree/models/ngram/zh.ngram" "$model_good/zh.ngram"
+    cmp -s "$tree/models/ngram/zh.ngram" "$model_good/zh.ngram" &&
+        cmp -s "$tree/models/ngram/zh-Hant-free.ngram" "$model_good/zh-Hant-free.ngram"
 }
 serve_model
 printf 'not the tokenizer' >"$model_served/tokenizer.json"
@@ -252,11 +316,17 @@ rm -rf -- "${tree:?}/models"
 expect "an n-gram with other content is refused" model_refused
 expect "... and is not left where a build reads it" nothing_unverified
 serve_model
+printf 'not the Traditional n-gram' >"$scratch/other-hant.ngram"
+hant_zip "$model_served/zhiyi-ngram-zh-Hant-1024.zip" "$scratch/other-hant.ngram"
+rm -rf -- "${tree:?}/models"
+expect "a Traditional n-gram archive with other content is refused" model_refused
+expect "... and nothing of it is left where a build reads it" test ! -e "$tree/models/ngram/zh-Hant-free.ngram"
+serve_model
 rm -rf -- "${tree:?}/models"
 mkdir -p "$tree/models/laya"
 echo old >"$tree/models/laya/rl_agent_config.json"
-expect "the pinned model and n-gram are accepted" fetch_model
-expect "... and are in models/laya and models/ngram" all_there
+expect "the pinned model and n-grams are accepted" fetch_model
+expect "... and are in models/laya and models/ngram (zh.ngram, zh-Hant-free.ngram)" all_there
 expect "... the files of earlier models are gone, as fetch_model.py removes them" test ! -e "$tree/models/laya/rl_agent_config.json" -a -z "$(find "$tree/models" -name '*.unverified')"
 expect "... and nothing else is left" no_staging
 mv "$model_served" "$scratch/model-served-off"
@@ -267,13 +337,62 @@ expect "a wrong file already there and a failed download are refused" model_refu
 expect "... and the wrong file is no longer under its name" nothing_unverified
 expect "... but kept aside" test -f "$tree/models/laya/next_rows.json.unverified"
 expect "... while the right ones stay" cmp "$tree/models/laya/tokenizer.json" "$model_good/tokenizer.json"
+# fetch_model.py itself: an n-gram whose archive is the pinned one but whose member is not (its pin
+# changed here) is never written under its name, not even for a moment, and no temporary file is left.
+member_refused() { # folder, function, pin name
+    mkdir -p "$1"
+    GOOD="$model_good" SERVED="$model_served" REAL_FETCH_MODEL="$root/scripts/fetch_model.py" \
+        /usr/bin/python3 -I -B - "$tree/scripts/fetch_model.py" "$1" "$2" "$3" <<'PY'
+import runpy, sys
+script, folder, function, pin = sys.argv[1:5]
+module = runpy.run_path(script, run_name="stand_in")[function].__globals__
+module["NGRAM_DEST"] = folder
+module[pin] = "0" * 64
+sys.exit(0 if module[function]() == 1 else 2)
+PY
+}
+serve_model
+expect "fetch_model.py: a Traditional n-gram member that does not match is refused" member_refused "$scratch/member-hant" fetch_hant_ngram HANT_NGRAM_SHA256
+expect "... and nothing is written in its folder" test -z "$(ls -A "$scratch/member-hant")"
+expect "fetch_model.py: so is an n-gram member that does not match" member_refused "$scratch/member-zh" fetch_ngram NGRAM_SHA256
+expect "... and nothing is written in its folder either" test -z "$(ls -A "$scratch/member-zh")"
 
 # The real pins are well formed: four fields, a SHA-256, a size, https.
 expect "inputs.pins is well formed" awk '
     /^#/ || NF == 0 { next }
     NF != 4 || length($2) != 64 || $2 ~ /[^0-9a-f]/ || $3 !~ /^[1-9][0-9]*$/ || $4 !~ /^https:\/\// || seen[$1]++ { bad = 1 }
     { n++ }
-    END { exit bad || n != 5 }' "$here/inputs.pins"
+    END { exit bad || n != 13 }' "$here/inputs.pins"
+# ... and the eight sources of the Traditional tables carry the SHA-256 of Windows' deps.lock.json
+# (group hant, v1.9.0), copied here so that a changed pin is noticed.
+hant_pinned() {
+    local line
+    for line in \
+        "cangjie5.dict.yaml 1514afcfb56dc347db596a6602c8dfefee798fa504e35d10eaa1e11536648d3a" \
+        "cangjie5.base.dict.yaml 0b7a801720bbf04cea06c55577c159e2e67b9bbb763bf00026a8520497772799" \
+        "cangjie5.stem.dict.yaml a15208351dbc33d5ade8d16ece75907ef2a7310e3962f4e54003dab9bbd49b8a" \
+        "cangjie5.extended.dict.yaml a6a0b06427c599d9fa7fc1e02a618bf234eb1dc9fc9b6b92f3292fc02213b3cd" \
+        "cangjie3.txt a42088dd77ca37121988e51ea586dfbae90f954f2380348f55af3440c46f9a79" \
+        "quick3.txt ec1f606cf0a6569e5b4a20dd128f5cf7291fa69774c2214e797a9d76507209c2" \
+        "array30_main.dict.yaml 92dc90f1a6bab7f9af2cc68bbf94b55d878ff54cde43bec98b498108ba7a00a4" \
+        "array30_phrases.dict.yaml 5346d3be27a518569e6305ea601aa3ec17d98c3795136daeacf1c8e60682374d"; do
+        [ "$(awk -v n="${line% *}" '$1 == n { print $1 " " $2 }' "$here/inputs.pins")" = "$line" ] || return 1
+    done
+}
+expect "the table sources are pinned as Windows pins them" hant_pinned
+hant_ngram_pinned() {
+    /usr/bin/python3 -I - "$root/scripts/fetch_model.py" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("fetch_model", sys.argv[1])
+model = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(model)
+assert model.HANT_NGRAM_ZIP_SHA256 == "c3e26b75450e5374accebb42162926db3b6af6b235c08ef1bb8c354a6ba3d5ca"
+assert model.HANT_NGRAM_SHA256 == "d13f8840572599855cd8778fe3c7b6754a87908a22198baace25f9c35c6b1fb8"
+assert model.HANT_NGRAM_URL.startswith("https://github.com/dd1000001000/zhiyi_models/releases/download/ngram-ml-1024/")
+assert (model.HANT_NGRAM_FILE, model.HANT_NGRAM_MEMBER) == ("zh-Hant-free.ngram", "zh-Hant.ngram")
+PY
+}
+expect "the Traditional n-gram is pinned in fetch_model.py as Windows pins it" hant_ngram_pinned
 
 # ---- build_release.sh ----------------------------------------------------------------------------
 # These stop before anything is fetched, built or removed. Each must stop for its own reason: the
@@ -298,7 +417,7 @@ mkdir -p "$rel/mac/release" "$rel/mac/package" "$rel/mac/ime/Tests/headless" "$r
 cp "$here/build_release.sh" "$here/check_signature.sh" "$here/inputs.pins" "$rel/mac/release/"
 cp "$root/mac/package/product_env.sh" "$rel/mac/package/"
 echo 1.2.3 >"$rel/VERSION"
-printf 'CHANNEL=dev\ndev.PRODUCT_NAME=Made\nrelease.PRODUCT_NAME=MadeRelease\nrelease.SOURCE_URL=https://example.invalid/source\n' >"$rel/mac/package/product.env"
+printf 'CHANNEL=dev\nCOMMON.DATA_SUBDIR=data\ndev.PRODUCT_NAME=Made\nrelease.PRODUCT_NAME=MadeRelease\nrelease.SOURCE_URL=https://example.invalid/source\n' >"$rel/mac/package/product.env"
 printf 'CHANNEL=dev\ndev.PRODUCT_NAME=FromTheEnvironment\n' >"$scratch/other.env"
 stand_in() { # file: a shell script from stdin
     { echo '#!/bin/bash'; echo 'set -eu'; cat; } >"$1"
@@ -311,6 +430,8 @@ echo made >"$1/llama.cpp-b11480/CMakeLists.txt"
 /usr/bin/tar -czf "$1/downloads/llama.cpp-b11480.tar.gz" -C "$1" llama.cpp-b11480
 for name in laya.feather.onnx next_rows.json tokenizer.json unified_vocab.json; do echo made >"$root/models/laya/$name"; done
 echo made >"$root/models/ngram/zh.ngram"
+echo made >"$root/models/ngram/zh-Hant-free.ngram"
+mkdir -p "$1/tables"
 FAKE
 : >"$rel/scripts/llama_server_pos/apply_patch.py"
 stand_in "$rel/scripts/llama_server_pos/build_macos.sh" <<'FAKE'
@@ -321,10 +442,17 @@ stand_in "$rel/mac/package/build_app.sh" <<'FAKE'
 env >"$ZHIYI_APP_DIR.env"
 name=$("$(dirname "$0")/product_env.sh" get PRODUCT_NAME)
 app="$ZHIYI_APP_DIR/$name.app/Contents"
-mkdir -p "$app/Resources/laya" "$app/Resources/ngram" "$app/Frameworks" "$app/Helpers/ZhiyiSettings.app"
-for file in Resources/laya/laya.feather.onnx Resources/ngram/zh.ngram Frameworks/libonnxruntime.dylib Helpers/zhiyi-asr-worker Helpers/zhiyi-plugin-guard Helpers/zhiyi-skin Helpers/zhiyi-scheme; do
+mkdir -p "$app/Resources/laya" "$app/Resources/ngram" "$app/Frameworks" "$app/Helpers/ZhiyiSettings.app" \
+    "$app/Resources/data/tables" "$app/Resources/data/opencc"
+for file in Resources/laya/laya.feather.onnx Resources/ngram/zh.ngram Resources/ngram/zh-Hant.ngram \
+    Resources/data/pinyin-hant.dict.bin Resources/data/tables/cangjie5.dict.bin Resources/data/jyutping.dict.bin \
+    Resources/data/zhuyin-tones.bin Resources/data/opencc/STPhrases.txt \
+    Frameworks/libonnxruntime.dylib Helpers/zhiyi-asr-worker Helpers/zhiyi-plugin-guard Helpers/zhiyi-skin Helpers/zhiyi-scheme \
+    Helpers/zhiyi-table; do
     echo made >"$app/$file"
 done
+# FAKE_LEAVE_OUT: a part of the app this stand-in does not make.
+[ -z "${FAKE_LEAVE_OUT:-}" ] || rm -f "$app/$FAKE_LEAVE_OUT"
 cp "$ZHIYI_LLAMA_SERVER" "$app/Helpers/llama-server"
 /usr/bin/plutil -create xml1 "$app/Info.plist"
 /usr/bin/plutil -insert CFBundleVersion -string 7 "$app/Info.plist"
@@ -373,8 +501,14 @@ expect "build_release.sh runs to the end with stand-ins ($(tail -n 1 "$scratch/r
 out="$rel/build-mac/release"
 expect "ZHIYI_PRODUCT_ENV does not choose what is built" test -f "$out/dist/Made-v1.2.3.pkg"
 expect "... and does not reach the build" bash -c '[ -s "$1" ] && ! grep -q "^ZHIYI_PRODUCT_ENV=" "$1"' _ "$out/stage.env"
+expect "build_app.sh must build the Traditional data, from the fetched table sources, with the Traditional n-gram" bash -c '
+    grep -q -x "ZHIYI_REQUIRE_HANT=1" "$1" && grep -q -x "ZHIYI_TABLE_SOURCES=$2/cache/tables" "$1" &&
+        grep -q -x "ZHIYI_NGRAM_HANT_PATH=$3/models/ngram/zh-Hant-free.ngram" "$1"' _ "$out/stage.env" "$(cd "$out" && pwd)" "$(cd "$rel" && pwd)"
+expect "build-info.txt lists the Traditional n-gram and the table sources" bash -c '
+    grep -q " models/ngram/zh-Hant-free.ngram$" "$1" && grep -q "^  [0-9a-f]\{64\}  quick3.txt$" "$1"' _ "$out/dist/build-info.txt"
+# (The script writes the folder as cd and pwd give it: TMPDIR may end in "/", so $out may hold "//".)
 expect "make_pkg.sh is told where the licences of ONNX Runtime and llama.cpp came from" bash -c '
-    grep -q -x "LAYA_ORT_DIR=$2/cache/onnxruntime" "$1" && grep -q -x "ZHIYI_LLAMA_DIR=$2/llama/llama.cpp-b11480" "$1"' _ "$out/stage/make_pkg.env" "$out"
+    grep -q -x "LAYA_ORT_DIR=$2/cache/onnxruntime" "$1" && grep -q -x "ZHIYI_LLAMA_DIR=$2/llama/llama.cpp-b11480" "$1"' _ "$out/stage/make_pkg.env" "$(cd "$out" && pwd)"
 expect "dist holds the package, the build information and their checksums, no debug symbols" listed "$out/dist" "Made-v1.2.3.pkg SHA256SUMS build-info.txt "
 expect "... and SHA256SUMS names the two files" bash -c '[ "$(awk "{ print \$2 }" "$1" | tr "\n" " ")" = "Made-v1.2.3.pkg build-info.txt " ]' _ "$out/dist/SHA256SUMS"
 expect "the debug symbols are in symbols-dist with their own checksum" listed "$out/symbols-dist" "Made-v1.2.3-dSYMs.tar.gz Made-v1.2.3-dSYMs.tar.gz.sha256 "
@@ -400,6 +534,11 @@ run_refused() { # message, arguments of channel_run
     ! channel_run "$@" && grep -q -F -- "$message" "$scratch/rel.log"
 }
 expect "another channel name is refused" run_refused "--channel is dev or release" c-other --channel nightly
+for part in Contents/Resources/ngram/zh-Hant.ngram Contents/Resources/data/pinyin-hant.dict.bin Contents/Resources/data/tables/cangjie5.dict.bin \
+    Contents/Helpers/zhiyi-table; do
+    left_out() { FAKE_LEAVE_OUT=${1#Contents/} channel_run "c-left-$(basename "$1")" && return 1; grep -q -F -- "the app lacks $1" "$scratch/rel.log"; }
+    expect "an app without $part is refused" left_out "$part"
+done
 printf 'a made-up certificate' >"$scratch/cert.der"
 printf 'another made-up certificate' >"$scratch/odd.der"
 cert_sha=$(shasum -a 256 <"$scratch/cert.der" | cut -d' ' -f1)

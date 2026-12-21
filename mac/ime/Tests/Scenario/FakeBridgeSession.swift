@@ -381,6 +381,66 @@ final class FakeBridgeSession: BridgeSession {
         return echo()
     }
 
+    /// Whether Traditional is ticked in the settings (SET_LANGUAGE kHant is refused when not).
+    var traditionalTicked = true
+    /// Whether Simplified is ticked in the settings (SET_LANGUAGE kHans is refused when not).
+    var simplifiedTicked = true
+    /// Whether Traditional's data is installed (tickLanguage answers .noData when not).
+    var traditionalDataInstalled = true
+    /// tickLanguage(_, write: true) queued the settings patch that ticks the language; the test
+    /// applies it (`applyLanguageTick`), as the writer would.
+    private(set) var languageTickQueued: Language?
+
+    /// As SessionManager::tick_language.
+    func tickLanguage(_ language: Language, write: Bool) -> LanguageTick {
+        log(.tickLanguage(language, write))
+        if ended || invalid { return .failed }
+        let ticked: Bool
+        switch language {
+        case .traditional:
+            if !traditionalDataInstalled { return .noData }
+            ticked = traditionalTicked
+        case .simplified:
+            ticked = simplifiedTicked
+        default:
+            return .failed
+        }
+        if ticked { return .ticked }
+        if !write { return .notTicked }
+        languageTickQueued = language
+        return .queued
+    }
+
+    /// The writer applied the queued tick: the language is ticked from now on.
+    func applyLanguageTick() {
+        switch languageTickQueued {
+        case .traditional?: traditionalTicked = true
+        case .simplified?: simplifiedTicked = true
+        default: break
+        }
+        languageTickQueued = nil
+    }
+
+    /// Issue #62: every language is ticked (Next: Simplified, English, Traditional); a change
+    /// commits the letters typed, as setChineseMode.
+    func setLanguage(_ language: Language) -> KeyOutput {
+        log(.setLanguage(language))
+        if ended || invalid { return failedAnswer }
+        var wanted = language
+        if wanted == .next {
+            wanted = imeStatus.language == .simplified ? .english
+                : imeStatus.language == .english ? .traditional : .simplified
+        }
+        guard wanted != imeStatus.language else { return echo() }
+        // A language not ticked in the settings: the engine stays where it is.
+        if wanted == .traditional && !traditionalTicked { return echo() }
+        if wanted == .simplified && !simplifiedTicked { return echo() }
+        imeStatus.chineseMode = wanted != .english
+        imeStatus.traditional = wanted == .traditional
+        if shown.composing { return adopt(Reply.commit(typedLetters, eaten: false, status: imeStatus)) }
+        return echo()
+    }
+
     private func statusAnswer() -> StatusOutput {
         var out = StatusOutput()
         out.status = (ended || invalid) ? .invalidSession : .ok
@@ -426,6 +486,32 @@ final class FakeBridgeSession: BridgeSession {
     func setEnglishWords(_ wordCompletion: Bool) -> StatusOutput {
         log(.setEnglishWords(wordCompletion))
         if !(ended || invalid) { imeStatus.englishWords = wordCompletion }
+        return statusAnswer()
+    }
+
+    func setTraditionalMethod(_ method: TraditionalMethod) -> StatusOutput {
+        log(.setTraditionalMethod(method))
+        if !(ended || invalid) {
+            imeStatus.zhuyin = method == .zhuyin
+            imeStatus.jyutping = method == .jyutping
+            imeStatus.inputMode = .pinyin
+        }
+        return statusAnswer()
+    }
+
+    func setTraditionalTable(_ table: Int) -> StatusOutput {
+        log(.setTraditionalTable(table))
+        guard table >= 0, table < TableNumber.count else {
+            var out = statusAnswer()
+            if out.status == .ok { out.status = .processFailed }
+            return out
+        }
+        if !(ended || invalid) {
+            imeStatus.zhuyin = false
+            imeStatus.jyutping = false
+            imeStatus.inputMode = .wubi
+            imeStatus.table = table
+        }
         return statusAnswer()
     }
 

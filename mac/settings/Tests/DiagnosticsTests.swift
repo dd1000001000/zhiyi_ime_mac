@@ -215,6 +215,13 @@ func registerDiagnosticsTests() {
         TestKit.expectEqual(message("shuangpin scheme SECRET TYPED cannot be loaded (scheme.err_field: not a scheme id); using xiaohe_shuangpin"),
                             "shuangpin scheme <scheme> cannot be loaded (scheme.err_field, details left out); using xiaohe_shuangpin")
         TestKit.expectEqual(message("cannot load the skin: SECRETTYPED"), "cannot load the skin: (details left out)")
+        // Windows 1.9.0: Traditional Chinese, Cantonese and shape-code tables.
+        TestKit.expectEqual(message("the jyutping dictionary cannot be opened"), "the jyutping dictionary cannot be opened")
+        TestKit.expectEqual(message("cannot save the user files of table:wubi86"), "cannot save the user files of table:wubi86")
+        TestKit.expectEqual(message("cannot save the user files of 秘密 SECRETTYPED"), "cannot save the user files of <table>")
+        TestKit.expectEqual(message("my_table cannot be used: cannot open /Users/zhangsan/SECRETTYPED.txt"),
+                            "my_table cannot be used: (details left out)")
+        TestKit.expectEqual(message("SECRETTYPED 词 cannot be used: x"), "<table> cannot be used: (details left out)")
         TestKit.expectEqual(message("anything else SECRETTYPED"), DiagnosticsFilters.messageLeftOut)
         TestKit.expectEqual(message("A dictionary does not load. SECRETTYPED"), DiagnosticsFilters.messageLeftOut)
         TestKit.expectEqual(DiagnosticsFilters.problems("2026-12-07 21:00:00 ZhiyiDev [config] no dictionaries are loaded\r\nSECRETTYPED\n", redactor: r),
@@ -254,8 +261,8 @@ func registerDiagnosticsTests() {
         TestKit.expect(calls >= 15, "the scan found only \(calls) calls")
         let starts = ["the new settings are not valid JSON: ", "saving the settings failed: ", "cannot write ",
                       "cannot read the package settings ", "cannot read the themes ", "cannot load the spellings of ",
-                      "dictionary files for ", "shuangpin scheme ", "cannot load the skin: "]
-        let pieces: Set<String> = [": ", " are missing or damaged: ", " cannot be loaded (", "); using "]
+                      "dictionary files for ", "shuangpin scheme ", "cannot load the skin: ", "cannot save the user files of "]
+        let pieces: Set<String> = [": ", " are missing or damaged: ", " cannot be loaded (", "); using ", " cannot be used: "]
         var unknown: [String] = []
         for (file, literal) in literals
         where !DiagnosticsFilters.fixedMessages.contains(literal) && !starts.contains(literal) && !pieces.contains(literal) {
@@ -270,6 +277,12 @@ func registerDiagnosticsTests() {
                                                redactor: redactor())
         TestKit.expectEqual(out, #"{"event":"config","settings":{"fuzzy_groups":["z_zh"],"page_size":9,"switch_keys":{"punct":"Control+period"},"theme":"moon_dark","ui_language":"<user>"},"t":"2026-12-07T13:00:01Z"}"#
                             + "\n(2 other records left out)\n")
+        // A record written before 1.9.1 keeps its one "laya" switch (issue #95), and nothing else unlisted.
+        let older = #"{"event":"config","settings":{"laya":false,"laya_old":"SECRETTYPED"}}"#
+        TestKit.expectEqual(DiagnosticsFilters.experience(Data((older + "\n").utf8), redactor: redactor()),
+                            #"{"event":"config","settings":{"laya":false}}"# + "\n")
+        TestKit.expect(DiagnosticsFilters.legacySettingKeys.isDisjoint(with: DiagnosticsFilters.settingKeys),
+                       "a key the engine still writes is not legacy")
         // Every key engine/src/experience_log.cc writes into "settings" is listed, and no other.
         let engine = readText(TestKit.repositoryRoot + "/engine/src/experience_log.cc")
         TestKit.expectEqual(Set(allMatches(#"\bs\["([a-z_]+)"\] ="#, in: engine).map { $0[1] }), DiagnosticsFilters.settingKeys)

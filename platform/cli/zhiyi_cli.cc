@@ -150,8 +150,10 @@ bool load_shared_data(const Options& options, SharedData* shared, std::string* e
         *error = "unknown schema: " + options.schema;
         return false;
     }
-    // The context model is not part of what is compared (and is not ported to macOS yet).
-    shared->config.laya.enable = false;
+    // The context model is not part of what is compared: none of its three switches (issue #95).
+    shared->config.laya.rank = false;
+    shared->config.laya.compose = false;
+    shared->config.laya.next_words = false;
 
     const cxxime::PinyinSchemeDescriptor& full =
         cxxime::resolve_pinyin_scheme(shared->config.pinyin_scheme);

@@ -11,6 +11,8 @@
 #ifndef _WIN32
 #include <chrono>
 #endif
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -22,6 +24,7 @@ namespace cxxime {
 struct Candidate;
 struct Config;
 struct TranslationResult;
+struct CandidateEntry;
 struct EnglishWord;
 class SpanScorer;
 class FuzzyPinyin;
@@ -31,14 +34,39 @@ struct ContinuationWork;
 // What the built-in model has to do, from the settings alone (the three scenarios are independent,
 // engine/include/cxxime/model_provider.h): a scenario a plugin serves needs nothing from the model.
 struct LayaNeeds {
-    bool words = false;      // laya.enable && no rank plugin chosen: word scoring (pinyin / Wubi), English ranking
-    bool sentences = false;  // laya.enable && no compose plugin chosen: sentence scoring in apply, the lattice
+    bool words = false;      // laya.rank && no rank plugin chosen: word scoring (pinyin / Wubi), English ranking
+    bool sentences = false;  // laya.compose && no compose plugin chosen: sentence scoring in apply, the lattice
                              // SpanScorer, promote_model_sentence, the continuation work
-    bool next = false;       // laya.enable && laya.next_words && no next plugin chosen: the next-word decoder
+    bool next = false;       // laya.next_words && no next plugin chosen: the next-word decoder
     bool any() const { return words || sentences || next; }
 };
 // Defined in model_provider.cc (compiled into the x86 build too).
 LayaNeeds laya_needs(const Config& config);
+
+// Issue #95, laya.promote_position: puts the word picked by the context (the built-in model's or the rank
+// plugin's star), entries[from], at `slot` (the first place it may take: after the user's pinned order), or
+// with position 2 right after it, so the engine's own first word (entries[slot], what Space commits) stays
+// first; the entries in between shift down one, their order kept. A pick already at `slot` stays first.
+// laya.exact_pinyin_first and the like (`spells_exactly`, may be empty): a first word that does not spell the
+// input exactly does not stay ahead of a pick that does. A sentence (CandidateOrigin::kComposed) always goes to
+// `slot`. Returns the pick's index. Defined in model_provider.cc.
+std::size_t place_word_pick(const Config& config, std::vector<CandidateEntry>& entries, std::size_t slot,
+                            std::size_t from, const std::function<bool(const Candidate&)>& spells_exactly);
+
+// Issue #62 M: what the model reads of keys that are not Mandarin full pinyin (the model card's "Inputs").
+struct LayaTyped {
+    enum class Kind {
+        kPinyin,    // as always
+        kZhuyin,    // the keys are the zhuyin syllables' pinyin: each syllable finished (never read as a prefix),
+                    // with its tone; the word choice reads the symbols (`text`)
+        kJyutping,  // jyutping syllables: the units jf: / jp: (laya::Unit 'F' / 'P'), ml.jyutping's characters
+    };
+    Kind kind = Kind::kPinyin;
+    // Zhuyin: the tone of each syllable of the input (1-5, 0 none; empty: none typed) and the symbols typed, the
+    // syllables joined by spaces ("ㄋㄧˇ ㄏㄠˇ", the training rows' code_text).
+    std::vector<uint8_t> tones;
+    std::string text;
+};
 
 struct LayaApplyOptions {
     // The typed pinyin goes to the model as slots (a unified model reads it); off for Wubi
@@ -65,6 +93,12 @@ struct LayaApplyOptions {
     // Fuzzy pinyin on (full pinyin, fuzzy_pinyin.h): the model's slots come from the first candidate read as
     // typed, and a candidate read through fuzzy spellings loses kFuzzyChoiceWeight per penalty unit.
     const FuzzyPinyin* fuzzy = nullptr;
+    // Zhuyin / jyutping (issue #62 M): under Traditional the word choice reads typed.text instead of the letters
+    // when it is given.
+    LayaTyped typed;
+    // Issue #78: the model's time is counted for the Profile page (ProfileStats). The engine sets it outside
+    // private boxes.
+    bool profile = false;
 };
 
 struct LayaRerankStats {
@@ -74,7 +108,11 @@ struct LayaRerankStats {
     long long reordered = 0;
     double last_ms = 0.0;
     bool ngram_ready = false;  // laya.ngram loaded with the model
+    bool ngram_hant_ready = false;  // laya.ngram_hant loaded (issue #62: while Traditional is ticked or in use)
     bool unloaded = false;     // no scenario uses the model (LayaRerank::configure): it is not loaded
+    // The loaded model's name (its ONNX graph's name, zhiyi_feather_1212; else the graph file's name): the
+    // provider the profile page (issue #78) counts its picks for. Empty while no model is loaded.
+    std::string model_name;
 };
 
 class LayaRerank {
@@ -110,8 +148,10 @@ public:
     // for one translation. nullptr when config.laya.continuation is off, the model is not
     // loaded, or it has no continuation head. `erhua_key`: the key that types the erhua 儿 in the
     // pinyin scheme in use (PinyinResourceSet::erhua_key: r, a shuangpin scheme's r initial key; 0:
-    // none), for the slots of a 儿 (laya/slots.h, F8 §6.5).
-    std::unique_ptr<SpanScorer> span_scorer(const Config& config, const std::string& context, char erhua_key = 'r');
+    // none), for the slots of a 儿 (laya/slots.h, F8 §6.5). `typed` (issue #62 M): zhuyin's tones, jyutping's units;
+    // only a decoder-composing model reads them (nullptr for the others).
+    std::unique_ptr<SpanScorer> span_scorer(const Config& config, const std::string& context, char erhua_key = 'r',
+                                            const LayaTyped& typed = {});
 
     // A model that composes by its decoder (zhen-feather-1206; scorer.lattice() is false): after the translation,
     // the syllable paths of the candidates for the whole input (page order, at most laya.continuation_paths, the
@@ -138,15 +178,17 @@ public:
     // ready or has no continuation head, or when `stale` (may be empty) said the work went stale: it is
     // asked before each syllable path and, for a decoder-composing model, between its search and its
     // language model; the paths finished before stay cached, a half-finished one is not.
+    // `profile` (issue #78): a finished job that ran the model counts its time for the Profile page's
+    // 组句 speed (not for a private box's work, nor one found all cached).
     bool compute_continuation(const Config& config, const ContinuationWork& work,
-                              const std::function<bool()>& stale = {});
+                              const std::function<bool()>& stale = {}, bool profile = false);
 
     // English word mode: moves the model's pick among the completions of `typed` (dictionary
     // order: exact match first, then by frequency) to the front; the pick maximizes
     // log P_laya + config.laya.english_freq_weight * log P_freq. The others keep their order.
-    // Returns true when the model ran (words.front() is then its pick).
+    // Returns true when the model ran (words.front() is then its pick). `profile`: as LayaApplyOptions::profile.
     bool apply_english(const Config& config, const std::string& context, const std::string& typed,
-                       std::vector<EnglishWord>& words);
+                       std::vector<EnglishWord>& words, bool profile = false);
 
     // Tools: called with what the model would compare (context, input, candidate texts in
     // order) before it runs; returning false skips the model (the order stays). Not for the IME.

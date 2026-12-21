@@ -102,6 +102,8 @@ load_identity() {
             *[\"\\\$\`]* | *$'\n'*) die "$name in product.env has a quote, backslash, dollar or backtick" ;;
         esac
     done
+    # The Chinese name in Traditional characters, for the zh-Hant pages (build_app.sh does the same).
+    DISPLAY_NAME_ZH_HANT=${DISPLAY_NAME_ZH//开发/開發}
     APP_NAME="$PRODUCT_NAME.app"
 }
 

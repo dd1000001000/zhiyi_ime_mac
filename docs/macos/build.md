@@ -52,7 +52,8 @@ ZHIYI_CHANNEL=release mac/package/make_pkg.sh
 | 用途 | 内容 | 来源和校验 |
 |---|---|---|
 | 推荐模型、语音输入 | ONNX Runtime 1.24.4：NuGet 包 `Microsoft.ML.OnnxRuntime`（`microsoft.ml.onnxruntime.1.24.4.nupkg`，125,194,303 字节） | nuget.org；SHA-256 `4b978d5065b85e7004b6c6f60ca494bd978fbe6836cbf0a0b52d82b61ab99638` |
-| 推荐模型 | `laya.feather.onnx`、`tokenizer.json`、`unified_vocab.json`、`next_rows.json`，可选 `zh.ngram` | `python3 scripts/fetch_model.py` 下载到 `models/laya/` 和 `models/ngram/`，脚本校验 SHA-256 |
+| 推荐模型 | `laya.feather.onnx`、`tokenizer.json`、`unified_vocab.json`、`next_rows.json`，可选 `zh.ngram` 和繁體的 `zh-Hant-free.ngram` | `python3 scripts/fetch_model.py` 下载到 `models/laya/` 和 `models/ngram/`，脚本校验 SHA-256 |
+| 繁體中文数据 | 四个内置码表（倉頡五代、倉頡三代、速成、行列 30）的来源，共 8 个文件，来自 rime-cangjie、ibus-table-chinese、rime-array | `mac/release/fetch_inputs.sh --only hant` 下载到 `build-mac/release/cache/tables/<仓库>/`（`ZHIYI_TABLE_SOURCES` 的默认值），按 `mac/release/inputs.pins` 的 SHA-256 核对 |
 | 离线翻译 | llama.cpp 标签 `b11480` 的源码（源码包 37,927,749 字节） | github.com/ggml-org/llama.cpp；SHA-256 `2a4eb433391d314e3413f09ea212473d9e42214ff290444811332808b4dd8fd6` |
 | 离线翻译 | `glossary.json` 和中英、英中两个语言包（`zh-en.v<N>.gloss`、`en-zh.v<N>.gloss`） | github.com/dd1000001000/zhiyi_ime 的 Release `glossary`。构建按清单核对大小和 SHA-256，**不验证清单的签名** |
 
@@ -72,7 +73,8 @@ ZHIYI_NGRAM_PATH=<仓库>/models/ngram/zh.ngram \
 mac/package/build_app.sh
 ```
 
-`ZHIYI_NGRAM_PATH` 可以不给。语音输入加 `ZHIYI_VOICE=1`（需要 `LAYA_ORT_DIR`，不需要推荐模型）。
+`ZHIYI_NGRAM_PATH` 可以不给；繁體的 n-gram 另用 `ZHIYI_NGRAM_HANT_PATH=<仓库>/models/ngram/zh-Hant-free.ngram`
+（也可以不给，不给时繁體不用 n-gram）。语音输入加 `ZHIYI_VOICE=1`（需要 `LAYA_ORT_DIR`，不需要推荐模型）。
 
 离线翻译先编出打过补丁的 `llama-server`（`apply_patch.py` 会改动你给的源码目录，用一份新解开的源码）：
 
@@ -92,6 +94,11 @@ mac/package/build_app.sh
 ```
 
 三项功能的变量可以写在同一条命令里。
+
+繁體中文数据（繁體拼音、注音、粵拼和繁體码表）：完整构建在 `ZHIYI_TABLE_SOURCES`（默认 `build-mac/release/cache/tables`）
+找到四个码表的来源时一起生成，准备词典从约 1 分钟变成约 2 分钟，应用大约多 170 MB（安装包里压缩后约 70 MB）。开发版缺来源时
+说明后不带繁體数据继续，设置里就不列繁體、注音和粵拼；`ZHIYI_REQUIRE_HANT=1` 或 release 渠道缺来源时在开始编译前停下并列出缺的文件。
+细节见 [mac/package/README.md](../../mac/package/README.md#繁体中文数据每个包都有)。
 
 ## 打包和安装
 

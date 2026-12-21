@@ -10,6 +10,10 @@
 
 namespace cxxime {
 
+bool WubiProcessor::accepts_code_key(const KeyEvent& event, const Context& context) const {
+    return keys_.types_code(plain_key_char(event), context.is_composing() && context.candidate_count() > 0);
+}
+
 ProcessResult WubiProcessor::process_key(const KeyEvent& event, Context& context) {
     if (event.is_key_up)
         return ProcessResult::REJECTED;
@@ -66,19 +70,31 @@ ProcessResult WubiProcessor::process_key(const KeyEvent& event, Context& context
         return ProcessResult::REJECTED;
     }
 
-    // Number keys 1-9: select candidate by index
-    // 1-9 select the first nine candidates; 0 selects the tenth when the page has ten.
-    if ((vk >= '1' && vk <= '9') ||
-        (vk == '0' && context.is_composing() && context.selectable_candidate_count() >= 10)) {
+    // A code key that is not a letter (; , . / of some tables): before select and page keys (but a
+    // key_binder select key picks while candidates show, TableKeys::types_code).
+    const char key = plain_key_char(event);
+    const bool letter = event.keycode >= 'A' && event.keycode <= 'Z';
+    if (!letter && accepts_code_key(event, context)) {
+        context.insert_preedit(key);
+        return ProcessResult::ACCEPTED;
+    }
+
+    // Select keys (1-9 and 0 by default): key i picks candidate i of the page. 0 as the tenth key
+    // picks only when the page has ten (a custom 0 elsewhere is an ordinary select key).
+    int index = keys_.select_index(key);
+    if (key == '0' && index == 9 &&
+        !(context.is_composing() && context.selectable_candidate_count() >= 10)) {
+        index = -1;
+    }
+    if (index >= 0) {
         if (context.is_composing() && context.candidate_count() > 0) {
-            int index = vk == '0' ? 9 : vk - '1';
             if (index < context.selectable_candidate_count()) {
                 context.request_candidate_selection(index);
                 return ProcessResult::CANDIDATE_SELECTED;
             }
             return ProcessResult::ACCEPTED;
         }
-        return ProcessResult::REJECTED;
+        if (!letter) return ProcessResult::REJECTED;
     }
 
     // PageUp / PageDown and the configured page keys: pagination
@@ -94,7 +110,7 @@ ProcessResult WubiProcessor::process_key(const KeyEvent& event, Context& context
         return ProcessResult::REJECTED;
     }
 
-    // Letter keys: append to buffer
+    // Letter keys: append to buffer (a letter that is not a code key too, as Wubi 86 always did)
     if (vk >= 'A' && vk <= 'Z') {
         // User 2026-12-08: Shift+letter while composing types an uppercase letter, a literal letter
         // (Engine::translate_literal_letters).

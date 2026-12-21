@@ -37,7 +37,7 @@ mac/package/             the app bundle, the installer and the install scripts
   product.env            the identity (bundle id, names, support dir): the only place
   product_env.sh         loader: `get KEY`, `export`
   Info.plist.template, build_app.sh, dev_install.sh (run by hand, never by a build), pkg scripts,
-  default.mac.json       settings overlay (laya.enable=false, font PingFang SC, Caps Lock "code")
+  default.mac.json       settings overlay (laya.rank/compose/next_words=false, font PingFang SC, Caps Lock "code")
 ```
 
 Build directories are under `build-mac/<name>` (git-ignored). No build or test script installs or
@@ -495,7 +495,7 @@ written `{shift+2}` and `{shift+3}`.
 | 15 | Full / half width (Shift+Space) and Chinese / English punctuation (Ctrl+.): both toggle and are eaten, even idle | works | Ctrl+. in English mode also returns to Chinese (`session_manager.cc`), as on Windows |
 | 16 | Repeat keys: a repeat is a key down only; a held toggle fires once; after the composition ended the repeats of Space / Enter / Esc / Backspace pass | works | `{NAME*N}` in the headless syntax |
 | 17 | Command combinations, keys with no VK (Eisu, Kana, Fn, keypad =), F keys, secure input | works | Key model, steps 3-4 |
-| 18 | `Tests/headless/key_checklist_m3.txt` (787 cases, own expected file): every punctuation key that groups 1-17 do not type (`! : $ ^ ~ ` [ ] _ \ @ # % & * + { } \| - =`) idle, after letters, after a commit, in English punctuation, in full width and as Shift combinations; emoji words and the emoji switch; English word completions; the built-in date, time and weekday (`rq sj xq`, at fixed clocks, every day of the week once, the four `phrases` switches); a phrases file, also as Windows writes it and as UTF-8 with BOM, UTF-16LE and GBK, all with CRLF; the preview preedit (also after a partly picked phrase, where the converted prefix is part of the marked text); the page size (3 to 20, 0, -3, a string); candidate labels (a, b, c in V mode) and page buttons; the apostrophe typed between syllables (`xi'an`: cursor, picking the first word, editing, preview preedit); what a commit taught when a Command shortcut comes between it and Backspace | works | See below |
+| 18 | `Tests/headless/key_checklist_m3.txt` (812 cases, own expected file): every punctuation key that groups 1-17 do not type (`! : $ ^ ~ ` [ ] _ \ @ # % & * + { } \| - =`) idle, after letters, after a commit, in English punctuation, in full width and as Shift combinations; emoji words and the emoji switch; English word completions; the built-in date, time and weekday (`rq sj xq`, at fixed clocks, every day of the week once, the four `phrases` switches); a phrases file, also as Windows writes it and as UTF-8 with BOM, UTF-16LE and GBK, all with CRLF; the preview preedit (also after a partly picked phrase, where the converted prefix is part of the marked text); the page size (3 to 20, 0, -3, a string); candidate labels (a, b, c in V mode) and page buttons; the apostrophe typed between syllables (`xi'an`: cursor, picking the first word, editing, preview preedit); what a commit taught when a Command shortcut comes between it and Backspace; shuangpin's direct aux codes of 1.9.1 (#93: the gather key `/` or `` ` ``, Backspace, Esc, Space, Shift+/, an odd key count, the switch off) and the one or two whole sentences of an unfinished last syllable or a long input (#89) | works | See below |
 
 **What group 18 records.** The rows of `key_checklist_m3.expected.txt` follow
 `data/punctuation.json`, `docs/punctuation.md`, `docs/custom-phrases.md` and the code. A key with a
@@ -512,7 +512,12 @@ words of Windows (`上午12:00` at 00:00, `下午12:00` at noon); the user's `rq
 with `\n` (the bridge turns the engine's `\r\n` into it); the page size is limited to 10 on the page
 (digits) and 1 or more; a string for `engine.page_size` keeps 7. `style.candidate_count` in
 `data/default.json` is read by nothing (the page size is `engine.page_size`): the checklist records
-that setting it changes nothing. Groups 18g and 18h cover the explicit apostrophe (`xi'an`,
+that setting it changes nothing. Group 18j (issue #93, 1.9.1): the gather key reaches the engine like every key of a composition
+(the adapter has no shortcut of its own for `/` or `` ` ``); `vfjz/` shows 镇 first with `jz/` as the aux
+suffix, Esc clears the whole input as on Windows, and `vfj` has the direct aux readings second and
+third. Group 18k (issue #89): the window shows the engine's pages as they are, one or two whole
+sentences then the sentence of the syllables typed in full, the others from page 2; the page size and
+paging of the window need nothing new. Groups 18g and 18h cover the explicit apostrophe (`xi'an`,
 `fang'an`), the letter labels of V mode and the page buttons of a page whose end is not yet known.
 
 Known limitations of the engine (shared with Windows):
@@ -723,8 +728,8 @@ Rules, and the exact client calls:
    to the engine with the window visible, as a key (there is no separate page call).
 8. Context (`AdapterSettings.readsContext` and `contextReadUnits` = the bridge's `contextWanted`
    and `contextReadUnits`, the shared `cxxime::context_wanted` / `context_read_units` of the running
-   settings; without a running engine, `laya.enable`. The package overlay turns laya off, and a build
-   that includes the model turns it on). As the Windows text service
+   settings; without a running engine, any of `laya.rank`, `laya.compose`, `laya.next_words`. The
+   package overlay turns the three off, and a build that includes the model turns them on). As the Windows text service
    (`tsf/src/text_service_key.cpp` `_ProcessKeyEvent`, `text_service_activation.cpp`
    `_send_text_before_caret`): before a key down that may start text input
    (`InputAdapter.startsTextInput`, Windows `can_start_text_input`: no Control or Option, and a
@@ -744,7 +749,7 @@ Rules, and the exact client calls:
    reported once with `setPrivateInput(true)` (an empty text flagged read and private, as the Windows
    text service reports a password field), and `setPrivateInput(false)` follows when another box is
    reached; no other call reaches the engine from it.
-9. Next words (`AdapterSettings.showsNextWords` = `laya.enable && laya.next_words`;
+9. Next words (`AdapterSettings.showsNextWords` = `laya.next_words`, on its own since issue #95;
    `KeyOutput.predicting`; docs/next-words.md). The engine never answers a commit with the page:
    `SessionManager::schedule_next_words` empties it and asks a worker, `next_words_done` keeps the
    words and notifies, and `refreshCandidates` returns them. So:
@@ -887,7 +892,7 @@ while the button is hidden). Only `main.swift` gives the app these system parts
 
 | | Here, as on Windows unless said |
 |---|---|
-| Shows | "A" with Caps Lock on (what the Windows caps icon shows), else "中" or "英": text, not icons |
+| Shows | "A" with Caps Lock on (what the Windows caps icon shows), else "繁" (Traditional, issue #62), "中" or "英": text, not icons |
 | Tooltip | "知意 - " / "Zhiyi - " and `ime_status_summary` (all four states) |
 | Left click | Switches Chinese / English (`toggle_chinese`) and nothing else |
 | Right click, Control-click | The engine's whole menu (`ime_menu_items`) with the marks, Settings… added as in the input method menu |
@@ -931,6 +936,81 @@ opens. Not checked: whether its place is kept over a restart; Control-click; whe
 IMK commit or deactivate the input box; the selection notice when a password field switches the
 source; the Caps Lock as a background process reads it; fast user switching, sleep and display
 changes.
+
+## Languages and Traditional (Windows 1.9.0: issues #62, #76, PR #88)
+
+* **Languages.** Simplified, English and Traditional are the engine's (`SessionManager::set_language`).
+  A Shift tap goes to the next ticked one (the engine reads the tap as on Windows); with one
+  language ticked it does nothing. The menu offers the ticked languages and the ticked methods of
+  the language in use (`menuItemsForStatus`, built from `SessionManager::menu_choices`). Its 中文 /
+  英文 / 繁體 send `setLanguage` (`_handle_ime_menu_command`), which commits what is typed like a
+  switch key. Zhuyin, 粵拼 and the tables (Cangjie 5 / 3, Quick 3, Array 30, Traditional's Wubi)
+  are Traditional's methods: `setTraditionalMethod` / `setTraditionalTable`; what is typed is
+  committed first. English's word completion and letters are a choice of one.
+* **The caret indicator and the menu bar** show 繁 in Traditional; a switch between Simplified and
+  Traditional is shown and closes next words as a switch to English does.
+* **Composition only (PR #88).** The sessions declare `.compositionOnly`. An answer with the flag
+  (English begun by Shift+letter, which offers nothing but the letters; Zhuyin while its list is
+  shut) shows no candidate window while the marked text shows the typing (MarkedTextBuilder, as
+  `composition_only_hides_window` of tsf/src/preedit_mode.h). In the preview style's placeholder
+  case the window stays: it is the only place the letters are seen.
+* **Zhuyin's composition.** Zhuyin always uses the composition style (the sentence, the syllable
+  being typed and the caret inside the sentence are only seen in the marked text): style.preedit_type
+  "preview" is not used for it. This is a deliberate Mac difference: the Windows 1.9.0 text service
+  applies the preview style to Zhuyin as to any other method.
+* **Applications that show no marked text.** An application that gives no marked range back after
+  the first marked text (`reportsMarkedRange` false) keeps the candidate window for a
+  composition-only answer (Shift+letter English, Zhuyin with its list shut), as Windows keeps it for
+  programs that draw no composition (`ui_element_only`): the typing is never invisible.
+* **Keys.** The Zhuyin layouts and the tables are keyed by the US characters of the keys, which the
+  engine reads from the VK. The translation is by position (the table above) and the controller asks
+  for the ABC layout, so every key of every layout, `, . / ; -` included, gives its US VK on any
+  input source (`KeyMapTests`).
+* **The Traditional input source.** The bundle has two input modes (Info.plist
+  `ComponentInputModeDict`): Simplified `<bundle>.Hans` and Traditional `<bundle>.Hant`
+  (zh-Hant, its own 繁 icon; never enabled or selected by the installer or the app). The system
+  tells the controller which one the user picked (`setValue:forTag:client:` with
+  `kTextServiceInputModePropertyTag`); `InputModeSwitch` decides: a change to the Traditional mode
+  asks for Traditional, a change to
+  the Simplified mode asks for Simplified only when the engine is in Traditional (English stays
+  English). The same mode named again (each activation may repeat it) and the first Simplified mode
+  of the process do nothing, so a Shift tap to Traditional is kept. A mode counts as the current one
+only once the engine is in it (`InputModeSwitch.took`): choosing the Traditional source again
+after a refusal asks again (no detour through the Simplified source).
+  Choosing a source is taken as wanting its language ticked: Traditional for the Traditional
+  source, Simplified for the Simplified one when it asks for Simplified (a zh-TW user who ticked
+  only Traditional and English, typing Traditional). `inputModeSelected` first asks
+  `tickLanguage(_, write: true)` (SessionManager::tick_language, Mac only): ticked already, the
+  language is asked for at once; not ticked (Traditional: with its data installed), the engine
+  queues the settings patch that ticks it (`languages.cycle`: the ticked languages and `zh_hant`
+  / `zh_hans`, in the order of `languages.order`, as the settings program's Languages & input
+  page writes it; through the same patch handler and writer as the style keys), answers
+  `.queued`, and the adapter keeps `pendingLanguage`; at the next `settingsDidChange` whose
+  settings have it ticked (`tickLanguage(_, write: false)` answers `.ticked`) the language is
+  asked for and the indicator says 繁 / 中. A settings change applied before the tick leaves it
+  waiting; another mode chosen meanwhile, or 10 s (`pendingLanguageLifetime`) without it, drops
+  it. Without Traditional's data (`.noData`) nothing is written or asked, and the state indicator
+  shows "繁体中文数据未安装" (zh-TW interface: "繁體中文資料未安裝"; English: "Traditional Chinese
+  data is not installed") by the caret, once for the choice: the system names the mode again at
+  every activation, and the notice is not repeated until another mode was named
+  (`unavailableNoticeMode`). The zh-TW wording follows `AdapterSettings.uiLanguageIsTraditional`
+  (Settings.swift, as ime_ui_table: ui.language, or the system language for auto). A file that
+  had no `languages` gets one from this patch, so the setup guide's languages step counts as done.
+  The system's mode does not follow
+  the engine (an input method cannot select an input source for the user).
+  **Needs a live test** on an installed build: that IMK calls `setValue:forTag:client:` at a switch
+  between the two modes and at activation, with the identifiers above; what happens when both
+  modes are enabled and the user switches with the system's shortcut; the 繁 icon in the menu.
+
+**Tests:** `Tests/MenuTests.swift`, `Tests/Scenario/MenuIndicatorContextTests.swift` (the menu
+commands, the 繁 indicator, `inputModeSelected`), `Tests/CompositionTests.swift` (composition only,
+Zhuyin's style), `Tests/KeyMapTests.swift`; `--selftest` (the language requests on the real engine);
+`--headless-typing` has the menu names `traditional`, `englishletters`, `zhuyin`, `jyutping`,
+`cangjie5`, `cangjie3`, `quick3`, `array30`. Typing Traditional, Zhuyin and 粵拼 on the real engine is
+tested in `mac/core/tests/session_test.cc` (the ctest bundle has the Traditional data that is made
+from the repository's files) and through the adapter by the key checklist's `hant` set
+(`Tests/headless/key_checklist_hant.txt`: its cases tick Traditional in their settings; it runs only
+on an app with the Traditional data, else it is SKIPPED and says so).
 
 ## Closing without a key
 
@@ -1280,8 +1360,8 @@ End to end over the real bridge is `--selftest` and `Tests/headless/`, not these
   word completion read it, English letter by letter does not; the mode is the engine's last answer;
   none while composing; before any answer of the engine (it was not running at activation and
   starts at the key) the engine's default, Chinese, reads it. `Tests/SettingsTests.swift` (App/Settings.swift and App/Log.swift are
-  compiled into the suite): `laya.enable` turns the context on, `laya.next_words` the next words
-  (only with the model), a missing or non-boolean value is off.
+  compiled into the suite): each of `laya.rank`, `laya.compose`, `laya.next_words` turns the context
+  on, `laya.next_words` alone the next words, a missing or non-boolean value is off.
 * `--selftest` (run by `mac/package/build_app.sh`): the context and next words follow the bundled
   settings (laya off), the parse of made-up settings, and that `ServiceHost.clientCapabilities`
   has the refresh, next-words, aux-code and long-context bits; also that the configuration `ServiceHost.start` passes to the bridge has

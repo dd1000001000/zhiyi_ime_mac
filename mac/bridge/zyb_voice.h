@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 
 #include <cxxime/config.h>
@@ -42,6 +43,15 @@ public:
     virtual bool needs_ticks() const = 0;
 };
 
+// Who recognized a voice text (issue #78; VoiceService::Recognizer): a plugin (its id and name) or
+// the built-in model (its id, and the time it took).
+struct VoiceRecognizer {
+    bool plugin = false;
+    std::string id;
+    std::string name;
+    std::optional<std::uint32_t> model_ms;
+};
+
 // Voice input of one engine run: the hooks every dispatch call is given, and what the shell asks
 // beside the keys. Everything is for the main thread but update_config. One start and one stop.
 class VoiceFeature : public zhiyi::mac::VoiceHooks {
@@ -52,8 +62,9 @@ public:
     // Drops what is going on and ends every thread and process; `sessions` is not used afterwards.
     virtual void stop() = 0;
     virtual void update_config(const std::shared_ptr<const cxxime::Config>& config) = 0;  // any thread
-    // kVoice*, and when done the text (UTF-8), once.
-    virtual std::uint32_t take_status(std::uint32_t session_id, std::string* text) = 0;
+    // kVoice*, and when done the text (UTF-8), once, and who recognized it.
+    virtual std::uint32_t take_status(std::uint32_t session_id, std::string* text,
+                                      VoiceRecognizer* recognizer) = 0;
     virtual void set_anchor(double x, double y, double width, double height, std::int32_t window_level) = 0;
     virtual std::unique_ptr<VoiceKeys> make_keys() = 0;
 };

@@ -313,4 +313,31 @@ func registerPackStoreTests() {
         let alone = PackApplication(settingsBundle: URL(fileURLWithPath: "/tmp/build/ZhiyiSettings.app"))
         TestKit.expect(alone.builtinGlossaries == nil && alone.translatorServer == nil)
     }
+
+    TestKit.test("packs store: the data folder is the one the input method's Info.plist names (ZhiyiDataSubdir)") {
+        let app = makeTemporaryDirectory("app-subdir").appendingPathComponent("ZhiyiIME.app")
+        let contents = app.appendingPathComponent("Contents")
+        try? FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
+        func plist(_ keys: [String: String]) {
+            let data = try? PropertyListSerialization.data(fromPropertyList: keys, format: .xml, options: 0)
+            writeData(data ?? Data(), to: contents.appendingPathComponent("Info.plist"))
+        }
+        func path(_ url: URL?) -> String? { url?.standardizedFileURL.path }
+        plist(["CFBundleIdentifier": "io.test.ime", "ZhiyiDataSubdir": "dict"])
+        let data = contents.appendingPathComponent("Resources/dict")
+        TestKit.expectEqual(path(InputMethodHost.dataDirectory(ofInputMethodAt: app)), path(data))
+        let application = PackApplication(settingsBundle: contents.appendingPathComponent("Helpers/ZhiyiSettings.app"))
+        TestKit.expectEqual(path(application.builtinGlossaries), path(data.appendingPathComponent("glossary")))
+        TestKit.expectEqual(path(application.builtinAuxCodes), path(data.appendingPathComponent("auxcode")))
+        TestKit.expectEqual(path(application.characterReadings), path(data.appendingPathComponent("uv_chars.tsv")))
+        // The dictionary manifest is read from there too.
+        writeData(Data(#"{"files":[]}"#.utf8), to: data.appendingPathComponent("dictionary_manifest.json"))
+        TestKit.expect(!InputDataAvailability.of(inputMethodAt: app).hantReady, "the manifest there was read")
+        TestKit.expectEqual(InputDataAvailability.of(inputMethodAt: app).hantMissing.isEmpty, false)
+        // Missing or empty: "data".
+        plist(["CFBundleIdentifier": "io.test.ime", "ZhiyiDataSubdir": ""])
+        TestKit.expectEqual(path(InputMethodHost.dataDirectory(ofInputMethodAt: app)), path(contents.appendingPathComponent("Resources/data")))
+        plist(["CFBundleIdentifier": "io.test.ime"])
+        TestKit.expectEqual(path(InputMethodHost.dataDirectory(ofInputMethodAt: app)), path(contents.appendingPathComponent("Resources/data")))
+    }
 }

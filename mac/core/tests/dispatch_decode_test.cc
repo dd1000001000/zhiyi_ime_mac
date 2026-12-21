@@ -140,7 +140,8 @@ void test_invalid_answers() {
     CHECK(fails(r));
 
     r = composing_answer("nihao");
-    r.preedit_presentation_flags = 1u << 5;  // a flag nobody knows (1 << 4 is NoHighlight, #87)
+    // A flag nobody knows (1 << 4 is NoHighlight, #87; 1 << 5 CompositionOnly, PR #88).
+    r.preedit_presentation_flags = 1u << 6;
     CHECK(fails(r));
 
     // The aux-code suffix: its flag and its length together, the error flag only with them.
@@ -594,6 +595,41 @@ void test_expanded_view() {
     CHECK(!decode_process_key_result(composing_answer("a")).expanded);
 }
 
+// PR #88: CompositionOnly is a known flag (nothing to offer but the text typed); it is decoded
+// and does not change anything else of the answer.
+void test_composition_only() {
+    ProcessKeyResult r = composing_answer("Hello");
+    r.presentation.items.clear();
+    r.presentation.highlighted = -1;
+    r.presentation.extent = cxxime::make_candidate_extent(0, 0, false);
+    r.preedit_presentation_flags =
+        cxxime::preedit_presentation_flag(cxxime::PreeditPresentationFlag::CompositionOnly);
+    KeyDispatchOutput out = decode_process_key_result(r, true, false);
+    CHECK(out.status == cxxime::IPCStatus::OK && out.composing);
+    CHECK(out.presentation.composition_only);
+    CHECK(out.presentation.candidates.items.empty() && out.presentation.candidates.highlighted == -1);
+    CHECK(out.preedit == "Hello" && out.eaten);
+    // Zhuyin with its window shut: candidates in the answer, still composition only; the cursor
+    // inside the text stays where the engine put it.
+    r = composing_answer("今天");
+    r.preedit_cursor = 3;  // after 今
+    r.preedit_presentation_flags =
+        cxxime::preedit_presentation_flag(cxxime::PreeditPresentationFlag::CompositionOnly);
+    out = decode_process_key_result(r);
+    CHECK(out.status == cxxime::IPCStatus::OK && out.presentation.composition_only);
+    CHECK(out.presentation.candidates.items.size() == 2);
+    CHECK(out.presentation.display_preedit.cursor == 1 && out.presentation.logical_preedit.cursor == 1);
+    // Without the flag: not composition only.
+    r.preedit_presentation_flags = 0;
+    CHECK(!decode_process_key_result(r).presentation.composition_only);
+    // With an unknown flag next to it, the answer still fails.
+    r.preedit_presentation_flags =
+        cxxime::preedit_presentation_flag(cxxime::PreeditPresentationFlag::CompositionOnly) | (1u << 6);
+    out = decode_process_key_result(r);
+    CHECK(out.status == cxxime::IPCStatus::ERR_ENGINE_PROCESS_FAILED &&
+          out.presentation.candidates.items.empty() && !out.presentation.composition_only);
+}
+
 } // namespace
 
 int main() {
@@ -608,6 +644,7 @@ int main() {
     test_corrected_range();
     test_caret_shift();
     test_expanded_view();
+    test_composition_only();
     if (test_support::failures().load() != 0) {
         std::printf("%d check(s) failed\n", test_support::failures().load());
         return 1;

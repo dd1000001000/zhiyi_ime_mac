@@ -7,11 +7,11 @@
 
 | 脚本 | 职责 |
 |------|------|
-| `fetch_model.py` | 从 Hugging Face 下载 Laya 模型（zhen-feather-1212）到 `models/laya/`，从 [zhiyi_models](https://github.com/dd1000001000/zhiyi_models) 的 Release 下载词语 n-gram 到 `models/ngram/`，都按固定的 SHA-256 核对 |
+| `fetch_model.py` | 从 Hugging Face 下载 Laya 模型（zhen-feather-1212）到 `models/laya/`，从 [zhiyi_models](https://github.com/dd1000001000/zhiyi_models) 的 Release 下载词语 n-gram（`zh.ngram`，以及繁体的 `zh-Hant-free.ngram`，ngram-ml-1024）到 `models/ngram/`，都按固定的 SHA-256 核对 |
 | `dictionary_bundle_layout.py` | 运行时词典文件与 manifest 角色的共享清单 |
-| `prepare_dictionary_bundle.py` | 并行准备拼音、五笔运行时词典并生成 manifest |
+| `prepare_dictionary_bundle.py` | 并行准备拼音、五笔运行时词典并生成 manifest；`--with-hant` 再加繁體数据（`mac/package/build_app.sh` 打包时加） |
 | `build_pinyin_topn.py` | 生成供 `topn_builder` 使用的拼音 Top-N 中间索引 |
-| `verify_dictionary_bundle.py`、`package_checks/` | 校验运行时词典、索引、反向索引、manifest，以及内置的双拼方案包和辅助码方案包；`mac/package/build_app.sh` 每次构建 app 时对包里的数据目录运行它 |
+| `verify_dictionary_bundle.py`、`package_checks/` | 校验运行时词典、索引、反向索引、manifest，以及内置的双拼方案包和辅助码方案包；`--require-hant` 要求繁體数据齐全（正式打包）；`mac/package/build_app.sh` 每次构建 app 时对包里的数据目录运行它 |
 
 ## 生成词典
 

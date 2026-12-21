@@ -51,6 +51,8 @@ const char* operation_name(LexiconOperation operation) {
             return "set_candidate_order";
         case LexiconOperation::kClearCandidateOrder:
             return "clear_candidate_order";
+        case LexiconOperation::kClearProfileStats:
+            return "clear_profile_stats";
         default:
             return "unknown";
     }
@@ -95,6 +97,9 @@ LexiconOperation parse_operation(const std::string& operation) {
     }
     if (operation == "clear_candidate_order") {
         return LexiconOperation::kClearCandidateOrder;
+    }
+    if (operation == "clear_profile_stats") {
+        return LexiconOperation::kClearProfileStats;
     }
     return LexiconOperation::kUnknown;
 }
@@ -288,6 +293,7 @@ bool encode_lexicon_request(const LexiconControlRequest& request, std::string* p
             break;
         case LexiconOperation::kSave:
         case LexiconOperation::kClear:
+        case LexiconOperation::kClearProfileStats:
             break;
         case LexiconOperation::kQueryCandidateOrder:
             object["code"] = request.code;
@@ -415,6 +421,7 @@ bool decode_lexicon_request(const std::string& payload, LexiconControlRequest* r
                 break;
             case LexiconOperation::kSave:
             case LexiconOperation::kClear:
+            case LexiconOperation::kClearProfileStats:
                 break;
             case LexiconOperation::kQueryCandidateOrder:
                 if (!object.contains("code") || !object["code"].is_string() ||
@@ -787,6 +794,12 @@ bool LexiconControlClient::clear_candidate_order(UserDictKind kind, const std::s
     request.resource = LexiconResource::kManualCandidateOrder;
     request.code = code;
     request.expected_version = expected_version;
+    return execute(request, result);
+}
+
+bool LexiconControlClient::clear_profile_stats(LexiconControlResult* result) const {
+    LexiconControlRequest request;
+    request.operation = LexiconOperation::kClearProfileStats;
     return execute(request, result);
 }
 

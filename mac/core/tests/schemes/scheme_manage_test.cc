@@ -384,6 +384,92 @@ void test_export_and_remove() {
     CHECK(answer.status == 0 && answer.value.at("fallback") == "xiaohe_shuangpin");
 }
 
+// Issue #91 (Windows 1.9.1): a file that is not a zip is read as a plain aux-code table and installed
+// as the pack it makes; a CSV of several schemes asks for its column (--column); the share of lines
+// that may be skipped is the settings' tables.import_max_bad_ratio.
+void test_import_tables() {
+    // One line in four skipped: refused at the default ratio (0.05)...
+    const std::string table = g_root + "tables/ZRM-moran.txt";
+    write(table, "张=gc\n张=zh\n的=bq\n中国=zg\n");
+    Answer answer = run({"import", table});
+    CHECK(answer.status == 1 && answer.value.at("ok") == false);
+    CHECK(answer.value.at("error_key") == "aux_import.err_bad_lines");
+    CHECK(answer.value.at("converted") == true && answer.value.at("skipped") == 1);
+    CHECK(!exists(g_user + "/schemes/aux_code/zrm-moran") && no_staging_left());
+    // ...taken at the ratio of the user's settings file.
+    write(g_user + "/default.json", R"({"tables": {"import_max_bad_ratio": 0.5}})");
+    answer = run({"import", table});
+    CHECK(answer.status == 0 && answer.value.at("ok") == true);
+    CHECK(answer.value.at("kind") == "aux" && answer.value.at("ref") == "custom:zrm-moran");
+    CHECK(answer.value.at("converted") == true && answer.value.at("format") == "char=code");
+    CHECK(answer.value.at("encoding") == "utf-8");
+    CHECK(answer.value.at("chars") == 2 && answer.value.at("skipped") == 1);
+    CHECK(answer.value.at("skipped_examples") == json::array({"4: 中国=zg"}));
+    const std::string pack = g_user + "/schemes/aux_code/zrm-moran";
+    CHECK(exists(pack + "/scheme.json") && exists(pack + "/.report.json"));
+    CHECK(read(pack + "/chars.tsv").find("张\tgc,zh\n") != std::string::npos);
+    const json source = json::parse(read(pack + "/scheme.json"), nullptr, false);
+    CHECK(!source.is_discarded() && source.at("converted_from").at("file") == "ZRM-moran.txt");
+    CHECK(source.at("converted_from").at("format") == "char=code");
+    const json listed = entry("aux", "custom:zrm-moran");
+    CHECK(listed.at("name") == "ZRM-moran" && listed.at("selectable") == true);
+    CHECK(listed.at("state") == "ok" || listed.at("state") == "warnings");
+    CHECK(no_staging_left());
+    // Again: the id is taken, as for a zip; keep both.
+    answer = run({"import", table});
+    CHECK(answer.status == 1 && answer.value.at("id_taken") == true && answer.value.at("free_id") == "zrm-moran-2");
+    answer = run({"import", table, "--rename"});
+    CHECK(answer.status == 0 && answer.value.at("ref") == "custom:zrm-moran-2");
+
+    // A CSV of two schemes: nothing done, their names; then the column chosen (0 = the first).
+    const std::string csv = g_root + "tables/aux_code.csv";
+    write(csv, "#,万象,自然码\n张,弓长 gc,弓长gz\n的,白勺 bs,白勺bq\n");
+    answer = run({"import", csv});
+    CHECK(answer.status == 1 && answer.value.at("ok") == false);
+    CHECK(answer.value.at("needs_column") == true && answer.value.at("columns") == json::array({"万象", "自然码"}));
+    CHECK(answer.value.at("error_key") == "");
+    CHECK(!exists(g_user + "/schemes/aux_code/aux_code-1") && !exists(g_user + "/schemes/aux_code/aux_code-2"));
+    answer = run({"import", csv, "--column", "1"});
+    CHECK(answer.status == 0 && answer.value.at("ref") == "custom:aux_code-2");
+    CHECK(answer.value.at("format") == "csv 自然码" && !answer.value.contains("needs_column"));
+    CHECK(read(g_user + "/schemes/aux_code/aux_code-2/chars.tsv").find("张\tgz") != std::string::npos);
+    CHECK(entry("aux", "custom:aux_code-2").at("name") == "自然码 (aux_code)");
+    answer = run({"import", csv, "--column", "0", "--rename"});
+    CHECK(answer.status == 0 && answer.value.at("ref") == "custom:aux_code-1");
+    answer = run({"import", csv, "--column", "7"});  // no such column: no codes
+    CHECK(answer.status == 1 && answer.value.at("error_key") == "aux_import.err_no_codes");
+
+    // GBK, as many older tables are; the name of a file not in letters gets an id of its hash.
+    const std::string gbk = g_root + "tables/\xe6\xb1\x89\xe5\xbf\x83.txt";  // 汉心.txt
+    write(gbk, "\xd5\xc5=gc\n\xb5\xc4=bq\n");                             // 张=gc 的=bq
+    answer = run({"import", gbk});
+    CHECK(answer.status == 0 && answer.value.at("encoding") == "gbk" && answer.value.at("chars") == 2);
+    CHECK(answer.value.at("id").get<std::string>().rfind("aux-", 0) == 0);
+
+    // Refused: no codes, a phrase table, an empty file; none is installed.
+    write(g_root + "tables/words.txt", "你好\n世界\n");
+    answer = run({"import", g_root + "tables/words.txt"});
+    CHECK(answer.status == 1 && answer.value.at("error_key") == "aux_import.err_no_codes");
+    CHECK(answer.value.at("error_args").size() == 2);
+    write(g_root + "tables/sogou.txt", "z,2=这\nweiehh,1=隈\n");
+    answer = run({"import", g_root + "tables/sogou.txt"});
+    CHECK(answer.status == 1 && answer.value.at("error_key") == "aux_import.err_phrase_table");
+    write(g_root + "tables/empty.txt", "# nothing\n\n");
+    answer = run({"import", g_root + "tables/empty.txt"});
+    CHECK(answer.status == 1 && answer.value.at("error_key") == "aux_import.err_empty");
+    answer = run({"import", g_root + "tables/missing.txt"});
+    CHECK(answer.status == 1 && answer.value.at("error_key") == "aux_import.err_read");
+    CHECK(!exists(g_user + "/schemes/aux_code/words") && !exists(g_user + "/schemes/aux_code/sogou"));
+    // A zip by its first bytes is read as a zip whatever its name says.
+    const std::string zipped = make_zip("named-txt", {{"scheme.json", aux_json("zipped", "z")}, {"chars.tsv", kChars}});
+    const std::string renamed = g_root + "tables/zipped.txt";
+    CHECK(::rename(zipped.c_str(), renamed.c_str()) == 0);
+    answer = run({"import", renamed});
+    CHECK(answer.status == 0 && answer.value.at("ref") == "custom:zipped" && !answer.value.contains("converted"));
+    CHECK(no_staging_left());
+    ::unlink((g_user + "/default.json").c_str());
+}
+
 void test_usage() {
     const std::vector<std::vector<std::string>> wrong = {
         {},
@@ -391,6 +477,10 @@ void test_usage() {
         {"list", "--json"},
         {"import"},
         {"import", "a.zip", "--replace", "--rename"},
+        {"import", "a.csv", "--column"},
+        {"import", "a.csv", "--column", "x"},
+        {"import", "a.csv", "--column", "-1"},
+        {"import", "a.csv", "--column", "1", "--column", "2"},
         {"export", "aux", "components"},
         {"remove", "both", "components"},
         {"view", "aux"},
@@ -445,6 +535,7 @@ int main() {
     test_states();
     test_view();
     test_export_and_remove();
+    test_import_tables();
     test_usage();
 
     if (test_support::failures().load() != 0) {

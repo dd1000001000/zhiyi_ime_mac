@@ -233,9 +233,15 @@ func registerInteropTests(server binary: String) {
         TestKit.expectEqual(await SocketTest.error { try await backend.request(.userBackup, payload: Array("{}".utf8)) } as? SettingsError,
                             .errno(ECONNRESET), "the server refuses by closing")
         TestKit.expect(await SocketTest.error { try await backend.perform(.clearLearningData) } == nil)
-        TestKit.expectEqual(await server.ask("counts"), "counts lexicon=2 clear_pinyin=1 clear_wubi=1 patches=3")
+        TestKit.expectEqual(await server.ask("counts"), "counts lexicon=2 clear_pinyin=1 clear_wubi=1 clear_profile=0 patches=3")
+        // The Privacy page's "Clear statistics" (Windows 1.9.0, kClearProfileStats).
+        TestKit.expect(await SocketTest.error { try await backend.perform(.clearProfileStats) } == nil)
+        TestKit.expectEqual(await server.ask("counts"), "counts lexicon=3 clear_pinyin=1 clear_wubi=1 clear_profile=1 patches=3")
         TestKit.expectEqual(await server.ask("lexicon-fail 5"), "ok")
         TestKit.expectEqual(await SocketTest.error { try await backend.perform(.clearLearningData) } as? SettingsError, .serverError(EIO))
+        // ProfileStats::clear failed: the error code reaches the window, nothing is deleted here.
+        TestKit.expectEqual(await SocketTest.error { try await backend.perform(.clearProfileStats) } as? SettingsError, .serverError(EIO))
+        TestKit.expectEqual(await server.ask("counts"), "counts lexicon=5 clear_pinyin=1 clear_wubi=1 clear_profile=1 patches=3")
 
         // The input method dies (kill -9: its socket file stays) and starts again.
         let oldEpoch = server.epoch
@@ -366,7 +372,7 @@ func registerInteropTests(server binary: String) {
         TestKit.expect(written.hasPrefix("ZHIYI-INTEROP-BACKUP\n") && written.contains("moon_light"), written)
         let exported = await last("backup")
         TestKit.expectEqual(exported?.value(at: ["operation"]), .string("export"))
-        TestKit.expectEqual(exported?.value(at: ["components"]), .int(223), "the portable components")
+        TestKit.expectEqual(exported?.value(at: ["components"]), .int(4063), "the portable components")
         TestKit.expect(stagedPath(exported, endsWith: "export.zhiyi-backup"), "the fixed name: \(String(describing: exported))")
         TestKit.expectEqual(FilesTest.staged(staging), [])
         // The C++ side writes with the input method's writer, which makes a longer name beside the
@@ -410,7 +416,7 @@ func registerInteropTests(server binary: String) {
         TestKit.expectEqual(backup.prompt, .imported)
         let importedBackup = await last("backup")
         TestKit.expectEqual(importedBackup?.value(at: ["operation"]), .string("import"))
-        TestKit.expectEqual(importedBackup?.value(at: ["components"]), .int(223))
+        TestKit.expectEqual(importedBackup?.value(at: ["components"]), .int(4063))
         TestKit.expectEqual(FilesTest.staged(staging), [])
         // A file that is not a backup: EILSEQ from the C++ side, the "not a backup" text here.
         let bad = documents.appendingPathComponent("bad.zhiyi-backup")

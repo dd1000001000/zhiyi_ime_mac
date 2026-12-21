@@ -19,6 +19,10 @@ extension ImeStatus {
         // ZYBPinyinStyleInitials (retired, #79) and any style this build does not know: full.
         pinyinStyle = PinyinStyle(rawValue: s.pinyinStyle.rawValue) ?? .full
         shuangpinScheme = Int(s.shuangpinScheme)
+        traditional = s.traditional
+        zhuyin = s.zhuyin
+        jyutping = s.jyutping
+        table = Int(s.table)
         revision = s.revision
     }
 }
@@ -88,6 +92,7 @@ extension KeyOutput {
         logicalPreedit = PreeditUnits(r.logicalPreedit)
         hasSyllableBoundaries = r.hasSyllableBoundaries
         auxError = r.auxError
+        compositionOnly = r.compositionOnly
         var page = CandidatePage()
         page.input = CandidatePageInput(items: r.page.items.map { CandidateItem($0) },
             highlighted: r.page.highlighted, pageOffset: r.page.pageOffset,
@@ -139,6 +144,19 @@ final class BridgeBackedSession: BridgeSession {
     func focusOut() -> KeyOutput { KeyOutput(raw.focusOut()) }
     func refreshCandidates() -> KeyOutput { KeyOutput(raw.refreshCandidates()) }
     func setChineseMode(_ chinese: Bool) -> KeyOutput { KeyOutput(raw.setChineseMode(chinese)) }
+    func setLanguage(_ language: Language) -> KeyOutput {
+        // Language has the protocol's raw values, as ZYBLanguage.
+        guard let bridged = ZYBLanguage(rawValue: language.rawValue) else {
+            var failed = KeyOutput()
+            failed.status = .processFailed
+            return failed
+        }
+        return KeyOutput(raw.setLanguage(bridged))
+    }
+    func tickLanguage(_ language: Language, write: Bool) -> LanguageTick {
+        guard let bridged = ZYBLanguage(rawValue: language.rawValue) else { return .failed }
+        return LanguageTick(rawValue: raw.tickLanguage(bridged, write: write).rawValue) ?? .failed
+    }
     func status() -> StatusOutput { so(raw.status()) }
     func toggleChinese() -> StatusOutput { so(raw.toggleChinese()) }
     func toggleFullShape() -> StatusOutput { so(raw.toggleFullShape()) }
@@ -146,6 +164,10 @@ final class BridgeBackedSession: BridgeSession {
     func switchInputMode(_ mode: InputMode) -> StatusOutput { so(raw.switchInputMode(ZYBInputMode(rawValue: mode.rawValue)!)) }
     func setPinyinStyle(_ style: PinyinStyle) -> StatusOutput { so(raw.setPinyinStyle(ZYBPinyinStyle(rawValue: style.rawValue)!)) }
     func setEnglishWords(_ w: Bool) -> StatusOutput { so(raw.setEnglishWords(w)) }
+    func setTraditionalMethod(_ method: TraditionalMethod) -> StatusOutput {
+        so(raw.setTraditionalMethod(method == .zhuyin ? .zhuyin : .jyutping))
+    }
+    func setTraditionalTable(_ table: Int) -> StatusOutput { so(raw.setTraditionalTable(UInt(max(0, table)))) }
     func syncCapsLock(_ on: Bool) -> StatusOutput { so(raw.syncCapsLock(on)) }
     func setContext(_ t: String, textRead: Bool, newInputBox: Bool) -> Bool { raw.setContext(t, textRead: textRead, newInputBox: newInputBox) }
     func setInputTarget(app: String, windowTitle: String) -> Bool { raw.setInputTarget(app: app, windowTitle: windowTitle) }

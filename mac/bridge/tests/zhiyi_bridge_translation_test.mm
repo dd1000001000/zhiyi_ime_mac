@@ -80,7 +80,7 @@ struct User {
           dir(dm::default_dir(name)),
           installation(make_folder(dir)) {
         write(dir + "default.json",
-              "{\"laya\":{\"enable\":false},\"style\":{\"layout\":\"vertical\"},"
+              "{\"laya\":{\"rank\":false,\"compose\":false,\"next_words\":false},\"style\":{\"layout\":\"vertical\"},"
               "\"learning\":{\"chinese_target\":\"en\",\"english_target\":\"\","
               "\"translator\":true,\"translator_device\":\"metal\"}}");
         socket_dir = test_support::make_temp_dir("zbt");

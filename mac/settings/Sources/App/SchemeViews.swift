@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
-// "Import…" and "Manage…" under the scheme pickers of the General page, the "Manage schemes" sheet
+// "Import…" and "Manage…" under the scheme pickers of the pinyin panels (Languages & input), the "Manage schemes" sheet
 // and the questions. What they show and do is Core/SchemeLogic.swift (SchemeController). As in
 // BackupViews.swift every question is an `.alert(` whose `isPresented:` follows the controller and
 // whose buttons each move it on.
@@ -12,6 +12,9 @@ import UniformTypeIdentifiers
 /// The two buttons under a scheme picker.
 struct SchemeButtons: View {
     let kind: SchemeKind
+    /// The method's scheme path (methods.<l>.<m>.*_scheme) an import from its panel is chosen for;
+    /// nil: the old key.
+    var path: String? = nil
     @EnvironmentObject var text: Localizer
     @EnvironmentObject var manager: SchemeController
 
@@ -28,13 +31,54 @@ struct SchemeButtons: View {
 
     private func chooseSchemeToImport() {
         let panel = NSOpenPanel()
-        panel.message = text.tr("scheme.import")
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = [.zip]
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        // An aux scheme also takes a plain table (Windows 1.9.1, issue #91; web_api_lists.cc
+        // schemes.import): its types, or any file; a shuangpin scheme only a pack.
+        var types: AuxTableTypes?
+        if kind == .aux {
+            panel.message = text.tr("scheme.pick_aux")
+            types = AuxTableTypes(panel: panel, typesTitle: text.tr("scheme.aux_file_type"), anyTitle: text.tr("wordlists.filter_any"))
+        } else {
+            panel.message = text.tr("scheme.import")
+            panel.allowedContentTypes = [.zip]
+        }
+        let answer = panel.runModal()
+        withExtendedLifetime(types) {}
+        guard answer == .OK, let url = panel.url else { return }
+        manager.importPath = path
         Task { await manager.importPack(url) }
+    }
+}
+
+/// The file panel's choice of types for an aux scheme: packs and tables (*.zip, *.txt, *.tsv,
+/// *.csv, *.yaml), or all files (the two filters of the Windows dialog).
+@MainActor
+final class AuxTableTypes: NSObject {
+    static let extensions = ["zip", "txt", "tsv", "csv", "yaml"]
+    static var tableTypes: [UTType] { extensions.compactMap { UTType(filenameExtension: $0) } }
+
+    private weak var panel: NSOpenPanel?
+
+    init(panel: NSOpenPanel, typesTitle: String, anyTitle: String) {
+        self.panel = panel
+        super.init()
+        let menu = NSPopUpButton(frame: .zero, pullsDown: false)
+        menu.addItems(withTitles: [typesTitle, anyTitle])
+        menu.target = self
+        menu.action = #selector(picked(_:))
+        menu.sizeToFit()
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: menu.frame.width + 40, height: menu.frame.height + 16))
+        menu.setFrameOrigin(NSPoint(x: 20, y: 8))
+        box.addSubview(menu)
+        panel.accessoryView = box
+        panel.isAccessoryViewDisclosed = true
+        panel.allowedContentTypes = Self.tableTypes
+    }
+
+    @objc private func picked(_ sender: NSPopUpButton) {
+        panel?.allowedContentTypes = sender.indexOfSelectedItem == 0 ? Self.tableTypes : []
     }
 }
 
@@ -189,7 +233,7 @@ struct SchemeDialogs: ViewModifier {
     }
 }
 
-/// Replace or keep both, delete, and what an action had to say. A question is shown by the page, or
+/// Replace or keep both, which scheme of a table, delete, and what an action had to say. A question is shown by the page, or
 /// by the manager's sheet while that is up (the page could not show one over it).
 struct SchemeAlerts: ViewModifier {
     @ObservedObject var manager: SchemeController
@@ -202,6 +246,13 @@ struct SchemeAlerts: ViewModifier {
                 Button(text.tr("web.replace"), role: .destructive) { manager.answerExists("--replace") }
                 Button(text.tr("web.keep_both")) { manager.answerExists("--rename") }
                 Button(text.tr("button.cancel"), role: .cancel) { manager.answerExists(nil) }
+            }, message: { Text(question.message) })
+            .alert(question.title, isPresented: asksColumn, actions: {
+                // A table of several aux schemes: a button each (schemes.js ask "column").
+                ForEach(Array(columns.enumerated()), id: \.offset) { index, name in
+                    Button(name) { manager.answerColumn(index) }
+                }
+                Button(text.tr("button.cancel"), role: .cancel) { manager.answerColumn(nil) }
             }, message: { Text(question.message) })
             .alert(question.title, isPresented: asksDelete, actions: {
                 Button(text.tr("scheme.delete"), role: .destructive) { manager.answerDelete(true) }
@@ -226,6 +277,19 @@ struct SchemeAlerts: ViewModifier {
     private var asksExists: Binding<Bool> {
         let shown = shown
         return Binding(get: { MainActor.assumeIsolated { shown && manager.question?.kind == .exists } }, set: { _ in })
+    }
+
+    private var columns: [String] {
+        if case let .column(names)? = manager.question?.kind { return names }
+        return []
+    }
+
+    private var asksColumn: Binding<Bool> {
+        let shown = shown
+        return Binding(get: { MainActor.assumeIsolated {
+            if shown, case .column? = manager.question?.kind { return true }
+            return false
+        } }, set: { _ in })
     }
 
     private var asksDelete: Binding<Bool> {

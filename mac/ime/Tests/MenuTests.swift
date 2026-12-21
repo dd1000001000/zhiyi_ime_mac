@@ -57,11 +57,45 @@ func registerMenuTests() {
         T.expectEqual(run(b, .wubi), [])
     }
 
-    T.test("menu: English words toggles the state the engine has now") {
+    // Windows 1.9.0: English's word completion and letters are a choice of one (two items).
+    T.test("menu: English words and letters switch only when not set already") {
         let on = rig { $0.englishWords = true }
-        T.expectEqual(run(on, .englishWords), [.setEnglishWords(false)])
+        T.expectEqual(run(on, .englishWords), [])
+        T.expectEqual(run(on, .englishLetters), [.setEnglishWords(false)])
         let off = rig { $0.englishWords = false }
+        T.expectEqual(run(off, .englishLetters), [])
         T.expectEqual(run(off, .englishWords), [.setEnglishWords(true)])
+    }
+
+    T.test("menu: Zhuyin, 粵拼 and the tables are Traditional's methods (issue #62, #76 S11)") {
+        let r = rig { $0.traditional = true }
+        T.expectEqual(run(r, .zhuyin), [.setTraditionalMethod(.zhuyin)])
+        T.expectEqual(run(r, .zhuyin), [.setTraditionalMethod(.zhuyin)],
+                      "the engine decides; the item is sent again")
+        T.expectEqual(run(r, .jyutping), [.setTraditionalMethod(.jyutping)])
+        T.expectEqual(run(r, .cangjie5), [.setTraditionalTable(TableNumber.cangjie5)])
+        T.expectEqual(run(r, .cangjie3), [.setTraditionalTable(TableNumber.cangjie3)])
+        T.expectEqual(run(r, .quick3), [.setTraditionalTable(TableNumber.quick3)])
+        T.expectEqual(run(r, .array30), [.setTraditionalTable(TableNumber.array30)])
+        T.expectEqual(run(r, .wubi), [.setTraditionalTable(TableNumber.wubi)], "Traditional's Wubi is a table")
+        T.expectEqual(run(r, .pinyin), [.switchInputMode(.pinyin), .setPinyinStyle(.full)])
+    }
+
+    T.test("menu: the checked items follow the engine's state") {
+        var status = ImeStatus()
+        T.expect(MenuCommand.chinese.isChecked(in: status) && !MenuCommand.traditional.isChecked(in: status))
+        status.traditional = true
+        T.expect(MenuCommand.traditional.isChecked(in: status) && !MenuCommand.chinese.isChecked(in: status))
+        status.zhuyin = true
+        T.expect(MenuCommand.zhuyin.isChecked(in: status) && !MenuCommand.pinyin.isChecked(in: status))
+        status.zhuyin = false
+        status.inputMode = .wubi
+        status.table = TableNumber.quick3
+        T.expect(MenuCommand.quick3.isChecked(in: status) && !MenuCommand.wubi.isChecked(in: status))
+        status.chineseMode = false
+        T.expect(MenuCommand.english.isChecked(in: status) && !MenuCommand.traditional.isChecked(in: status))
+        T.expectEqual(MenuCommand.array30.tableNumber, TableNumber.array30)
+        T.expectEqual(MenuCommand.pinyin.tableNumber, nil)
     }
 
     T.test("menu: Chinese and English punctuation switch only when not set already") {
@@ -97,7 +131,8 @@ func registerMenuTests() {
         r.startComposition("ni")
         let before = r.session.calls.count
         r.menu(.english)
-        T.expectEqual(changes(r, since: before), [.setChineseMode(false)])
+        // Windows 1.9.0: the language items send SET_LANGUAGE.
+        T.expectEqual(changes(r, since: before), [.setLanguage(.english)])
         T.expectEqual(r.client.insertedTexts, ["ni"])
         T.expect(!r.adapter.isComposing)
         T.expect(!r.client.hasMarkedText)
@@ -109,7 +144,11 @@ func registerMenuTests() {
         T.expectEqual(run(chinese, .chinese), [])
         let english = rig { $0.chineseMode = false }
         T.expectEqual(run(english, .english), [])
-        T.expectEqual(run(english, .chinese), [.setChineseMode(true)])
+        T.expectEqual(run(english, .chinese), [.setLanguage(.simplified)])
+        let traditional = rig { $0.traditional = true }
+        T.expectEqual(run(traditional, .traditional), [])
+        T.expectEqual(run(traditional, .chinese), [.setLanguage(.simplified)])
+        T.expectEqual(run(chinese, .traditional), [.setLanguage(.traditional)])
     }
 
     T.test("menu: Settings, About and Exit are for the application, not the engine") {

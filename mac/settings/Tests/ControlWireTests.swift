@@ -124,18 +124,26 @@ func registerControlWireTests() {
         TestKit.expect(script.contains("plutil -extract \(ControlChannelConfig.infoKey) raw"), "and checks the key it wrote")
     }
 
-    TestKit.test("input method: its Info.plist declares the one input mode the Caps Lock switch needs") {
+    // 1.9.0 (the user's decision): besides the Simplified mode the Caps Lock switch needs, a
+    // Traditional (zh-Hant) mode, off by default; choosing it enters Traditional.
+    TestKit.test("input method: its Info.plist declares the Simplified mode and the Traditional one, off by default") {
         let template = readText(TestKit.repositoryRoot + "/mac/package/Info.plist.template")
         let filled = template.replacingOccurrences(of: "@@BUNDLE_ID@@", with: "x.inputmethod.y")
             .replacingOccurrences(of: "@@[A-Z_]+@@", with: "z", options: .regularExpression)
         let plist = try? PropertyListSerialization.propertyList(from: Data(filled.utf8), format: nil) as? [String: Any]
         let modes = plist?["ComponentInputModeDict"] as? [String: Any]
         let list = modes?["tsInputModeListKey"] as? [String: [String: Any]]
-        TestKit.expectEqual(list.map { Array($0.keys) }, ["x.inputmethod.y.Hans"], "one mode, under the bundle identifier")
-        TestKit.expectEqual(modes?["tsVisibleInputModeOrderedArrayKey"] as? [String], ["x.inputmethod.y.Hans"])
-        let mode = list?["x.inputmethod.y.Hans"]
-        TestKit.expectEqual(mode?["TISInputSourceID"] as? String, "x.inputmethod.y.Hans")
-        TestKit.expectEqual(mode?["tsInputModeDefaultStateKey"] as? Bool, true, "on when the input method is added")
+        TestKit.expectEqual(list.map { Set($0.keys) }, ["x.inputmethod.y.Hans", "x.inputmethod.y.Hant"],
+                            "two modes, under the bundle identifier")
+        TestKit.expectEqual(modes?["tsVisibleInputModeOrderedArrayKey"] as? [String], ["x.inputmethod.y.Hans", "x.inputmethod.y.Hant"])
+        let hans = list?["x.inputmethod.y.Hans"]
+        TestKit.expectEqual(hans?["TISInputSourceID"] as? String, "x.inputmethod.y.Hans")
+        TestKit.expectEqual(hans?["TISIntendedLanguage"] as? String, "zh-Hans")
+        TestKit.expectEqual(hans?["tsInputModeDefaultStateKey"] as? Bool, true, "Simplified: on when the input method is added")
+        let hant = list?["x.inputmethod.y.Hant"]
+        TestKit.expectEqual(hant?["TISInputSourceID"] as? String, "x.inputmethod.y.Hant")
+        TestKit.expectEqual(hant?["TISIntendedLanguage"] as? String, "zh-Hant")
+        TestKit.expectEqual(hant?["tsInputModeDefaultStateKey"] as? Bool, false, "Traditional: off until the user adds it")
     }
 
     TestKit.test("input method: its Info.plist lets Caps Lock switch to and from ABC") {

@@ -17,8 +17,13 @@
 #include <windows.h>
 #include <bcrypt.h>
 #else
+#include <atomic>
 #include <cerrno>
 #include <ctime>
+
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #include <zhiyi/file.h>
 #include <zhiyi/sha256.h>
@@ -35,7 +40,11 @@ namespace cxxime {
 namespace {
 
 constexpr char kManifestPath[] = "manifest.json";
-constexpr std::uint64_t kMaxManifestSize = 64ULL * 1024ULL;
+// The manifest lists every entry (about 200 bytes each).
+constexpr std::uint64_t kMaxManifestSize = 32ULL * 1024ULL * 1024ULL;
+constexpr char kFilesPrefix[] = "files/";
+constexpr std::size_t kMaxFilePathSize = 1024;
+constexpr std::size_t kMaxFilePathParts = 16;
 constexpr std::size_t kMaxManifestTextFieldSize = 128;
 constexpr std::uint32_t kLocalHeaderSignature = 0x04034b50;
 constexpr std::size_t kLocalHeaderSize = 30;
@@ -54,8 +63,7 @@ constexpr std::uint16_t kDataDescriptorFlag = 1U << 3;
 constexpr unsigned long ERROR_SUCCESS = 0;
 constexpr unsigned long ERROR_INVALID_DATA = EILSEQ;
 constexpr unsigned long ERROR_INVALID_PARAMETER = EINVAL;
-constexpr unsigned long ERROR_NOT_ENOUGH_MEMORY = ENOMEM;
-constexpr unsigned long ERROR_FILE_TOO_LARGE = EFBIG;
+constexpr unsigned long ERROR_WRITE_FAULT = EIO;
 #endif
 
 struct KnownBackupPath {
@@ -87,6 +95,41 @@ constexpr KnownBackupPath kKnownPaths[] = {
     {"disabled/disabled_wubi.tsv", UserBackupComponent::kDisabledSystemLexicon},
     {"wordlists/wordlists.json", UserBackupComponent::kWordLists},
     {"phrases/phrases.ini", UserBackupComponent::kPhrases},
+    // Traditional Chinese's own user data (#62, kept apart from Simplified's): left out when empty.
+    {"lexicon/user_pinyin_hant.tsv", UserBackupComponent::kUserLexicon, false, true},
+    {"lexicon/user_wubi_hant.tsv", UserBackupComponent::kUserLexicon, false, true},
+    {"ranking/candidate_order_pinyin_hant.tsv", UserBackupComponent::kCandidateOrder, false, true},
+    {"ranking/candidate_order_wubi_hant.tsv", UserBackupComponent::kCandidateOrder, false, true},
+    {"learning/learning_pinyin_hant.tsv", UserBackupComponent::kLearning, false, true},
+    {"learning/learning_wubi_hant.tsv", UserBackupComponent::kLearning, false, true},
+    {"disabled/disabled_pinyin_hant.tsv", UserBackupComponent::kDisabledSystemLexicon, false, true},
+    {"disabled/disabled_wubi_hant.tsv", UserBackupComponent::kDisabledSystemLexicon, false, true},
+    // 粵拼's own (#62 J4; zhuyin's are Traditional pinyin's above): left out when empty.
+    {"lexicon/user_jyutping.tsv", UserBackupComponent::kUserLexicon, false, true},
+    {"ranking/candidate_order_jyutping.tsv", UserBackupComponent::kCandidateOrder, false, true},
+    {"learning/learning_jyutping.tsv", UserBackupComponent::kLearning, false, true},
+    {"disabled/disabled_jyutping.tsv", UserBackupComponent::kDisabledSystemLexicon, false, true},
+    // Wubi 86's words (造词, #76; an imported table's are under files/tables/): left out when empty.
+    {"lexicon/words_wubi.tsv", UserBackupComponent::kUserLexicon, false, true},
+    {"lexicon/words_wubi_hant.tsv", UserBackupComponent::kUserLexicon, false, true},
+};
+
+// The folders whose files are "files/" entries, as many as there are.
+struct BackupFolder {
+    const char* prefix;
+    UserBackupComponent component;
+    // Only the user's aux-code tables, aux_user*.tsv, straight in the folder (not the data an
+    // older version downloaded there).
+    bool aux_user_files_only = false;
+};
+
+constexpr BackupFolder kBackupFolders[] = {
+    {"files/tables/", UserBackupComponent::kTables},
+    {"files/schemes/shuangpin/", UserBackupComponent::kSchemes},
+    {"files/schemes/aux_code/", UserBackupComponent::kSchemes},
+    {"files/auxcode/", UserBackupComponent::kSchemes, true},
+    {"files/skins/", UserBackupComponent::kSkins},
+    {"files/plugins/", UserBackupComponent::kPlugins},
 };
 
 void set_error(unsigned long* error_code, unsigned long value) {
@@ -105,116 +148,74 @@ std::string utc_timestamp() {
     return text;
 }
 
+class Sha256 {
+public:
+    Sha256() {
+        ok_ = BCryptOpenAlgorithmProvider(&algorithm_, BCRYPT_SHA256_ALGORITHM, nullptr, 0) >= 0 &&
+              BCryptCreateHash(algorithm_, &hash_, nullptr, 0, nullptr, 0, 0) >= 0;
+    }
+    ~Sha256() {
+        if (hash_) {
+            BCryptDestroyHash(hash_);
+        }
+        if (algorithm_) {
+            BCryptCloseAlgorithmProvider(algorithm_, 0);
+        }
+    }
+    Sha256(const Sha256&) = delete;
+    Sha256& operator=(const Sha256&) = delete;
+
+    void add(const void* data, std::size_t size) {
+        const auto* bytes = static_cast<const unsigned char*>(data);
+        while (ok_ && size > 0) {
+            const ULONG part = static_cast<ULONG>((std::min)(size, std::size_t{1} << 30));
+            ok_ = BCryptHashData(hash_, const_cast<PUCHAR>(bytes), part, 0) >= 0;
+            bytes += part;
+            size -= part;
+        }
+    }
+
+    // Lowercase hex; false when hashing failed.
+    bool finish(std::string* output) {
+        unsigned char digest[32] = {};
+        ok_ = ok_ && BCryptFinishHash(hash_, digest, sizeof(digest), 0) >= 0;
+        if (!ok_) {
+            return false;
+        }
+        static constexpr char kHex[] = "0123456789abcdef";
+        output->resize(sizeof(digest) * 2);
+        for (std::size_t index = 0; index < sizeof(digest); ++index) {
+            (*output)[index * 2] = kHex[digest[index] >> 4];
+            (*output)[index * 2 + 1] = kHex[digest[index] & 0x0f];
+        }
+        return true;
+    }
+
+private:
+    BCRYPT_ALG_HANDLE algorithm_ = nullptr;
+    BCRYPT_HASH_HANDLE hash_ = nullptr;
+    bool ok_ = false;
+};
+
 bool sha256(const std::string& contents, std::string* output) {
-    BCRYPT_ALG_HANDLE algorithm = nullptr;
-    BCRYPT_HASH_HANDLE hash = nullptr;
-    DWORD object_size = 0;
-    DWORD hash_size = 0;
-    DWORD result_size = 0;
-    NTSTATUS status = BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0);
-    if (status >= 0) {
-        status = BCryptGetProperty(algorithm, BCRYPT_OBJECT_LENGTH,
-                                   reinterpret_cast<PUCHAR>(&object_size), sizeof(object_size),
-                                   &result_size, 0);
-    }
-    if (status >= 0) {
-        status =
-            BCryptGetProperty(algorithm, BCRYPT_HASH_LENGTH, reinterpret_cast<PUCHAR>(&hash_size),
-                              sizeof(hash_size), &result_size, 0);
-    }
-    std::vector<unsigned char> object(object_size);
-    std::vector<unsigned char> digest(hash_size);
-    if (status >= 0 && (object_size == 0 || hash_size == 0)) {
-        status = -1;
-    }
-    if (status >= 0) {
-        status = BCryptCreateHash(algorithm, &hash, object.data(), object_size, nullptr, 0, 0);
-    }
-    if (status >= 0 && !contents.empty()) {
-        status = BCryptHashData(hash, reinterpret_cast<PUCHAR>(const_cast<char*>(contents.data())),
-                                static_cast<ULONG>(contents.size()), 0);
-    }
-    if (status >= 0) {
-        status = BCryptFinishHash(hash, digest.data(), hash_size, 0);
-    }
-    if (hash) {
-        BCryptDestroyHash(hash);
-    }
-    if (algorithm) {
-        BCryptCloseAlgorithmProvider(algorithm, 0);
-    }
-    if (status < 0) {
-        return false;
-    }
-    static constexpr char kHex[] = "0123456789abcdef";
-    output->resize(digest.size() * 2);
-    for (std::size_t index = 0; index < digest.size(); ++index) {
-        (*output)[index * 2] = kHex[digest[index] >> 4];
-        (*output)[index * 2 + 1] = kHex[digest[index] & 0x0f];
-    }
-    return true;
+    Sha256 hash;
+    hash.add(contents.data(), contents.size());
+    return hash.finish(output);
 }
 
-bool write_file_atomically(const std::wstring& path, const void* data, std::size_t size,
-                           unsigned long* error_code) {
-    const std::wstring temporary = path + L".tmp";
-    HANDLE file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                              FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) {
-        set_error(error_code, GetLastError());
-        return false;
+std::wstring utf8_to_wide(const std::string& text) {
+    if (text.empty()) {
+        return {};
     }
-    DWORD written = 0;
-    bool succeeded =
-        size <= MAXDWORD &&
-        (size == 0 ||
-         (WriteFile(file, data, static_cast<DWORD>(size), &written, nullptr) && written == size));
-    if (succeeded) {
-        succeeded = FlushFileBuffers(file) != FALSE;
+    const int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(),
+                                          static_cast<int>(text.size()), nullptr, 0);
+    std::wstring result(static_cast<std::size_t>((std::max)(count, 0)), L'\0');
+    if (count <= 0 || MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(),
+                                          static_cast<int>(text.size()), &result[0],
+                                          count) != count) {
+        return {};
     }
-    unsigned long result = succeeded ? ERROR_SUCCESS : GetLastError();
-    CloseHandle(file);
-    if (succeeded) {
-        succeeded = MoveFileExW(temporary.c_str(), path.c_str(),
-                                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
-        result = succeeded ? ERROR_SUCCESS : GetLastError();
-    }
-    if (!succeeded) {
-        DeleteFileW(temporary.c_str());
-    }
-    set_error(error_code, result);
-    return succeeded;
-}
-
-bool read_file(const std::wstring& path, std::vector<unsigned char>* contents,
-               unsigned long* error_code) {
-    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                              FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) {
-        set_error(error_code, GetLastError());
-        return false;
-    }
-    LARGE_INTEGER size = {};
-    bool succeeded = GetFileSizeEx(file, &size) != FALSE;
-    unsigned long result = succeeded ? ERROR_SUCCESS : GetLastError();
-    if (succeeded &&
-        (size.QuadPart < 0 || size.QuadPart > static_cast<LONGLONG>(kMaxUserBackupArchiveSize) ||
-         size.QuadPart > MAXDWORD)) {
-        succeeded = false;
-        result = ERROR_FILE_TOO_LARGE;
-    }
-    if (succeeded) {
-        contents->resize(static_cast<std::size_t>(size.QuadPart));
-        DWORD read = 0;
-        succeeded =
-            contents->empty() || (ReadFile(file, contents->data(),
-                                           static_cast<DWORD>(contents->size()), &read, nullptr) &&
-                                  read == contents->size());
-        result = succeeded ? ERROR_SUCCESS : GetLastError();
-    }
-    CloseHandle(file);
-    set_error(error_code, result);
-    return succeeded;
+    return result;
 }
 #else
 std::string utc_timestamp() {
@@ -224,32 +225,191 @@ std::string utc_timestamp() {
     return text;
 }
 
+// The Windows build's Sha256, over zhiyi::platform::Sha256.
+class Sha256 {
+public:
+    void add(const void* data, std::size_t size) { hash_.update(data, size); }
+
+    // Lowercase hex.
+    bool finish(std::string* output) {
+        *output = zhiyi::platform::sha256_hex(hash_.finish());
+        return true;
+    }
+
+private:
+    zhiyi::platform::Sha256 hash_;
+};
+
 bool sha256(const std::string& contents, std::string* output) {
     *output = zhiyi::platform::sha256_hex(std::string_view(contents));
     return true;
 }
 
-bool write_file_atomically(const std::wstring& path, const void* data, std::size_t size,
-                           unsigned long* error_code) {
-    int error = 0;
-    const bool succeeded = zhiyi::platform::write_file_atomically(
-        zhiyi::platform::wide_to_utf8(path),
-        std::string_view(static_cast<const char*>(data), size), &error);
-    set_error(error_code, static_cast<unsigned long>(error));
-    return succeeded;
+// UTF-32 here; empty when `text` is not valid UTF-8.
+std::wstring utf8_to_wide(const std::string& text) {
+    std::wstring result;
+    if (text.empty() || !zhiyi::platform::utf8_to_wide_strict(text, &result)) {
+        return {};
+    }
+    return result;
 }
 
-bool read_file(const std::wstring& path, std::vector<unsigned char>* contents,
-               unsigned long* error_code) {
-    std::string bytes;
-    int error = 0;
-    const bool succeeded = zhiyi::platform::read_file(
-        zhiyi::platform::wide_to_utf8(path), kMaxUserBackupArchiveSize, &bytes, &error);
-    contents->assign(bytes.begin(), bytes.end());
-    set_error(error_code, static_cast<unsigned long>(error));
-    return succeeded;
+// A std::wstring path (UTF-32) as the UTF-8 path the system takes.
+std::string native_path(const std::wstring& path) {
+    return zhiyi::platform::wide_to_utf8(path);
+}
+
+// read() and write() until all of `size` is moved, the file ends, or one fails.
+std::size_t read_fully(int descriptor, void* buffer, std::size_t size) {
+    std::size_t done = 0;
+    while (done < size) {
+        const ssize_t moved = ::read(descriptor, static_cast<char*>(buffer) + done, size - done);
+        if (moved < 0 && errno == EINTR) {
+            continue;
+        }
+        if (moved <= 0) {
+            break;
+        }
+        done += static_cast<std::size_t>(moved);
+    }
+    return done;
+}
+
+bool write_fully(int descriptor, const void* buffer, std::size_t size) {
+    std::size_t done = 0;
+    while (done < size) {
+        const ssize_t moved =
+            ::write(descriptor, static_cast<const char*>(buffer) + done, size - done);
+        if (moved < 0 && errno == EINTR) {
+            continue;
+        }
+        if (moved <= 0) {
+            return false;
+        }
+        done += static_cast<std::size_t>(moved);
+    }
+    return true;
+}
+
+// FlushFileBuffers: F_FULLFSYNC, or fsync() where that is refused.
+bool flush_to_disk(int descriptor) {
+    int result;
+    do {
+        result = ::fcntl(descriptor, F_FULLFSYNC);
+    } while (result < 0 && errno == EINTR);
+    return result == 0 || ::fsync(descriptor) == 0;
+}
+
+// A file to read, not followed when it is a symbolic link; -1 on failure (errno says why).
+// O_NONBLOCK: a named pipe put there since it was listed does not block the open.
+int open_for_reading(const std::wstring& path) {
+    return path.empty() ? (errno = ENOENT, -1)
+                        : ::open(native_path(path).c_str(),
+                                 O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+}
+
+// A new temporary file beside `path` ("<path>.tmp.<pid>.<n>"), made here and nowhere else
+// (O_EXCL): never a file or a link that is there already under that name, and two exports to one
+// path at the same time each write their own. It has the permissions of the file it will replace
+// (a new one is private, 0600), as zhiyi::platform::write_file_atomically does. -1 on failure
+// (errno says why); *temporary is the name.
+int create_temporary_beside(const std::wstring& path, std::wstring* temporary) {
+    static std::atomic<std::uint32_t> sequence{0};
+    struct stat existing = {};
+    const mode_t mode =
+        ::stat(native_path(path).c_str(), &existing) == 0 ? existing.st_mode & 0777 : 0600;
+    int descriptor = -1;
+    for (int attempt = 0; attempt < 100; ++attempt) {
+        *temporary = path + L".tmp." + std::to_wstring(::getpid()) + L"." +
+                     std::to_wstring(sequence.fetch_add(1));
+        descriptor = ::open(native_path(*temporary).c_str(),
+                            O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+        if (descriptor >= 0 || errno != EEXIST) {
+            break;
+        }
+    }
+    if (descriptor >= 0 && ::fchmod(descriptor, mode) != 0) {
+        const int error = errno;
+        ::close(descriptor);
+        ::unlink(native_path(*temporary).c_str());
+        errno = error;
+        return -1;
+    }
+    return descriptor;
 }
 #endif
+
+bool starts_with(const std::string& text, const char* prefix) {
+    return text.compare(0, std::strlen(prefix), prefix) == 0;
+}
+
+bool ends_with(const std::string& text, const char* suffix) {
+    const std::size_t size = std::strlen(suffix);
+    return text.size() >= size && text.compare(text.size() - size, size, suffix) == 0;
+}
+
+// CON, PRN, AUX, NUL, COM1-9, LPT1-9, also with an extension ("nul.txt").
+bool windows_device_name(const std::string& part) {
+    std::string stem = part.substr(0, part.find('.'));
+    while (!stem.empty() && stem.back() == ' ') {
+        stem.pop_back();
+    }
+    for (char& c : stem) {
+        c = static_cast<char>(c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c);
+    }
+    if (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL") {
+        return true;
+    }
+    return stem.size() == 4 && (starts_with(stem, "COM") || starts_with(stem, "LPT")) &&
+           stem[3] >= '1' && stem[3] <= '9';
+}
+
+// A file or folder name Windows takes as it is.
+bool valid_path_part(const std::string& part) {
+    if (part.empty() || part == "." || part == ".." || part.back() == ' ' || part.back() == '.' ||
+        windows_device_name(part)) {
+        return false;
+    }
+    return std::none_of(part.begin(), part.end(), [](char c) {
+        const auto byte = static_cast<unsigned char>(c);
+        return byte < 0x20 || byte == 0x7f || std::strchr("\\:*?\"<>|", byte) != nullptr;
+    });
+}
+
+const BackupFolder* find_backup_folder(const std::string& path) {
+    const auto found = std::find_if(std::begin(kBackupFolders), std::end(kBackupFolders),
+                                    [&](const BackupFolder& folder) {
+                                        return starts_with(path, folder.prefix);
+                                    });
+    return found == std::end(kBackupFolders) ? nullptr : &*found;
+}
+
+// A "files/" path that is allowed (user_backup.h), and its folder.
+const BackupFolder* valid_file_path(const std::string& path) {
+    const BackupFolder* folder = find_backup_folder(path);
+    if (!folder || path.size() > kMaxFilePathSize || utf8_to_wide(path).empty()) {
+        return nullptr;
+    }
+    const std::string relative = path.substr(std::strlen(folder->prefix));
+    std::size_t parts = 0;
+    std::size_t begin = 0;
+    while (true) {
+        const std::size_t end = relative.find('/', begin);
+        const std::string part = relative.substr(begin, end == std::string::npos ? end : end - begin);
+        if (!valid_path_part(part) || ++parts > kMaxFilePathParts) {
+            return nullptr;
+        }
+        if (end == std::string::npos) {
+            break;
+        }
+        begin = end + 1;
+    }
+    if (folder->aux_user_files_only &&
+        (parts != 1 || !starts_with(relative, "aux_user") || !ends_with(relative, ".tsv"))) {
+        return nullptr;
+    }
+    return folder;
+}
 
 const KnownBackupPath* find_known_path(const std::string& path) {
     const auto found = std::find_if(std::begin(kKnownPaths), std::end(kKnownPaths),
@@ -266,48 +426,139 @@ bool components_are_complete(const std::set<std::string>& paths, std::uint32_t c
                        });
 }
 
-bool valid_entries(const std::vector<UserBackupEntry>& entries, std::uint32_t* components,
-                   std::uint64_t* total_size) {
+#ifdef _WIN32
+// The size of the file on disk; false when it cannot be opened or is too large.
+bool file_size_of(const std::wstring& path, std::uint64_t* size) {
+    WIN32_FILE_ATTRIBUTE_DATA data = {};
+    if (path.empty() || !GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data) ||
+        (data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) {
+        return false;
+    }
+    *size = (static_cast<std::uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
+    return *size <= kMaxUserBackupFileSize;
+}
+#else
+// The size of the file on disk; false when it cannot be opened or is too large. lstat: a
+// symbolic link is skipped, as Windows skips a reparse point.
+bool file_size_of(const std::wstring& path, std::uint64_t* size) {
+    struct stat status = {};
+    if (path.empty() || ::lstat(native_path(path).c_str(), &status) != 0 ||
+        !S_ISREG(status.st_mode)) {
+        return false;
+    }
+    *size = static_cast<std::uint64_t>(status.st_size);
+    return *size <= kMaxUserBackupFileSize;
+}
+#endif
+
+// Checks the entries; *sizes are their sizes (the "files/" ones' on disk).
+bool valid_entries(const std::vector<UserBackupEntry>& entries, std::vector<std::uint64_t>* sizes,
+                   std::uint32_t* components, std::uint64_t* total_size) {
     std::set<std::string> paths;
+    std::uint64_t memory_size = 0;
+    std::uint64_t files_size = 0;
     *components = 0;
     *total_size = 0;
-    if (entries.empty() || entries.size() > std::size(kKnownPaths)) {
+    if (entries.empty() || entries.size() > kMaxUserBackupEntryCount) {
         return false;
     }
     for (const UserBackupEntry& entry : entries) {
         UserBackupComponent expected;
-        const KnownBackupPath* known = find_known_path(entry.path);
-        if (!known || known->retired ||
-            !user_backup_component_for_path(entry.path, &expected) || expected != entry.component ||
-            !paths.insert(entry.path).second || entry.contents.size() > kMaxUserBackupEntrySize ||
-            *total_size > kMaxUserBackupArchiveSize - entry.contents.size()) {
+        if (!user_backup_component_for_path(entry.path, &expected) || expected != entry.component ||
+            !paths.insert(entry.path).second) {
             return false;
         }
+        std::uint64_t size = entry.contents.size();
+        if (user_backup_is_file_path(entry.path)) {
+            if (!entry.contents.empty() || !file_size_of(entry.file, &size) ||
+                files_size > kMaxUserBackupFilesSize - size) {
+                return false;
+            }
+            files_size += size;
+        } else {
+            if (find_known_path(entry.path)->retired || size > kMaxUserBackupEntrySize ||
+                memory_size > kMaxUserBackupArchiveSize - size) {
+                return false;
+            }
+            memory_size += size;
+        }
+        sizes->push_back(size);
         *components |= user_backup_component_flag(entry.component);
-        *total_size += entry.contents.size();
     }
+    *total_size = memory_size + files_size;
     return (*components & ~kAllUserBackupComponents) == 0 &&
            components_are_complete(paths, *components);
 }
 
-bool make_manifest(const std::vector<UserBackupEntry>& entries, const UserBackupSummary& summary,
-                   std::string* output) {
+#ifdef _WIN32
+// The SHA-256 of a file on disk, read as a stream.
+bool sha256_of_file(const std::wstring& path, std::string* output) {
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                              FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    Sha256 hash;
+    std::vector<unsigned char> buffer(1 << 20);
+    DWORD read = 0;
+    bool succeeded = true;
+    while ((succeeded = ReadFile(file, buffer.data(), static_cast<DWORD>(buffer.size()), &read,
+                                 nullptr) != FALSE) &&
+           read > 0) {
+        hash.add(buffer.data(), read);
+    }
+    CloseHandle(file);
+    return succeeded && hash.finish(output);
+}
+#else
+// The SHA-256 of a file on disk, read as a stream.
+bool sha256_of_file(const std::wstring& path, std::string* output) {
+    const int file = open_for_reading(path);
+    if (file < 0) {
+        return false;
+    }
+    Sha256 hash;
+    std::vector<unsigned char> buffer(1 << 20);
+    bool succeeded = true;
+    while (true) {
+        const ssize_t read = ::read(file, buffer.data(), buffer.size());
+        if (read < 0 && errno == EINTR) {
+            continue;
+        }
+        if (read <= 0) {
+            succeeded = read == 0;
+            break;
+        }
+        hash.add(buffer.data(), static_cast<std::size_t>(read));
+    }
+    ::close(file);
+    return succeeded && hash.finish(output);
+}
+#endif
+
+// The manifest; *digests are the entries' SHA-256.
+bool make_manifest(const std::vector<UserBackupEntry>& entries,
+                   const std::vector<std::uint64_t>& sizes, const UserBackupSummary& summary,
+                   std::string* output, std::vector<std::string>* digests) {
     nlohmann::json manifest = {
         {"format", "zhiyi-user-backup"},     {"format_version", summary.format_version},
         {"app_version", summary.app_version}, {"created_at_utc", summary.created_at_utc},
         {"components", summary.components},   {"files", nlohmann::json::array()},
     };
-    for (const UserBackupEntry& entry : entries) {
+    for (std::size_t index = 0; index < entries.size(); ++index) {
+        const UserBackupEntry& entry = entries[index];
         std::string digest;
-        if (!sha256(entry.contents, &digest)) {
+        if (!(user_backup_is_file_path(entry.path) ? sha256_of_file(entry.file, &digest)
+                                                   : sha256(entry.contents, &digest))) {
             return false;
         }
         manifest["files"].push_back({
             {"path", entry.path},
             {"component", user_backup_component_name(entry.component)},
-            {"size", entry.contents.size()},
+            {"size", sizes[index]},
             {"sha256", digest},
         });
+        digests->push_back(std::move(digest));
     }
     *output = manifest.dump(2) + "\n";
     return true;
@@ -350,6 +601,287 @@ bool valid_local_entry(mz_zip_archive* zip, const mz_zip_archive_file_stat& stat
     return true;
 }
 
+#ifdef _WIN32
+// A "files/" entry being written: the file on disk, hashed again as miniz copies it (in order).
+struct FileSource {
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    std::uint64_t size = 0;
+    std::uint64_t read = 0;
+    Sha256 hash;
+};
+
+size_t read_file_source(void* opaque, mz_uint64 offset, void* buffer, size_t size) {
+    auto* source = static_cast<FileSource*>(opaque);
+    const auto wanted = static_cast<DWORD>((std::min)(
+        {static_cast<std::uint64_t>(size), source->size - source->read, std::uint64_t{1} << 30}));
+    DWORD read = 0;
+    if (offset != source->read || wanted == 0 ||
+        !ReadFile(source->handle, buffer, wanted, &read, nullptr)) {
+        return 0;
+    }
+    source->hash.add(buffer, read);
+    source->read += read;
+    return read;
+}
+
+// Copies the file into the archive; false when it cannot be read or is not what the manifest says.
+bool add_file_entry(mz_zip_archive* zip, const UserBackupEntry& entry, std::uint64_t size,
+                    const std::string& expected_sha256) {
+    FileSource source;
+    source.handle = CreateFileW(entry.file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+    if (source.handle == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    source.size = size;
+    bool succeeded = mz_zip_writer_add_read_buf_callback(
+                         zip, entry.path.c_str(), read_file_source, &source, size, nullptr,
+                         nullptr, 0, MZ_NO_COMPRESSION, nullptr, 0, nullptr, 0) != 0;
+    // The file must end where it ended when it was listed and hashed.
+    char extra = 0;
+    DWORD extra_read = 0;
+    succeeded = succeeded && source.read == size &&
+                ReadFile(source.handle, &extra, 1, &extra_read, nullptr) && extra_read == 0;
+    CloseHandle(source.handle);
+    std::string digest;
+    return succeeded && source.hash.finish(&digest) && digest == expected_sha256;
+}
+
+// A "files/" entry being read: hashed, and written to `handle` when there is one.
+struct FileSink {
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    std::uint64_t written = 0;
+    Sha256 hash;
+};
+
+size_t write_file_sink(void* opaque, mz_uint64 offset, const void* buffer, size_t size) {
+    auto* sink = static_cast<FileSink*>(opaque);
+    DWORD written = 0;
+    if (offset != sink->written || size > MAXDWORD ||
+        (sink->handle != INVALID_HANDLE_VALUE &&
+         (!WriteFile(sink->handle, buffer, static_cast<DWORD>(size), &written, nullptr) ||
+          written != size))) {
+        return 0;
+    }
+    sink->hash.add(buffer, size);
+    sink->written += size;
+    return size;
+}
+
+// Makes the folders of `path` (a file under `root`, which exists).
+bool create_parent_folders(const std::wstring& root, const std::wstring& path) {
+    for (std::size_t at = path.find(L'\\', root.size() + 1); at != std::wstring::npos;
+         at = path.find(L'\\', at + 1)) {
+        const std::wstring folder = path.substr(0, at);
+        if (!CreateDirectoryW(folder.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Streams entry `index` through its CRC and SHA-256 check, into a new file under `folder` when
+// one is given; *file is that file.
+bool extract_file_entry(mz_zip_archive* zip, mz_uint index, const mz_zip_archive_file_stat& stat,
+                        const std::string& path, const std::wstring& folder, std::wstring* file,
+                        std::string* digest) {
+    FileSink sink;
+    if (!folder.empty()) {
+        *file = folder + L"\\" + user_backup_file_relative_path(path);
+        if (!create_parent_folders(folder, *file)) {
+            return false;
+        }
+        // CREATE_NEW: two entries that are one file to Windows ("A.txt", "a.txt") fail.
+        sink.handle = CreateFileW(file->c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                                  FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (sink.handle == INVALID_HANDLE_VALUE) {
+            return false;
+        }
+    }
+    bool succeeded = mz_zip_reader_extract_to_callback(zip, index, write_file_sink, &sink, 0) != 0 &&
+                     sink.written == stat.m_uncomp_size;
+    if (sink.handle != INVALID_HANDLE_VALUE) {
+        CloseHandle(sink.handle);
+    }
+    return succeeded && sink.hash.finish(digest);
+}
+
+// The archive, read and written by miniz at offsets through a handle (miniz's own *_cfile
+// functions take narrow file names; issue #55).
+struct ArchiveFile {
+    HANDLE handle = INVALID_HANDLE_VALUE;
+
+    static size_t read(void* opaque, mz_uint64 offset, void* buffer, size_t size) {
+        return transfer(opaque, offset, buffer, size, false);
+    }
+    static size_t write(void* opaque, mz_uint64 offset, const void* buffer, size_t size) {
+        return transfer(opaque, offset, const_cast<void*>(buffer), size, true);
+    }
+
+private:
+    static size_t transfer(void* opaque, mz_uint64 offset, void* buffer, size_t size, bool write) {
+        const HANDLE handle = static_cast<ArchiveFile*>(opaque)->handle;
+        size_t done = 0;
+        while (done < size) {
+            OVERLAPPED at = {};
+            at.Offset = static_cast<DWORD>(offset + done);
+            at.OffsetHigh = static_cast<DWORD>((offset + done) >> 32);
+            const auto part = static_cast<DWORD>((std::min)(size - done, std::size_t{1} << 30));
+            char* bytes = static_cast<char*>(buffer) + done;
+            DWORD moved = 0;
+            if (!(write ? WriteFile(handle, bytes, part, &moved, &at)
+                        : ReadFile(handle, bytes, part, &moved, &at)) ||
+                moved == 0) {
+                break;
+            }
+            done += moved;
+        }
+        return done;
+    }
+};
+#else
+// A "files/" entry being written: the file on disk, hashed again as miniz copies it (in order).
+struct FileSource {
+    int descriptor = -1;
+    std::uint64_t size = 0;
+    std::uint64_t read = 0;
+    Sha256 hash;
+};
+
+size_t read_file_source(void* opaque, mz_uint64 offset, void* buffer, size_t size) {
+    auto* source = static_cast<FileSource*>(opaque);
+    const auto wanted = static_cast<std::size_t>((std::min)(
+        {static_cast<std::uint64_t>(size), source->size - source->read, std::uint64_t{1} << 30}));
+    if (offset != source->read || wanted == 0) {
+        return 0;
+    }
+    const std::size_t read = read_fully(source->descriptor, buffer, wanted);
+    source->hash.add(buffer, read);
+    source->read += read;
+    return read;
+}
+
+// Copies the file into the archive; false when it cannot be read or is not what the manifest says.
+bool add_file_entry(mz_zip_archive* zip, const UserBackupEntry& entry, std::uint64_t size,
+                    const std::string& expected_sha256) {
+    FileSource source;
+    source.descriptor = open_for_reading(entry.file);
+    if (source.descriptor < 0) {
+        return false;
+    }
+    source.size = size;
+    bool succeeded = mz_zip_writer_add_read_buf_callback(
+                         zip, entry.path.c_str(), read_file_source, &source, size, nullptr,
+                         nullptr, 0, MZ_NO_COMPRESSION, nullptr, 0, nullptr, 0) != 0;
+    // The file must end where it ended when it was listed and hashed.
+    char extra = 0;
+    ssize_t extra_read = 0;
+    do {
+        extra_read = ::read(source.descriptor, &extra, 1);
+    } while (extra_read < 0 && errno == EINTR);
+    succeeded = succeeded && source.read == size && extra_read == 0;
+    ::close(source.descriptor);
+    std::string digest;
+    return succeeded && source.hash.finish(&digest) && digest == expected_sha256;
+}
+
+// A "files/" entry being read: hashed, and written to `descriptor` when there is one.
+struct FileSink {
+    int descriptor = -1;
+    std::uint64_t written = 0;
+    Sha256 hash;
+};
+
+size_t write_file_sink(void* opaque, mz_uint64 offset, const void* buffer, size_t size) {
+    auto* sink = static_cast<FileSink*>(opaque);
+    if (offset != sink->written ||
+        (sink->descriptor >= 0 && !write_fully(sink->descriptor, buffer, size))) {
+        return 0;
+    }
+    sink->hash.add(buffer, size);
+    sink->written += size;
+    return size;
+}
+
+// Makes the folders of `path` (a file under `root`, which exists).
+bool create_parent_folders(const std::wstring& root, const std::wstring& path) {
+    for (std::size_t at = path.find(L'/', root.size() + 1); at != std::wstring::npos;
+         at = path.find(L'/', at + 1)) {
+        const std::wstring folder = path.substr(0, at);
+        if (::mkdir(native_path(folder).c_str(), 0700) != 0 && errno != EEXIST) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Streams entry `index` through its CRC and SHA-256 check, into a new file under `folder` when
+// one is given; *file is that file.
+bool extract_file_entry(mz_zip_archive* zip, mz_uint index, const mz_zip_archive_file_stat& stat,
+                        const std::string& path, const std::wstring& folder, std::wstring* file,
+                        std::string* digest) {
+    FileSink sink;
+    if (!folder.empty()) {
+        *file = folder + L"/" + user_backup_file_relative_path(path);
+        if (!create_parent_folders(folder, *file)) {
+            return false;
+        }
+        // O_EXCL: two entries that are one file to a case-insensitive volume ("A.txt", "a.txt")
+        // fail, as on Windows. O_NOFOLLOW: a folder made above is never a symbolic link.
+        sink.descriptor = ::open(native_path(*file).c_str(),
+                                 O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
+        if (sink.descriptor < 0) {
+            return false;
+        }
+    }
+    bool succeeded = mz_zip_reader_extract_to_callback(zip, index, write_file_sink, &sink, 0) != 0 &&
+                     sink.written == stat.m_uncomp_size;
+    if (sink.descriptor >= 0) {
+        ::close(sink.descriptor);
+    }
+    return succeeded && sink.hash.finish(digest);
+}
+
+// The archive, read and written by miniz at offsets through a descriptor. `error`: the errno of
+// the first read or write that failed (EFBIG, ENOSPC, ...), 0 when none did.
+struct ArchiveFile {
+    int descriptor = -1;
+    int error = 0;
+
+    static size_t read(void* opaque, mz_uint64 offset, void* buffer, size_t size) {
+        return transfer(opaque, offset, buffer, size, false);
+    }
+    static size_t write(void* opaque, mz_uint64 offset, const void* buffer, size_t size) {
+        return transfer(opaque, offset, const_cast<void*>(buffer), size, true);
+    }
+
+private:
+    static size_t transfer(void* opaque, mz_uint64 offset, void* buffer, size_t size, bool write) {
+        auto* file = static_cast<ArchiveFile*>(opaque);
+        const int descriptor = file->descriptor;
+        size_t done = 0;
+        while (done < size) {
+            const auto at = static_cast<off_t>(offset + done);
+            const auto part = (std::min)(size - done, std::size_t{1} << 30);
+            char* bytes = static_cast<char*>(buffer) + done;
+            const ssize_t moved = write ? ::pwrite(descriptor, bytes, part, at)
+                                        : ::pread(descriptor, bytes, part, at);
+            if (moved < 0 && errno == EINTR) {
+                continue;
+            }
+            if (moved <= 0) {
+                if (moved < 0 && file->error == 0) {
+                    file->error = errno;
+                }
+                break;
+            }
+            done += static_cast<size_t>(moved);
+        }
+        return done;
+    }
+};
+#endif
+
 } // namespace
 
 const char* user_backup_component_name(UserBackupComponent component) {
@@ -370,18 +902,46 @@ const char* user_backup_component_name(UserBackupComponent component) {
         return "word_lists";
     case UserBackupComponent::kPhrases:
         return "phrases";
+    case UserBackupComponent::kTables:
+        return "tables";
+    case UserBackupComponent::kSchemes:
+        return "schemes";
+    case UserBackupComponent::kSkins:
+        return "skins";
+    case UserBackupComponent::kPlugins:
+        return "plugins";
     default:
         return "";
     }
 }
 
 bool user_backup_component_for_path(const std::string& path, UserBackupComponent* component) {
-    const KnownBackupPath* found = find_known_path(path);
-    if (!found || !component) {
+    if (!component) {
         return false;
     }
-    *component = found->component;
-    return true;
+    if (const KnownBackupPath* found = find_known_path(path)) {
+        *component = found->component;
+        return true;
+    }
+    const BackupFolder* folder = valid_file_path(path);
+    if (folder) {
+        *component = folder->component;
+    }
+    return folder != nullptr;
+}
+
+bool user_backup_is_file_path(const std::string& path) {
+    return starts_with(path, kFilesPrefix);
+}
+
+std::wstring user_backup_file_relative_path(const std::string& path) {
+    std::wstring relative =
+        user_backup_is_file_path(path) ? utf8_to_wide(path.substr(std::strlen(kFilesPrefix)))
+                                       : std::wstring();
+#ifdef _WIN32
+    std::replace(relative.begin(), relative.end(), L'/', L'\\');
+#endif
+    return relative;
 }
 
 bool write_user_backup_archive(const std::wstring& path,
@@ -389,7 +949,8 @@ bool write_user_backup_archive(const std::wstring& path,
                                UserBackupSummary* summary, unsigned long* error_code) {
     std::uint32_t components = 0;
     std::uint64_t total_size = 0;
-    if (path.empty() || !valid_entries(entries, &components, &total_size)) {
+    std::vector<std::uint64_t> sizes;
+    if (path.empty() || !valid_entries(entries, &sizes, &components, &total_size)) {
         set_error(error_code, ERROR_INVALID_DATA);
         return false;
     }
@@ -401,40 +962,84 @@ bool write_user_backup_archive(const std::wstring& path,
     result.entry_count = entries.size();
     result.total_size = total_size;
     std::string manifest;
-    if (!make_manifest(entries, result, &manifest)) {
+    std::vector<std::string> digests;
+    if (!make_manifest(entries, sizes, result, &manifest, &digests)) {
         set_error(error_code, ERROR_INVALID_DATA);
         return false;
     }
 
-    mz_zip_archive zip = {};
-    if (!mz_zip_writer_init_heap(&zip, 0, 0)) {
-        set_error(error_code, ERROR_NOT_ENOUGH_MEMORY);
+    // Written as a stream (the files can be large), to a temporary file renamed at the end.
+#ifdef _WIN32
+    const std::wstring temporary = path + L".tmp";
+#else
+    std::wstring temporary;
+#endif
+    ArchiveFile file;
+#ifdef _WIN32
+    file.handle = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file.handle == INVALID_HANDLE_VALUE) {
+        set_error(error_code, GetLastError());
         return false;
     }
-    bool succeeded = mz_zip_writer_add_mem(&zip, kManifestPath, manifest.data(), manifest.size(),
+#else
+    file.descriptor = create_temporary_beside(path, &temporary);
+    if (file.descriptor < 0) {
+        set_error(error_code, static_cast<unsigned long>(errno));
+        return false;
+    }
+#endif
+    mz_zip_archive zip = {};
+    zip.m_pWrite = &ArchiveFile::write;
+    zip.m_pIO_opaque = &file;
+    bool succeeded = mz_zip_writer_init(&zip, 0) != 0 &&
+                     mz_zip_writer_add_mem(&zip, kManifestPath, manifest.data(), manifest.size(),
                                            MZ_NO_COMPRESSION) != 0;
-    for (const UserBackupEntry& entry : entries) {
-        if (!succeeded) {
-            break;
-        }
-        succeeded = mz_zip_writer_add_mem(&zip, entry.path.c_str(), entry.contents.data(),
-                                          entry.contents.size(), MZ_NO_COMPRESSION) != 0;
+    for (std::size_t index = 0; succeeded && index < entries.size(); ++index) {
+        const UserBackupEntry& entry = entries[index];
+        succeeded = user_backup_is_file_path(entry.path)
+                        ? add_file_entry(&zip, entry, sizes[index], digests[index])
+                        : mz_zip_writer_add_mem(&zip, entry.path.c_str(), entry.contents.data(),
+                                                entry.contents.size(), MZ_NO_COMPRESSION) != 0;
     }
-    void* archive_data = nullptr;
-    size_t archive_size = 0;
-    if (succeeded) {
-        succeeded = mz_zip_writer_finalize_heap_archive(&zip, &archive_data, &archive_size) != 0;
-    }
+    succeeded = succeeded && mz_zip_writer_finalize_archive(&zip) != 0;
+    const bool write_failed = mz_zip_get_last_error(&zip) == MZ_ZIP_FILE_WRITE_FAILED;
     mz_zip_writer_end(&zip);
-    if (succeeded && archive_size <= kMaxUserBackupArchiveSize) {
-        succeeded = write_file_atomically(path, archive_data, archive_size, error_code);
-    } else if (succeeded) {
-        set_error(error_code, ERROR_FILE_TOO_LARGE);
-        succeeded = false;
-    } else {
-        set_error(error_code, ERROR_INVALID_DATA);
+#ifdef _WIN32
+    succeeded = FlushFileBuffers(file.handle) && succeeded;
+    CloseHandle(file.handle);
+#else
+    succeeded = flush_to_disk(file.descriptor) && succeeded;
+    ::close(file.descriptor);
+#endif
+    unsigned long result_code = succeeded ? ERROR_SUCCESS
+                                          : (write_failed ? ERROR_WRITE_FAULT : ERROR_INVALID_DATA);
+#ifndef _WIN32
+    // The errno the failing write left (control_error_codes.h), rather than EIO.
+    if (!succeeded && write_failed && file.error != 0) {
+        result_code = static_cast<unsigned long>(file.error);
     }
-    mz_free(archive_data);
+#endif
+    if (succeeded) {
+#ifdef _WIN32
+        succeeded = MoveFileExW(temporary.c_str(), path.c_str(),
+                                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
+        result_code = succeeded ? ERROR_SUCCESS : GetLastError();
+#else
+        int error = 0;
+        succeeded =
+            zhiyi::platform::atomic_replace(native_path(temporary), native_path(path), &error);
+        result_code = succeeded ? ERROR_SUCCESS : static_cast<unsigned long>(error);
+#endif
+    }
+    if (!succeeded) {
+#ifdef _WIN32
+        DeleteFileW(temporary.c_str());
+#else
+        ::unlink(native_path(temporary).c_str());
+#endif
+    }
+    set_error(error_code, result_code);
     if (succeeded && summary) {
         *summary = std::move(result);
     }
@@ -442,47 +1047,108 @@ bool write_user_backup_archive(const std::wstring& path,
 }
 
 bool read_user_backup_archive(const std::wstring& path, UserBackupArchive* archive,
-                              unsigned long* error_code) {
+                              unsigned long* error_code, const std::wstring& files_folder) {
     if (!archive || path.empty()) {
         set_error(error_code, ERROR_INVALID_PARAMETER);
         return false;
     }
-    std::vector<unsigned char> data;
-    if (!read_file(path, &data, error_code)) {
+    ArchiveFile file;
+#ifdef _WIN32
+    file.handle = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    LARGE_INTEGER size = {};
+    if (file.handle == INVALID_HANDLE_VALUE || !GetFileSizeEx(file.handle, &size)) {
+        set_error(error_code, GetLastError());
+        if (file.handle != INVALID_HANDLE_VALUE) {
+            CloseHandle(file.handle);
+        }
         return false;
     }
     mz_zip_archive zip = {};
-    if (data.empty() || !mz_zip_reader_init_mem(&zip, data.data(), data.size(), 0)) {
+    zip.m_pRead = &ArchiveFile::read;
+    zip.m_pIO_opaque = &file;
+    if (!mz_zip_reader_init(&zip, static_cast<mz_uint64>(size.QuadPart), 0)) {
+        CloseHandle(file.handle);
         set_error(error_code, ERROR_INVALID_DATA);
         return false;
     }
+#else
+    // Follows a symbolic link, as CreateFileW does. A folder is refused (EISDIR), as Windows
+    // refuses to open one, and anything else that is not a file (EINVAL). O_NONBLOCK: opening a
+    // named pipe does not wait for a writer; reads of a regular file do not heed it.
+    file.descriptor = ::open(native_path(path).c_str(), O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    struct stat status = {};
+    if (file.descriptor < 0 || ::fstat(file.descriptor, &status) != 0 ||
+        !S_ISREG(status.st_mode)) {
+        const int error = file.descriptor < 0 || S_ISREG(status.st_mode) ? errno
+                          : S_ISDIR(status.st_mode)                     ? EISDIR
+                                                                        : EINVAL;
+        set_error(error_code, static_cast<unsigned long>(error));
+        if (file.descriptor >= 0) {
+            ::close(file.descriptor);
+        }
+        return false;
+    }
+    mz_zip_archive zip = {};
+    zip.m_pRead = &ArchiveFile::read;
+    zip.m_pIO_opaque = &file;
+    if (!mz_zip_reader_init(&zip, static_cast<mz_uint64>(status.st_size), 0)) {
+        ::close(file.descriptor);
+        set_error(error_code, ERROR_INVALID_DATA);
+        return false;
+    }
+#endif
+    // The "files/" entries as they streamed by: where they went, size, SHA-256.
+    struct StreamedFile {
+        std::wstring file;
+        std::uint64_t size = 0;
+        std::string sha256;
+    };
     UserBackupArchive result;
     std::set<std::string> archive_paths;
     std::map<std::string, std::string> extracted;
-    std::uint64_t extracted_total = 0;
-    bool succeeded = mz_zip_reader_get_num_files(&zip) <= std::size(kKnownPaths) + 1;
+    std::map<std::string, StreamedFile> streamed;
+    std::uint64_t memory_total = 0;
+    std::uint64_t files_total = 0;
     const mz_uint count = mz_zip_reader_get_num_files(&zip);
+    bool succeeded = count <= kMaxUserBackupEntryCount + 1;
     for (mz_uint index = 0; succeeded && index < count; ++index) {
         mz_zip_archive_file_stat stat = {};
         succeeded = mz_zip_reader_file_stat(&zip, index, &stat) != 0 && stat.m_is_supported &&
                     !stat.m_is_directory && !stat.m_is_encrypted &&
-                    (stat.m_method == 0 || stat.m_method == MZ_DEFLATED) &&
-                    stat.m_uncomp_size <= (std::strcmp(stat.m_filename, kManifestPath) == 0
-                                               ? kMaxManifestSize
-                                               : kMaxUserBackupEntrySize) &&
-                    extracted_total <= kMaxUserBackupArchiveSize - stat.m_uncomp_size;
+                    (stat.m_method == 0 || stat.m_method == MZ_DEFLATED);
         const std::string entry_path = succeeded ? stat.m_filename : std::string();
+        const bool is_manifest = entry_path == kManifestPath;
+        const bool is_file = !is_manifest && user_backup_is_file_path(entry_path);
+        if (is_manifest) {
+            succeeded = succeeded && stat.m_uncomp_size <= kMaxManifestSize;
+        } else if (is_file) {
+            succeeded = succeeded && stat.m_uncomp_size <= kMaxUserBackupFileSize &&
+                        files_total <= kMaxUserBackupFilesSize - stat.m_uncomp_size;
+        } else {
+            succeeded = succeeded && stat.m_uncomp_size <= kMaxUserBackupEntrySize &&
+                        memory_total <= kMaxUserBackupArchiveSize - stat.m_uncomp_size;
+        }
         succeeded = succeeded &&
                     mz_zip_reader_get_filename(&zip, index, nullptr, 0) == entry_path.size() + 1;
         UserBackupComponent ignored;
         succeeded =
-            succeeded &&
-            (entry_path == kManifestPath || user_backup_component_for_path(entry_path, &ignored)) &&
+            succeeded && (is_manifest || user_backup_component_for_path(entry_path, &ignored)) &&
             archive_paths.insert(entry_path).second && valid_local_entry(&zip, stat, entry_path);
         if (!succeeded) {
             break;
         }
-        extracted_total += stat.m_uncomp_size;
+        if (is_file) {
+            StreamedFile& streamed_file = streamed[entry_path];
+            streamed_file.size = stat.m_uncomp_size;
+            files_total += stat.m_uncomp_size;
+            succeeded = extract_file_entry(&zip, index, stat, entry_path, files_folder,
+                                           &streamed_file.file, &streamed_file.sha256);
+            continue;
+        }
+        if (!is_manifest) {
+            memory_total += stat.m_uncomp_size;
+        }
         size_t extracted_size = 0;
         void* extracted_data = mz_zip_reader_extract_to_heap(&zip, index, &extracted_size, 0);
         succeeded = extracted_data != nullptr || extracted_size == 0;
@@ -501,6 +1167,11 @@ bool read_user_backup_archive(const std::wstring& path, UserBackupArchive* archi
         mz_free(extracted_data);
     }
     mz_zip_reader_end(&zip);
+#ifdef _WIN32
+    CloseHandle(file.handle);
+#else
+    ::close(file.descriptor);
+#endif
     auto manifest_entry = extracted.find(kManifestPath);
     if (!succeeded || manifest_entry == extracted.end()) {
         set_error(error_code, ERROR_INVALID_DATA);
@@ -513,7 +1184,8 @@ bool read_user_backup_archive(const std::wstring& path, UserBackupArchive* archi
             manifest.value("format_version", 0u) != kUserBackupFormatVersion ||
             manifest.value("app_version", "").empty() ||
             manifest.value("created_at_utc", "").empty() || !manifest.contains("files") ||
-            !manifest["files"].is_array() || manifest["files"].size() + 1 != extracted.size()) {
+            !manifest["files"].is_array() ||
+            manifest["files"].size() + 1 != extracted.size() + streamed.size()) {
             throw std::runtime_error("invalid backup manifest");
         }
         const std::string app_version = manifest["app_version"].get<std::string>();
@@ -528,26 +1200,38 @@ bool read_user_backup_archive(const std::wstring& path, UserBackupArchive* archi
         result.summary.created_at_utc = std::move(created_at_utc);
         std::set<std::string> manifest_paths;
         std::uint32_t actual_components = 0;
-        for (const nlohmann::json& file : manifest["files"]) {
-            const std::string entry_path = file.at("path").get<std::string>();
+        for (const nlohmann::json& listed : manifest["files"]) {
+            const std::string entry_path = listed.at("path").get<std::string>();
             UserBackupComponent component;
-            auto contents = extracted.find(entry_path);
-            std::string digest;
             if (!manifest_paths.insert(entry_path).second ||
                 !user_backup_component_for_path(entry_path, &component) ||
-                contents == extracted.end() ||
-                file.at("component").get<std::string>() != user_backup_component_name(component) ||
-                file.at("size").get<std::uint64_t>() != contents->second.size() ||
-                !sha256(contents->second, &digest) ||
-                file.at("sha256").get<std::string>() != digest) {
+                listed.at("component").get<std::string>() != user_backup_component_name(component)) {
                 throw std::runtime_error("invalid backup file");
             }
+            const std::uint64_t size = listed.at("size").get<std::uint64_t>();
+            const std::string sha256_text = listed.at("sha256").get<std::string>();
             actual_components |= user_backup_component_flag(component);
+            if (user_backup_is_file_path(entry_path)) {
+                auto found = streamed.find(entry_path);
+                if (found == streamed.end() || size != found->second.size ||
+                    sha256_text != found->second.sha256) {
+                    throw std::runtime_error("invalid backup file");
+                }
+                result.summary.total_size += size;
+                result.entries.push_back({component, entry_path, {}, found->second.file, size});
+                continue;
+            }
+            auto contents = extracted.find(entry_path);
+            std::string digest;
+            if (contents == extracted.end() || size != contents->second.size() ||
+                !sha256(contents->second, &digest) || sha256_text != digest) {
+                throw std::runtime_error("invalid backup file");
+            }
             if (find_known_path(entry_path)->retired) {
                 continue;
             }
-            result.summary.total_size += contents->second.size();
-            result.entries.push_back({component, entry_path, std::move(contents->second)});
+            result.summary.total_size += size;
+            result.entries.push_back({component, entry_path, std::move(contents->second), {}, size});
         }
         if (actual_components != result.summary.components ||
             (actual_components & ~kAllUserBackupComponents) != 0 ||
