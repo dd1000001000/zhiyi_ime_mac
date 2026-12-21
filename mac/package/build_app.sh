@@ -1407,8 +1407,8 @@ write_strings() {  # lproj name traditional-mode-name
         "$2" "$2" "$BUNDLE_ID" "$2" "$BUNDLE_ID" "$2" "$BUNDLE_ID" "$3" >"$contents/Resources/$1.lproj/InfoPlist.strings"
 }
 write_strings en "$DISPLAY_NAME_EN" "$DISPLAY_NAME_EN (Traditional)"
-write_strings zh-Hans "$DISPLAY_NAME_ZH" "$DISPLAY_NAME_ZH（繁体）"
-write_strings zh-Hant "$DISPLAY_NAME_ZH_HANT" "$DISPLAY_NAME_ZH_HANT（繁體）"
+write_strings zh-Hans "$DISPLAY_NAME_ZH" "${DISPLAY_NAME_ZH}（繁体）"
+write_strings zh-Hant "$DISPLAY_NAME_ZH_HANT" "${DISPLAY_NAME_ZH_HANT}（繁體）"
 # The input modes (Info.plist.template): .Hans first and on when the input method is added (without
 # a mode Caps Lock does not switch to ABC); .Hant after it, off until the user adds it (nothing here
 # or in the installer turns it on).

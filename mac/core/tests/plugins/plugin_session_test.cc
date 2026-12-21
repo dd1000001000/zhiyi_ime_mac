@@ -29,6 +29,8 @@ void run() {
         config.plugins.enable = true;
         config.plugins.rank = "p";
         config.plugins.next = "p";
+        // Issue #95: each switch governs its plugin too, so the rank plugin needs laya.rank on.
+        config.laya.rank = true;
         config.laya.next_words = true;
     };
     World world(options);

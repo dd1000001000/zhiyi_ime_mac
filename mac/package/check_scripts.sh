@@ -764,8 +764,8 @@ expect "the conclusion pages mention the setup guide and logging out (zh-Hant)" 
 expect "the conclusion pages say where the Traditional input source is added (zh-Hans)" /usr/bin/grep -q -F "左侧选 “繁体中文”，再添加 “$(get DISPLAY_NAME_ZH)（繁体）”" "$res/zh-Hans.lproj/conclusion.html"
 expect "the conclusion pages say where the Traditional input source is added (en)" /usr/bin/grep -q -F "choose \"Traditional Chinese\" on the left, and also add \"$(get DISPLAY_NAME_EN) (Traditional)\"" "$res/en.lproj/conclusion.html"
 hant_display=$(get DISPLAY_NAME_ZH | /usr/bin/sed 's/开发/開發/')
-expect "the conclusion pages say where the Traditional input source is added (zh-Hant, the name in Traditional characters: $hant_display)" /usr/bin/grep -q -F "左側選「繁體中文」，找到「$hant_display（繁體）」並加入" "$res/zh-Hant.lproj/conclusion.html"
-expect "... and where the Simplified one is (zh-Hant)" /usr/bin/grep -q -F "左側選「簡體中文」，再加入「$hant_display」" "$res/zh-Hant.lproj/conclusion.html"
+expect "the conclusion pages say where the Traditional input source is added (zh-Hant, the name in Traditional characters: $hant_display)" /usr/bin/grep -q -F "左側選「繁體中文」，找到「${hant_display}（繁體）」並加入" "$res/zh-Hant.lproj/conclusion.html"
+expect "... and where the Simplified one is (zh-Hant)" /usr/bin/grep -q -F "左側選「簡體中文」，再加入「${hant_display}」" "$res/zh-Hant.lproj/conclusion.html"
 expect "the zh-Hant pages have no Simplified-only form of the name" test -z "$(/usr/bin/grep -F '开发' "$res/zh-Hant.lproj/conclusion.html" "$res/zh-Hant.lproj/readme.html")"
 expect "the conclusion pages say where a second copy of the user's own goes" /usr/bin/grep -q -F "Application Support/$support/replaced-copies" "$res/en.lproj/conclusion.html"
 # The page before the licence: the privacy notes and the model plugins, as the Windows installer says them.
@@ -1043,7 +1043,7 @@ expect ".Hant: zh-Hant, smTradChinese, off by default, its own icon" test "$(mod
 # (1.9.0: the zh-Hant strings name the developer build "知意(開發)", in Traditional characters, as decided.)
 expect "build_app.sh names both modes in en, zh-Hans and zh-Hant" bash -c '
     grep -q -x -F "write_strings en \"\$DISPLAY_NAME_EN\" \"\$DISPLAY_NAME_EN (Traditional)\"" "$1" &&
-        grep -q -x -F "write_strings zh-Hant \"\$DISPLAY_NAME_ZH_HANT\" \"\$DISPLAY_NAME_ZH_HANT（繁體）\"" "$1" &&
+        grep -q -x -F "write_strings zh-Hant \"\$DISPLAY_NAME_ZH_HANT\" \"\${DISPLAY_NAME_ZH_HANT}（繁體）\"" "$1" &&
         grep -q -x -F "DISPLAY_NAME_ZH_HANT=\${DISPLAY_NAME_ZH//开发/開發}" "$1" &&
         grep -q -F "menu-hant.tiff" "$1"' _ "$pkg/build_app.sh"
 expect "make_icon.swift draws the 繁 icon" /usr/bin/grep -q -F '"hant32.tiff"' "$pkg/make_icon.swift"
