@@ -97,6 +97,14 @@ struct KeyBox: View {
 
 // MARK: The list
 
+/// A method row of the list: its id is the language and the method together.
+struct MethodRowID: Identifiable, Hashable {
+    let language: InputLanguage
+    let method: String
+    let position: Int
+    var id: String { language.rawValue + "/" + method }
+}
+
 struct InputLanguageList: View {
     @EnvironmentObject var model: ConfigModel
     @EnvironmentObject var text: Localizer
@@ -114,8 +122,11 @@ struct InputLanguageList: View {
             ForEach(Array(languages.enumerated()), id: \.element) { index, language in
                 languageRow(state, language, index: index, count: languages.count, ticked: cycle.contains(language), last: cycle == [language])
                 let rows = input.rows(state, language)
-                ForEach(Array(rows.enumerated()), id: \.element) { position, method in
-                    methodRow(state, language, method, index: position, count: rows.count)
+                // The id holds the language: the rows of all languages are one flat list, where
+                // Simplified's and Traditional's "full", "wubi" or "shuangpin" would otherwise be one
+                // row (the name, the switch and the sub-page of the other language's row shown).
+                ForEach(Array(rows.enumerated()).map { MethodRowID(language: language, method: $0.element, position: $0.offset) }) { row in
+                    methodRow(state, language, row.method, index: row.position, count: rows.count)
                 }
                 if language == .hans {
                     TableImportLink(language: language)

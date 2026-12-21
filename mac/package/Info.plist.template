@@ -46,11 +46,10 @@
     <!-- Lets the system's "use Caps Lock to switch to and from ABC" apply, as for Apple's Pinyin:
          a tap changes between this input method and ABC, holding the key locks capitals. -->
     <key>TICapsLockLanguageSwitchCapable</key><true/>
-    <!-- The input modes, declared as Apple's Pinyin declares its modes: with none, macOS lists the
-         capability above but a tap of Caps Lock only locks capitals. .Hans is on when the input
-         method is added. .Hant lists Zhiyi under Traditional Chinese too; it is off by default and
-         nothing turns it on for the user (the installer and the app never enable or select an
-         input source). Choosing it switches the engine to Traditional Chinese. -->
+    <!-- One input mode, declared as Apple's Pinyin declares its modes: with none, macOS lists the
+         capability above but a tap of Caps Lock only locks capitals. Zhiyi is listed under
+         Simplified Chinese only; Traditional Chinese is a language inside it (the Shift tap, the
+         menu), not an input source of its own. -->
     <key>ComponentInputModeDict</key>
     <dict>
         <key>tsInputModeListKey</key>
@@ -70,32 +69,15 @@
                 <key>tsInputModePrimaryInScriptKey</key><true/>
                 <key>tsInputModeScriptKey</key><string>smSimpChinese</string>
             </dict>
-            <key>@@BUNDLE_ID@@.Hant</key>
-            <dict>
-                <key>TISInputSourceID</key><string>@@BUNDLE_ID@@.Hant</string>
-                <key>TISIntendedLanguage</key><string>zh-Hant</string>
-                <key>tsInputModeCharacterRepertoireKey</key>
-                <array>
-                    <string>Hant</string>
-                </array>
-                <key>tsInputModeDefaultStateKey</key><false/>
-                <key>tsInputModeIsVisibleKey</key><true/>
-                <key>tsInputModeMenuIconFileKey</key><string>menu-hant.tiff</string>
-                <key>tsInputModePaletteIconFileKey</key><string>menu-hant.tiff</string>
-                <key>tsInputModePrimaryInScriptKey</key><true/>
-                <key>tsInputModeScriptKey</key><string>smTradChinese</string>
-            </dict>
         </dict>
         <key>tsVisibleInputModeOrderedArrayKey</key>
         <array>
             <string>@@BUNDLE_ID@@.Hans</string>
-            <string>@@BUNDLE_ID@@.Hant</string>
         </array>
     </dict>
     <key>tsInputMethodCharacterRepertoireKey</key>
     <array>
         <string>Hans</string>
-        <string>Hant</string>
     </array>
     <key>tsInputMethodIconFileKey</key><string>menu.tiff</string>
     <key>TISIconIsTemplate</key><true/>

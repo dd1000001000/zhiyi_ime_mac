@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <set>
 #include <string>
@@ -47,16 +48,18 @@ namespace {
 constexpr std::uint64_t kRefreshCapabilities = kMacCapabilities | cxxime::kClientCapabilityCandidateRefresh;
 constexpr std::uint64_t kNextWordsCapabilities = kRefreshCapabilities | cxxime::kClientCapabilityNextWords;
 
-// The refresh notifier as the shell has it: counts what it was told.
+// The refresh notifier as the shell has it: counts what it was told, in all and per session.
 struct Notes {
     std::mutex mutex;
     std::condition_variable signal;
     size_t fired = 0;
+    std::map<std::uint32_t, size_t> by_session;
     SessionManager::RefreshNotifier make() {
-        return [this](std::uint32_t) -> std::function<void()> {
-            return [this] {
+        return [this](std::uint32_t id) -> std::function<void()> {
+            return [this, id] {
                 std::lock_guard<std::mutex> lock(mutex);
                 ++fired;
+                ++by_session[id];
                 signal.notify_all();
             };
         };
@@ -69,15 +72,50 @@ struct Notes {
         std::unique_lock<std::mutex> lock(mutex);
         return signal.wait_for(lock, std::chrono::milliseconds(milliseconds), [&] { return fired >= count; });
     }
-    // Waits until nothing has been told for `quiet_ms`.
-    void settle(int quiet_ms) {
+    // Until session `id` has been told at least once.
+    bool wait_session(std::uint32_t id, int milliseconds = laya_model_test::kBackgroundMs) {
         std::unique_lock<std::mutex> lock(mutex);
-        for (;;) {
-            const size_t before = fired;
-            if (!signal.wait_for(lock, std::chrono::milliseconds(quiet_ms), [&] { return fired != before; })) return;
-        }
+        return signal.wait_for(lock, std::chrono::milliseconds(milliseconds), [&] {
+            const auto it = by_session.find(id);
+            return it != by_session.end() && it->second > 0;
+        });
     }
 };
+
+// Waits until the background has finished every job submitted before the call, so a page fetched after it
+// is the one the model's passes leave. There is one worker thread, and it takes the job that is due
+// first (continuation_delay_ms 0: the one submitted first), so once another session's job is done,
+// every earlier job, and its telling, is done too.
+//
+// Waiting for a telling of the session typed in is not enough: a key queues background work only for the
+// syllable paths whose sentences are not in the shared cache yet, and the paths of the whole input may
+// all be there already. The dictionary's completions carry their whole spelling (保护环境 for "baohuh"),
+// so an earlier key's pass may have written the sentences of the last key's composition. The last key's
+// page then has them at once, and nothing is told. Whether an earlier key's pass gets that far before the
+// next key depends on timing.
+//
+// So the barrier types in a session of its own, and changes its context just before its last key: no
+// earlier pass read that context, so the last key's paths are not cached and its pass always runs and
+// tells. Any telling of this session will do (an earlier one is done after the earlier jobs too).
+// `keys` are a long input of the style in use (`style`, when given, is set on the barrier's session: the same
+// as the session typed in, so nothing changes for it). False when nothing is told within kBackgroundMs.
+bool background_barrier(SessionManager& mgr, Notes& notes, const std::string& keys = "jintiantianqihenhao",
+                        int style = -1) {
+    static int round = 0;
+    Typist t(mgr, kRefreshCapabilities);
+    if (style >= 0) {
+        CHECK(dispatch_set_input_style(mgr, t.id(), static_cast<std::uint32_t>(style)).status == cxxime::IPCStatus::OK);
+    }
+    mgr.set_context(t.id(), "\xE5\x90\xAC\xE8\xAF\xB4", cxxime::kContextTextRead);  // 听说
+    t.text(keys.substr(0, keys.size() - 1));
+    // A context no composition has had: 第 N 次 (the N of this barrier in the process).
+    mgr.set_context(t.id(), "\xE7\xAC\xAC" + std::to_string(++round) + "\xE6\xAC\xA1", cxxime::kContextTextRead);
+    t.text(keys.substr(keys.size() - 1));
+    const bool told = notes.wait_session(t.id());
+    t.key(VK_ESCAPE);
+    t.end();
+    return told;
+}
 
 std::vector<std::string> texts(const KeyDispatchOutput& page) {
     std::vector<std::string> out;
@@ -310,10 +348,10 @@ void test_with_model(const std::string& dir, const std::string& ngram,
     for (const SentenceCase& c : kept_cases()) {
         Typist t(mgr, kRefreshCapabilities);
         mgr.set_context(t.id(), c.context, cxxime::kContextTextRead);
-        const size_t before = notes.count();
         t.text(c.keys);
-        CHECK(notes.wait(before + 1));  // a background pass ran
-        notes.settle(1500);             // and no further one is on its way
+        // Every pass of these keys is done (and told): the page is the one the model's passes leave. The last key
+        // may have had none of its own to run (background_barrier).
+        CHECK(background_barrier(mgr, notes));
         const KeyDispatchOutput page = t.refresh();
         const std::vector<std::string> after = texts(page);
         std::printf("  kept  %s|%s: %s\n", c.context, c.keys, join(after).c_str());
@@ -359,10 +397,8 @@ void test_shuangpin_ending(const std::string& dir, const std::string& ngram) {
         Typist t(world.mgr(), kRefreshCapabilities);
         CHECK(dispatch_set_input_style(world.mgr(), t.id(), 4).status == cxxime::IPCStatus::OK);  // shuangpin
         world.mgr().set_context(t.id(), "", cxxime::kContextTextRead);
-        const size_t before = notes.count();
         t.text(keys);
-        CHECK(notes.wait(before + 1));  // a background pass ran
-        notes.settle(1500);             // and no further one is on its way
+        CHECK(background_barrier(world.mgr(), notes, keys, 4));  // every pass of these keys is done
         const std::vector<std::string> after = texts(t.refresh());
         std::printf("  shuangpin %s: %s\n", keys, join(after).c_str());
         CHECK(!after.empty());

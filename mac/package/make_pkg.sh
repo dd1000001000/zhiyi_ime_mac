@@ -159,8 +159,8 @@ if [ "$RESIGN" = 1 ]; then check_app_bundle "$APP" unsigned-ok; else check_app_b
 version_pattern='^[0-9A-Za-z][0-9A-Za-z._+-]*$'
 [[ $VERSION =~ $version_pattern ]] || die "the version '$VERSION' has characters other than letters, digits . _ + -"
 
-# The Traditional Chinese data: every package carries all of it (the input source 知意（繁體）and
-# the Traditional languages need it). The release channel refuses an app without it; a developer
+# The Traditional Chinese data: every package carries all of it (Traditional Chinese, a language
+# of the input method, needs it). The release channel refuses an app without it; a developer
 # package is made, and says so.
 DATA_SUBDIR=$("$PKG_DIR/product_env.sh" get DATA_SUBDIR) || die "product.env has no DATA_SUBDIR"
 safe_name "$DATA_SUBDIR" || die "DATA_SUBDIR='$DATA_SUBDIR' in product.env is not a plain name"

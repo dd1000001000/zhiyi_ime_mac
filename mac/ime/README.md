@@ -966,44 +966,17 @@ changes.
   engine reads from the VK. The translation is by position (the table above) and the controller asks
   for the ABC layout, so every key of every layout, `, . / ; -` included, gives its US VK on any
   input source (`KeyMapTests`).
-* **The Traditional input source.** The bundle has two input modes (Info.plist
-  `ComponentInputModeDict`): Simplified `<bundle>.Hans` and Traditional `<bundle>.Hant`
-  (zh-Hant, its own 繁 icon; never enabled or selected by the installer or the app). The system
-  tells the controller which one the user picked (`setValue:forTag:client:` with
-  `kTextServiceInputModePropertyTag`); `InputModeSwitch` decides: a change to the Traditional mode
-  asks for Traditional, a change to
-  the Simplified mode asks for Simplified only when the engine is in Traditional (English stays
-  English). The same mode named again (each activation may repeat it) and the first Simplified mode
-  of the process do nothing, so a Shift tap to Traditional is kept. A mode counts as the current one
-only once the engine is in it (`InputModeSwitch.took`): choosing the Traditional source again
-after a refusal asks again (no detour through the Simplified source).
-  Choosing a source is taken as wanting its language ticked: Traditional for the Traditional
-  source, Simplified for the Simplified one when it asks for Simplified (a zh-TW user who ticked
-  only Traditional and English, typing Traditional). `inputModeSelected` first asks
-  `tickLanguage(_, write: true)` (SessionManager::tick_language, Mac only): ticked already, the
-  language is asked for at once; not ticked (Traditional: with its data installed), the engine
-  queues the settings patch that ticks it (`languages.cycle`: the ticked languages and `zh_hant`
-  / `zh_hans`, in the order of `languages.order`, as the settings program's Languages & input
-  page writes it; through the same patch handler and writer as the style keys), answers
-  `.queued`, and the adapter keeps `pendingLanguage`; at the next `settingsDidChange` whose
-  settings have it ticked (`tickLanguage(_, write: false)` answers `.ticked`) the language is
-  asked for and the indicator says 繁 / 中. A settings change applied before the tick leaves it
-  waiting; another mode chosen meanwhile, or 10 s (`pendingLanguageLifetime`) without it, drops
-  it. Without Traditional's data (`.noData`) nothing is written or asked, and the state indicator
-  shows "繁体中文数据未安装" (zh-TW interface: "繁體中文資料未安裝"; English: "Traditional Chinese
-  data is not installed") by the caret, once for the choice: the system names the mode again at
-  every activation, and the notice is not repeated until another mode was named
-  (`unavailableNoticeMode`). The zh-TW wording follows `AdapterSettings.uiLanguageIsTraditional`
-  (Settings.swift, as ime_ui_table: ui.language, or the system language for auto). A file that
-  had no `languages` gets one from this patch, so the setup guide's languages step counts as done.
-  The system's mode does not follow
-  the engine (an input method cannot select an input source for the user).
-  **Needs a live test** on an installed build: that IMK calls `setValue:forTag:client:` at a switch
-  between the two modes and at activation, with the identifiers above; what happens when both
-  modes are enabled and the user switches with the system's shortcut; the 繁 icon in the menu.
+* **One input source.** The bundle declares one input mode (Info.plist `ComponentInputModeDict`):
+  Simplified `<bundle>.Hans`, which the Caps Lock switch to ABC needs. There is no input source
+  under Traditional Chinese (Mac 1.9.2, the user's decision): Traditional is a language inside
+  Zhiyi, entered with a Shift tap or the menu once it is ticked. The controller does not override
+  `setValue:forTag:client:`, so the mode IMK names (`kTextServiceInputModePropertyTag`) goes to IMK
+  as in 1.8 and never changes the engine's language. The system's selected source does not follow
+  the engine (an input method cannot select an input source for the user); the menu bar button's
+  中 / 英 / 繁 tells the language in use.
 
 **Tests:** `Tests/MenuTests.swift`, `Tests/Scenario/MenuIndicatorContextTests.swift` (the menu
-commands, the 繁 indicator, `inputModeSelected`), `Tests/CompositionTests.swift` (composition only,
+commands, the 繁 indicator), `Tests/CompositionTests.swift` (composition only,
 Zhuyin's style), `Tests/KeyMapTests.swift`; `--selftest` (the language requests on the real engine);
 `--headless-typing` has the menu names `traditional`, `englishletters`, `zhuyin`, `jyutping`,
 `cangjie5`, `cangjie3`, `quick3`, `array30`. Typing Traditional, Zhuyin and 粵拼 on the real engine is

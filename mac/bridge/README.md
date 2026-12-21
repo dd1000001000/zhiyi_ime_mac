@@ -81,11 +81,7 @@ called as the other session calls (one session from one thread at a time); `auto
 * **Languages (issues #62, #76).** `ZYBImeStatus.traditional`, `zhuyin`, `jyutping`, `table`
   (the table number while a table is in use). `-setLanguage:` (`ZYBLanguage`: Simplified, English,
   Traditional, Next; SET_LANGUAGE) answers a `ZYBKeyResult`: an open composition is committed as
-  typed. A language that is not ticked changes nothing. `-tickLanguage:write:` (the input sources "知意" for
-  Simplified and "知意（繁體）" for Traditional; `ZYBLanguageTick`): with YES and the language not
-  ticked (Traditional: its data installed), the settings patch that ticks it (`languages.cycle`)
-  is queued (`Queued`; `-setLanguage:` works once it is applied); `NoData` without Traditional's
-  data (nothing written); `Failed` for English / Next; NO only reports. `-setTraditionalMethod:` (Zhuyin, 粵拼, else
+  typed. A language that is not ticked changes nothing. `-setTraditionalMethod:` (Zhuyin, 粵拼, else
   pinyin) and `-setTraditionalTable:` (`ZYBMenuCommandTableNumber`; a number of `ZYBTableCount` or
   more fails) are SET_INPUT_STYLE bits 3-5 (`dispatch_set_input_style`, as server_app.cc reads them).
   Menu commands 18-25: Traditional, English letters, Zhuyin, 粵拼, Cangjie 5, Cangjie 3, Quick 3,

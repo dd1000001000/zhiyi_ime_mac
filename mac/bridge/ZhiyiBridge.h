@@ -262,23 +262,6 @@ typedef NS_ENUM(uint32_t, ZYBLanguage) {
     ZYBLanguageNext = 0xFF,
 };
 
-// What -tickLanguage:write: found or did (SessionManager::LanguageTick).
-typedef NS_ENUM(NSInteger, ZYBLanguageTick) {
-    // The language is ticked (and Traditional's data usable): -setLanguage: switches.
-    ZYBLanguageTickTicked = 0,
-    // It was not ticked: the patch that ticks it is queued; -setLanguage: works once it is
-    // applied (the settings-changed callback follows).
-    ZYBLanguageTickQueued = 1,
-    // Not ticked (asked without writing).
-    ZYBLanguageTickNotTicked = 2,
-    // Traditional's data is not installed (or did not open): nothing is written, nothing can
-    // switch. Never for Simplified.
-    ZYBLanguageTickNoData = 3,
-    // Not saved: the session ended, the service has no settings writer, or the language is not
-    // Simplified or Traditional.
-    ZYBLanguageTickFailed = 4,
-};
-
 // Issue #62: Traditional's methods that are not pinyin (SET_INPUT_STYLE bits 3 and 4).
 typedef NS_ENUM(NSInteger, ZYBTraditionalMethod) {
     ZYBTraditionalMethodZhuyin = 1,
@@ -647,14 +630,6 @@ NS_SWIFT_UI_ACTOR
 // composition is committed as typed, as above. A language that is not ticked, or Traditional
 // without its data, changes nothing (the status in the answer says so).
 - (ZYBKeyResult *)setLanguage:(ZYBLanguage)language NS_SWIFT_NAME(setLanguage(_:));
-// An input source was chosen, "知意" (ZYBLanguageSimplified) or "知意（繁體）"
-// (ZYBLanguageTraditional), while its language may not be ticked: with `write` YES, the language
-// not ticked (and for Traditional its data installed), it is ticked in the settings
-// (languages.cycle, as the settings program's Languages & input page does; saved by the writer
-// thread). With NO only what is the case now is answered. Other languages: Failed. Waits for
-// nothing.
-- (ZYBLanguageTick)tickLanguage:(ZYBLanguage)language write:(BOOL)write
-    NS_SWIFT_NAME(tickLanguage(_:write:));
 - (ZYBStatusResult *)status;
 - (ZYBStatusResult *)toggleChinese;
 - (ZYBStatusResult *)toggleFullShape;

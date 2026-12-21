@@ -39,10 +39,6 @@ struct AdapterSettings: Equatable, Sendable {
     var reportsInputTarget = false
     /// Interface language of the indicator text.
     var uiLanguageIsChinese = true
-    /// With `uiLanguageIsChinese`: the interface's Chinese is Traditional (ime_ui_table "zh-TW":
-    /// ui.language zh-TW, or auto with a zh-Hant / TW / HK / MO system language). Used by texts
-    /// that have a zh-TW wording.
-    var uiLanguageIsTraditional = false
     /// style.pinyin_in_candidates: the window shows the preedit line above the candidates in
     /// Chinese mode too (MarkedTextBuilder.present).
     var pinyinInCandidates = false
@@ -582,9 +578,8 @@ final class InputAdapter {
 
     /// New settings are in force. The engine drops next words without a notification when the
     /// settings they come from change: shown ones are asked for again, and closed when they are
-    /// gone. A language tick being saved for the input source chosen is finished first.
+    /// gone.
     func settingsDidChange() {
-        finishPendingLanguage()
         guard registry.active === self, isPredicting, !isComposing, let client,
               !client.isSecureInputActive, let session = currentSession else { return }
         if closeNextWordsIfSelectionMoved(client: client) { return }
@@ -594,124 +589,6 @@ final class InputAdapter {
         } else {
             closeNextWords(hideWindow: true)
         }
-    }
-
-    /// The input mode the system names for this input method last (issue #62: InputModeSwitch).
-    /// Shared by the adapters of the process, as the system's selection is.
-    static var inputModes = InputModeSwitch()
-
-    /// An input source chosen while its language was not ticked in the settings: the tick is
-    /// being saved (`tickLanguage` answered `.queued`), and the language is asked for once the
-    /// settings that have it are in force (`settingsDidChange`). Shared by the process.
-    struct PendingLanguage {
-        let mode: String
-        /// The menu command of the mode: `.traditional` or `.chinese` (Simplified).
-        let command: MenuCommand
-        let since: Date
-    }
-    static var pendingLanguage: PendingLanguage?
-    /// A tick not in force after this long is given up (the writer needs milliseconds, the
-    /// Traditional dictionary a moment to open).
-    static let pendingLanguageLifetime: TimeInterval = 10
-    /// The clock of `pendingLanguage` (tests set their own).
-    static var now: () -> Date = { Date() }
-    /// The Traditional mode whose "data not installed" notice was shown: the system names the
-    /// same mode again at every activation, and the notice is for the choice, not for each of
-    /// them. Cleared when another mode is named (chosen again later, it is shown again).
-    static var unavailableNoticeMode: String?
-
-    /// The language of the command an input source asks for that is ticked first when it is not:
-    /// Traditional for the Traditional source, Simplified for the Simplified one.
-    private static func tickedLanguage(of command: MenuCommand) -> Language? {
-        switch command {
-        case .traditional: return .traditional
-        case .chinese: return .simplified
-        default: return nil
-        }
-    }
-
-    /// The system selected `mode` (the controller's setValue:forTag:client:). What it asks of the
-    /// engine is done as the menu's Traditional / Chinese item does it. A source whose language
-    /// (Traditional, or Simplified) is not ticked ticks it first (the user's choice of that source
-    /// is taken as ticking it), as the settings program's Languages & input page would, and
-    /// enters it once that is saved; without Traditional's data nothing changes and a notice says
-    /// so, once for the choice (not again at each activation that names the same mode).
-    func inputModeSelected(_ mode: String, client: TextClient?) {
-        if let client { bind(client) }
-        Self.pendingLanguage = nil  // a later choice replaces one still waiting
-        if mode != Self.unavailableNoticeMode { Self.unavailableNoticeMode = nil }
-        var status = lastImeStatus ?? ImeStatus()
-        if let session = ensureSession(client: client ?? self.client) {
-            let fetched = session.status()
-            if fetched.status == .ok { status = fetched.imeStatus }
-        }
-        guard let command = Self.inputModes.selected(mode, status: status) else { return }
-        if let language = Self.tickedLanguage(of: command), let session = currentSession {
-            switch session.tickLanguage(language, write: true) {
-            case .queued:
-                Self.pendingLanguage = PendingLanguage(mode: mode, command: command, since: Self.now())
-                return
-            case .noData:
-                showTraditionalUnavailable(mode: mode, client: client ?? self.client)
-                return
-            case .ticked, .notTicked, .failed:
-                break  // asked as before: the engine decides
-            }
-        }
-        performModeCommand(command, mode: mode, status: status, client: client)
-    }
-
-    /// The command of the mode the system selected, then whether the mode is now current: what
-    /// the engine did decides (a language that is not ticked is refused: choosing the same mode
-    /// again after ticking it must ask again).
-    private func performModeCommand(_ command: MenuCommand, mode: String, status: ImeStatus,
-                                    client: TextClient?) {
-        performMenuCommand(command, client: client)
-        var after = lastImeStatus ?? status
-        if let session = currentSession {
-            let fetched = session.status()
-            if fetched.status == .ok { after = fetched.imeStatus }
-        }
-        Self.inputModes.took(mode, status: after)
-    }
-
-    /// Settings are in force: when they have the tick saved for the chosen source, its language
-    /// is asked for now. Settings applied before the tick (another change) leave it waiting; a
-    /// tick not in force within `pendingLanguageLifetime` is given up.
-    private func finishPendingLanguage() {
-        guard let pending = Self.pendingLanguage, registry.active === self else { return }
-        guard Self.now().timeIntervalSince(pending.since) <= Self.pendingLanguageLifetime,
-              let language = Self.tickedLanguage(of: pending.command) else {
-            Self.pendingLanguage = nil
-            return
-        }
-        guard let session = currentSession else { return }
-        switch session.tickLanguage(language, write: false) {
-        case .notTicked:
-            return
-        case .ticked:
-            Self.pendingLanguage = nil
-            performModeCommand(pending.command, mode: pending.mode,
-                               status: lastImeStatus ?? ImeStatus(), client: client)
-        case .noData:
-            Self.pendingLanguage = nil
-            showTraditionalUnavailable(mode: pending.mode, client: client)
-        case .queued, .failed:
-            Self.pendingLanguage = nil
-        }
-    }
-
-    /// The Traditional source was chosen but Traditional's data is not installed: said by the
-    /// caret (nothing changes), once for the choice of `mode`. In the interface language; Chinese
-    /// in Traditional characters for a zh-TW interface.
-    private func showTraditionalUnavailable(mode: String, client: TextClient?) {
-        guard Self.unavailableNoticeMode != mode, let client else { return }
-        Self.unavailableNoticeMode = mode
-        let current = settings()
-        let text = !current.uiLanguageIsChinese ? "Traditional Chinese data is not installed"
-            : current.uiLanguageIsTraditional ? "繁體中文資料未安裝" : "繁体中文数据未安装"
-        let rect = CaretLocator.rectAtSelection(client: client) ?? lastCaretRect ?? .zero
-        indicator.show(text, caretRect: rect, clientWindowLevel: client.windowLevel)
     }
 
     /// A command of the input method's menu that changes the engine state (not Settings, About,

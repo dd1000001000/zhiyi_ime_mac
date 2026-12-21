@@ -46,7 +46,9 @@
 // Output: one JSON line per case with the state after its last key.
 //   line, text (what the field holds, marked text included), marked (the marked text), composing,
 //   caret, candidates, highlighted, window (visible), preedit_window, indicator (texts shown),
-//   passed (the keys the adapter did not take: the application would get them), error, and of the
+//   passed (the keys the adapter did not take: the application would get them), error,
+//   comments (one per candidate: the hint the window shows in brackets after it, such as a Wubi
+//   code or a pinyin hint; "" none; [] while the window is hidden), and of the
 //   window (all four empty, page_buttons "none", while it is hidden):
 //     labels        the label of every row ("1. 2. 3.", "a. b. c." in V mode)
 //     page          "current/total" as the adapter gave them to the window
@@ -684,10 +686,12 @@ enum HeadlessTyping {
         result["indicator"] = indicator.shown
         if let content = window.content, window.visible {
             result["candidates"] = content.page.items.map(\.text)
+            result["comments"] = content.page.items.map(\.comment)
             result["highlighted"] = content.page.highlighted
             result["preedit_window"] = content.preedit?.text ?? ""
         } else {
             result["candidates"] = [String]()
+            result["comments"] = [String]()
         }
         for (key, value) in windowReport(window.visible ? window.content : nil) { result[key] = value }
         for (key, value) in glossReport(window.visible ? window.content : nil, style: style) { result[key] = value }

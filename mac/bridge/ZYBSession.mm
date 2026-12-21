@@ -258,29 +258,6 @@ NSString* context_tail(NSString* text) {
     }];
 }
 
-- (ZYBLanguageTick)tickLanguage:(ZYBLanguage)language write:(BOOL)write {
-    if ([self isEnded]) return ZYBLanguageTickFailed;
-    cxxime::Language which;
-    switch (language) {
-    case ZYBLanguageSimplified: which = cxxime::Language::kHans; break;
-    case ZYBLanguageTraditional: which = cxxime::Language::kHant; break;
-    default: return ZYBLanguageTickFailed;  // only the two Chinese input sources tick a language
-    }
-    CallScope scope(&_callDepth);
-    try {
-        switch (_core->sessions().tick_language(which, write)) {
-        case SessionManager::LanguageTick::kTicked: return ZYBLanguageTickTicked;
-        case SessionManager::LanguageTick::kQueued: return ZYBLanguageTickQueued;
-        case SessionManager::LanguageTick::kNotTicked: return ZYBLanguageTickNotTicked;
-        case SessionManager::LanguageTick::kNoData: return ZYBLanguageTickNoData;
-        case SessionManager::LanguageTick::kNotSaved: break;
-        }
-    } catch (...) {
-        zyb::log_error("tickLanguage failed: exception");
-    }
-    return ZYBLanguageTickFailed;
-}
-
 - (ZYBStatusResult*)status {
     const uint32_t id = _sessionID;
     return [self statusResultFrom:[id](SessionManager& sessions) {

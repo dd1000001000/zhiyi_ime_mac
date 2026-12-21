@@ -385,42 +385,6 @@ final class FakeBridgeSession: BridgeSession {
     var traditionalTicked = true
     /// Whether Simplified is ticked in the settings (SET_LANGUAGE kHans is refused when not).
     var simplifiedTicked = true
-    /// Whether Traditional's data is installed (tickLanguage answers .noData when not).
-    var traditionalDataInstalled = true
-    /// tickLanguage(_, write: true) queued the settings patch that ticks the language; the test
-    /// applies it (`applyLanguageTick`), as the writer would.
-    private(set) var languageTickQueued: Language?
-
-    /// As SessionManager::tick_language.
-    func tickLanguage(_ language: Language, write: Bool) -> LanguageTick {
-        log(.tickLanguage(language, write))
-        if ended || invalid { return .failed }
-        let ticked: Bool
-        switch language {
-        case .traditional:
-            if !traditionalDataInstalled { return .noData }
-            ticked = traditionalTicked
-        case .simplified:
-            ticked = simplifiedTicked
-        default:
-            return .failed
-        }
-        if ticked { return .ticked }
-        if !write { return .notTicked }
-        languageTickQueued = language
-        return .queued
-    }
-
-    /// The writer applied the queued tick: the language is ticked from now on.
-    func applyLanguageTick() {
-        switch languageTickQueued {
-        case .traditional?: traditionalTicked = true
-        case .simplified?: simplifiedTicked = true
-        default: break
-        }
-        languageTickQueued = nil
-    }
-
     /// Issue #62: every language is ticked (Next: Simplified, English, Traditional); a change
     /// commits the letters typed, as setChineseMode.
     func setLanguage(_ language: Language) -> KeyOutput {

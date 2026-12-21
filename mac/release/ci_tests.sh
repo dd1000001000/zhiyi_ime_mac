@@ -16,7 +16,8 @@
 #            and the package carry it; signed ad-hoc (no certificate here). With the Traditional data:
 #            its table sources are fetched (pinned, about 5 MB) and the build checks all of it
 #            (verify_dictionary_bundle.py --require-hant), as a release must
-#   scripts  the checks of the scripts (packaging, release, headless runner, llama-server build)
+#   scripts  the checks of the scripts (packaging, release, headless runner, zhiyi-try,
+#            zhiyi-livekeys, llama-server build)
 #
 # No model is downloaded (the tests that need one skip themselves and say so), no window is shown,
 # no microphone is opened and nothing is installed. Not covered: the tests of private folders,
@@ -144,6 +145,10 @@ part_release_app() {
 part_scripts() {
     step "headless runner self-test"
     "$root/mac/ime/Tests/headless/check_selftest.sh"
+    step "zhiyi-try self-test"
+    "$root/mac/tools/zhiyi-try-selftest.sh"
+    step "livekeys self-test"
+    "$root/mac/tools/livekeys/selftest.sh"
     step "llama-server build script"
     "$root/scripts/llama_server_pos/test_build_macos.sh"
     step "release scripts"

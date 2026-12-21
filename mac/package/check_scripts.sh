@@ -760,12 +760,14 @@ done
 expect "the conclusion pages mention the setup guide and logging out (zh)" test -n "$(/usr/bin/grep -F '启用指南' "$res/zh-Hans.lproj/conclusion.html")" -a -n "$(/usr/bin/grep -F '注销再登录' "$res/zh-Hans.lproj/conclusion.html")"
 expect "the conclusion pages mention the setup guide and logging out (en)" test -n "$(/usr/bin/grep -F 'setup guide' "$res/en.lproj/conclusion.html")" -a -n "$(/usr/bin/grep -F 'log out and log in' "$res/en.lproj/conclusion.html")"
 expect "the conclusion pages mention the setup guide and logging out (zh-Hant)" test -n "$(/usr/bin/grep -F '啟用指南' "$res/zh-Hant.lproj/conclusion.html")" -a -n "$(/usr/bin/grep -F '登出再登入' "$res/zh-Hant.lproj/conclusion.html")"
-# The Traditional input source (Info.plist .Hant, off until added): where to add it, by its name in each language.
-expect "the conclusion pages say where the Traditional input source is added (zh-Hans)" /usr/bin/grep -q -F "左侧选 “繁体中文”，再添加 “$(get DISPLAY_NAME_ZH)（繁体）”" "$res/zh-Hans.lproj/conclusion.html"
-expect "the conclusion pages say where the Traditional input source is added (en)" /usr/bin/grep -q -F "choose \"Traditional Chinese\" on the left, and also add \"$(get DISPLAY_NAME_EN) (Traditional)\"" "$res/en.lproj/conclusion.html"
+# Zhiyi is added under Simplified Chinese only (Info.plist has the one mode .Hans): every page says so,
+# says Traditional is typed in it (ticked, then Shift), and none names a Traditional input source.
+expect "the conclusion pages say Traditional is typed in the one input source (zh-Hans)" /usr/bin/grep -q -F "繁体中文也在 “$(get DISPLAY_NAME_ZH)” 里打" "$res/zh-Hans.lproj/conclusion.html"
+expect "the conclusion pages say Traditional is typed in the one input source (en)" /usr/bin/grep -q -F "Traditional Chinese is typed in \"$(get DISPLAY_NAME_EN)\" too" "$res/en.lproj/conclusion.html"
 hant_display=$(get DISPLAY_NAME_ZH | /usr/bin/sed 's/开发/開發/')
-expect "the conclusion pages say where the Traditional input source is added (zh-Hant, the name in Traditional characters: $hant_display)" /usr/bin/grep -q -F "左側選「繁體中文」，找到「${hant_display}（繁體）」並加入" "$res/zh-Hant.lproj/conclusion.html"
-expect "... and where the Simplified one is (zh-Hant)" /usr/bin/grep -q -F "左側選「簡體中文」，再加入「${hant_display}」" "$res/zh-Hant.lproj/conclusion.html"
+expect "the conclusion pages say Traditional is typed in the one input source (zh-Hant, the name in Traditional characters: $hant_display)" /usr/bin/grep -q -F "繁體中文也在「${hant_display}」裡打" "$res/zh-Hant.lproj/conclusion.html"
+expect "... and that it is added under Simplified Chinese (zh-Hant)" /usr/bin/grep -q -F "左側選「簡體中文」，找到「${hant_display}」並加入" "$res/zh-Hant.lproj/conclusion.html"
+expect "no page names a Traditional input source" test -z "$(/usr/bin/grep -F -e '（繁体）' -e '（繁體）' -e '(Traditional)' "$res/zh-Hans.lproj/conclusion.html" "$res/zh-Hant.lproj/conclusion.html" "$res/en.lproj/conclusion.html")"
 expect "the zh-Hant pages have no Simplified-only form of the name" test -z "$(/usr/bin/grep -F '开发' "$res/zh-Hant.lproj/conclusion.html" "$res/zh-Hant.lproj/readme.html")"
 expect "the conclusion pages say where a second copy of the user's own goes" /usr/bin/grep -q -F "Application Support/$support/replaced-copies" "$res/en.lproj/conclusion.html"
 # The page before the licence: the privacy notes and the model plugins, as the Windows installer says them.
@@ -1033,20 +1035,26 @@ expect "a missing table source and a missing data file are named" test $? -eq 0 
 /bin/rm -rf "$dc" "$pkg"/data_checks.*.sh
 
 echo "== the input modes of Info.plist.template"
-# .Hans, on when the input method is added, then .Hant (Traditional Chinese), off: nothing turns it on.
+# One mode, .Hans, on when the input method is added: Zhiyi has no input source under Traditional
+# Chinese (Mac 1.9.2; Traditional is a language inside it, chosen with Shift or the menu).
 /usr/bin/sed -e 's/@@BUNDLE_ID@@/x.inputmethod.y/g' -e 's/@@[A-Z_]*@@/z/g' "$pkg/Info.plist.template" >"$scratch/modes.plist"
 mode_value() { /usr/bin/plutil -extract "ComponentInputModeDict.tsInputModeListKey.x\.inputmethod\.y\.$1.$2" raw -o - "$scratch/modes.plist" 2>/dev/null; }
 expect "the filled template is a property list" /usr/bin/plutil -lint "$scratch/modes.plist"
-expect "the visible modes are .Hans and .Hant, in that order" test "$(/usr/bin/plutil -extract ComponentInputModeDict.tsVisibleInputModeOrderedArrayKey json -o - "$scratch/modes.plist")" = '["x.inputmethod.y.Hans","x.inputmethod.y.Hant"]'
-expect ".Hans: zh-Hans, smSimpChinese, on by default" test "$(mode_value Hans TISIntendedLanguage) $(mode_value Hans tsInputModeScriptKey) $(mode_value Hans tsInputModeDefaultStateKey)" = "zh-Hans smSimpChinese true"
-expect ".Hant: zh-Hant, smTradChinese, off by default, its own icon" test "$(mode_value Hant TISIntendedLanguage) $(mode_value Hant tsInputModeScriptKey) $(mode_value Hant tsInputModeDefaultStateKey) $(mode_value Hant tsInputModeMenuIconFileKey)" = "zh-Hant smTradChinese false menu-hant.tiff"
+expect "the visible modes are .Hans alone" test "$(/usr/bin/plutil -extract ComponentInputModeDict.tsVisibleInputModeOrderedArrayKey json -o - "$scratch/modes.plist")" = '["x.inputmethod.y.Hans"]'
+expect "the mode list has .Hans alone" test "$(/usr/bin/plutil -extract ComponentInputModeDict.tsInputModeListKey json -o - "$scratch/modes.plist" | /usr/bin/python3 -I -c 'import json, sys; print(" ".join(sorted(json.load(sys.stdin))))')" = "x.inputmethod.y.Hans"
+expect ".Hans: zh-Hans, smSimpChinese, on by default, the menu icon" test "$(mode_value Hans TISIntendedLanguage) $(mode_value Hans tsInputModeScriptKey) $(mode_value Hans tsInputModeDefaultStateKey) $(mode_value Hans tsInputModeMenuIconFileKey)" = "zh-Hans smSimpChinese true menu.tiff"
+expect "no .Hant mode, nothing in smTradChinese, no 繁 icon" bash -c '! /usr/bin/grep -q -e "\.Hant" -e smTradChinese -e menu-hant "$1"' _ "$pkg/Info.plist.template"
+expect "the input method's repertoire is Hans (TISIntendedLanguage zh-Hans)" test "$(/usr/bin/plutil -extract tsInputMethodCharacterRepertoireKey json -o - "$scratch/modes.plist") $(/usr/bin/plutil -extract TISIntendedLanguage raw -o - "$scratch/modes.plist")" = '["Hans"] zh-Hans'
 # (1.9.0: the zh-Hant strings name the developer build "知意(開發)", in Traditional characters, as decided.)
-expect "build_app.sh names both modes in en, zh-Hans and zh-Hant" bash -c '
-    grep -q -x -F "write_strings en \"\$DISPLAY_NAME_EN\" \"\$DISPLAY_NAME_EN (Traditional)\"" "$1" &&
-        grep -q -x -F "write_strings zh-Hant \"\$DISPLAY_NAME_ZH_HANT\" \"\${DISPLAY_NAME_ZH_HANT}（繁體）\"" "$1" &&
+expect "build_app.sh names the one mode in en, zh-Hans and zh-Hant, and checks there is no other" bash -c '
+    grep -q -x -F "write_strings en \"\$DISPLAY_NAME_EN\"" "$1" &&
+        grep -q -x -F "write_strings zh-Hant \"\$DISPLAY_NAME_ZH_HANT\"" "$1" &&
         grep -q -x -F "DISPLAY_NAME_ZH_HANT=\${DISPLAY_NAME_ZH//开发/開發}" "$1" &&
-        grep -q -F "menu-hant.tiff" "$1"' _ "$pkg/build_app.sh"
-expect "make_icon.swift draws the 繁 icon" /usr/bin/grep -q -F '"hant32.tiff"' "$pkg/make_icon.swift"
+        grep -q -F "die \"the input method'"'"'s Info.plist lists input modes other than" "$1" &&
+        ! grep -q -e "menu-hant" -e "(Traditional)" -e "（繁體）" -e "（繁体）" "$1"' _ "$pkg/build_app.sh"
+expect "make_icon.swift draws no 繁 icon" bash -c '! /usr/bin/grep -q -e hant -e 繁 "$1"' _ "$pkg/make_icon.swift"
+expect "the input method does not act on the system's input mode (as 1.8: IMK handles setValue:forTag:)" bash -c '
+    ! /usr/bin/grep -r -q -e kTextServiceInputModePropertyTag -e InputModeSwitch -e inputModeSelected "$1/mac/ime/App" "$1/mac/ime/Adapter"' _ "$src_root"
 # zhiyi-table (tools/zhiyi_table), the settings program's helper for the shape-code tables: built,
 # put in Contents/Helpers (mode 755), required, signed as <bundle id>.table-tool by build_app.sh, and
 # in make_pkg.sh's list of named code (signed again with --resign, its identifier and mode checked).

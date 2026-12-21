@@ -130,8 +130,9 @@ Swift 编译器的模块缓存（`-module-cache-path`）和 `TMPDIR` 都指到�
 - 生成了繁体数据就用 `verify_dictionary_bundle.py --require-hant` 检查全部文件及其相互绑定。
 - 包内 `default.json` 不得有 `languages`、`methods`、`shape_tables`；整个 app 不得有 rime-cantonese 的 `jyut6ping3.maps*`（ODbL）或提到它的文本。
 - 大小：繁体数据约 170 MB（未压缩；pkg 里压缩后约 70 MB），准备词典从约 1 分钟变成约 2 分钟。
-- Info.plist 另声明输入模式 `<BUNDLE_ID>.Hant`（zh-Hant，`smTradChinese`，图标 `menu-hant.tiff`，**默认关**），让繁体用户在“繁体中文”下也能找到知意；
-  安装器和程序都不会启用或选中它。
+- 繁体是知意里的一种语言（勾上后轻按 Shift 或用菜单切换），**没有**单独的输入源：Info.plist 只声明输入模式 `<BUNDLE_ID>.Hans`
+  （zh-Hans，`smSimpChinese`，默认开；Caps Lock 切换 ABC 靠它），知意只列在“简体中文”下。`build_app.sh` 和 `check_scripts.sh`
+  检查只有这一个模式、没有 `.Hant`。
 
 ### Laya 模型（可选）
 

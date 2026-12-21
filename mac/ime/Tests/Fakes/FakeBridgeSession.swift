@@ -223,14 +223,6 @@ final class FakeBridgeSession: BridgeSession {
         }
     }
 
-    /// What tickLanguage answers (every language is ticked here).
-    var languageTick: LanguageTick = .ticked
-
-    func tickLanguage(_ language: Language, write: Bool) -> LanguageTick {
-        record(.tickLanguage(language, write))
-        return isDead ? .failed : languageTick
-    }
-
     /// Without the model engine: every language is ticked, and the letters typed are committed
     /// when the language changes (SessionManager::change_language).
     func setLanguage(_ language: Language) -> KeyOutput {

@@ -941,44 +941,23 @@ void test_languages() {
     ZYBKeyResult* traditional = [session setLanguage:ZYBLanguageTraditional];
     CHECK(traditional.status == ZYBStatusOK && !traditional.imeStatus.chineseMode &&
           !traditional.imeStatus.traditional);
-    // The input source "知意（繁體）" without the data: nothing is ticked or written, and
-    // Traditional still changes nothing.
-    CHECK([session tickLanguage:ZYBLanguageTraditional write:NO] == ZYBLanguageTickNoData);
-    CHECK([session tickLanguage:ZYBLanguageTraditional write:YES] == ZYBLanguageTickNoData);
-    pump_for(0.3);  // a patch queued would be written by now
-    NSString* settings_path = [user stringByAppendingString:@"default.json"];
-    if (file_exists(settings_path)) {
-        NSDictionary* saved = [NSJSONSerialization
-            JSONObjectWithData:[read_text(settings_path) dataUsingEncoding:NSUTF8StringEncoding]
-                       options:0
-                         error:nil];
-        id cycle = [saved isKindOfClass:[NSDictionary class]] ? saved[@"languages"][@"cycle"] : nil;
-        CHECK(![cycle isKindOfClass:[NSArray class]] || ![cycle containsObject:@"zh_hant"]);
-    }
-    traditional = [session setLanguage:ZYBLanguageTraditional];
-    CHECK(traditional.status == ZYBStatusOK && !traditional.imeStatus.traditional);
     ZYBKeyResult* next = [session setLanguage:ZYBLanguageNext];
     CHECK(next.status == ZYBStatusOK && next.imeStatus.chineseMode && !next.imeStatus.traditional);
-    // The input source "知意": Simplified is ticked here; English is no input source of its own.
-    CHECK([session tickLanguage:ZYBLanguageSimplified write:NO] == ZYBLanguageTickTicked);
-    CHECK([session tickLanguage:ZYBLanguageEnglish write:YES] == ZYBLanguageTickFailed);
-    CHECK([session tickLanguage:ZYBLanguageNext write:YES] == ZYBLanguageTickFailed);
     // Only English ticked (a user who ticked Traditional and English, without its data here):
-    // "知意" ticks Simplified again, then Simplified switches.
-    CHECK([session setLanguage:ZYBLanguageEnglish].status == ZYBStatusOK);
+    // Simplified changes nothing until it is ticked again (languages.cycle, as the settings
+    // program's Languages & input page writes it), then it switches.
+    auto simplified_switches = ^BOOL {
+        [session setLanguage:ZYBLanguageEnglish];
+        return [session setLanguage:ZYBLanguageSimplified].imeStatus.chineseMode;
+    };
     CHECK([service enqueueConfigPatch:@"{\"languages\":{\"cycle\":[\"en\"]}}"]);
-    for (int i = 0; i < 100 && [session tickLanguage:ZYBLanguageSimplified write:NO] != ZYBLanguageTickNotTicked; ++i) {
-        pump_for(0.03);
-    }
-    CHECK([session tickLanguage:ZYBLanguageSimplified write:NO] == ZYBLanguageTickNotTicked);
+    CHECK(pump_until(^BOOL { return !simplified_switches(); }, 5));
     ZYBKeyResult* simplified = [session setLanguage:ZYBLanguageSimplified];
     CHECK(simplified.status == ZYBStatusOK && !simplified.imeStatus.chineseMode);
-    CHECK([session tickLanguage:ZYBLanguageSimplified write:YES] == ZYBLanguageTickQueued);
-    for (int i = 0; i < 100 && [session tickLanguage:ZYBLanguageSimplified write:NO] != ZYBLanguageTickTicked; ++i) {
-        pump_for(0.03);
-    }
-    CHECK([session tickLanguage:ZYBLanguageSimplified write:NO] == ZYBLanguageTickTicked);
+    CHECK([service enqueueConfigPatch:@"{\"languages\":{\"cycle\":[\"zh_hans\",\"en\"]}}"]);
+    CHECK(pump_until(simplified_switches, 5));
     {
+        NSString* settings_path = [user stringByAppendingString:@"default.json"];
         NSDictionary* saved = [NSJSONSerialization
             JSONObjectWithData:[read_text(settings_path) dataUsingEncoding:NSUTF8StringEncoding]
                        options:0

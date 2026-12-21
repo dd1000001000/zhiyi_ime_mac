@@ -97,21 +97,6 @@ enum Language: UInt32, Equatable, Sendable {
     case next = 0xFF
 }
 
-/// What `tickLanguage` found or did (ZYBLanguageTick; raw values are the same).
-enum LanguageTick: Int, Equatable, Sendable {
-    /// The language is ticked (and Traditional's data usable): SET_LANGUAGE switches.
-    case ticked = 0
-    /// It was not ticked: the settings patch that ticks it is queued; SET_LANGUAGE works once
-    /// it is applied (a settings change follows).
-    case queued = 1
-    /// Not ticked (asked without writing).
-    case notTicked = 2
-    /// Traditional's data is not installed: nothing is written, nothing can switch.
-    case noData = 3
-    /// Not saved (the session ended, no settings writer, or not Simplified / Traditional).
-    case failed = 4
-}
-
 /// Traditional's methods that are not pinyin (SET_INPUT_STYLE bits 3 and 4).
 enum TraditionalMethod: Int, Equatable, Sendable {
     case zhuyin = 1
@@ -424,11 +409,6 @@ protocol BridgeSession: AnyObject {
     /// Issue #62 (SET_LANGUAGE): a language, or the next ticked one. An open composition is
     /// committed as typed (the output carries it). One not ticked changes nothing.
     func setLanguage(_ language: Language) -> KeyOutput
-    /// The input source "知意" (`.simplified`) or "知意（繁體）" (`.traditional`) was chosen
-    /// (InputModeSwitch): with `write`, the language not ticked (and for Traditional its data
-    /// installed), it is ticked in the settings (languages.cycle, as the settings program's
-    /// Languages & input page does). Other languages: `.failed`. Waits for nothing.
-    func tickLanguage(_ language: Language, write: Bool) -> LanguageTick
     func status() -> StatusOutput
     func toggleChinese() -> StatusOutput
     func toggleFullShape() -> StatusOutput

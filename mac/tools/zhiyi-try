@@ -1,0 +1,411 @@
+#!/bin/sh
+# Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
+#
+# Types key scripts through the real engine and the real InputAdapter of a built input method
+# (`--headless-typing`, mac/ime/App/HeadlessTyping.swift) and prints what the field and the
+# candidate window show. No window server session, no installed input source and no screen control:
+# the keys are exactly the ones written, so a keypad slash is never taken for the main one.
+#
+#   mac/tools/zhiyi-try 'vhgc/' 'nihao'                    cases as arguments
+#   echo 'vhgc/' | mac/tools/zhiyi-try                     or on standard input, one per line
+#   mac/tools/zhiyi-try --method shuangpin --set methods.zh_hans.shuangpin.aux_direct=true 'vhgc/'
+#
+# The key syntax ({space}, {kp/}, {select:N}, {menu:NAME} ...) is the one of the header of
+# HeadlessTyping.swift. `mac/tools/zhiyi-try --help` lists the options. The user's data folder is
+# never written: every run works in a new temporary folder (HOME, TMPDIR and ZHIYI_HOME point
+# there) that is removed at the end, also after an error or an interrupt; "--settings mine" reads
+# the user's default.json and puts a copy there.
+set -eu
+
+prog=$(/bin/cat <<'PYTHON'
+import json
+import math
+import os
+import plistlib
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+
+NAME = "zhiyi-try"
+INSTALLED = "/Library/Input Methods/ZhiyiIME.app"
+# The data folder of the installed input method: "--settings mine" reads its default.json.
+MINE = "Library/Application Support/ZhiyiIME/default.json"
+# The names {menu:NAME} accepts (menuCommands in HeadlessTyping.swift).
+METHODS = ["pinyin", "wubi", "shuangpin", "chinese", "english", "englishwords", "cpunct",
+           "epunct", "full", "half", "traditional", "englishletters", "zhuyin", "jyutping",
+           "cangjie5", "cangjie3", "quick3", "array30"]
+
+HELP = """usage: zhiyi-try [options] [--] [CASE ...]
+
+Types each CASE (or each line of standard input when there is none; there empty lines and lines
+starting with # are skipped; a CASE argument cannot start with #: write {shift+3}) through the real engine and adapter of a built input method, with
+a fake text field, and prints the field and the candidate window after the last key. The key
+syntax is that of mac/ime/App/HeadlessTyping.swift: printable ASCII is typed as on a US keyboard,
+other keys in braces: {space} {enter} {bs} {esc} {kp/} {kp1} {select:2} {menu:shuangpin} ...
+Every case starts in full pinyin, whatever the settings say: use --method or {menu:NAME}.
+
+options:
+  --app PATH.app      the app to run (default: the installed """ + INSTALLED + """)
+  --settings WHICH    mine     a copy of the user's ~/""" + MINE + """
+                      default  no settings file (the app's bundled defaults)
+                      FILE     a copy of FILE (a JSON object)
+                      (default: mine when that file exists, else default)
+  --set PATH=VALUE    changes the settings of the run: PATH is dotted (engine.input_style),
+                      missing objects are made; VALUE is JSON when it parses as JSON (true, 3,
+                      "x", {...}), else a string. Repeatable, applied in order.
+  --method NAME       puts {menu:NAME} before every case. NAME: """ + ", ".join(METHODS) + """
+  --model off         pins laya.rank, laya.compose and laya.next_words to false (the model off,
+                      results that do not depend on it); default: the settings as they are.
+                      With the model on and an app that has it, a few keys that commit nothing
+                      run first (about 1 s), so that the model, which loads in the background, is
+                      there for the first case; their lines are not printed
+  --json              prints the app's JSON line of each case as it is
+  --fresh             runs each case in its own process with its own folder. Without it every
+                      case runs in one process: each starts with a new adapter and field, but what
+                      the engine learns from a commit carries over to the next cases of the run.
+  --timeout SECONDS   for each process of the app (default 120)
+  -h, --help          this text
+
+A case that starts with "-" goes after "--". Exit status: 0 every case ran without an error,
+1 a case reported an error or the app failed, 2 wrong usage.
+"""
+
+
+class Usage(Exception):
+    pass
+
+
+class Failure(Exception):
+    pass
+
+
+def parse_value(text):
+    try:
+        return json.loads(text)
+    except ValueError:
+        return text
+
+
+def apply_set(settings, assignment):
+    path, sep, value = assignment.partition("=")
+    if not sep or not path:
+        raise Usage("--set needs PATH=VALUE: " + assignment)
+    keys = path.split(".")
+    if any(not k for k in keys):
+        raise Usage("--set has an empty name in its path: " + assignment)
+    node = settings
+    for i, key in enumerate(keys[:-1]):
+        if key not in node:
+            node[key] = {}
+        node = node[key]
+        if not isinstance(node, dict):
+            raise Usage("--set: %s is not an object: %s" % (".".join(keys[:i + 1]), assignment))
+    node[keys[-1]] = parse_value(value)
+
+
+def parse_args(argv):
+    opts = {"app": INSTALLED, "settings": None, "sets": [], "method": None, "model": None,
+            "json": False, "fresh": False, "timeout": 120.0, "cases": []}
+    i = 0
+
+    def value(option):
+        if i + 1 >= len(argv):
+            raise Usage(option + " needs a value")
+        return argv[i + 1]
+
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--":
+            opts["cases"].extend(argv[i + 1:])
+            break
+        if arg in ("-h", "--help"):
+            sys.stdout.write(HELP)
+            sys.exit(0)
+        if "=" in arg and arg.startswith("--") and arg.split("=", 1)[0] in (
+                "--app", "--settings", "--set", "--method", "--model", "--timeout"):
+            option, given = arg.split("=", 1)
+            argv = argv[:i] + [option, given] + argv[i + 1:]
+            arg = option
+        if arg == "--app":
+            opts["app"] = value(arg)
+        elif arg == "--settings":
+            opts["settings"] = value(arg)
+        elif arg == "--set":
+            opts["sets"].append(value(arg))
+        elif arg == "--method":
+            opts["method"] = value(arg)
+            if opts["method"] not in METHODS:
+                raise Usage("unknown --method %s (one of: %s)" % (opts["method"], ", ".join(METHODS)))
+        elif arg == "--model":
+            opts["model"] = value(arg)
+            if opts["model"] != "off":
+                raise Usage("--model takes only: off")
+        elif arg == "--timeout":
+            try:
+                opts["timeout"] = float(value(arg))
+            except ValueError:
+                raise Usage("--timeout needs a number of seconds")
+            if not (math.isfinite(opts["timeout"]) and opts["timeout"] > 0):
+                raise Usage("--timeout needs a number of seconds above 0")
+        elif arg == "--json":
+            opts["json"] = True
+            i += 1
+            continue
+        elif arg == "--fresh":
+            opts["fresh"] = True
+            i += 1
+            continue
+        elif arg.startswith("--") or (arg.startswith("-") and len(arg) > 1):
+            raise Usage("unknown option %s (a case that starts with - goes after --)" % arg)
+        else:
+            opts["cases"].append(arg)
+            i += 1
+            continue
+        i += 2
+    return opts
+
+
+def read_app(path):
+    # Absolute: the app runs in the temporary folder.
+    path = os.path.abspath(path)
+    plist = os.path.join(path, "Contents", "Info.plist")
+    if not os.path.isdir(path):
+        raise Failure("no app at %s (build one, or give --app PATH.app)" % path)
+    try:
+        with open(plist, "rb") as f:
+            info = plistlib.load(f)
+    except (OSError, ValueError, plistlib.InvalidFileException) as e:
+        raise Failure("cannot read %s: %s" % (plist, e))
+    exe = os.path.join(path, "Contents", "MacOS", info.get("CFBundleExecutable", ""))
+    support = info.get("ZhiyiAppSupportDir")
+    if not info.get("CFBundleExecutable") or not os.access(exe, os.X_OK) or not os.path.isfile(exe):
+        raise Failure("no executable in %s" % path)
+    if not support or "/" in support or support.startswith("."):
+        raise Failure("no ZhiyiAppSupportDir in %s" % plist)
+    return exe, support
+
+
+def load_settings(opts):
+    """The settings object of the run, or None for no file."""
+    which = opts["settings"]
+    # expanduser falls back on the password database when HOME is unset.
+    mine = os.path.join(os.path.expanduser("~"), MINE)
+    if which is None:
+        which = "mine" if os.path.isfile(mine) else "default"
+    if which == "default":
+        settings = None
+    else:
+        source = mine if which == "mine" else which
+        try:
+            with open(source, "r", encoding="utf-8-sig") as f:
+                settings = json.load(f)
+        except OSError as e:
+            raise Failure("cannot read the settings %s: %s" % (source, e))
+        except ValueError as e:
+            raise Failure("the settings %s are not JSON: %s" % (source, e))
+        if not isinstance(settings, dict):
+            raise Failure("the settings %s are not a JSON object" % source)
+    if opts["model"] == "off":
+        if settings is None:
+            settings = {}
+        laya = settings.setdefault("laya", {})
+        if not isinstance(laya, dict):
+            raise Failure("laya in the settings is not an object")
+        laya.update(rank=False, compose=False, next_words=False)
+    for assignment in opts["sets"]:
+        if settings is None:
+            settings = {}
+        apply_set(settings, assignment)
+    return settings
+
+
+# The context model loads on a thread of the engine when it is first used (about 0.5 s); until
+# then candidates keep the translator's order. These lines start the load (shishi asks the model)
+# and wait (every menu switch waits up to 0.4 s for the settings), commit nothing, and every case
+# starts again from full pinyin.
+WARMUP = ["shishi{esc}"] + ["{menu:shuangpin}{esc}"] * 10
+
+
+def has_model(app):
+    return os.path.isdir(os.path.join(os.path.abspath(app), "Contents", "Resources", "laya"))
+
+
+def run_app(exe, support, settings, cases, folder, timeout, warmup=()):
+    """Runs the app over CASES in FOLDER (its HOME), after the WARMUP lines; returns the JSON
+    lines of CASES."""
+    warmup = list(warmup)
+    cases = warmup + list(cases)
+    data = os.path.join(folder, "Library", "Application Support", support)
+    os.makedirs(data)
+    if settings is not None:
+        with open(os.path.join(data, "default.json"), "w", encoding="utf-8") as f:
+            json.dump(settings, f, ensure_ascii=False, indent=1)
+    case_file = os.path.join(folder, "cases.txt")
+    with open(case_file, "w", encoding="utf-8") as f:
+        f.write("".join(c + "\n" for c in cases))
+    env = {"PATH": "/usr/bin:/bin", "HOME": folder, "TMPDIR": folder, "ZHIYI_HOME": folder}
+    try:
+        done = subprocess.run([exe, "--headless-typing", "--cases", case_file], env=env,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, timeout=timeout, cwd=folder)
+    except subprocess.TimeoutExpired:
+        raise Failure("the app did not answer within %g s" % timeout)
+    except OSError as e:
+        raise Failure("cannot run %s: %s" % (exe, e))
+    # Only "\n" ends a line: JSONSerialization leaves U+2028, U+2029 and U+0085 of a case raw in
+    # its "line" field, and str.splitlines() would cut the JSON line there.
+    out = done.stdout.decode("utf-8", "replace").split("\n")
+    rows = []
+    for line in out:
+        line = line.rstrip("\r")
+        if not line:
+            continue
+        try:
+            rows.append((line, json.loads(line)))
+        except ValueError:
+            continue
+    # 2: a case reported an error (its line says which); anything else is a failure of the app.
+    if done.returncode not in (0, 2) or len(rows) != len(cases):
+        err = done.stderr.decode("utf-8", "replace").strip()
+        raise Failure("the app exited with status %d after %d of %d cases%s" % (
+            done.returncode, len(rows), len(cases), ("\n" + err) if err else ""))
+    return rows[len(warmup):]
+
+
+def committed(row):
+    text, marked = row.get("text", ""), row.get("marked", "")
+    if marked:
+        at = text.rfind(marked)
+        if at >= 0:
+            return text[:at] + text[at + len(marked):]
+    return text
+
+
+def format_row(case, row):
+    head = [case]
+    marked = row.get("marked", "")
+    if marked:
+        head.append("preedit: " + marked)
+    shown = row.get("preedit_window", "")
+    if shown and shown != marked:
+        head.append("window preedit: " + shown)
+    visible = row.get("window", False)
+    if visible:
+        if row.get("page"):
+            head.append("page " + row["page"])
+        if row.get("highlighted", 0) not in (0, -1):
+            head.append("highlighted %d" % (row["highlighted"] + 1))
+    else:
+        head.append("window hidden")
+    lines = ["   ".join(head)]
+    candidates = row.get("candidates") or []
+    if candidates:
+        labels = (row.get("labels") or "").split()
+        if len(labels) != len(candidates):
+            labels = ["%d." % (n + 1) for n in range(len(candidates))]
+        comments = row.get("comments") or []
+        items = []
+        for n, text in enumerate(candidates):
+            comment = comments[n] if n < len(comments) else ""
+            if comment and not comment.startswith(("(", "（", "[")):
+                comment = "(" + comment + ")"
+            items.append("%s %s%s" % (labels[n], text, comment))
+        lines.append("  " + "  ".join(items))
+    elif visible:
+        lines.append("  (no candidates)")
+    text = committed(row)
+    if text:
+        lines.append("  committed: " + text)
+    if row.get("passed"):
+        lines.append("  passed: " + " ".join(row["passed"]))
+    if row.get("indicator"):
+        lines.append("  indicator: " + " ".join(row["indicator"]))
+    if "panel" in row:
+        lines.append("  panel: " + row["panel"])
+    if row.get("error"):
+        lines.append("  error: " + str(row["error"]))
+    return "\n".join(lines)
+
+
+def main(argv):
+    opts = parse_args(argv)
+    cases = opts["cases"]
+    if not cases:
+        if sys.stdin.isatty():
+            sys.stderr.write("%s: give cases as arguments or on standard input (--help)\n" % NAME)
+        cases = [line.rstrip("\r\n").replace("\r", "") for line in sys.stdin]
+        cases = [c for c in cases if c and not c.startswith("#")]
+    else:
+        cases = [c.replace("\r", "") for c in cases]
+        # The app skips an empty case or one that starts with #, so say so instead of losing it.
+        if any(not c for c in cases):
+            raise Usage("a case cannot be empty")
+        if any(c.startswith("#") for c in cases):
+            raise Usage("a case cannot start with # (the app skips it): write {shift+3} or put a "
+                        "key before it")
+    if any("\n" in c for c in cases):
+        raise Usage("a case cannot hold a line break")
+    if not cases:
+        raise Usage("no case (empty lines and lines starting with # are skipped)")
+    exe, support = read_app(opts["app"])
+    settings = load_settings(opts)
+    prefix = "{menu:%s}" % opts["method"] if opts["method"] else ""
+    typed = [prefix + c for c in cases]
+    warmup = WARMUP if opts["model"] != "off" and has_model(opts["app"]) else []
+
+    temp = os.environ.get("TMPDIR") or "/private/tmp"
+    try:
+        folder = tempfile.mkdtemp(prefix="zhiyi-try.", dir=temp)
+    except OSError as e:
+        raise Failure("cannot make a temporary folder in %s: %s" % (temp, e))
+    try:
+        folder = os.path.realpath(folder)
+        rows = []
+        if opts["fresh"]:
+            for n, case in enumerate(typed):
+                rows += run_app(exe, support, settings, [case], os.path.join(folder, "c%d" % n),
+                                opts["timeout"], warmup)
+        else:
+            rows = run_app(exe, support, settings, typed, os.path.join(folder, "run"),
+                           opts["timeout"], warmup)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+    failed = False
+    for case, (line, row) in zip(cases, rows):
+        if row.get("error"):
+            failed = True
+        if opts["json"]:
+            print(line)
+        else:
+            print(format_row(case, row))
+    return 1 if failed else 0
+
+
+def on_signal(number, frame):
+    # Unwinds through main's finally: the temporary folder goes, and subprocess.run ends the app.
+    raise SystemExit(128 + number)
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, on_signal)
+    signal.signal(signal.SIGHUP, on_signal)
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except Usage as e:
+        sys.stderr.write("%s: %s\n" % (NAME, e))
+        sys.exit(2)
+    except Failure as e:
+        sys.stderr.write("%s: %s\n" % (NAME, e))
+        sys.exit(1)
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except BrokenPipeError:
+        # The reader went away (| head): stop quietly, and keep Python from failing on stdout again.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        sys.exit(1)
+PYTHON
+)
+exec /usr/bin/python3 -I -c "$prog" "$@"

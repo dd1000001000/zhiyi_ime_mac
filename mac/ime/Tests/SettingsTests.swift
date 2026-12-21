@@ -63,25 +63,6 @@ func registerSettingsTests() {
         }
     }
 
-    T.test("settings: Chinese interface text in Traditional characters for zh-TW (ime_ui_table)") {
-        func traditional(_ json: String, chinese: Bool = true, system: String) -> Bool {
-            AppSettings(runtimeJSON: json, uiLanguageIsChinese: chinese, systemLocale: system).adapter.uiLanguageIsTraditional
-        }
-        T.expect(traditional(#"{"ui": {"language": "zh-TW"}}"#, system: "en-US"))
-        T.expect(!traditional(#"{"ui": {"language": "zh-CN"}}"#, system: "zh-Hant-TW"))
-        T.expect(!traditional(#"{"ui": {"language": "en-US"}}"#, chinese: false, system: "zh-Hant-TW"))
-        for system in ["zh-Hant-TW", "zh-Hant-HK", "zh-TW", "zh-HK", "zh-MO", "zh-Hant"] {
-            T.expect(traditional(#"{"ui": {"language": "auto"}}"#, system: system), system)
-            T.expect(traditional(#"{}"#, system: system), "no ui.language: \(system)")
-            T.expect(traditional("{not json", system: system), "not parsed: \(system)")
-        }
-        for system in ["zh-Hans-CN", "zh-CN", "zh-SG", "zh"] {
-            T.expect(!traditional(#"{"ui": {"language": "auto"}}"#, system: system), system)
-        }
-        // Not Chinese at all: never Traditional.
-        T.expect(!traditional(#"{"ui": {"language": "auto"}}"#, chinese: false, system: "zh-Hant-TW"))
-    }
-
     T.test("settings: style.pinyin_in_candidates, off by default and when not a boolean") {
         T.expect(adapter(#"{"style": {"pinyin_in_candidates": true}}"#).pinyinInCandidates)
         for json in [#"{}"#, #"{"style": {"pinyin_in_candidates": false}}"#,

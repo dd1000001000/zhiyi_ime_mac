@@ -1398,36 +1398,36 @@ printf '%s\n' "$plist" >"$contents/Info.plist"
 if [ "$voice" = 1 ]; then plutil -replace NSMicrophoneUsageDescription -string "$MIC_EN" "$contents/Info.plist"; fi
 printf 'APPL????' >"$contents/PkgInfo"
 
-# The strings: the bundle name, and the names of the input source and its two input modes (their
-# identifiers are the keys). The Traditional mode's name says so; the name of the Simplified one is
-# the product's, as before it had a sibling.
-write_strings() {  # lproj name traditional-mode-name
+# The strings: the bundle name, and the names of the input source and its input mode (their
+# identifiers are the keys).
+write_strings() {  # lproj name
     mkdir -p "$contents/Resources/$1.lproj"
-    printf 'CFBundleName = "%s";\nCFBundleDisplayName = "%s";\n"%s" = "%s";\n"%s.Hans" = "%s";\n"%s.Hant" = "%s";\n' \
-        "$2" "$2" "$BUNDLE_ID" "$2" "$BUNDLE_ID" "$2" "$BUNDLE_ID" "$3" >"$contents/Resources/$1.lproj/InfoPlist.strings"
+    printf 'CFBundleName = "%s";\nCFBundleDisplayName = "%s";\n"%s" = "%s";\n"%s.Hans" = "%s";\n' \
+        "$2" "$2" "$BUNDLE_ID" "$2" "$BUNDLE_ID" "$2" >"$contents/Resources/$1.lproj/InfoPlist.strings"
 }
-write_strings en "$DISPLAY_NAME_EN" "$DISPLAY_NAME_EN (Traditional)"
-write_strings zh-Hans "$DISPLAY_NAME_ZH" "${DISPLAY_NAME_ZH}（繁体）"
-write_strings zh-Hant "$DISPLAY_NAME_ZH_HANT" "${DISPLAY_NAME_ZH_HANT}（繁體）"
-# The input modes (Info.plist.template): .Hans first and on when the input method is added (without
-# a mode Caps Lock does not switch to ABC); .Hant after it, off until the user adds it (nothing here
-# or in the installer turns it on).
+write_strings en "$DISPLAY_NAME_EN"
+write_strings zh-Hans "$DISPLAY_NAME_ZH"
+write_strings zh-Hant "$DISPLAY_NAME_ZH_HANT"
+# The one input mode (Info.plist.template): .Hans, zh-Hans, on when the input method is added
+# (without a mode Caps Lock does not switch to ABC). Zhiyi has no input source under Traditional
+# Chinese (Mac 1.9.2): Traditional is a language inside it, so no other mode may be declared.
 modes=$(plutil -extract ComponentInputModeDict.tsVisibleInputModeOrderedArrayKey json -o - "$contents/Info.plist")
-[ "$modes" = "[\"$BUNDLE_ID.Hans\",\"$BUNDLE_ID.Hant\"]" ] ||
-    die "the input method's Info.plist does not declare the input modes $BUNDLE_ID.Hans and .Hant, in that order (it has $modes)"
-for mode in Hans:true:smSimpChinese Hant:false:smTradChinese; do
-    IFS=: read -r script default script_key <<<"$mode"
-    key="ComponentInputModeDict.tsInputModeListKey.${BUNDLE_ID//./\\.}\.$script"
-    [ "$(plutil -extract "$key.tsInputModeDefaultStateKey" raw "$contents/Info.plist")" = "$default" ] &&
-        [ "$(plutil -extract "$key.tsInputModeScriptKey" raw "$contents/Info.plist")" = "$script_key" ] &&
-        [ "$(plutil -extract "$key.TISIntendedLanguage" raw "$contents/Info.plist")" = "zh-$script" ] ||
-        die "the input mode $BUNDLE_ID.$script is not declared as zh-$script, $script_key, on by default: $default"
-done
+[ "$modes" = "[\"$BUNDLE_ID.Hans\"]" ] ||
+    die "the input method's Info.plist must declare the one input mode $BUNDLE_ID.Hans (it has $modes)"
+listed=$(plutil -extract ComponentInputModeDict.tsInputModeListKey json -o - "$contents/Info.plist" |
+    "$python" -I -c 'import json, sys; print(" ".join(sorted(json.load(sys.stdin))))')
+[ "$listed" = "$BUNDLE_ID.Hans" ] ||
+    die "the input method's Info.plist lists input modes other than $BUNDLE_ID.Hans: $listed"
+key="ComponentInputModeDict.tsInputModeListKey.${BUNDLE_ID//./\\.}\.Hans"
+[ "$(plutil -extract "$key.tsInputModeDefaultStateKey" raw "$contents/Info.plist")" = true ] &&
+    [ "$(plutil -extract "$key.tsInputModeScriptKey" raw "$contents/Info.plist")" = smSimpChinese ] &&
+    [ "$(plutil -extract "$key.TISIntendedLanguage" raw "$contents/Info.plist")" = zh-Hans ] ||
+    die "the input mode $BUNDLE_ID.Hans is not declared as zh-Hans, smSimpChinese, on by default"
 for lang in en zh-Hans zh-Hant; do
-    for script in Hans Hant; do
-        grep -q -F "\"$BUNDLE_ID.$script\" = " "$contents/Resources/$lang.lproj/InfoPlist.strings" ||
-            die "$lang.lproj/InfoPlist.strings does not name the input mode $script"
-    done
+    grep -q -F "\"$BUNDLE_ID.Hans\" = " "$contents/Resources/$lang.lproj/InfoPlist.strings" ||
+        die "$lang.lproj/InfoPlist.strings does not name the input mode"
+    ! grep -q -F "\"$BUNDLE_ID.Hant\"" "$contents/Resources/$lang.lproj/InfoPlist.strings" ||
+        die "$lang.lproj/InfoPlist.strings names a Traditional input mode, which is not declared"
 done
 if [ "$voice" = 1 ]; then
     printf 'NSMicrophoneUsageDescription = "%s";\n' "$MIC_EN" >>"$contents/Resources/en.lproj/InfoPlist.strings"
@@ -1442,8 +1442,7 @@ TMPDIR="$swift_tmp" xcrun --sdk macosx swiftc -swift-version 6 -sdk "$sdk" -targ
     -module-cache-path "$module_cache" "$here/make_icon.swift" -o "$icons/draw"
 "$icons/draw" "$icons"
 tiffutil -cat "$icons/icon16.tiff" "$icons/icon32.tiff" -out "$contents/Resources/menu.tiff" >/dev/null 2>&1
-tiffutil -cat "$icons/hant16.tiff" "$icons/hant32.tiff" -out "$contents/Resources/menu-hant.tiff" >/dev/null 2>&1
-[ -s "$contents/Resources/menu.tiff" ] && [ -s "$contents/Resources/menu-hant.tiff" ] || die "the menu icons were not made"
+[ -s "$contents/Resources/menu.tiff" ] || die "the menu icon was not made"
 iconutil -c icns "$icons/AppIcon.iconset" -o "$contents/Resources/AppIcon.icns"
 
 step "bundle: dictionaries and data"

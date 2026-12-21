@@ -5,7 +5,7 @@
 - [Building from source](build.md) (Chinese)
 - [Licence inventory](licenses.md) (Chinese)
 - [Privacy notes, macOS section](../privacy.en.md#macos)
-- Release notes for [1.9.1](../release-notes/1.9.1.en-US.md), [1.9.0](../release-notes/1.9.0.en-US.md), [1.8.3](../release-notes/1.8.3.en-US.md), [1.8.1](../release-notes/1.8.1.en-US.md) and [1.8.0](../release-notes/1.8.0.en-US.md)
+- Release notes for [1.9.2](../release-notes/1.9.2.en-US.md), [1.9.1](../release-notes/1.9.1.en-US.md), [1.9.0](../release-notes/1.9.0.en-US.md), [1.8.3](../release-notes/1.8.3.en-US.md), [1.8.1](../release-notes/1.8.1.en-US.md) and [1.8.0](../release-notes/1.8.0.en-US.md)
 - Features: [Auxiliary codes](../aux-code.en.md), [Input scheme packs](../schemes.md) (Chinese), [Skins](../skins.en.md),
   [Next words](../next-words.md) (Chinese), [Model plugins](../model-plugins.en.md), [Zhuyin](../zhuyin.md),
   [Jyutping](../jyutping.md) and [Shape-code tables](../shape-tables.md) (Chinese)
@@ -24,8 +24,7 @@ menu bar button, downloading the translation model and the SenseVoice model in S
 candidates and sentences, voice input with a real microphone, and typing in a browser, in Terminal, in
 WeChat and in a password field. **Uninstalling, upgrading from 1.7.4 beta and macOS 14 to 26 have not been
 tried.** The skins, auxiliary codes, imported schemes and model plugins new in 1.8.0 have automated tests but have
-not been tried one by one in an installed application; nor have Traditional Chinese, the "Zhiyi (Traditional)"
-input source, Zhuyin, Jyutping, the shape-code tables, the "Languages & input" page, the Profile page and the
+not been tried one by one in an installed application; nor have Traditional Chinese, Zhuyin, Jyutping, the shape-code tables, the "Languages & input" page, the Profile page and the
 setup guide's choice of languages, new in 1.9.0, nor the import of aux-code tables and the shuangpin direct aux codes, new in 1.9.1. The rest of this page was written from the sources and packaging scripts; what is marked "unverified" has
 not been tried.
 
@@ -86,16 +85,11 @@ that start with `zhiyi postinstall:`. A failed registration does not fail the in
 3. Choose it in the input menu of the menu bar. Control + Space or the Globe (fn) key switch input
    methods too; what they do is set in System Settings > Keyboard.
 
-For Traditional Chinese "Zhiyi" alone is enough: tick Traditional on the "Languages & input" page of Settings
-(or in the setup guide), and a tapped Shift cycles through the ticked languages. You can also add the input
-source "Zhiyi (Traditional)" (知意（繁体） or 知意（繁體） on a Chinese system): click "+", choose "Chinese, Traditional" on the
-left and find it. It is not added by default, and neither the installer nor the app adds or selects it.
-Choosing it switches Zhiyi to Traditional; when Traditional is not ticked, it is ticked for you on the "Languages & input" page first (as if you had ticked it, so it joins the Shift-tap rotation). Without the Traditional data nothing switches and a notice by the caret says so (once for the choice); choosing "Zhiyi" again while in
-Traditional goes back to Simplified (when Simplified is not ticked, for example after the setup guide preselected
-Traditional and English, it is ticked for you first the same way), and English stays English. A Shift tap to another language does **not**
-change the input source the system has selected (an input method cannot select one for you); the menu bar
-button's 中 / 英 / 繁 tells the language in use. Switching with the system shortcut when both input sources are
-added is **unverified**.
+Traditional Chinese is typed in "Zhiyi" too: tick Traditional on the "Languages & input" page of Settings
+(or in the setup guide), and a tapped Shift cycles through the ticked languages; the menu of the menu bar button
+switches too. Zhiyi is listed under Simplified Chinese only: there is nothing to add under Traditional Chinese.
+A Shift tap to another language leaves "Zhiyi" as the input source the system has selected; the menu bar
+button's 中 / 英 / 繁 tells the language in use.
 
 macOS warns that the developer can access anything typed with this input method. An input method has
 to see your keys to work; this is so for input methods on macOS. Zhiyi asks for neither the

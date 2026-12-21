@@ -153,10 +153,6 @@ final class BridgeBackedSession: BridgeSession {
         }
         return KeyOutput(raw.setLanguage(bridged))
     }
-    func tickLanguage(_ language: Language, write: Bool) -> LanguageTick {
-        guard let bridged = ZYBLanguage(rawValue: language.rawValue) else { return .failed }
-        return LanguageTick(rawValue: raw.tickLanguage(bridged, write: write).rawValue) ?? .failed
-    }
     func status() -> StatusOutput { so(raw.status()) }
     func toggleChinese() -> StatusOutput { so(raw.toggleChinese()) }
     func toggleFullShape() -> StatusOutput { so(raw.toggleFullShape()) }

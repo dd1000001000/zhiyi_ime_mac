@@ -2109,27 +2109,43 @@ void test_reload_keeps_learning() {
     World world;
     SessionManager& mgr = world.mgr();
     Typist t(mgr);
+    // The second candidate of each is a word: a symbol (xia ↓, shang ↑, dui √) or an English word
+    // (you) is not learned (CandidatePreference::record), and counting one failed the check below
+    // whenever the reload lasted long enough for the loop to reach it.
     const char* codes[] = {"ni", "wo", "ta", "shi", "he", "ye", "yi", "er", "san", "si", "wu", "liu",
                            "qi", "ba", "jiu", "bu", "de", "le", "ma", "zhe", "na", "li", "ke", "gei",
-                           "hui", "xia", "shang", "lai", "qu", "kan", "zuo", "you", "zai", "hao"};
+                           "hui", "xue", "sheng", "lai", "qu", "kan", "zuo", "mei", "zai", "hao"};
     const auto preferences = [&] {
         return mgr.query_lexicon_entries(cxxime::LexiconResource::kCandidatePreference, "",
                                          cxxime::UserDictKind::PINYIN, 0, 1, false)
             .resource_total;
     };
-    // A pick of the second candidate learns a preference for the code.
+    // A pick of the second candidate learns a preference for the code. A click refused because the
+    // session took the new dictionaries after the page was shown (ERR_STALE_CANDIDATE: nothing is
+    // committed, the page now is shown) is made again on that page, as the user would.
     std::size_t next = 0;
+    int refused = 0;
     const auto pick = [&] {
         t.key(VK_ESCAPE);
         t.text(codes[next++ % (sizeof(codes) / sizeof(codes[0]))]);
-        if (t.last().presentation.candidates.items.size() < 2) return false;
-        t.click(1);
-        t.key(VK_ESCAPE);
-        return true;
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            if (t.last().presentation.candidates.items.size() < 2) return false;
+            const std::string shown = t.last().presentation.candidates.items[1].text;
+            const KeyDispatchOutput out = t.click(1);
+            if (out.status == cxxime::IPCStatus::ERR_STALE_CANDIDATE) {
+                CHECK(out.commit_text.empty());
+                ++refused;
+                continue;
+            }
+            CHECK(out.status == cxxime::IPCStatus::OK && out.commit_text == shown);
+            t.key(VK_ESCAPE);
+            return out.commit_text == shown;
+        }
+        return false;
     };
     for (int i = 0; i < 4; ++i) CHECK(pick());
     const std::size_t before = preferences();
-    CHECK(before >= 3);
+    CHECK(before == 4);
     const auto retired = mgr.dictionary(cxxime::UserDictKind::PINYIN);
 
     std::atomic<bool> reloading{true};
@@ -2151,8 +2167,9 @@ void test_reload_keeps_learning() {
     CHECK(reload_ok.load());
     CHECK(made >= 3);  // the reload takes 100 ms or more; a pick takes a few
     const std::size_t after = preferences();
-    std::printf("reload keeps learning: %d picks during the reload, %zu preferences before, %zu after\n",
-                made, before, after);
+    std::printf("reload keeps learning: %d picks during the reload (%d clicks refused as stale), "
+                "%zu preferences before, %zu after\n",
+                made, refused, before, after);
     CHECK(after == before + learned);
     // A key of a session that had not yet taken the new dictionaries learns through the old one:
     // the same, without the timing.
@@ -3165,7 +3182,7 @@ void test_set_language_and_styles() {
     end_session(mgr, id);
 }
 
-// The input source "知意（繁體）" chosen while Traditional is not ticked (tick_language): with
+// Traditional asked to be ticked while it is not (tick_language, shared server code): with
 // its data, Traditional is ticked by a settings patch (languages.cycle, the other ticked languages
 // kept in their order), and SET_LANGUAGE Traditional works once the writer applied it.
 void test_tick_traditional_for_input_source() {
@@ -3234,7 +3251,7 @@ void test_tick_traditional_for_input_source() {
     end_session(mgr, id);
 }
 
-// The input source "知意" chosen while Simplified is not ticked (a zh-TW user who ticked only
+// Simplified asked to be ticked while it is not (a zh-TW user who ticked only
 // Traditional and English): Simplified is ticked by the same settings patch (languages.cycle in
 // the settings' order), and SET_LANGUAGE Simplified works once the writer applied it. Needs no
 // Traditional data; only the two Chinese languages are ticked this way.
@@ -3698,8 +3715,8 @@ int main() {
         {"set language and input styles", test_set_language_and_styles},
         {"composition-only flag (#88)", test_composition_only_flag},
         {"Traditional languages and methods", test_traditional_languages_and_methods},
-        {"Traditional ticked for its input source", test_tick_traditional_for_input_source},
-        {"Simplified ticked for its input source", test_tick_simplified_for_input_source},
+        {"Traditional ticked by tick_language", test_tick_traditional_for_input_source},
+        {"Simplified ticked by tick_language", test_tick_simplified_for_input_source},
     };
     // ZHIYI_TEST_ONLY=text: only the tests whose name has it (while working on one).
     const char* only = std::getenv("ZHIYI_TEST_ONLY");

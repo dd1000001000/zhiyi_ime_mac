@@ -15,23 +15,11 @@ struct AppSettings: Equatable {
 
     init() {}
 
-    /// Whether the interface's Chinese is Traditional, as ime_ui_table (ui_language.h) picks the
-    /// table: ui.language when it names Chinese or English, else the system's language
-    /// (Locale.preferredLanguages: "zh-Hant-TW"); zh-TW, zh-HK, zh-MO and zh-Hant read zh-TW.
-    static func uiTableIsTraditional(uiLanguage: String, systemLocale: String) -> Bool {
-        let code = uiLanguage.hasPrefix("zh") || uiLanguage.hasPrefix("en") ? uiLanguage : systemLocale
-        return ["zh-TW", "zh-HK", "zh-MO", "zh-Hant"].contains { code.hasPrefix($0) }
-    }
-
     /// A document that does not parse leaves the defaults. A key that is missing or has the wrong
     /// type keeps its default (as CandidateStyle(config:) does).
-    init(runtimeJSON: String, uiLanguageIsChinese: Bool,
-         systemLocale: String = Locale.preferredLanguages.first ?? "") {
+    init(runtimeJSON: String, uiLanguageIsChinese: Bool) {
         adapter.uiLanguageIsChinese = uiLanguageIsChinese
         let root = JSONValue.parse(runtimeJSON)
-        adapter.uiLanguageIsTraditional = uiLanguageIsChinese &&
-            Self.uiTableIsTraditional(uiLanguage: root?["ui"]?["language"]?.stringValue ?? "auto",
-                                      systemLocale: systemLocale)
         guard let root, root.entries != nil else { return }
         style = CandidateStyle(config: root)
         if let section = root["resolved_color_schemes"], let schemes = ThemeCatalog(schemes: section) {

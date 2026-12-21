@@ -14,7 +14,7 @@ h2 { font-size: 16px; }
 <li>Open System Settings, Keyboard, Text Input, Edit...</li>
 <li>Click "+" at the bottom left, choose "Simplified Chinese" on the left, and add "@DISPLAY_NAME@".</li>
 </ol>
-<p>To type Traditional Chinese, click "+" again, choose "Traditional Chinese" on the left, and also add "@DISPLAY_NAME@ (Traditional)". It starts in Traditional Chinese.</p>
+<p>Traditional Chinese is typed in "@DISPLAY_NAME@" too: tick it on the "Languages &amp; input" page of the settings program, then tap Shift (or use the menu) to switch to it. There is nothing to add under "Traditional Chinese".</p>
 <p>If it is not listed under "+": quit System Settings completely and open it again; if it is still missing, you may need to log out and log in once.</p>
 <p>System Settings warns that the developer can read anything typed with this input method. Every macOS input method has to see your keys to work.</p>
 <p>If your own Library/Input Methods folder had another copy of this input method, the installer did not delete it: it moved it to

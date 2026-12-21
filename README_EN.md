@@ -15,8 +15,8 @@
 > candidates by the text before the caret
 
 Zhiyi (知意) is a Chinese/English input method. This repository is its **macOS version**, for Macs with
-**macOS 14 or later and Apple silicon (arm64)**; Intel Macs are not supported. The current version is **1.9.1**
-([release notes](docs/release-notes/1.9.1.en-US.md)), matching Windows 1.9.1; 1.8.0 was the first macOS release that is not a beta.
+**macOS 14 or later and Apple silicon (arm64)**; Intel Macs are not supported. The current version is **1.9.2**
+([release notes](docs/release-notes/1.9.2.en-US.md)), matching Windows 1.9.2; 1.8.0 was the first macOS release that is not a beta.
 
 ## Status
 
@@ -26,10 +26,9 @@ Zhiyi (知意) is a Chinese/English input method. This repository is its **macOS
   WeChat and in a password field have been tried on a Mac with Apple silicon.
 - **macOS 14, 15 and 26 have not been verified on real systems**, and uninstalling and upgrading from 1.7.4
   beta have not been tried either. Where a page says "unverified", it has not been tried.
-- The skins, auxiliary codes, imported schemes and model plugins new in 1.8.0, and Traditional Chinese (with the
-  "Zhiyi (Traditional)" input source), Zhuyin, Jyutping and the shape-code tables new in 1.9.0, and the import of
-  aux-code tables and the shuangpin direct aux codes new in 1.9.1, have automated
-  tests but have not been tried one by one in an installed application.
+- The skins, auxiliary codes, imported schemes and model plugins new in 1.8.0, and Traditional Chinese, Zhuyin,
+  Jyutping and the shape-code tables new in 1.9.0, and the import of aux-code tables and the shuangpin direct aux
+  codes new in 1.9.1, have automated tests but have not been tried one by one in an installed application.
 - The released application has **no Apple developer signature and is not notarized**; it is signed with the
   project's own fixed self-signed certificate, and macOS blocks such a package when it was downloaded.
   Only install a package from a source you trust, or build it yourself.
@@ -47,8 +46,8 @@ or empty in Settings. See [Zhiyi IME for macOS](docs/macos/README.en.md).
   shuangpin, [Zhuyin](docs/zhuyin.md) (six keyboards, Dachen, ETen and more), [Jyutping](docs/jyutping.md),
   Wubi 86 (Traditional), Cangjie 5, Cangjie 3, Quick and Array 30; the data comes with the package. Tick the
   languages you use on the "Languages & input" page of Settings, and a tapped Shift cycles through them (with only
-  Chinese and English ticked it works as before); the input source "Zhiyi (Traditional)" can also be added under
-  Traditional Chinese in the system (not added by default)
+  Chinese and English ticked it works as before); Traditional is typed in "Zhiyi" itself, with no other input
+  source to add
 - **Shape-code tables**: import your own table (Rime `.dict.yaml`, `.cin`, fcitx, ibus-table, Yong, Jidian or plain
   text). Each table has its own code length, selection keys, push-out and more; single characters typed in a row
   are learned as words, and words can be added by hand ([shape-code tables](docs/shape-tables.md), Chinese)

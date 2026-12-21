@@ -26,7 +26,6 @@ enum SessionCall: Equatable {
     case setPinyinStyle(PinyinStyle)
     case setEnglishWords(Bool)
     case setLanguage(Language)
-    case tickLanguage(Language, Bool)
     case setTraditionalMethod(TraditionalMethod)
     case setTraditionalTable(Int)
     case syncCapsLock(Bool)
