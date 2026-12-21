@@ -233,7 +233,7 @@ final class ControllerState {
         guard let environment = AppEnvironment.current, environment.host.takeFailureNotice() else { return }
         let name = environment.identity.displayName
         let message = systemPrefersChinese() ? "\(name)未能启动" : "\(name) failed to start"
-        let caret = client.lineRect(forCharacterIndex: client.selectedRange().location) ?? .zero
+        let caret = CaretLocator.rectAtSelection(client: client) ?? .zero
         environment.indicator.show(message, caretRect: caret, clientWindowLevel: client.windowLevel)
     }
 }

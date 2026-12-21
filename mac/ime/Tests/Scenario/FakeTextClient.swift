@@ -143,9 +143,13 @@ final class FakeTextClient: TextClient {
 
     func lineRect(forCharacterIndex index: Int) -> CGRect? {
         askedLineRects.append(index)
-        // While there is marked text InputMethodKit counts from its start (measured in Notes and
-        // TextEdit); the provider is keyed by the document index.
-        return lineRectProvider((marked?.location).map { $0 + index } ?? index)
+        // InputMethodKit counts from the start of the marked text (measured in Notes and TextEdit)
+        // and, with none, from the start of the selection (IMKInputSession.h: index 0 is "the
+        // current selection"); the provider is keyed by the document index.
+        guard let origin = marked?.location ?? (tellsSelection ? selection.location : nil) else {
+            return nil
+        }
+        return lineRectProvider(origin + index)
     }
 
     var documentLength: Int? { tellsLength ? units.count : nil }

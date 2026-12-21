@@ -83,6 +83,22 @@ func registerNextWordsTests() {
         T.expectEqual(rig.client.text, "我你", "the field is untouched")
     }
 
+    T.test("next words: shown after a commit far from the start of the text (TextEdit: no rectangle past the end)") {
+        // With no marked text InputMethodKit counts the index from the selection, so the caret is
+        // index 0; asking for the selection's document index (and the four before it) asks for
+        // characters past the end of the text, which TextEdit answers with a zero rectangle.
+        let rig = rig(text: "今天的天气预报说")
+        rig.client.lineRectProvider = { [unowned client = rig.client] index in
+            index <= client.text.utf16.count ? FakeTextClient.defaultRect(index) : nil
+        }
+        commit(rig)
+        T.expectEqual(rig.client.text, "今天的天气预报说你")
+        T.expect(rig.session.finishNextWords(["好", "们"]))
+        T.expect(rig.window.isVisible && rig.adapter.isPredicting, "next words shown")
+        T.expectEqual(rig.window.lastCaretRect, FakeTextClient.defaultRect(9))
+        T.expectEqual(rig.window.lastContent?.page.items.map(\.text), ["好", "们"])
+    }
+
     T.test("next words: off in this adapter's settings, words the engine sends anyway are not shown and are dropped") {
         // A commit awaits next words whatever the adapter's settings say: if it awaited nothing with
         // them off, the engine, whose settings may be newer or parse where this copy did not, would

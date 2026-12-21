@@ -80,8 +80,11 @@ enum ContextReader {
 /// only; with the marked text at the start of the document the two ways of counting agree, which
 /// hides the difference). So the window is put at the start of the marked text, as other
 /// input methods do; when that gives nothing, the characters before the cursor are tried, counted
-/// the same way; the last resort is the selection (no marked text: there the index is the
-/// document's).
+/// the same way; the last resort is the selection. With no marked text the index counts from the
+/// selection (IMKInputSession.h: "if there is no inline session the value of index should be 0,
+/// which indicates that the information should be taken from the current selection"), so the
+/// selection is index 0: its document index asked for characters past the caret, past the end of
+/// the text in TextEdit, which answered zero rectangles (next words were dropped for want of one).
 enum CaretLocator {
     @MainActor
     static func rect(client: TextClient, markedRange: NSRange?, cursorInMarked: Int) -> CGRect? {
@@ -121,7 +124,7 @@ enum CaretLocator {
     static func rectAtSelection(client: TextClient) -> CGRect? {
         let selection = client.selectedRange()
         guard selection.location != NSNotFound, selection.location >= 0 else { return nil }
-        return resolveCaretRect(cursorIndex: selection.location, maximumLookBack: 4,
+        return resolveCaretRect(cursorIndex: 0, maximumLookBack: 0,
                                 rectForIndex: { client.lineRect(forCharacterIndex: $0) })
     }
 }

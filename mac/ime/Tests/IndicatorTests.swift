@@ -47,10 +47,8 @@ func registerIndicatorTests() {
         r.key(KC.b)
         T.expectEqual(r.indicator.texts, ["英"])
         T.expectEqual(r.indicator.shown.last?.level, r.client.windowLevel)
-        if let rect = r.indicator.shown.last?.rect {
-            T.expect(r.client.lineRectRequests.contains { FakeTextClient.defaultRect(index: $0) == rect },
-                     "the rectangle is one the client gave for the caret")
-        }
+        // The rectangle the client gave for the caret (index 0: the selection, after abc).
+        T.expectEqual(r.indicator.shown.last?.rect, FakeTextClient.defaultRect(index: r.client.selection.location))
         r.key(KC.c)
         T.expectEqual(r.indicator.texts, ["英", "中"])
     }
