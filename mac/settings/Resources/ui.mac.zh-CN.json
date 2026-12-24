@@ -259,6 +259,8 @@
     "mac.tables.err_other": "码表操作没有完成（{0}）。",
     "mac.tables.short_first_builtin": "内置码表固定按它自己的简码顺序",
     "mac.tables.options_reading": "正在读取这个码表的设置，读到之前不能更改。",
+    "mac.about.group": "QQ 交流群：",
+    "mac.about.group_hint": "知意输入法交流群，搜索群号加入",
     "about.data_notices": "完整的出处说明和许可全文在知意输入法程序里：在“访达”里右键点按它，选“显示包内容”，打开 Contents/Resources/licenses 文件夹（THIRD_PARTY_NOTICES.txt）。",
     "mac.backup.plugins_not_mac": "这些插件没有写明在 macOS 上怎么启动（plugin.json 里没有 command_macos），在这台 Mac 上不能运行：{names}",
     "mac.guide.card_languages": "3. 语言和输入方式",

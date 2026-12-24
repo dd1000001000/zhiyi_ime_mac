@@ -136,7 +136,7 @@ and offer to start it; "Setup guide", "Updates" and "About" still open.
 | Privacy | the two switches of the improvement program, "Keep Profile statistics" and "Clear statistics", "Diagnostic log" (off by default), "Open log folder", "Delete all records" (the diagnostic log too) |
 | Updates | "Check for updates when Settings opens", the current version, "Check now" and "Update now". A build of your own has no in-app updates by default: the page says "Updates are not available in this build." and the switch is about the language packs only |
 | Setup guide | the state of the input method and how to add it, the first choice of languages, the privacy choices (see [Adding the input method](#adding-the-input-method)) |
-| About | version, project links, data sources, "Export Diagnostics…" |
+| About | version, project links, the QQ group, data sources, "Export Diagnostics…" |
 
 Changes apply at once; there are no "OK" or "Apply" buttons. Command + F searches the settings (by Chinese, English or pinyin
 initials).

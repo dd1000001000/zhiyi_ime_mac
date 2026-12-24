@@ -393,8 +393,9 @@ enum SettingsSearch {
             "新版本 升级 下载 安装 upgrade version"),
 
         row(.about, "about-version", "about.version", options: ["about.tagline"], "版本 关于 许可 GPL license version"),
-        row(.about, "about-links", "about.card_links", options: ["about.website", "about.project", "about.based_on", "about.glossary"],
-            "官网 website GitHub 项目主页 CxxIME 链接 homepage"),
+        row(.about, "about-links", "about.card_links", options: ["about.website", "about.project", "about.based_on", "about.glossary",
+                                                                     "mac.about.group"],
+            "官网 website GitHub 项目主页 CxxIME 链接 homepage QQ 群 交流群 group"),
         // Only once Traditional's data is installed (RootView hides it otherwise).
         row(.about, "about-data", "about.card_data", options: ["about.data_zhuyin", "about.data_jyutping", "about.data_wordshk"],
             "数据来源 署名 许可 第三方 注音 粤拼 粵拼 rime-cantonese libchewing wordshk CC BY LGPL OpenCC attribution license third-party"),

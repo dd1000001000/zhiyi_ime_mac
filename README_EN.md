@@ -93,6 +93,12 @@ nothing you type. The settings program goes online to check for updates and down
 turned off. The user experience program is off by default, and its records stay on your Mac. Model plugins you install
 and AI apps you connect may go online. See the [privacy notes](docs/privacy.en.md).
 
+## User group
+
+There is a QQ group (in Chinese), number **477643111**: scan the code or search for the number in QQ.
+
+<img src="docs/media/qq-group.png" alt="QR code of the Zhiyi QQ group, number 477643111" width="240">
+
 ## Documents
 
 - [Zhiyi IME for macOS](docs/macos/README.en.md): installing, keys, the Settings pages, uninstalling, where the data is, and

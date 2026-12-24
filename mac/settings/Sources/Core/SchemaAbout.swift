@@ -18,6 +18,9 @@ enum AboutLinks {
     static let upstream = "https://github.com/deanxyuan/cxx-ime"
     static let glossary = "https://github.com/dd1000001000/zhiyi-glossary"
 
+    /// The users' QQ group. It is found by its number only: there is no address to open.
+    static let group = "477643111"
+
     /// Traditional's data sources (about.js DATA_LINKS, web_api_basic.cc link_url): the row's title,
     /// what it says of the source, the address and how it is shown, and the licence's link.
     struct DataSource: Equatable, Sendable {

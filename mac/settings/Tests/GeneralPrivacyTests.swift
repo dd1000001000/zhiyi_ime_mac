@@ -542,6 +542,13 @@ func registerGeneralPrivacyTests() {
         TestKit.expect(about.contains(#"+ " · " + AboutLinks.licence)"#))
     }
 
+    TestKit.test("about: the QQ group is the one of the READMEs") {
+        let about = source("mac/settings/Sources/App/AboutPage.swift")
+        TestKit.expect(about.contains("Text(verbatim: AboutLinks.group).textSelection(.enabled)"))
+        TestKit.expect(source("README.md").contains("群号 **\(AboutLinks.group)**"))
+        TestKit.expect(source("README_EN.md").contains("number **\(AboutLinks.group)**"))
+    }
+
     TestKit.test("about: a window that loaded from a pushed configuration has the version too") {
         let model = ConfigModel(backend: StreamBackend(config: .object([:])), scheduler: ManualScheduler())
         model.receive(external: ConfigSchema.defaultDocument())

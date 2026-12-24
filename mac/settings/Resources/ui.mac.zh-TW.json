@@ -259,6 +259,8 @@
     "mac.tables.err_other": "碼表操作沒有完成（{0}）。",
     "mac.tables.short_first_builtin": "內建碼表固定按它自己的簡碼順序",
     "mac.tables.options_reading": "正在讀取這個碼表的設定，讀到之前不能更改。",
+    "mac.about.group": "QQ 交流群：",
+    "mac.about.group_hint": "知意輸入法交流群，搜尋群號加入",
     "about.data_notices": "完整的出處說明和授權全文在知意輸入法程式裡：在 Finder 裡按住 Control 按一下它，選「顯示套件內容」，開啟 Contents/Resources/licenses 資料夾（THIRD_PARTY_NOTICES.txt）。",
     "mac.backup.plugins_not_mac": "這些外掛沒有寫明在 macOS 上怎麼啟動（plugin.json 裡沒有 command_macos），在這台 Mac 上不能執行：{names}",
     "mac.guide.card_languages": "3. 語言和輸入方式",

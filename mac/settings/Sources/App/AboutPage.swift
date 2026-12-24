@@ -26,6 +26,14 @@ struct AboutPage: View {
                 linkRow(text.tr("about.project"), AboutLinks.project)
                 linkRow(text.tr("about.based_on"), AboutLinks.upstream)
                 linkRow(text.tr("about.glossary"), AboutLinks.glossary)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack {
+                        Text(text.tr("mac.about.group"))
+                        Spacer()
+                        Text(verbatim: AboutLinks.group).textSelection(.enabled)
+                    }
+                    HintText(text.tr("mac.about.group_hint"))
+                }
             }
             // Traditional's third-party data, once it is installed (about.js dataCard): each source
             // with its authors, its licence (CC BY 4.0 asks for a link) and what was changed.

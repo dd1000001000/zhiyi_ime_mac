@@ -259,6 +259,8 @@
     "mac.tables.err_other": "The table could not be handled ({0}).",
     "mac.tables.short_first_builtin": "A built-in table keeps its own order of short codes",
     "mac.tables.options_reading": "Reading this table's settings; they can be changed once they are read.",
+    "mac.about.group": "QQ group: ",
+    "mac.about.group_hint": "知意输入法交流群; search for the number in QQ to join",
     "about.data_notices": "The full notices and licence texts are inside the Zhiyi Input Method app: Control-click it in the Finder, choose Show Package Contents and open Contents/Resources/licenses (THIRD_PARTY_NOTICES.txt).",
     "mac.backup.plugins_not_mac": "These plugins do not say how to start on macOS (plugin.json has no command_macos), so they cannot run here: {names}",
     "mac.guide.card_languages": "3. Languages and input methods",
