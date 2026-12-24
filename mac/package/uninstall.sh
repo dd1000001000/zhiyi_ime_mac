@@ -16,22 +16,25 @@
 #   1. reset this product's privacy permissions (tccutil, BEFORE the app is deleted: it needs the
 #      bundle identifier, and the next install should ask again);
 #   2. end every process of the installed app, and of no other: the input method (SIGTERM, so that it
-#      flushes), llama-server, zhiyi-asr-worker, the settings program (app_processes.sh);
+#      flushes), llama-server, zhiyi-asr-worker, the settings program, and each zhiyi-mcp an AI app
+#      started from it (app_processes.sh);
 #   3. delete the app: only <install folder>/<PRODUCT_NAME>.app (then end what started meanwhile),
 #      and what an upgrade by the installer package may have left beside the install folder:
 #      <its parent>/.zhiyi-<PRODUCT_NAME>.old.XXXXXX (only real folders, owned by who runs this);
 #   4. refresh the input source cache as root, and as the user (a deleted app is not removed from
 #      the "+" list until the cache is rebuilt); then look at the cache;
 #   5. forget the installer receipt;
-#   6. with --purge only: delete the user's data of THIS product (Application Support/<dir>, the
-#      matching Caches and Logs folders, and the preference domain of the bundle identifier). The
-#      engine's own preference domain (PREFERENCES_DOMAIN in product.env) is ONE domain that the dev
-#      and the release build share: the release channel's --purge deletes it too, the dev channel's
-#      does not (it would reset the installed release), unless --purge-shared is given. Asks first.
-#      The downloaded translator and voice input data are in the Application Support folder and go
-#      with it. When the user had moved the data to another folder (settings program), only the
-#      translator and voice input data there (translator, local/voice, local/voice-qwen3-asr) are
-#      deleted; everything else in that folder is kept and the folder is named.
+#   6. with --purge only: delete the user's data of THIS product (what is Zhiyi's in Application
+#      Support/<dir>, the matching Caches and Logs folders, and the preference domain of the bundle
+#      identifier). The engine's own preference domain (PREFERENCES_DOMAIN in product.env) is ONE
+#      domain that the dev and the release build share: the release channel's --purge deletes it too,
+#      the dev channel's does not (it would reset the installed release), unless --purge-shared is
+#      given. Asks first.
+#      In the Application Support folder, and in the folder the user had moved the data to (settings
+#      program), only what is Zhiyi's is deleted: settings, learned words, skins, plugins, downloads,
+#      by the list of shared/include/cxxime/data_files.h, also one level down in local/. Anything
+#      else there is the user's own: it stays, and is named at the end. Each folder goes only when
+#      nothing is left in it. Symbolic links are not followed.
 #      Also what the settings program keeps for itself: Application Support/<BUNDLE_ID>.settings,
 #      Caches/<BUNDLE_ID>.settings (downloaded updates) and the preference domain
 #      <BUNDLE_ID>.settings; and Logs/ZhiyiIME, where the engine logs before it knows its data folder
@@ -61,7 +64,7 @@ PURGE_SHARED=0
 YES=0
 
 usage() {
-    /usr/bin/sed -n '4,51p' "${BASH_SOURCE[0]}" | /usr/bin/sed 's/^# \{0,1\}//'
+    /usr/bin/sed -n '4,54p' "${BASH_SOURCE[0]}" | /usr/bin/sed 's/^# \{0,1\}//'
 }
 
 while [ $# -gt 0 ]; do
@@ -126,8 +129,166 @@ fi
 MOVED_DIR=
 MOVED_REFUSED=
 MOVED_WHY=
-# What --purge deletes in a moved data folder: the downloads of the translator and of voice input.
-MOVED_PARTS=(translator local/voice local/voice-qwen3-asr)
+DATA_DIR="$USER_HOME/Library/Application Support/$APP_SUPPORT_DIR"
+
+# ---- what is Zhiyi's in a data folder ----
+# The names are read from the header the input method itself is built with, so that there is one list.
+DATA_FILES_H="$PKG_DIR/../../shared/include/cxxime/data_files.h"
+OWN_FOLDERS=()  # with everything in them
+OWN_FILES=()    # and <name>.tmp, .tmp<pid>, .tmp.<pid>.<number>: an interrupted write
+OWN_EXACT=()    # files without such copies
+OWN_NUMBERED=() # files: the name, then a process id
+
+# names_of LIST: the names of one array of data_files.h, one a line.
+names_of() {
+    /usr/bin/sed -n "/^constexpr const wchar_t\* $1\[\] = {\$/,/^};/p" "$DATA_FILES_H" |
+        /usr/bin/sed -e 's#//.*##' | /usr/bin/grep -o 'L"[^"]*"' | /usr/bin/sed -e 's/^L"//' -e 's/"$//'
+}
+
+read_data_names() {
+    local name
+    [ -f "$DATA_FILES_H" ] || die "--purge needs the list of Zhiyi's files, which is not there: $DATA_FILES_H"
+    while IFS= read -r name; do OWN_FOLDERS+=("$name"); done < <(names_of kDataFolders)
+    while IFS= read -r name; do OWN_FILES+=("$name"); done < <(names_of kDataFiles)
+    while IFS= read -r name; do OWN_EXACT+=("$name"); done < <(names_of kMacDataFiles)
+    while IFS= read -r name; do OWN_NUMBERED+=("$name"); done < <(names_of kMacNumberedDataFiles)
+    [ "${#OWN_FOLDERS[@]}" -ge 10 ] && [ "${#OWN_FILES[@]}" -ge 30 ] && [ "${#OWN_EXACT[@]}" -ge 1 ] &&
+        [ "${#OWN_NUMBERED[@]}" -ge 1 ] || die "the list of Zhiyi's files could not be read: $DATA_FILES_H"
+}
+
+# is_own_folder NAME, is_own_file NAME: is_data_entry of data_files.h. Only called in the subshell of
+# list_data, where letters are compared without their case, and only ASCII ones (LC_ALL=C).
+is_own_folder() {
+    local known
+    for known in "${OWN_FOLDERS[@]}"; do [[ $1 == "$known" ]] && return 0; done
+    return 1
+}
+is_own_file() {
+    local known rest
+    for known in "${OWN_FILES[@]}"; do
+        [[ ${1:0:${#known}} == "$known" ]] || continue
+        rest=${1:${#known}}
+        [ -n "$rest" ] || return 0
+        [[ ${rest:0:4} == .tmp ]] || continue
+        rest=${rest:4}
+        [ -n "${rest//[.0-9]/}" ] || return 0
+    done
+    for known in "${OWN_EXACT[@]}"; do [[ $1 == "$known" ]] && return 0; done
+    for known in "${OWN_NUMBERED[@]}"; do
+        [[ ${1:0:${#known}} == "$known" ]] || continue
+        rest=${1:${#known}}
+        [ -z "$rest" ] || [ -n "${rest//[0-9]/}" ] || return 0
+    done
+    return 1
+}
+
+# list_entries FOLDER LEVEL (1: the data folder, 2: its local/): writes a word and a path, each ended
+# by a NUL: "own" (delete it), "other" (the user's: it stays), and when nothing of the user's is there
+# "finder" (Finder's own files) and "folder" (the folder itself, by then empty). Fails when something
+# stays.
+list_entries() {
+    local dir=$1 level=$2 path name stays=0
+    local finder=()
+    if ! [ -r "$dir" ] || ! [ -x "$dir" ]; then
+        printf 'other\0%s\0' "$dir"
+        return 1
+    fi
+    for path in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
+        [ -e "$path" ] || [ -L "$path" ] || continue # a pattern that matched nothing
+        name=${path##*/}
+        if [ -L "$path" ]; then
+            if is_own_folder "$name" || is_own_file "$name"; then
+                printf 'own\0%s\0' "$path"
+                continue
+            fi
+        elif [ -d "$path" ]; then
+            if is_own_folder "$name"; then
+                printf 'own\0%s\0' "$path"
+                continue
+            elif [ "$level" = 1 ] && [[ $name == local ]]; then
+                list_entries "$path" 2 || stays=1
+                continue
+            fi
+        elif [ -f "$path" ]; then
+            if [ "$name" = .DS_Store ] || [ "${name:0:2}" = ._ ]; then
+                finder+=("$path")
+                continue
+            elif is_own_file "$name"; then
+                printf 'own\0%s\0' "$path"
+                continue
+            fi
+        fi
+        printf 'other\0%s\0' "$path"
+        stays=1
+    done
+    [ "$stays" = 0 ] || return 1
+    for path in ${finder[@]+"${finder[@]}"}; do printf 'finder\0%s\0' "$path"; done
+    printf 'folder\0%s\0' "$dir"
+}
+
+# list_data FOLDER: list_entries of a data folder; nothing when it is not there. A folder that is a
+# link, or no folder, stays as it is.
+list_data() (
+    set +e
+    trap - ERR
+    LC_ALL=C
+    shopt -s nocasematch
+    shopt -u failglob nullglob
+    if [ -L "$1" ] || { [ -e "$1" ] && [ ! -d "$1" ]; }; then
+        printf 'other\0%s\0' "$1"
+    elif [ -d "$1" ]; then
+        list_entries "$1" 1
+    fi
+    exit 0
+)
+
+# print_kept FOLDER: what stays there, for the summary before anything is changed.
+print_kept() {
+    local kind path
+    while IFS= read -r -d '' kind && IFS= read -r -d '' path; do
+        [ "$kind" != other ] || echo "                 (kept, not Zhiyi's or not to be opened: $path)"
+    done < <(list_data "$1")
+}
+
+KEPT=() # what stayed in the data folders
+# purge_data FOLDER RUNNER...: deletes what is Zhiyi's there, each command run by RUNNER.
+purge_data() {
+    local dir=$1 kind path
+    shift
+    if [ ! -e "$dir" ] && [ ! -L "$dir" ]; then
+        echo "    $dir is not there"
+        return 0
+    fi
+    # The list is complete before the first deletion.
+    local kinds=() paths=() i=0
+    while IFS= read -r -d '' kind && IFS= read -r -d '' path; do
+        kinds+=("$kind")
+        paths+=("$path")
+    done < <(list_data "$dir")
+    while [ "$i" -lt "${#kinds[@]}" ]; do
+        kind=${kinds[$i]} path=${paths[$i]}
+        i=$((i + 1))
+        case $path in
+            "$dir" | "$dir"/*) ;;
+            *) die "internal error: refusing to delete $path" ;;
+        esac
+        case $kind in
+            own) "$@" /bin/rm -rf -- "$path" || { warn "could not delete $path"; KEPT+=("$path"); } ;;
+            finder) "$@" /bin/rm -f -- "$path" || warn "could not delete $path" ;;
+            folder) "$@" /bin/rmdir -- "$path" || { warn "$path is not empty"; KEPT+=("$path"); } ;;
+            *) KEPT+=("$path") ;;
+        esac
+    done
+}
+# As the user, never as root, in a folder the user chose: it and everything above it are the user's
+# to change.
+run_as_user() {
+    if [ -n "$DESTDIR" ]; then
+        run "$@"
+    else
+        run /bin/launchctl asuser "$TARGET_UID" /usr/bin/sudo -u "$TARGET_USER" -H "$@"
+    fi
+}
 
 read_data_pointer() {
     local key="UserDataFolder.$APP_SUPPORT_DIR" plist value= scratch
@@ -152,7 +313,7 @@ check_moved_dir() {
     local dir=$1 physical
     [ -n "$dir" ] || return 0
     while [ "$dir" != / ] && [ "${dir%/}" != "$dir" ]; do dir=${dir%/}; done
-    [ "$dir" != "$USER_HOME/Library/Application Support/$APP_SUPPORT_DIR" ] || return 0
+    [ "$dir" != "$DATA_DIR" ] || return 0
     MOVED_REFUSED=$dir
     case $dir in
         /*) ;;
@@ -186,6 +347,7 @@ check_moved_dir() {
     MOVED_REFUSED=
 }
 
+[ "$PURGE" != 1 ] || read_data_names
 if [ "$PURGE" = 1 ] && { [ -n "$DESTDIR" ] || [ "$DRY_RUN" != 1 ]; }; then
     check_moved_dir "$(read_data_pointer)"
 fi
@@ -203,13 +365,16 @@ echo "  for user     $TARGET_USER (uid $TARGET_UID), home $USER_HOME"
 if [ "$PURGE" = 1 ]; then
     echo "  PURGE        the user data below is deleted too, and cannot be recovered:"
     for path in "${PURGE_PATHS[@]}"; do
-        echo "                 $path"
+        if [ "$path" = "$DATA_DIR" ]; then
+            echo "                 $path (only what is Zhiyi's in it)"
+            print_kept "$path"
+        else
+            echo "                 $path"
+        fi
     done
     if [ -n "$MOVED_DIR" ]; then
-        for part in "${MOVED_PARTS[@]}"; do
-            echo "                 $MOVED_DIR/$part"
-        done
-        echo "                 (kept: everything else in $MOVED_DIR, the folder the data was moved to)"
+        echo "                 $MOVED_DIR (the data was moved there; only what is Zhiyi's in it)"
+        print_kept "$MOVED_DIR"
     elif [ -n "$MOVED_REFUSED" ]; then
         echo "                 (NOT deleted: the data was moved to $MOVED_REFUSED but $MOVED_WHY)"
     elif [ -z "$DESTDIR" ] && [ "$DRY_RUN" = 1 ]; then
@@ -348,31 +513,22 @@ if [ "$PURGE" = 1 ]; then
             "$USER_HOME/Library/Logs/$ENGINE_LOG_DIR") ;;
             *) die "internal error: refusing to delete $path" ;;
         esac
-        if [ -e "$path" ] || [ -L "$path" ]; then
+        if [ "$path" = "$DATA_DIR" ]; then
+            purge_data "$path" run
+        elif [ -e "$path" ] || [ -L "$path" ]; then
             run /bin/rm -rf -- "$path"
         else
             echo "    $path is not there"
         fi
     done
-    # The downloads in a data folder the user chose: removed as the user, never as root, since the
-    # folder and everything above it are the user's to change.
     if [ -n "$MOVED_DIR" ]; then
-        for part in "${MOVED_PARTS[@]}"; do
-            path="$MOVED_DIR/$part"
-            if [ "$part" != "${part%/*}" ] && [ -L "$MOVED_DIR/${part%/*}" ]; then
-                warn "$MOVED_DIR/${part%/*} is a symbolic link; $path is not deleted"
-            elif [ ! -e "$path" ] && [ ! -L "$path" ]; then
-                echo "    $path is not there"
-            elif [ -n "$DESTDIR" ]; then
-                run /bin/rm -rf -- "$path"
-            else
-                run /bin/launchctl asuser "$TARGET_UID" /usr/bin/sudo -u "$TARGET_USER" -H /bin/rm -rf -- "$path" ||
-                    warn "could not delete $path"
-            fi
-        done
-        echo "    kept: the rest of $MOVED_DIR (delete that folder yourself if you want it gone)"
+        purge_data "$MOVED_DIR" run_as_user
     elif [ -n "$MOVED_REFUSED" ]; then
         warn "the data was moved to $MOVED_REFUSED, which is not touched because $MOVED_WHY"
+    fi
+    if [ "${#KEPT[@]}" -gt 0 ]; then
+        echo "    These stay: they are not Zhiyi's, or could not be deleted. Delete them yourself if you want them gone:"
+        for path in "${KEPT[@]}"; do echo "      $path"; done
     fi
     # The preference domains: through cfprefsd, as the user (a plist deleted behind its back would
     # come back); see purge_preference_domain in package_common.sh. Under DESTDIR cfprefsd is not
@@ -392,6 +548,9 @@ if [ "$DRY_RUN" = 1 ] || [ -n "$DESTDIR" ]; then
     exit 0
 fi
 echo "Done. $PRODUCT_NAME is removed from $INSTALL_DIR."
+if [ "${#KEPT[@]}" -gt 0 ]; then
+    echo "${#KEPT[@]} item(s) stay in the data folder(s); they are listed above."
+fi
 if [ "$PURGE" != 1 ]; then
     echo "The user data was kept: $USER_HOME/Library/Application Support/$APP_SUPPORT_DIR"
 fi

@@ -57,6 +57,7 @@ const std::vector<Field>& pinyin_fields() {
         {"mixed_in_sentence", FieldKind::kBool, {}},
         {"mixed_space", FieldKind::kBool, {}},
         {"shift_letter", FieldKind::kEnum, {"english", "capital"}},  // PR #88
+        {"tab_key", FieldKind::kEnum, {"cycle", "lock"}},            // issue #96
     };
     return fields;
 }
@@ -68,8 +69,9 @@ const std::vector<Field>& fields_of(MethodKind kind) {
         fields.insert(fields.end(), pinyin_fields().begin(), pinyin_fields().end());
         // Issue #93: direct aux codes and the gather key (never the lead key: set_method_path).
         fields.push_back({"aux_direct", FieldKind::kBool, {}});
-        fields.push_back({"aux_gather_key", FieldKind::kEnum, {std::begin(aux_data::kKeyValues),
-                                                                     std::end(aux_data::kKeyValues)}});
+        fields.push_back({"aux_direct_sentence", FieldKind::kBool, {}});  // issue #96: inside a sentence too
+        fields.push_back({"aux_gather_key", FieldKind::kEnum, {std::begin(aux_data::kGatherKeyValues),
+                                                                     std::end(aux_data::kGatherKeyValues)}});
         return fields;
     }();
     // A shape-code table's 13 options (issue #76, docs/settings-guide.md "码表"; mix_pinyin comes
@@ -110,6 +112,7 @@ const std::vector<Field>& fields_of(MethodKind kind) {
         {"lazy_pairs", FieldKind::kPairs, {}},
         {"colloquial_first", FieldKind::kBool, {}},
         {"shift_letter", FieldKind::kEnum, {"english", "capital"}},
+        {"tab_key", FieldKind::kEnum, {"cycle", "lock"}},
     };
     switch (kind) {
     case MethodKind::kPinyin: return pinyin_fields();
@@ -208,11 +211,13 @@ nlohmann::json method_values(const InputMethodsConfig& m, Language language, con
                                                       aux_data::index_of(aux_data::kMatchValues, p.aux_code_match))},
                 {"aux_code_show", p.aux_code_show},
                 {"aux_direct", p.aux_direct},
+                {"aux_direct_sentence", p.aux_direct_sentence},
                 {"aux_gather_key", p.aux_gather_key},
                 {"mixed_in_chinese", p.mixed_in_chinese},
                 {"mixed_in_sentence", p.mixed_in_sentence},
                 {"mixed_space", p.mixed_space},
-                {"shift_letter", p.shift_letter}};
+                {"shift_letter", p.shift_letter},
+                {"tab_key", p.tab_key}};
     }
     case MethodKind::kTable: {
         const TableOptions t = table_options(m, language, method);
@@ -243,7 +248,8 @@ nlohmann::json method_values(const InputMethodsConfig& m, Language language, con
     case MethodKind::kJyutping: {
         const JyutpingSettings& y = m.jyutping;
         return {{"initials_only", y.initials_only}, {"lazy", y.lazy}, {"lazy_pairs", y.lazy_pairs},
-                {"colloquial_first", y.colloquial_first}, {"shift_letter", y.shift_letter}};
+                {"colloquial_first", y.colloquial_first}, {"shift_letter", y.shift_letter},
+                {"tab_key", y.tab_key}};
     }
     case MethodKind::kNone:
         break;
@@ -263,6 +269,7 @@ void set_method_field(InputMethodsConfig& m, Language language, const std::strin
             if (field == "aux_code") p->aux_code = on;
             if (field == "aux_code_show") p->aux_code_show = on;
             if (field == "aux_direct") p->aux_direct = on;
+            if (field == "aux_direct_sentence") p->aux_direct_sentence = on;
             if (field == "mixed_in_chinese") p->mixed_in_chinese = on;
             if (field == "mixed_in_sentence") p->mixed_in_sentence = on;
             if (field == "mixed_space") p->mixed_space = on;
@@ -276,6 +283,7 @@ void set_method_field(InputMethodsConfig& m, Language language, const std::strin
             normalize_aux_gather_key(p->aux_code_key, p->aux_gather_key);
             if (field == "aux_code_match") p->aux_code_match = text;
             if (field == "shift_letter") p->shift_letter = text;
+            if (field == "tab_key") p->tab_key = text;
         }
         return;
     }
@@ -300,6 +308,7 @@ void set_method_field(InputMethodsConfig& m, Language language, const std::strin
         if (field == "lazy") y.lazy = value.get<bool>();
         if (field == "colloquial_first") y.colloquial_first = value.get<bool>();
         if (field == "shift_letter") y.shift_letter = value.get<std::string>();
+        if (field == "tab_key") y.tab_key = value.get<std::string>();
         if (field == "lazy_pairs") {
             // Kept in the seven's own order, whatever order the page sent them in.
             y.lazy_pairs.clear();
@@ -625,7 +634,9 @@ bool enabled(const Config& config, const std::string& path) {
         return field != "initials_only" || values.value("tone", std::string()) == "optional";
     }
     if (field == "lazy_pairs") return values.value("lazy", false);
-    if (field == "aux_gather_key") return values.value("aux_code", false) && values.value("aux_direct", false);
+    if (field == "aux_gather_key" || field == "aux_direct_sentence") {
+        return values.value("aux_code", false) && values.value("aux_direct", false);
+    }
     if (field == "aux_direct") return values.value("aux_code", false);
     if (field.rfind("aux_code_", 0) == 0) return values.value("aux_code", false);
     return true;
@@ -650,7 +661,8 @@ general::SetError set(Config& config, const std::string& path, const nlohmann::j
         // Traditional's punctuation is its own table since #62 (punctuation.zh_hant.*, web_api_basic.cc).
         if (!value.is_string()) return general::SetError::kWrongType;
         const std::string text = value.get<std::string>();
-        if (!contains(std::vector<std::string>{"generic", "tw", "hk"}, text)) return general::SetError::kBadValue;
+        // "auto" is what a new user has; the page only shows it, an AI app can put it back.
+        if (!contains(std::vector<std::string>{"auto", "generic", "tw", "hk"}, text)) return general::SetError::kBadValue;
         changed.input_methods.hant_variant = text;
     } else if (path == "languages.order" || path == "languages.cycle" ||
                split_list_path(path, &language, &ticked)) {
@@ -707,6 +719,7 @@ bool copy_from(Config& config, Language language, const std::string& method, Lan
         // Shuangpin's own settings stay (issue #93: direct aux codes too); the gather key never the lead key.
         to->shuangpin_scheme = kept.shuangpin_scheme;
         to->aux_direct = kept.aux_direct;
+        to->aux_direct_sentence = kept.aux_direct_sentence;
         to->aux_gather_key = kept.aux_gather_key;
         normalize_aux_gather_key(to->aux_code_key, to->aux_gather_key);
     }

@@ -446,6 +446,24 @@ void test_import_tables() {
     CHECK(answer.status == 0 && answer.value.at("encoding") == "gbk" && answer.value.at("chars") == 2);
     CHECK(answer.value.at("id").get<std::string>().rfind("aux-", 0) == 0);
 
+    // A code of a line that is not one is left out and said (Windows 1.9.3).
+    write(g_root + "tables/odd.txt", "张=gc,x9\n的=bq\n");
+    answer = run({"import", g_root + "tables/odd.txt"});
+    CHECK(answer.status == 0 && answer.value.at("chars") == 2 && answer.value.at("dropped") == 1);
+    CHECK(answer.value.at("dropped_examples").size() == 1 && answer.value.at("reading") == "");
+    CHECK(answer.value.at("no_aux") == 0);
+
+    // Codes that start with the reading (小鹤音形): it is taken off; 人 has nothing else.
+    write(g_root + "tables/xhyx.txt", "张=vhgi\n的=debq\n中=vskl\n国=gowy\n好=hcnz\n人=rf\n");
+    answer = run({"import", g_root + "tables/xhyx.txt"});
+    CHECK(answer.status == 0 && answer.value.at("reading") == "general.shuangpin_xiaohe");
+    CHECK(answer.value.at("chars") == 5 && answer.value.at("no_aux") == 1);
+    const std::string taken = read(g_user + "/schemes/aux_code/xhyx/chars.tsv");
+    CHECK(taken.find("张\tgi\n") != std::string::npos && taken.find("人") == std::string::npos);
+    write(g_root + "tables/readings.txt", "张=zhang\n的=de\n中=zhong\n国=guo\n");
+    answer = run({"import", g_root + "tables/readings.txt"});
+    CHECK(answer.status == 1 && answer.value.at("error_key") == "aux_import.err_only_reading");
+
     // Refused: no codes, a phrase table, an empty file; none is installed.
     write(g_root + "tables/words.txt", "你好\n世界\n");
     answer = run({"import", g_root + "tables/words.txt"});
@@ -513,6 +531,8 @@ int main() {
 
     const std::string data = g_root + "data/";
     write(data + "pinyin.spellings.bin", read(std::string(bundle) + "/pinyin.spellings.bin"));
+    // The characters' readings (a large file: linked).
+    CHECK(::symlink((std::string(bundle) + "/pinyin.dict.bin").c_str(), (data + "pinyin.dict.bin").c_str()) == 0);
     for (const char* id : {"microsoft", "xiaohe", "ziranma", "sogou", "abc"}) {
         const std::string file = std::string("schemes/shuangpin/") + id + "_shuangpin/scheme.json";
         const std::string text = read(ZHIYI_SOURCE_DATA "/" + file);

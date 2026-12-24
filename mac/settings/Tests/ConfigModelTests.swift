@@ -596,6 +596,37 @@ func registerConfigModelTests() {
         TestKit.expect(!model.hasUnsavedChanges)
     }
 
+    TestKit.test("model: what was changed by hand before the window opened stays when a group is saved whole") {
+        let start = try! JSONValue.parse(#"{"languages":{"cycle":["zh_hans","en","zh_hant"],"zh_hans":{"methods":["full"]},"zh_hant":{"methods":["zhuyin"],"input_style":"zhuyin"}},"methods":{"zh_hans":{"full":{"fuzzy_pinyin":false}},"zh_hant":{"zhuyin":{"layout":"dachen"}}},"engine":{"page_size":5,"input_style":"full"}}"#)
+        let f = await Fixture.make(load: false, initial: start)
+        await f.backend.editFile(try! JSONValue.parse(#"{"methods":{"zh_hant":{"zhuyin":{"layout":"eten"}}}}"#))
+        await f.model.load()
+        TestKit.expectEqual(f.model.document.value(at: ["methods", "zh_hant", "zhuyin", "layout"]), .string("dachen"), "in force")
+        await f.model.takeHandEdits()
+        TestKit.expectEqual(await f.patches(), ["{}"])
+        TestKit.expectEqual(f.model.document.value(at: ["methods", "zh_hant", "zhuyin", "layout"]), .string("eten"))
+        TestKit.expect(!f.model.hasUnsavedChanges)
+        let before = InputState(document: f.model.document)
+        var after = before
+        after.methods.hansPinyin["full"]?.fuzzyPinyin = true
+        TestKit.expect(f.model.writeInput(after, before: before))
+        await f.settle()
+        let saved = await f.backend.config
+        TestKit.expectEqual(saved.value(at: ["methods", "zh_hans", "full", "fuzzy_pinyin"]), .bool(true))
+        TestKit.expectEqual(saved.value(at: ["methods", "zh_hant", "zhuyin", "layout"]), .string("eten"))
+    }
+
+    TestKit.test("model: hand edits that cannot be asked for change nothing and show no error") {
+        let f = await Fixture.make(load: false)
+        await f.model.takeHandEdits()
+        TestKit.expectEqual(await f.patchCount(), 0, "nothing is loaded")
+        await f.model.load()
+        await f.backend.failNextPatches([.serverUnavailable])
+        await f.model.takeHandEdits()
+        TestKit.expectEqual(f.model.document, ConfigSchema.defaultDocument())
+        TestKit.expect(f.model.failure == nil && f.model.loadState == .ready)
+    }
+
     TestKit.test("model: a configuration that cannot be loaded says why, and loading again works") {
         let f = await Fixture.make(load: false)
         await f.backend.failLoad(.serverUnavailable)

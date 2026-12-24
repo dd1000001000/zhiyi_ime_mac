@@ -47,6 +47,7 @@
 
 #include <cxxime/control_client.h>
 #include <cxxime/control_protocol.h>
+#include <cxxime/mcp_control.h>
 #include <cxxime/lexicon_control.h>
 #include <cxxime/user_backup.h>
 #include <cxxime/user_backup_control.h>
@@ -1605,6 +1606,189 @@ void test_input_switch_tells_the_settings() {
     remove_socket_dir(dir);
 }
 
+// A data folder with what build_app.sh puts beside the dictionaries for AI apps: the catalog of settings and
+// the pages' texts.
+NSString* make_mcp_data_dir() {
+    NSFileManager* manager = [NSFileManager defaultManager];
+    NSString* data = make_data_dir();
+    for (NSString* folder in @[ @ZHIYI_SOURCE_DIR "/data", @ZHIYI_SOURCE_DIR "/mac/settings/Resources" ]) {
+        for (NSString* name in [manager contentsOfDirectoryAtPath:folder error:nil]) {
+            if (![name hasPrefix:@"ui."] && ![name isEqualToString:@"settings_catalog.json"]) continue;
+            CHECK([manager createSymbolicLinkAtPath:[data stringByAppendingString:name]
+                                withDestinationPath:[folder stringByAppendingPathComponent:name]
+                                              error:nil]);
+        }
+    }
+    return data;
+}
+
+// (14) Windows 1.9.3: settings an AI app sees and changes (kMcpRequest). Off until the user switches it on;
+// then a change goes the way of any other: saved, applied, told to the settings program. Its record is in
+// the user data folder and in a backup.
+void test_settings_changed_by_an_ai_app() {
+    NSString* data = make_mcp_data_dir();
+    const std::string dir = make_socket_dir();
+    const std::string path = socket_path(dir);
+    NSString* user = make_user_dir();
+    ZYBService* service = start_service(configuration(data, user, dir));
+    if (!service) return;
+    const auto ask = [&](const char* request) -> NSDictionary* {
+        std::string answer;
+        CHECK(cxxime::send_mcp_request(request, &answer, 10000, path) == cxxime::McpAnswer::kAnswered);
+        id parsed = parse_json([NSString stringWithUTF8String:answer.c_str()]);
+        CHECK([parsed isKindOfClass:[NSDictionary class]]);
+        return parsed;
+    };
+    const char* const change = R"({"operation":"call","client":"Test app","name":"change_appearance",)"
+                               R"("arguments":{"changes":[{"name":"engine.page_size","value":"6"}]}})";
+    CHECK([ask(change)[@"error"][@"code"] isEqual:@"mcp_off"]);
+    CHECK(page_size_on_disk(user) == -1);
+
+    Snapshots settings;
+    cxxime::ControlClient client;
+    CHECK(client.start(settings.handler(), path));
+    CHECK(settings.wait([](const std::string&) { return true; }, 10));
+    CHECK(patch(path, R"({"playground":{"mcp":{"enable":true,"methods":{"change_appearance":true}}}})").succeeded);
+    CHECK([ask(R"({"operation":"tools","client":"Test app","connected":true})")[@"tools"] count] > 0);
+    NSDictionary* changed = ask(change);
+    if (![changed[@"result"][@"changed"] count]) NSLog(@"%@", changed);
+    CHECK([changed[@"result"][@"changed"] count] == 1);
+    CHECK(page_size_on_disk(user) == 6);
+    CHECK(settings.wait([](const std::string& json) { return json_number(json, @"engine", @"page_size").intValue == 6; }, 10));
+    CHECK(pump_until([&] { return type_nihao(service) == 6; }, 10));
+
+    // The record: asked for by the Playground page, and in a backup.
+    NSDictionary* history = ask(R"({"operation":"history","skip":0,"limit":5})");
+    CHECK([[history description] containsString:@"Test app"]);
+    CHECK([read_text([user stringByAppendingString:@"ai_changes.json"]) containsString:@"Test app"]);
+    NSString* file = [fresh_dir(@"backup") stringByAppendingString:@"all.zip"];
+    cxxime::UserBackupControlResult saved;
+    CHECK(backup(path, cxxime::UserBackupOperation::kExport, file.UTF8String,
+                 static_cast<std::uint32_t>(cxxime::UserBackupComponent::kSettings), &saved));
+    CHECK(saved.succeeded && saved.problems.empty());
+    NSData* zip = [NSData dataWithContentsOfFile:file];
+    CHECK(zip != nil && memmem(zip.bytes, zip.length, "state/ai_changes.json", 21) != nullptr);
+
+    client.stop();
+    must_finish("service stop", 10, [&] { [service stop]; });
+    std::string answer;
+    CHECK(cxxime::send_mcp_request(change, &answer, 1000, path) == cxxime::McpAnswer::kNotRunning);
+    remove_socket_dir(dir);
+}
+
+// zhiyi-mcp as an AI app runs it: one JSON message per line on its input and output.
+struct McpProgram {
+    NSTask* task = [[NSTask alloc] init];
+    NSPipe* input = [NSPipe pipe];
+    NSPipe* output = [NSPipe pipe];
+    NSMutableData* rest = [NSMutableData data];
+    int next_id = 1;
+    int list_changed = 0;
+
+    explicit McpProgram(const std::string& path) {
+        task.executableURL = [NSURL fileURLWithPath:@ZHIYI_MCP_PROGRAM];
+        task.arguments = @[ @"--socket", [NSString stringWithUTF8String:path.c_str()] ];
+        task.standardInput = input;
+        task.standardOutput = output;
+        CHECK([task launchAndReturnError:nil]);
+    }
+    void write(NSDictionary* message) {
+        NSMutableData* line = [[NSJSONSerialization dataWithJSONObject:message options:0 error:nil] mutableCopy];
+        [line appendBytes:"\n" length:1];
+        CHECK([input.fileHandleForWriting writeData:line error:nil]);
+    }
+    // The next message, nil when the program ended.
+    NSDictionary* read() {
+        for (;;) {
+            const void* end = rest.length ? memchr(rest.bytes, '\n', rest.length) : nullptr;
+            if (end) {
+                const NSUInteger size = static_cast<NSUInteger>(static_cast<const char*>(end) -
+                                                                static_cast<const char*>(rest.bytes));
+                id message = [NSJSONSerialization JSONObjectWithData:[rest subdataWithRange:NSMakeRange(0, size)]
+                                                             options:0
+                                                               error:nil];
+                [rest replaceBytesInRange:NSMakeRange(0, size + 1) withBytes:nullptr length:0];
+                CHECK([message isKindOfClass:[NSDictionary class]]);
+                return message;
+            }
+            NSData* more = output.fileHandleForReading.availableData;
+            if (more.length == 0) return nil;
+            [rest appendData:more];
+        }
+    }
+    void read_list_changed() {
+        CHECK([read()[@"method"] isEqual:@"notifications/tools/list_changed"]);
+        ++list_changed;
+    }
+    // The result of a request; the notifications before it are counted.
+    NSDictionary* ask(NSString* method, NSDictionary* params) {
+        NSNumber* number = @(next_id++);
+        write(@{@"jsonrpc" : @"2.0", @"id" : number, @"method" : method, @"params" : params});
+        for (;;) {
+            NSDictionary* message = read();
+            if (!message) return nil;
+            if ([message[@"id"] isEqual:number]) return message[@"result"];
+            CHECK([message[@"method"] isEqual:@"notifications/tools/list_changed"]);
+            ++list_changed;
+        }
+    }
+    // What a tool answers (its text is JSON); `failed`: as an error.
+    NSDictionary* call(NSString* name, NSDictionary* arguments, bool failed = false) {
+        NSDictionary* result = ask(@"tools/call", @{@"name" : name, @"arguments" : arguments});
+        CHECK([result[@"isError"] boolValue] == failed);
+        return parse_json([result[@"content"] firstObject][@"text"]);
+    }
+    NSArray* tools() { return [ask(@"tools/list", @{})[@"tools"] valueForKey:@"name"]; }
+    void end() {
+        [input.fileHandleForWriting closeAndReturnError:nil];
+        [task waitUntilExit];
+        CHECK(task.terminationReason == NSTaskTerminationReasonExit && task.terminationStatus == 0);
+    }
+};
+
+// (15) The program an AI app starts and the real engine, over the real socket: from switched off to a change
+// that is typed with, and the input method gone.
+void test_zhiyi_mcp_with_the_real_engine() {
+    const std::string dir = make_socket_dir();
+    const std::string path = socket_path(dir);
+    NSString* user = make_user_dir();
+    ZYBService* service = start_service(configuration(make_mcp_data_dir(), user, dir));
+    if (!service) return;
+    NSDictionary* page_size = @{@"changes" : @[ @{@"name" : @"engine.page_size", @"value" : @"6"} ]};
+    must_finish("zhiyi-mcp", 120, [&] {
+        McpProgram program(path);
+        NSDictionary* started = program.ask(@"initialize", @{
+            @"protocolVersion" : @"2025-11-25",
+            @"clientInfo" : @{@"name" : @"Test app"}
+        });
+        CHECK([started[@"serverInfo"][@"name"] isEqual:@"zhiyi"]);
+
+        // Off: no methods; refused, and nothing is saved.
+        CHECK(program.tools().count == 0);
+        CHECK([program.call(@"change_appearance", page_size, true)[@"code"] isEqual:@"mcp_off"]);
+        CHECK(page_size_on_disk(user) == -1);
+
+        // Switched on in the settings program: the app is told that the methods changed.
+        const int told = program.list_changed;
+        CHECK(patch(path, R"({"playground":{"mcp":{"enable":true}}})").succeeded);
+        if (program.list_changed == told) program.read_list_changed();
+        NSArray* tools = program.tools();
+        CHECK([tools containsObject:@"list_settings"] && [tools containsObject:@"change_appearance"]);
+        CHECK(![tools containsObject:@"change_keys"]);  // off until the user turns it on
+        CHECK([[program.call(@"list_settings", @{}) description] containsString:@"engine.page_size"]);
+
+        CHECK([program.call(@"change_appearance", page_size)[@"changed"] count] == 1);
+        CHECK(page_size_on_disk(user) == 6);
+        CHECK(pump_until([&] { return type_nihao(service) == 6; }, 10));
+        CHECK([[program.call(@"list_changes", @{}) description] containsString:@"engine.page_size"]);
+
+        [service stop];
+        CHECK([program.call(@"list_settings", @{}, true)[@"code"] isEqual:@"not_running"]);
+        program.end();
+    });
+    remove_socket_dir(dir);
+}
+
 struct Test {
     const char* name;
     void (*run)();
@@ -1623,6 +1807,8 @@ const Test kTests[] = {
     {"socket_path_choice", test_socket_path_choice},
     {"laya_log_only_without_the_model", test_laya_log_only_without_the_model},
     {"input_switch_tells_the_settings", test_input_switch_tells_the_settings},
+    {"settings_changed_by_an_ai_app", test_settings_changed_by_an_ai_app},
+    {"zhiyi_mcp_with_the_real_engine", test_zhiyi_mcp_with_the_real_engine},
 };
 
 }  // namespace

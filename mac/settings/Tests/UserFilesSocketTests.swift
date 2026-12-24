@@ -71,14 +71,15 @@ func registerUserFilesSocketTests() {
         let export = Task { try await backend.exportBackup(path: path) }
         guard let t2 = await FilesSocket.take(server) else { return TestKit.fail("no export") }
         TestKit.expect(FilesSocket.same(t2.object, ["operation": "export", "path": path, "components": 4063]), t2.text)
-        await FilesSocket.answer(t2, #"{"operation":"export","succeeded":true,"error_code":0,"summary":\#(FilesSocket.summary)}"#)
-        TestKit.expectEqual(try? await export.value, FilesSocket.summaryValue)
+        await FilesSocket.answer(t2, #"{"operation":"export","succeeded":true,"error_code":0,"summary":\#(FilesSocket.summary),"problems":{"broken":["skins\\mine","…"]}}"#)
+        TestKit.expectEqual(try? await export.value, BackupExportResult(summary: FilesSocket.summaryValue, problems: ["broken": ["skins\\mine", "…"]]))
 
         let importing = Task { try await backend.importBackup(path: path) }
         guard let t3 = await FilesSocket.take(server) else { return TestKit.fail("no import") }
         TestKit.expect(FilesSocket.same(t3.object, ["operation": "import", "path": path, "components": 4063]), t3.text)
-        await FilesSocket.answer(t3, #"{"operation":"import","succeeded":true,"error_code":0,"summary":\#(FilesSocket.summary),"imported_count":12,"skipped_count":3}"#)
-        TestKit.expectEqual(try? await importing.value, BackupImportResult(summary: FilesSocket.summaryValue, importedCount: 12, skippedCount: 3))
+        await FilesSocket.answer(t3, #"{"operation":"import","succeeded":true,"error_code":0,"summary":\#(FilesSocket.summary),"imported_count":12,"skipped_count":3,"problems":{"no_room":["a"],"bad_lines":["phrases.ini (2)"]}}"#)
+        TestKit.expectEqual(try? await importing.value, BackupImportResult(summary: FilesSocket.summaryValue, importedCount: 12, skippedCount: 3,
+                                                                           problems: ["no_room": ["a"], "bad_lines": ["phrases.ini (2)"]]))
 
         let list = #"{"id":"list-1","name":"地名","format":"scel","language":"zh","imported_at":"2026-12-01 10:00","enabled":false,"read":9,"added":7,"existing":1,"invalid":1,"pinyin":7,"wubi":2,"guessed":3}"#
         let listValue = WordListInfo(id: "list-1", name: "地名", format: "scel", language: "zh", importedAt: "2026-12-01 10:00", enabled: false,
@@ -95,7 +96,10 @@ func registerUserFilesSocketTests() {
         TestKit.expect(FilesSocket.same(t5.object, ["operation": "preview", "path": path]), t5.text)
         var previewed = listValue
         previewed.fileName = "词库 ①.txt"
-        await FilesSocket.answer(t5, #"{"operation":"preview","succeeded":true,"error_code":0,"lists":[],"list":\#(list.dropLast()),"file_name":"词库 ①.txt"}}"#)
+        previewed.skips = [WordListSkip(reason: "code", count: 2, example: "长安 chang"), WordListSkip(reason: "repeated", count: 1, example: "x")]
+        previewed.missingTables = ["base", "…"]
+        previewed.unusedPinyin = WordListSkip(count: 4, example: "嗯")
+        await FilesSocket.answer(t5, #"{"operation":"preview","succeeded":true,"error_code":0,"lists":[],"list":\#(list.dropLast()),"file_name":"词库 ①.txt","skips":[["code",2,"长安 chang"],["repeated",1,"x"]],"missing_tables":["base","…"],"unused_pinyin":[4,"嗯"]}}"#)
         TestKit.expectEqual(try? await preview.value, previewed)
 
         let imported = Task { try await backend.importWordList(path: path) }
@@ -159,6 +163,8 @@ func registerUserFilesSocketTests() {
                     #"{"operation":"import","succeeded":true,"error_code":0,"summary":{"format_version":2,"components":4063,"app_version":"1.7.4","created_at_utc":"2026-10-07T06:30:00Z","entry_count":5}}"#,
                     #"{"operation":"import","succeeded":true,"error_code":0,"summary":{"format_version":2,"components":4063,"app_version":"1.7.4","created_at_utc":"2026-10-07T06:30:00Z","entry_count":-5,"total_size":1}}"#,
                     #"{"operation":"import","succeeded":true,"error_code":0,"summary":\#(FilesSocket.summary),"imported_count":"x"}"#,
+                    #"{"operation":"import","succeeded":true,"error_code":0,"summary":\#(FilesSocket.summary),"problems":{"broken":"a"}}"#,
+                    #"{"operation":"import","succeeded":true,"error_code":0,"summary":\#(FilesSocket.summary),"problems":[]}"#,
                     #"[1]"#] {
             guard case SettingsError.malformedReply? = await backupAnswer(bad) as? SettingsError else {
                 TestKit.fail("not a protocol error: \(bad)")
@@ -166,11 +172,18 @@ func registerUserFilesSocketTests() {
             }
         }
         TestKit.expectEqual(await listAnswer(#"{"operation":"import","succeeded":false,"error_code":536870919,"existing_name":"旧表","list":{"language":"zh"}}"#)
-                                as? WordListRefusal, WordListRefusal(code: WordListOps.errorDuplicate, existingName: "旧表", language: "zh"))
+                                as? WordListRefusal, WordListRefusal(code: WordListOps.errorDuplicate, existingName: "旧表", language: "zh",
+                                                                     list: WordListInfo(language: "zh")))
+        let nothing = await listAnswer(#"{"operation":"import","succeeded":false,"error_code":\#(WordListOps.errorNoWords),"list":{"language":"zh","invalid":2,"skips":[["text",2,"a"]]}}"#)
+        TestKit.expectEqual((nothing as? WordListRefusal)?.list.skips, [WordListSkip(reason: "text", count: 2, example: "a")])
         for bad in [#"{"operation":"import","succeeded":true,"error_code":0,"lists":{}}"#,
                     #"{"operation":"import","succeeded":true,"error_code":0,"lists":[{"enabled":"yes"}]}"#,
                     #"{"operation":"import","succeeded":true,"error_code":0,"lists":[{"added":-3}]}"#,
                     #"{"operation":"import","succeeded":true,"error_code":0,"lists":[{"name":5}]}"#,
+                    #"{"operation":"import","succeeded":true,"error_code":0,"lists":[{"skips":[["code",-1,"a"]]}]}"#,
+                    #"{"operation":"import","succeeded":true,"error_code":0,"lists":[{"skips":[["code"]]}]}"#,
+                    #"{"operation":"import","succeeded":true,"error_code":0,"lists":[{"missing_tables":[1]}]}"#,
+                    #"{"operation":"import","succeeded":true,"error_code":0,"lists":[{"unused_pinyin":["a"]}]}"#,
                     #"{"operation":"list","succeeded":true,"error_code":0,"lists":[]}"#] {
             guard case SettingsError.malformedReply? = await listAnswer(bad) as? SettingsError else {
                 TestKit.fail("not a protocol error: \(bad)")

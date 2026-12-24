@@ -516,7 +516,10 @@ static_assert(static_cast<std::uint32_t>(ZYBLanguageSimplified) ==
     update_status([](Status& status) { status.state = "deleting_old"; });
     __weak ZYBService* weak_self = self;
     dispatch_async(_moveQueue, ^{
-      const std::uint64_t left = drop_aside(run->undo) + remove_tree(run->plan.from);
+      const std::uint64_t replaced_left = drop_aside(run->undo);
+      const Removed removed = remove_data(
+          run->plan.from, run->plan.mode == Mode::kUseExisting ? nullptr : &run->undo.copied);
+      const std::uint64_t left = replaced_left + removed.left;
       move_step("deleted");
       dispatch_async(dispatch_get_main_queue(), ^{
         // "done" and the end of the run together, on the main thread: a move asked for as soon as
@@ -527,6 +530,7 @@ static_assert(static_cast<std::uint32_t>(ZYBLanguageSimplified) ==
             if (status.id != run->plan.id) return;
             status.state = "done";
             status.left = left;
+            status.other = removed.other;
         });
       });
     });
@@ -698,11 +702,6 @@ static_assert(static_cast<std::uint32_t>(ZYBLanguageSimplified) ==
 - (std::shared_ptr<const cxxime::Config>)runningConfig {
     std::shared_ptr<zyb::Core> core = [self currentCore];
     return core && core->running() ? core->config() : nullptr;
-}
-
-- (BOOL)contextWanted {
-    const std::shared_ptr<const cxxime::Config> config = [self runningConfig];
-    return config && cxxime::context_wanted(*config);
 }
 
 - (NSInteger)contextReadUnits {

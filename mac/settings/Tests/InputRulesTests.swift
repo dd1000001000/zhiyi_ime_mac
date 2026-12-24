@@ -134,14 +134,15 @@ func registerInputRulesTests() {
         TestKit.expect(input.enabled(p + "aux_direct") && !input.enabled(p + "aux_gather_key"))
         TestKit.expect(input.set(p + "aux_direct", .bool(true)))
         TestKit.expect(input.enabled(p + "aux_gather_key"))
-        // The lead key is "`": the gather key is offered "/" only, and "`" is refused.
-        TestKit.expectEqual(InputRules.gatherKeyChoices(lead: "`"), ["/"])
+        // The lead key is "`": the gather key is offered the others ("," since Windows 1.9.3, #97), and
+        // "`" is refused.
+        TestKit.expectEqual(InputRules.gatherKeyChoices(lead: "`"), ["/", ","])
         TestKit.expect(!input.set(p + "aux_gather_key", .string("`")))
         TestKit.expect(!input.set(p + "aux_gather_key", .string(";")))
         // A lead key the gather key had moves the gather key to the other one.
         TestKit.expect(input.set(p + "aux_code_key", .string("/")))
         TestKit.expectEqual(input.value(p + "aux_gather_key"), .string("`"))
-        TestKit.expectEqual(InputRules.gatherKeyChoices(lead: "/"), ["`"])
+        TestKit.expectEqual(InputRules.gatherKeyChoices(lead: "/"), ["`", ","])
         await f.settle()
         guard let patch = await f.patches().last.flatMap({ try? JSONValue.parse($0) }) else { return TestKit.fail("nothing saved") }
         TestKit.expectEqual(patch.value(at: ["methods", "zh_hans", "shuangpin", "aux_direct"]), .bool(true))
@@ -156,6 +157,83 @@ func registerInputRulesTests() {
         // Its search rows open a shuangpin panel.
         TestKit.expect(input.reveal("aux-gather"))
         TestKit.expectEqual(input.open, InputPanel(language: .hans, method: "shuangpin"))
+    }
+
+    TestKit.test("input: the comma gathers, never leads; direct aux codes in sentences (Windows 1.9.3, #96, #97)") {
+        let f = await Fixture.make()
+        let input = InputController(model: f.model)
+        let p = "methods.zh_hans.shuangpin."
+        TestKit.expectEqual(input.value(p + "aux_direct_sentence"), .bool(false))
+        TestKit.expect(input.value("methods.zh_hans.full.aux_direct_sentence") == nil, "shuangpin only")
+        TestKit.expect(input.set(p + "aux_code", .bool(true)))
+        TestKit.expect(!input.enabled(p + "aux_direct_sentence"), "needs direct aux codes")
+        TestKit.expect(!input.set(p + "aux_direct_sentence", .bool(true)))
+        TestKit.expect(input.set(p + "aux_direct", .bool(true)))
+        TestKit.expect(input.set(p + "aux_direct_sentence", .bool(true)))
+        TestKit.expect(!input.set(p + "aux_code_key", .string(",")), "the comma is no lead key")
+        TestKit.expect(input.set(p + "aux_gather_key", .string(",")))
+        // No lead key takes the comma's place.
+        TestKit.expect(input.set(p + "aux_code_key", .string("/")))
+        TestKit.expectEqual(input.value(p + "aux_gather_key"), .string(","))
+        await f.settle()
+        let patch = await f.patches().last.flatMap { try? JSONValue.parse($0) }
+        TestKit.expectEqual(patch?.value(at: ["methods", "zh_hans", "shuangpin", "aux_gather_key"]), .string(","))
+        TestKit.expectEqual(patch?.value(at: ["methods", "zh_hans", "shuangpin", "aux_direct_sentence"]), .bool(true))
+        TestKit.expect(patch?.value(at: ["methods", "zh_hans", "full", "aux_direct_sentence"]) == nil, "not full pinyin's")
+        // A copy from full pinyin keeps it, a copy to the other shuangpin takes it, a reset turns it off.
+        let shuangpin = InputPanel(language: .hans, method: "shuangpin"), other = InputPanel(language: .hant, method: "shuangpin")
+        TestKit.expect(input.copy(to: shuangpin, from: InputPanel(language: .hans, method: "full")))
+        TestKit.expectEqual(input.value(p + "aux_direct_sentence"), .bool(true))
+        TestKit.expect(input.copy(to: other, from: shuangpin))
+        TestKit.expectEqual(input.value("methods.zh_hant.shuangpin.aux_direct_sentence"), .bool(true))
+        TestKit.expect(input.reset(shuangpin))
+        TestKit.expectEqual(input.value(p + "aux_direct_sentence"), .bool(false))
+        TestKit.expect(input.reveal("aux-direct-sentence"))
+        TestKit.expectEqual(input.open, shuangpin)
+        // Each key of the lists has its own name.
+        TestKit.expectEqual(ConfigSchema.auxGatherKeys.map(InputNames.auxKey),
+                            ["advanced.aux_code_key_backtick", "advanced.aux_code_key_slash", "advanced.aux_code_key_comma"])
+    }
+
+    TestKit.test("input: the Tab key of the pinyin methods and of jyutping (Windows 1.9.3, #96)") {
+        let f = await Fixture.make()
+        let input = InputController(model: f.model)
+        let paths = InputRules.paths(input.state, hantReady: true).filter { $0.hasSuffix(".tab_key") }
+        TestKit.expectEqual(Set(paths), ["methods.zh_hans.full.tab_key", "methods.zh_hans.shuangpin.tab_key",
+                                         "methods.zh_hant.full.tab_key", "methods.zh_hant.shuangpin.tab_key",
+                                         "methods.zh_hant.jyutping.tab_key"], "not zhuyin, not the tables")
+        for path in paths {
+            TestKit.expectEqual(input.value(path), .string("cycle"), path)
+            TestKit.expect(!input.set(path, .string("next")), path)
+            TestKit.expect(input.set(path, .string("lock")), path)
+        }
+        await f.settle()
+        let patch = await f.patches().last.flatMap { try? JSONValue.parse($0) }
+        for path in paths { TestKit.expectEqual(patch?.value(at: ConfigKey(path).path), .string("lock"), path) }
+        // Restoring the defaults and copying another method's settings take it along.
+        let full = InputPanel(language: .hans, method: "full"), jyutping = InputPanel(language: .hant, method: "jyutping")
+        TestKit.expect(input.reset(full) && input.reset(jyutping))
+        TestKit.expectEqual(input.value("methods.zh_hans.full.tab_key"), .string("cycle"))
+        TestKit.expectEqual(input.value("methods.zh_hant.jyutping.tab_key"), .string("cycle"))
+        TestKit.expect(input.copy(to: full, from: InputPanel(language: .hans, method: "shuangpin")))
+        TestKit.expectEqual(input.value("methods.zh_hans.full.tab_key"), .string("lock"))
+        // A value of a newer version, or a mistake, reads as the default.
+        let odd = SocketTest.json(#"{"methods":{"zh_hans":{"full":{"tab_key":"x"}},"zh_hant":{"jyutping":{"tab_key":3}}}}"#)
+        TestKit.expectEqual(InputMethods(config: odd).hansPinyin["full"]?.tabKey, "cycle")
+        TestKit.expectEqual(InputMethods(config: odd).jyutping.tabKey, "cycle")
+        TestKit.expect(input.reveal("tab-key"))
+        TestKit.expect(input.open?.kind?.isPinyin == true)
+        TestKit.expect(input.reveal("jp-tab-key"))
+        TestKit.expectEqual(input.open, jyutping)
+    }
+
+    TestKit.test("input: Traditional's glyph forms can be put back to automatic (Windows 1.9.3)") {
+        let f = await Fixture.make()
+        let input = InputController(model: f.model)
+        let path = "languages.zh_hant.variant"
+        TestKit.expect(input.set(path, .string("hk")) && input.set(path, .string("auto")))
+        TestKit.expectEqual(input.value(path), .string("auto"))
+        TestKit.expect(!input.set(path, .string("cn")))
     }
 
     TestKit.test("input: a search result opens the panel its row is in") {

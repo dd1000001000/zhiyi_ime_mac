@@ -5,12 +5,12 @@
 // (PhraseFile.swift, PhraseDocument.swift); every change is written at once, and every change starts
 // from the file as it is now, so what was edited by hand or imported with a backup meanwhile stays:
 //   Add, Edit   one phrase at a time: letters (up to 32, not starting with u or v, which start U
-//               mode and V mode), the place 1-9 and the text; one line, unless the phrase has
-//               several already. Of several lines, the first may not read as a comment or an entry
-//               (also not on Import): serialize_custom_phrases, which the backup uses, loses it
+//               mode and V mode, unless the phrase edited has that code already), then maybe one "/"
+//               (the gather key), the place 1-9 and the text; one line, unless the phrase has
+//               several already
 //   Remove      asked first
 //   Import      Sogou's phrases.ini or Rime's custom_phrase.txt; those not there yet (by letters
-//               and text) are added
+//               and text) are added; what was left out is counted, by reason
 //   Export      Sogou's way (UTF-16) or Rime's (which has no multi-line or date phrases)
 //   Clear       all of them, asked first
 // The list shows the first 150.
@@ -87,12 +87,14 @@ struct PhraseDraft: Equatable, Identifiable, Sendable {
         return String(String.UnicodeScalarView(whole.prefix(limit)))
     }
 
-    static func isAllowedCode(_ code: String) -> Bool {
-        CustomPhrases.isValidCode(code) && !code.hasPrefix("u") && !code.hasPrefix("v")
+    /// `before`: the code of the phrase edited, which stays allowed whatever it begins with
+    /// (phrase_problem of settings/lists_view_model.cc).
+    static func isAllowedCode(_ code: String, before: String = "") -> Bool {
+        CustomPhrases.isValidCode(code) && (code == before || !(code.hasPrefix("u") || code.hasPrefix("v")))
     }
 
-    /// The text as the file keeps it: "\n" line ends, no empty lines before it, no line breaks or
-    /// spaces after it.
+    /// The text as the file keeps it: "\n" line ends, no line breaks or spaces after it
+    /// (phrase_text).
     static func fileText(_ text: String) -> [UInt8] {
         var bytes: [UInt8] = []
         var previous: UInt8 = 0
@@ -100,14 +102,14 @@ struct PhraseDraft: Equatable, Identifiable, Sendable {
             if byte == 13 { bytes.append(10) } else if !(byte == 10 && previous == 13) { bytes.append(byte) }
             previous = byte
         }
-        let start = bytes.firstIndex { $0 != 10 } ?? bytes.endIndex
-        bytes.removeFirst(start)
         while let last = bytes.last, last == 10 || last == 32 { bytes.removeLast() }
         return bytes
     }
 
     /// Add / Save can be pressed.
-    var canSave: Bool { Self.isAllowedCode(code) && !Self.fileText(text).isEmpty }
+    var canSave: Bool {
+        Self.isAllowedCode(code, before: original?.phrase.code ?? "") && !CustomPhrases.isBlank(Self.fileText(text))
+    }
 
     /// The phrase to write; throws why the file cannot hold it.
     func phrase() throws -> CustomPhrase {
@@ -117,8 +119,6 @@ struct PhraseDraft: Equatable, Identifiable, Sendable {
         // As the input method would read it from the file.
         let file = [0xEF, 0xBB, 0xBF] + CustomPhrases.serialize([phrase])
         guard canSave, CustomPhrases.parse(file) == [phrase] else { throw PhraseError.unstorable }
-        // A text that is in the file already stays editable in its letters and place.
-        if bytes != original?.phrase.textBytes && CustomPhrases.firstLineNeedsHead(bytes) { throw PhraseError.firstLine }
         return phrase
     }
 }
@@ -132,7 +132,6 @@ enum PhraseMessages {
         case .changed: return .key("mac.phrases.changed")
         case let .unreadable(path): return .key("mac.phrases.unreadable", args: [path])
         case .unstorable: return .key("mac.phrases.unstorable")
-        case .firstLine: return .key("mac.phrases.first_line")
         case .tooLong: return .key("mac.phrases.too_long")
         case let .fileTooLarge(path): return .key("mac.phrases.file_too_large", args: [path])
         case .moving: return .key("general.data_moving")
@@ -143,6 +142,30 @@ enum PhraseMessages {
 
     /// `what` failed, and why.
     static func failure(_ what: String, _ error: Error) -> LocalText { .lines([.key(what), reason(error)]) }
+
+    /// `message`, and what the file had that was not read, by reason (with_phrase_skips of
+    /// settings/lists_view_model.cc).
+    private static func with(_ skips: PhraseSkips, _ message: LocalText) -> LocalText {
+        if skips.total == 0 { return message }
+        let reasons = [(skips.badCode, "phrases.skip_code"), (skips.badText, "phrases.skip_text"),
+                       (skips.badRow, "phrases.skip_row"), (skips.overLimit, "phrases.skip_limit")]
+            .filter { $0.0 > 0 }.map { LocalText.key($0.1, named: ["count": .literal(String($0.0))]) }
+        let joined = reasons.dropFirst().reduce(reasons[0]) {
+            .joined([$0, .key("phrases.skip_separator"), $1], separator: "")
+        }
+        return .key("phrases.imported_skipped",
+                    named: ["imported": message, "count": .literal(String(skips.total)), "reasons": joined])
+    }
+
+    static func imported(added: Int, read: Int, _ skips: PhraseSkips) -> LocalText {
+        with(skips, .key("phrases.imported", named: ["read": .literal(String(read)), "added": .literal(String(added))]))
+    }
+
+    /// The file has no phrase to import.
+    static func notImported(_ skips: PhraseSkips) -> LocalText {
+        // Only lines of no phrase at all: another kind of file, whose lines are not worth counting.
+        with(skips.total > skips.badRow ? skips : PhraseSkips(), .key("phrases.error_format"))
+    }
 
     /// One line of the list: the letters, the place, the first line of the phrase (40 characters).
     static func row(_ phrase: CustomPhrase) -> LocalText {
@@ -254,9 +277,10 @@ final class PhrasesController: ObservableObject {
             let bytes = document.bytes()
             if bytes.count > PhraseFile.maxBytes { throw PhraseError.fileTooLarge(path: path) }
             if CustomPhrases.parse(bytes) != read { throw PhraseError.unstorable }
-            // A GBK file becomes UTF-8: guessing the encoding can be wrong, so its bytes are kept.
+            // A GBK or Big5 file becomes UTF-8: guessing the encoding can be wrong, so its bytes are kept.
+            let suffix = document.encoding == .big5 ? ".big5-backup" : ".gbk-backup"
             try PhraseFile.replace(inDataFolder: folder, with: bytes, expecting: file,
-                                   keepingCopy: document.encoding == .gbk ? ".gbk-backup" : nil, beforeRename: before)
+                                   keepingCopy: document.encoding.isGuess ? suffix : nil, beforeRename: before)
             return (read, wanted.count + others.count - read.count)
         }.value
         generation += 1
@@ -374,29 +398,27 @@ final class PhrasesController: ObservableObject {
     // MARK: Import and Export
 
     private final class ImportCount: @unchecked Sendable {
-        var read = 0
         var added = 0
-        var full = false
-        /// Not added: their first line would be lost by a backup.
-        var firstLine = 0
+        var overLimit = 0
     }
 
     func importFile(_ url: URL) async {
         guard canChange else { return }
         let read: [CustomPhrase]
+        var skips: PhraseSkips
         do {
-            read = try await Task.detached { CustomPhrases.parseAny(try PhraseFile.read(url) ?? []) }.value
+            (read, skips) = try await Task.detached { CustomPhrases.parseAny(try PhraseFile.read(url) ?? []) }.value
         } catch {
             prompt = .failed(PhraseMessages.failure("wordlists.error_open", error))
             return
         }
         if read.isEmpty {
-            prompt = .failed(.key("phrases.error_format"))
+            prompt = .failed(PhraseMessages.notImported(skips))
             return
         }
         let count = ImportCount()
-        count.read = read.count
         do {
+            // (merge_custom_phrases)
             try await write { document in
                 struct Known: Hashable {
                     let code: String
@@ -405,14 +427,9 @@ final class PhrasesController: ObservableObject {
                 var wanted = document.phrases
                 var known = Set(wanted.map { Known(code: $0.code, text: $0.textBytes) })
                 for phrase in read where !known.contains(Known(code: phrase.code, text: phrase.textBytes)) {
-                    if CustomPhrases.firstLineNeedsHead(phrase.textBytes) {
-                        known.insert(Known(code: phrase.code, text: phrase.textBytes))
-                        count.firstLine += 1
-                        continue
-                    }
                     if wanted.count >= CustomPhrases.maxPhrases {
-                        count.full = true
-                        break
+                        count.overLimit += 1
+                        continue
                     }
                     known.insert(Known(code: phrase.code, text: phrase.textBytes))
                     wanted.append(phrase)
@@ -425,13 +442,8 @@ final class PhrasesController: ObservableObject {
             await report("phrases.error_save", error)
             return
         }
-        var message: [LocalText] = [.key("phrases.imported", named: ["read": .literal(String(count.read)),
-                                                                     "added": .literal(String(count.added))])]
-        if count.firstLine > 0 {
-            message.append(.key("mac.phrases.import_first_line", args: [String(count.firstLine)]))
-        }
-        if count.full { message.append(PhraseMessages.reason(PhraseError.full)) }
-        prompt = .notice(.lines(message))
+        skips.overLimit += count.overLimit
+        prompt = .notice(PhraseMessages.imported(added: count.added, read: read.count, skips))
     }
 
     /// Writes the phrases of the file as it is now to `url`.

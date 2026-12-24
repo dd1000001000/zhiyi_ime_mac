@@ -102,6 +102,12 @@ func registerExpandedTests() {
         T.expectEqual(ExpandedPanelLimits.visibleGridRows, 4)
     }
 
+    T.test("expanded: a candidate of several lines is one cell of one line") {
+        let broken = expanded(panelView([("a\nb", 1), ("c", 1)])), plain = expanded(panelView([("a b", 1), ("c", 1)]))
+        T.expectEqual(broken.rows.map(\.text), ["a b", "c"])
+        T.expectEqual(broken, plain)
+    }
+
     T.test("expanded: the highlight's row, -1 when closed or off the cells") {
         var view = panelView(ones(12), highlighted: 7)
         T.expectEqual(view.highlightRow, 1)

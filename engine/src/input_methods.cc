@@ -89,6 +89,7 @@ void read_pinyin(const nlohmann::json& j, PinyinMethodSettings& p) {
     read_bool(j, "aux_code_show", p.aux_code_show);
     read_bool(j, "aux_direct", p.aux_direct);
     read_string(j, "aux_gather_key", p.aux_gather_key);
+    read_bool(j, "aux_direct_sentence", p.aux_direct_sentence);
     normalize_aux_code_values(p.aux_code_scheme, p.aux_code_key, p.aux_code_match);
     normalize_aux_gather_key(p.aux_code_key, p.aux_gather_key);
     read_bool(j, "mixed_in_chinese", p.mixed_in_chinese);
@@ -98,6 +99,8 @@ void read_pinyin(const nlohmann::json& j, PinyinMethodSettings& p) {
     p.shuangpin_scheme = normalize_shuangpin_scheme_ref(p.shuangpin_scheme);
     read_string(j, "shift_letter", p.shift_letter);
     keep_if_one_of(p.shift_letter, {"english", "capital"});
+    read_string(j, "tab_key", p.tab_key);
+    keep_if_one_of(p.tab_key, {"cycle", "lock"});
 }
 
 nlohmann::json pinyin_json(const PinyinMethodSettings& p, bool shuangpin) {
@@ -113,11 +116,13 @@ nlohmann::json pinyin_json(const PinyinMethodSettings& p, bool shuangpin) {
         {"mixed_in_sentence", p.mixed_in_sentence},
         {"mixed_space", p.mixed_space},
         {"shift_letter", p.shift_letter},
+        {"tab_key", p.tab_key},
     };
     if (shuangpin) {
         j["shuangpin_scheme"] = normalize_shuangpin_scheme_ref(p.shuangpin_scheme);
         j["aux_direct"] = p.aux_direct;  // issue #93: shuangpin only
         j["aux_gather_key"] = p.aux_gather_key;
+        j["aux_direct_sentence"] = p.aux_direct_sentence;
     }
     return j;
 }
@@ -146,6 +151,7 @@ void read_jyutping(const nlohmann::json& j, JyutpingSettings& y) {
     read_strings(j, "lazy_pairs", y.lazy_pairs);
     read_bool(j, "colloquial_first", y.colloquial_first);
     read_string(j, "shift_letter", y.shift_letter);
+    read_string(j, "tab_key", y.tab_key);
     normalize_jyutping(y);
 }
 
@@ -154,7 +160,8 @@ nlohmann::json jyutping_json(const JyutpingSettings& y) {
             {"lazy", y.lazy},
             {"lazy_pairs", y.lazy_pairs},
             {"colloquial_first", y.colloquial_first},
-            {"shift_letter", y.shift_letter}};
+            {"shift_letter", y.shift_letter},
+            {"tab_key", y.tab_key}};
 }
 
 void read_table(const nlohmann::json& j, TableOptions& t) {
@@ -276,6 +283,7 @@ void copy_from_flat(Config& config) {
     p.aux_code_show = config.advanced.aux_code_show;
     p.aux_direct = config.advanced.aux_direct;
     p.aux_gather_key = config.advanced.aux_gather_key;
+    p.aux_direct_sentence = config.advanced.aux_direct_sentence;
     p.mixed_in_chinese = config.english.mixed_in_chinese;
     p.mixed_in_sentence = config.english.mixed_in_sentence;
     p.mixed_space = config.auto_space;  // engine.auto_space did both before 1.9
@@ -304,10 +312,12 @@ void apply_pinyin(Config& c, const PinyinMethodSettings& p) {
     c.advanced.aux_code_show = p.aux_code_show;
     c.advanced.aux_direct = p.aux_direct;
     c.advanced.aux_gather_key = p.aux_gather_key;
+    c.advanced.aux_direct_sentence = p.aux_direct_sentence;
     c.english.mixed_in_chinese = p.mixed_in_chinese;
     c.english.mixed_in_sentence = p.mixed_in_sentence;
     c.mixed_space = p.mixed_space;
     c.shift_letter = p.shift_letter;
+    c.tab_key = p.tab_key;
 }
 
 // A table method's settings on config.table and, for the code that reads them, the wubi_* fields
@@ -362,10 +372,6 @@ void drop_unknown_tables(std::map<std::string, TableOptions>& tables, const std:
     }
 }
 
-bool is_builtin_table_id(std::string_view id) {
-    return std::find(kBuiltinTableIds.begin(), kBuiltinTableIds.end(), id) != kBuiltinTableIds.end();
-}
-
 void normalize_list(LanguageList& list, const std::vector<std::string>& known) {
     list.order = known_ids(list.order, known);
     for (const std::string& id : known) {
@@ -402,6 +408,12 @@ std::optional<Language> parse_language_id(std::string_view id) {
         if (id == language_id(language)) return language;
     }
     return std::nullopt;
+}
+
+bool InputMethodsConfig::any_tab_locks() const {
+    const auto locks = [](const auto& method) { return method.second.tab_key == "lock"; };
+    return std::any_of(hans_pinyin.begin(), hans_pinyin.end(), locks) ||
+           std::any_of(hant_pinyin.begin(), hant_pinyin.end(), locks) || jyutping.tab_key == "lock";
 }
 
 void load_input_methods(const nlohmann::json& layer, Config& config) {
@@ -569,6 +581,7 @@ void normalize_zhuyin(ZhuyinSettings& z) {
 void normalize_jyutping(JyutpingSettings& y) {
     y.lazy_pairs = known_ids(y.lazy_pairs, kLazyPairs);
     keep_if_one_of(y.shift_letter, {"english", "capital"});
+    keep_if_one_of(y.tab_key, {"cycle", "lock"});
 }
 
 uint16_t jyutping_lazy_groups(const JyutpingSettings& y) {
@@ -613,6 +626,7 @@ Config method_config(const Config& base, Language chinese, const std::string& me
         apply_table(c, table_options(m, c.script, method), method);
         c.input_mode = 1;
         c.shift_letter = "english";  // as before 1.9
+        c.tab_key = "cycle";
         c.method = method;
     } else if (c.script == Language::kHant && (method == "zhuyin" || method == "jyutping")) {
         // Pinyin underneath (the Traditional pinyin dictionary for zhuyin; jyutping's own scheme, J2),
@@ -629,6 +643,7 @@ Config method_config(const Config& base, Language chinese, const std::string& me
         settings.mixed_in_chinese = false;
         settings.mixed_in_sentence = false;
         settings.shift_letter = method == "zhuyin" ? "capital" : m.jyutping.shift_letter;
+        if (method == "jyutping") settings.tab_key = m.jyutping.tab_key;
         apply_pinyin(c, settings);
         c.input_mode = 0;
         c.pinyin_style = PinyinStyle::kFull;
@@ -658,6 +673,10 @@ std::string_view table_id_of(std::string_view method) {
 
 bool is_table_method(std::string_view method) {
     return method == "wubi" || !table_id_of(method).empty();
+}
+
+bool is_builtin_table_id(std::string_view id) {
+    return std::find(kBuiltinTableIds.begin(), kBuiltinTableIds.end(), id) != kBuiltinTableIds.end();
 }
 
 bool valid_table_id(std::string_view id) {

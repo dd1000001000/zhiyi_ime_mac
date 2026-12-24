@@ -26,6 +26,8 @@
 
 #include <zhiyi/vk_codes.h>
 
+#include <cxxime/aux_code.h>
+
 namespace {
 
 std::atomic<int> g_failures{0};
@@ -551,8 +553,7 @@ void test_candidates_notification() {
     NSError* error = nil;
     CHECK([service startWithConfiguration:config error:&error]);
 
-    // The shipped settings have the model on: the text before the caret is wanted, 256 units of it.
-    CHECK(service.contextWanted);
+    // The shipped settings have the model on: 256 units of the text before the caret are read.
     CHECK(service.contextReadUnits == 256);
     CHECK(!service.voicePluginChosen);
 
@@ -617,7 +618,7 @@ void test_candidates_notification() {
     CHECK([plain_session coreForTesting]->sessions().client_capabilities(plain_session.sessionID) ==
           without_refresh);
     [plain stop];
-    CHECK(!plain.contextWanted && plain.contextReadUnits == 0);
+    CHECK(plain.contextReadUnits == 0);
 }
 
 // Typing on the main thread while other threads change the settings, read them, save, and the
@@ -819,7 +820,8 @@ void test_panel_and_caret() {
                             visibleCandidateCount:static_cast<uint32_t>(typist.last.page.items.count)
                                      wasComposing:typist.last.composing
                                         caretText:caret
-                           expandedPanelSupported:panel];
+                           expandedPanelSupported:panel
+                                 typedMayBeLogged:NO];
             [typist.committed appendString:results[up].commitText];
             if (!up) typist.last = results[0];
         }
@@ -1016,6 +1018,105 @@ void test_languages() {
 
 }  // namespace
 
+// Simplified full pinyin and shuangpin with different aux-code schemes: each types with its own table,
+// at the start and after a settings change, and a scheme no method uses is let go.
+void test_aux_tables_of_two_methods() {
+    NSString* data = make_data_dir(NO);
+    NSString* user = fresh_dir(@"user-aux");
+    // U+4F60: components "re", Wubi "wqiy".
+    write_text([user stringByAppendingString:@"auxcode/aux_chars.v1.tsv"], @"你\tre\twqiy\tpsps\n");
+    write_text([user stringByAppendingString:@"default.json"],
+               @"{\"languages\":{\"zh_hans\":{\"methods\":[\"full\",\"shuangpin\"]}},"
+               @"\"methods\":{\"zh_hans\":{\"full\":{\"aux_code\":true,\"aux_code_scheme\":\"components\"},"
+               @"\"shuangpin\":{\"aux_code\":true,\"aux_code_scheme\":\"wubi\"}}},"
+               @"\"laya\":{\"rank\":false,\"compose\":false,\"next_words\":false}}");
+    ZYBService* service = [[ZYBService alloc] init];
+    ZYBServiceConfiguration* config = configuration(data, user);
+    config.runsBackgroundWorkers = YES;
+    NSError* error = nil;
+    CHECK([service startWithConfiguration:config error:&error]);
+    const auto ready = [](const char* scheme) {
+        const auto table = cxxime::AuxCodeTable::shared(scheme);
+        return table && table->ready_for(scheme);
+    };
+    CHECK(pump_until(^BOOL { return ready("components") && ready("wubi"); }, 20));
+
+    ZYBSession* session = [service createSessionWithCapabilities:kMacCapabilities | ZYBClientCapabilityAuxCode];
+    Typist typist(session);
+    typist.apply([session focusIn]);
+    // "ni", the lead key and a letter; "ni" is n and i in every shuangpin scheme too.
+    const auto matches = [&](uint32_t letter) {
+        typist.text("ni");
+        typist.key(VK_OEM_3);
+        typist.key(letter);
+        const BOOL found = typist.last.composing && !typist.last.auxError &&
+                           [typist.first() isEqualToString:@"你"];
+        typist.key(VK_ESCAPE);
+        return found;
+    };
+    CHECK(matches('R') && !matches('W'));
+    CHECK([session setPinyinStyle:ZYBPinyinStyleShuangpin].status == ZYBStatusOK);
+    CHECK(matches('W') && !matches('R'));
+
+    // Shuangpin takes strokes: Wubi's table goes, the other method's stays as it was.
+    const auto components = cxxime::AuxCodeTable::shared("components");
+    CHECK([service enqueueConfigPatch:
+                       @"{\"methods\":{\"zh_hans\":{\"shuangpin\":{\"aux_code_scheme\":\"strokes\"}}}}"]);
+    CHECK(pump_until(^BOOL { return ready("strokes") && !cxxime::AuxCodeTable::shared("wubi"); }, 20));
+    CHECK(cxxime::AuxCodeTable::shared("components") == components);
+    CHECK(pump_until(^BOOL { return matches('P') && !matches('W'); }, 5));
+    CHECK([service enqueueConfigPatch:
+                       @"{\"methods\":{\"zh_hans\":{\"shuangpin\":{\"aux_code\":false}}}}"]);
+    CHECK(pump_until(^BOOL { return !cxxime::AuxCodeTable::shared("strokes"); }, 20));
+    CHECK(cxxime::AuxCodeTable::shared("components") == components);
+    [session end];
+    [service stop];
+    cxxime::AuxCodeTable::set_shared(nullptr);
+}
+
+// typedMayBeLogged through the bridge: the short call never lets the diagnostic log say the code.
+void test_what_the_diagnostic_log_says() {
+    NSString* user = fresh_dir(@"user-trace");
+    write_text([user stringByAppendingString:@"default.json"], @"{\"diagnostics\":{\"trace_mode\":\"verbose\"}}");
+    ZYBService* service = [[ZYBService alloc] init];
+    NSError* error = nil;
+    CHECK([service startWithConfiguration:configuration(make_data_dir(NO), user) error:&error]);
+    ZYBSession* session = [service createSessionWithCapabilities:kMacCapabilities];
+    [session focusIn];
+    const auto type = [&](const char* letters, BOOL may_be_logged) {
+        for (const char* p = letters; *p; ++p) {
+            [session processKeyCode:static_cast<uint32_t>(toupper(*p))
+                             modifiers:0
+                               isKeyUp:NO
+                candidateWindowVisible:NO
+                 visibleCandidateCount:0
+                          wasComposing:NO
+                             caretText:ZYBCaretText{}
+                expandedPanelSupported:NO
+                      typedMayBeLogged:may_be_logged];
+        }
+        [session clearComposition];
+    };
+    Typist typist(session);
+    typist.text("hao");
+    [session clearComposition];
+    type("shi", NO);
+    CHECK([session setPrivateInput:YES]);
+    type("zhong", YES);
+    CHECK([session setPrivateInput:NO]);
+    type("ni", YES);
+    NSString* path = [user stringByAppendingString:@"logs/server-trace.jsonl"];
+    CHECK(pump_until(^BOOL { return [read_text(path) containsString:@"\"input\":\"ni\""]; }, 20));
+    NSString* log = read_text(path);
+    for (NSString* code in @[ @"h", @"hao", @"s", @"shi", @"z", @"zhong" ]) {
+        NSString* record = [NSString stringWithFormat:@"\"input\":\"%@\"", code];
+        CHECK(![log containsString:record]);
+    }
+    CHECK([log containsString:@"\"private\":true"]);
+    [session end];
+    [service stop];
+}
+
 int main() {
     @autoreleasepool {
         const char* bundle = std::getenv("ZHIYI_TEST_DATA_DIR");
@@ -1045,6 +1146,8 @@ int main() {
         test_user_folder_is_made_again();
         test_panel_and_caret();
         test_languages();
+        test_aux_tables_of_two_methods();
+        test_what_the_diagnostic_log_says();
 
         [[NSFileManager defaultManager] removeItemAtPath:g_root error:nil];
     }

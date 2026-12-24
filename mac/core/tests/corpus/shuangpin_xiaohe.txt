@@ -73,3 +73,6 @@ aa
 oa
 oo
 ee
+lo
+ldlo
+ldlo{space}

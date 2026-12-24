@@ -10,7 +10,7 @@ struct PhrasesPage: View {
 
     var body: some View {
         PageScaffold(title: text.tr("nav.phrases")) {
-            Section(text.tr("phrases.card")) {
+            Section(text.tr("nav.phrases")) {
                 Toggle(text.tr("phrases.enable"), isOn: model.boolBinding("phrases.enable"))
                     .searchAnchor("phrases-enable")
                 Toggle(text.tr("phrases.builtin_date"), isOn: model.boolBinding("phrases.builtin_date"))

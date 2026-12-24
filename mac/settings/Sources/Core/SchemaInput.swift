@@ -20,7 +20,9 @@ extension ConfigSchema {
         .init("advanced.aux_code_show", .bool, default: .bool(false), from: .defaultsFile),
         // Issue #93 (Windows 1.9.1): the old keys of shuangpin's direct aux codes (input_methods.cc apply_pinyin).
         .init("advanced.aux_direct", .bool, default: .bool(false), from: .defaultsFile),
-        .init("advanced.aux_gather_key", .choice(auxCodeKeys), default: .string("/"), from: .defaultsFile),
+        .init("advanced.aux_gather_key", .choice(auxGatherKeys), default: .string("/"), from: .defaultsFile),
+        // Issue #96 (Windows 1.9.3): the same inside a sentence.
+        .init("advanced.aux_direct_sentence", .bool, default: .bool(false), from: .defaultsFile),
         .init("english.word_mode", .bool, default: .bool(true), from: .engineCode(structName: "EnglishConfig", member: "word_mode")),
         .init("english.correction", .bool, default: .bool(true), from: .engineCode(structName: "EnglishConfig", member: "correction")),
         .init("english.mixed_in_sentence", .bool, default: .bool(false),

@@ -29,11 +29,11 @@ DEST = os.path.join(ROOT, "models", "laya")
 # tokenizer.candidates.json is tokenizer.json with the Metaspace prepend "never" (the engine's
 # BpeTokenizer::encode_no_prepend): not downloaded. No rl_agent_config.json (only the old Laya prompt format read it).
 GRAPH = "laya.feather.onnx"
-HF_COMMIT = "1af7d6f75e24fbde05e37f1b145715e9c7d86b5e"
+HF_COMMIT = "145ecdae2271e695c06c612e7259adf372e933a9"
 HF_URL = f"https://huggingface.co/zhiyi-ime/zhiyi-zhen-feather-E25M/resolve/{HF_COMMIT}/onnx/"
 # Each file and its SHA-256.
 FILES = {
-    GRAPH: "36df2970dc0748010e7476acbac8cbd4e73fc37706a8e2036ba0672430d08769",
+    GRAPH: "9a0cb12ffc61e00967f4add2563237c0d91cbebeb70d60743a5bccaeae9a6c3b",
     "next_rows.json": "bb0bd3c29fb60d7306e2a93e4583764e9ce5fc3385f869b9d49b80d66a450416",
     "tokenizer.json": "c15b29233af2d53707b61d999037bef16433b48a652651521f038220eb4cf814",
     "unified_vocab.json": "196812c096c7d2a54e5d1be020ca0850601ad21dca849f92dc53a766643cfb53",
@@ -44,11 +44,14 @@ FILES = {
 OLD_FILES = ["laya_decoder.int8.onnx", "laya_decoder_memory.int8.onnx", "laya_decoder_step.int8.onnx",
              "laya.one.next.slim.onnx", "laya.one.w4.onnx", "laya.next.head.w4.onnx", "laya.next.step.w4.onnx",
              "rl_agent_config.json"]
-# The model: 知意 zhen-feather-1212 (= -1206 with its next-word decoder retrained to offer punctuation marks,
-# next_rows.json marks_zh / marks_en), Feather in Mini's structure (pre-trained, then trained jointly): word choice and
-# next words as before (next words with a Chinese word-list start vector, dec_word), composition by the decoder (one
-# encoder run, a beam search over the syllables' characters, re-ranked by the same decoder as a language model); one
-# n-gram memory table (PQ16) inside the graph. Before: 知意 zhen-feather-1127 (1.7.3-), Feather retrained in full (no
+# The model: 知意 zhen-feather-1222 (= -1212 trained one more round as a whole, then averaged with it 0.7 / 0.3: it also
+# reads Simplified pinyin with typed tones, and Array 30 / Dayi codes behind the marks "array:" / "dayi:", none of which
+# the engine sends; the same inputs, outputs, tokenizer, rows and vocabulary files as -1212). Before: -1212 (1.8.2-1.9.2;
+# = -1206 with its next-word decoder retrained to offer punctuation marks, next_rows.json marks_zh / marks_en). All are
+# Feather in Mini's structure (pre-trained, then trained jointly): word choice and next words as before
+# (next words with a Chinese word-list start vector, dec_word), composition by the decoder (one encoder run, a beam
+# search over the syllables' characters, re-ranked by the same decoder as a language model); one n-gram memory
+# table (PQ16) inside the graph. Before: 知意 zhen-feather-1127 (1.7.3-), Feather retrained in full (no
 # pre-training) on new and old rows with Mini's 32k vocabulary and one n-gram table shared by its word choice,
 # composition and next words (PQ16); the word choice / composition / context branch 8-bit, the next-word step and the
 # token table 4-bit; it composed with a continuation head (one character per syllable, char_logits; HF

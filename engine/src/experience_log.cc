@@ -14,6 +14,7 @@
 #include <json.hpp>
 
 #ifndef _WIN32
+#include <cerrno>
 #include <thread>
 
 #include <zhiyi/file.h>
@@ -22,6 +23,7 @@
 #endif
 
 #include <cxxime/config.h>
+#include <cxxime/diagnostic_log_maintenance.h>
 #include <cxxime/diagnostic_log_path.h>
 #include <cxxime/engine.h>
 #include <cxxime/keyboard_shortcut.h>
@@ -91,6 +93,51 @@ std::map<std::wstring, std::uint64_t> input_files(const std::wstring& directory)
     return files;
 }
 
+// The diagnostic log's files in `directory`.
+std::vector<std::wstring> trace_files(const std::wstring& directory) {
+    std::vector<std::wstring> files;
+    WIN32_FIND_DATAW data = {};
+    HANDLE find = FindFirstFileW((directory + L"\\*.jsonl*").c_str(), &data);
+    if (find == INVALID_HANDLE_VALUE) return files;
+    do {
+        if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 && is_trace_log_filename(data.cFileName)) {
+            files.push_back(data.cFileName);
+        }
+    } while (FindNextFileW(find, &data));
+    FindClose(find);
+    return files;
+}
+
+// Packaged (MSIX) programs keep their diagnostic log in %LOCALAPPDATA%\Packages\<family>\LocalState\zhiyi\logs
+// (diagnostic_log_path.cc).
+std::vector<std::wstring> packaged_log_directories() {
+    std::vector<std::wstring> directories;
+    wchar_t local[MAX_PATH] = {};
+    const DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
+    if (length == 0 || length >= MAX_PATH) return directories;
+    const std::wstring packages = std::wstring(local) + L"\\Packages\\";
+    WIN32_FIND_DATAW data = {};
+    HANDLE find = FindFirstFileW((packages + L"*").c_str(), &data);
+    if (find == INVALID_HANDLE_VALUE) return directories;
+    do {
+        if (data.cFileName[0] == L'.') continue;
+        const std::wstring logs = packages + data.cFileName + L"\\LocalState\\zhiyi\\logs";
+        if (GetFileAttributesW(logs.c_str()) != INVALID_FILE_ATTRIBUTES) directories.push_back(logs);
+    } while (FindNextFileW(find, &data));
+    FindClose(find);
+    return directories;
+}
+
+// Emptied when a program has it open: that one goes on writing at the new end.
+bool delete_or_empty(const std::wstring& path) {
+    if (DeleteFileW(path.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND) return true;
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                              nullptr, TRUNCATE_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND;
+    CloseHandle(file);
+    return true;
+}
+
 std::string windows_build() {
     // RtlGetVersion is not subject to the manifest-based version lie of GetVersionEx.
     using RtlGetVersionFn = LONG(WINAPI*)(OSVERSIONINFOW*);
@@ -132,7 +179,22 @@ std::map<std::wstring, std::uint64_t> input_files(const std::wstring& directory)
     return files;
 }
 
+// The diagnostic log's files in `directory`.
+std::vector<std::wstring> trace_files(const std::wstring& directory) {
+    std::vector<std::wstring> files;
+    std::vector<zhiyi::platform::DirectoryEntry> entries;
+    if (!zhiyi::platform::list_directory(utf8(directory), &entries)) return files;
+    for (const auto& entry : entries) {
+        const std::wstring name = zhiyi::platform::utf8_to_wide(entry.name);
+        if (!entry.info.is_directory && is_trace_log_filename(name)) files.push_back(name);
+    }
+    return files;
+}
+
 bool delete_file(const std::wstring& path) { return std::remove(utf8(path).c_str()) == 0; }
+
+// True when the file is gone. An open file can be removed here: nothing needs to be emptied.
+bool delete_or_empty(const std::wstring& path) { return delete_file(path) || errno == ENOENT; }
 
 void append_line(const std::wstring& path, const std::string& line) {
     zhiyi::platform::append_file(utf8(path), line + '\n');
@@ -440,24 +502,27 @@ void ExperienceLog::write_input_line_locked(const std::string& line) {
 #endif
 }
 
-void ExperienceLog::delete_all_logs(const std::wstring& directory) {
+bool ExperienceLog::delete_all_logs(const std::wstring& directory) {
     const std::wstring dir = directory.empty() ? diagnostic_log_directory() : directory;
-    if (dir.empty()) return;
+    if (dir.empty()) return false;
 #ifdef _WIN32
-    for (const wchar_t* name : {kExperienceFile, kExperienceOldFile}) {
-        DeleteFileW((dir + L"\\" + name).c_str());
+    std::vector<std::wstring> paths = {dir + L"\\" + kExperienceFile, dir + L"\\" + kExperienceOldFile};
+    for (const auto& [name, size] : input_files(dir)) paths.push_back(dir + L"\\" + name);
+    std::vector<std::wstring> trace_directories = {dir};
+    if (directory.empty()) {
+        for (const std::wstring& packaged : packaged_log_directories()) trace_directories.push_back(packaged);
     }
-    for (const auto& [name, size] : input_files(dir)) {
-        DeleteFileW((dir + L"\\" + name).c_str());
+    for (const std::wstring& traces : trace_directories) {
+        for (const std::wstring& name : trace_files(traces)) paths.push_back(traces + L"\\" + name);
     }
 #else
-    for (const wchar_t* name : {kExperienceFile, kExperienceOldFile}) {
-        delete_file(dir + L"/" + name);
-    }
-    for (const auto& [name, size] : input_files(dir)) {
-        delete_file(dir + L"/" + name);
-    }
+    std::vector<std::wstring> paths = {dir + L"/" + kExperienceFile, dir + L"/" + kExperienceOldFile};
+    for (const auto& [name, size] : input_files(dir)) paths.push_back(dir + L"/" + name);
+    for (const std::wstring& name : trace_files(dir)) paths.push_back(dir + L"/" + name);
 #endif
+    bool all = true;
+    for (const std::wstring& path : paths) all = delete_or_empty(path) && all;
+    return all;
 }
 
 }  // namespace cxxime

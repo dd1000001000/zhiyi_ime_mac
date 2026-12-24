@@ -128,7 +128,7 @@ func registerVoiceTests() {
     // told of, and the voice key types nothing.
     T.test("voice: a press after a password field tells the box before the engine gets the key") {
         let world = World()
-        world.settings.readsContext = true
+        world.settings.contextReadUnits = ContextReader.maximumUnits
         world.settings.voicePluginChosen = true
         let v = VoiceRig(world: world, text: "ab")
         v.client.isSecureInputActive = true
@@ -155,7 +155,7 @@ func registerVoiceTests() {
     // text, so the press reads none (as on Windows). The private state is still lifted.
     T.test("voice: without a voice plugin a press reads no text, and still lifts the private state") {
         let world = World()
-        world.settings.readsContext = true
+        world.settings.contextReadUnits = ContextReader.maximumUnits
         let v = VoiceRig(world: world, text: "ab")
         v.client.isSecureInputActive = true
         v.rig.flagsChanged(KC.rightOption, Flags.rightOptionDown)
@@ -176,7 +176,7 @@ func registerVoiceTests() {
 
     T.test("voice: a press while composing or recording does not tell the box again") {
         let world = World()
-        world.settings.readsContext = true
+        world.settings.contextReadUnits = ContextReader.maximumUnits
         world.settings.voicePluginChosen = true
         let v = VoiceRig(world: world)
         @MainActor func reports() -> Int {
@@ -701,7 +701,7 @@ func registerVoiceTests() {
 
     T.test("voice: no context is read while recording") {
         let v = VoiceRig(text: "ab")
-        v.rig.world.settings.readsContext = true
+        v.rig.world.settings.contextReadUnits = ContextReader.maximumUnits
         v.startRecording()
         v.session.forgetCalls()
         v.rig.key(KC.n)

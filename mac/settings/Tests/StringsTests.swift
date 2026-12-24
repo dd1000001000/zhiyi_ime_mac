@@ -258,15 +258,20 @@ func registerStringsTests() {
         }
     }
 
+    /// The first parts of the keys of the strings files (nav, general, ...).
+    let keyGroups = Set((Array(realTable("ui.en-US.json").keys) + Array(realTable("ui.mac.en-US.json").keys))
+        .compactMap { $0.contains(".") ? $0.split(separator: ".").first.map(String.init) : nil })
+
     /// The text of every string literal in the sources that is a key of the strings files.
     func keysUsedBySources() -> Set<String> {
         let configKeys = Set(ConfigSchema.specs.map { $0.key.description })
+        let pattern = #""((?:"# + keyGroups.sorted().joined(separator: "|") + #")\.[a-z0-9_.]+)""#
         var used = Set<String>()
         for folder in ["Core", "App"] {
             let directory = TestKit.repositoryRoot + "/mac/settings/Sources/" + folder
             for file in (try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? [] where file.hasSuffix(".swift") {
                 let source = readText(directory + "/" + file)
-                for match in regexMatches(#""((?:nav|general|fuzzy|keys|dictionary|backup|wordlists|words|phrases|advanced|privacy|about|punct|error|button|window|app|mac|learning|offline|lang|voice|update|skin|scheme|models|plugins|web)\.[a-z0-9_.]+)""#, in: source) {
+                for match in regexMatches(pattern, in: source) {
                     // A literal that ends in "_" or "." is the first part of a key the code puts together,
                     // one that ends in ".json" is a file's name.
                     if !configKeys.contains(match[1]), !match[1].hasSuffix(".json"),
@@ -294,6 +299,65 @@ func registerStringsTests() {
         }
     }
 
+    TestKit.test("strings: every key the code puts together has a text of its own in every language") {
+        // The first part of such a key in the sources, and all it is completed with.
+        var made: [String: [String]] = [
+            "advanced.aux_code_scheme_": ConfigSchema.auxSchemes,
+            "fuzzy.region_": FirstRunLanguages.fuzzyRegions.filter { $0 != "off" } + [FirstRunLanguages.fuzzyKept],
+            "general.": FontSizeChoice.allCases.map(\.rawValue),
+            "input.variant_": FirstRunLanguages.variants,
+            "jyutping.pair_": JyutpingMethodSettings.allLazyPairs.flatMap { [$0, $0 + "_hint"] },
+            "lang.": Array(Set(["zh", "en"].flatMap { [$0] + GlossaryCatalog.targets(of: $0) })),
+            "models.": ModelRole.allCases.map(\.rawValue)
+                + ModelRole.allCases.map { String($0.hintKey.dropFirst("models.".count)) },
+            "models.fallback_": ModelRole.allCases.map(\.rawValue) + ["head", "sep", "end"],
+            "models.feature_off_": ["translate", "voice"],
+            "models.none_usable_": ["translate", "voice"],
+            "offline.kind_": [PackImportPlace.glossary, .translator, .voice].map(\.rawValue),
+            "playground.mcp.": ConfigSchema.mcpMethods.flatMap { [$0.name, $0.name + "_desc"] },
+            "playground.mcp.tab_": PlaygroundController.Tab.allCases.map(\.rawValue),
+            "plugins.state_": ["idle", "starting", "running", "stopping", "restarting", "disabled", "none"],
+            "profile.lang_": ["hans", "hant", "en"],
+            "profile.scene_": ProfileScene.allCases.map(\.rawValue),
+            "profile.view_": ProfileHeatView.allCases.map(\.rawValue),
+            // The reasons of the helpers (tools/zhiyi_table, the word list import).
+            "tables.bad_": ["columns", "code_chars", "code_length", "code_keys", "text", "unreadable", "case", "selkey", "shift"],
+            "tables.warn_": ["use_preset_vocabulary", "lowered_codes", "uncoded_rows", "outside_rows", "command_rows",
+                             "punctuation_rows", "lookup_rows", "extra_columns", "algebra"],
+            "wordlists.skip_": ["format", "unreadable", "language", "no_pinyin", "code", "text", "repeated"],
+            "zhuyin.layout_": ZhuyinMethodSettings.layouts,
+        ]
+        // The codes TableToolError.text names (it says something else for any other).
+        let codes = regexMatches(#""([a-z_]+)""#, in: firstMatch(#"(?s)case "case_sensitive".*?:\n"#,
+            in: readText(TestKit.repositoryRoot + "/mac/settings/Sources/Core/TableTool.swift"))?[0] ?? "").map { $0[1] }
+        TestKit.expect(codes.count > 20, "the codes of TableToolError: \(codes)")
+        made["tables.err_"] = codes
+        // Configuration keys, put together the same way.
+        let configuration: Set<String> = ["plugins."]
+
+        let pattern = #""((?:"# + keyGroups.sorted().joined(separator: "|") + #")\.[a-z0-9_.]*)(?:\\\(|" \+)"#
+        var found = Set<String>()
+        for folder in ["Core", "App"] {
+            let directory = TestKit.repositoryRoot + "/mac/settings/Sources/" + folder
+            for file in (try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? [] where file.hasSuffix(".swift") {
+                for match in regexMatches(pattern, in: readText(directory + "/" + file)) where !configuration.contains(match[1]) {
+                    found.insert(match[1])
+                }
+            }
+        }
+        // McpKeys and McpMethod: the one beginning, kept in a constant as well.
+        TestKit.expectEqual(found.sorted(), made.keys.sorted(), "the beginnings in the sources and the ones checked here")
+        for code in ["zh-CN", "en-US", "zh-TW"] {
+            let base = realTable("ui.\(code).json"), overlay = realTable("ui.mac.\(code).json")
+            for (beginning, ends) in made {
+                TestKit.expect(!ends.isEmpty, beginning)
+                for key in ends.map({ beginning + $0 }) {
+                    TestKit.expect(base[key] != nil || overlay[key] != nil, "\(key) has no text in \(code)")
+                }
+            }
+        }
+    }
+
     TestKit.test("strings: no text the sources use falls back to English in Traditional Chinese") {
         let baseEn = realTable("ui.en-US.json"), baseTw = realTable("ui.zh-TW.json"), overlayTw = realTable("ui.mac.zh-TW.json")
         for key in keysUsedBySources().sorted() where baseEn[key] != nil {
@@ -307,14 +371,13 @@ func registerStringsTests() {
     /// here with the reason; anything else with such wording must be replaced by the overlay.
     let notShownOnMac: [String: String] = [
         "general.autostart": "startup.autostart does not exist as a control on macOS: the system starts the input method",
-        "backup.apply_first": "settings apply immediately on macOS, there is no Apply button",
     ]
 
     TestKit.test("strings: no Windows wording is left on the pages' texts (after the overlay)") {
         let directory = URL(fileURLWithPath: TestKit.stagedStringsDirectory)
         let pages = Set(["general", "fuzzy", "keys", "dictionary", "backup", "wordlists", "words", "phrases", "advanced",
                          "privacy", "about", "punct", "error", "nav", "button", "window", "app", "mac", "learning", "offline", "lang", "voice", "update",
-                         "skin", "scheme", "models", "plugins"])
+                         "skin", "scheme", "models", "plugins", "playground"])
         let regex = try! NSRegularExpression(pattern: windowsisms, options: [.caseInsensitive])
         var checked = 0
         for language in ["zh-CN", "en-US", "zh-TW"] {
@@ -342,6 +405,35 @@ func registerStringsTests() {
         for key in keysUsedBySources() {
             TestKit.expect(notShownOnMac[key] == nil, "\(key) is shown on a page but allowlisted as not shown")
         }
+    }
+
+    TestKit.test("strings: the texts say what the Mac does (at once, no background service, this window's names)") {
+        let directory = URL(fileURLWithPath: TestKit.stagedStringsDirectory)
+        // What the Windows texts say of Apply, the service, graphics cards, dragging and the Enter key.
+        let foreign = #"按应用|按套用|Apply or OK|后台服务|输入法后台|背景服務|IME service|background service|显卡|顯示卡|graphics card|This card|拖动|拖動|Drag to|\bEnter\b"#
+        let regex = try! NSRegularExpression(pattern: foreign)
+        func hit(_ text: String) -> Bool { regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil }
+        let used = keysUsedBySources()
+        for language in ["zh-CN", "en-US", "zh-TW"] {
+            let strings = UIStrings.load(language: language, from: directory)
+            for key in used.sorted() where hit(strings(key)) {
+                TestKit.fail("\(language) \(key): \(strings(key).prefix(100))")
+            }
+            // The question names the rows as the page does.
+            let restore = strings("keys.restore_confirm")
+            for row in ["keys.switch", "keys.style", "keys.punct", "keys.shape"] {
+                let name = strings(row).trimmingCharacters(in: CharacterSet(charactersIn: ":："))
+                TestKit.expect(restore.contains("\n" + name), "\(language): \(name) is not in the restore question")
+            }
+            // An imported table joins the cycle of "Switch input method", not of "Switch language".
+            let style = strings("keys.style").trimmingCharacters(in: CharacterSet(charactersIn: ":："))
+            for key in ["tables.imported", "tables.import_link_hint"] {
+                TestKit.expect(strings(key).contains(style), "\(language) \(key): \(strings(key))")
+            }
+            // The guide's third switch is on by default: the text names it.
+            TestKit.expect(strings("mac.guide.privacy_intro").contains(strings("profile.enabled")), "\(language): the guide's privacy text")
+        }
+        TestKit.expect(hit("按应用或确定才会保存") && hit("Nothing is saved until Apply or OK.") && !hit("Return commits it"))
     }
 
     TestKit.test("strings: the Windows-wording check does catch Windows wording (it is not vacuous)") {

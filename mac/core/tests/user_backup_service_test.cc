@@ -62,8 +62,10 @@
 #include <cxxime/data_path.h>
 #include <cxxime/dict.h>
 #include <cxxime/fuzzy_pinyin.h>
+#include <cxxime/profile_stats.h>
 #include <cxxime/lexicon_control.h>
 #include <cxxime/typo_suppressions.h>
+#include <cxxime/skin_manage.h>
 #include <cxxime/user_backup.h>
 #include <cxxime/user_backup_control.h>
 #include <cxxime/word_list_control.h>
@@ -550,6 +552,13 @@ std::string lexicon_call_text(SessionManager& mgr, LexiconControlRequest request
     return out;
 }
 
+std::string phrases_now() {
+    UserBackupProblems problems;
+    std::string text = snapshot_custom_phrases(&problems);
+    CHECK(problems.empty());
+    return text;
+}
+
 Holdings holdings(World& world) {
     Holdings out;
     SessionManager& mgr = world.mgr();
@@ -558,7 +567,7 @@ Holdings holdings(World& world) {
     unsigned long error = 0;
     CHECK(world.writer().snapshot_user_config(&out.config, &error));
     out.word_lists = snapshot_word_lists();
-    out.phrases = snapshot_custom_phrases();
+    out.phrases = phrases_now();
     LexiconControlRequest disabled;
     disabled.operation = LexiconOperation::kQuery;
     disabled.resource = LexiconResource::kDisabledSystemLexicon;
@@ -652,8 +661,8 @@ void fill(World& world, const std::string& scratch) {
     ::mkdir((world.user_dir() + "/phrases").c_str(), 0700);
     CHECK(write_file(custom_phrases_path(), "zdy,1=" + std::string(kPairText) + "\nwxy,2=\xE6\x88\x91\xE6\x98\xAF\n"));
     load_custom_phrases();
-    // settings: one portable, two of this computer (the privacy choice and the diagnostics, whose
-    // trace mode records typed codes: both stay with the computer, user_backup_service.cc)
+    // settings: two portable (the diagnostics are since Windows 1.9.3) and one of this computer (the
+    // privacy choice, user_backup_service.cc)
     std::string applied;
     unsigned long error = 0;
     CHECK(world.writer().submit(UserConfigMutationKind::kMergePatch,
@@ -663,7 +672,12 @@ void fill(World& world, const std::string& scratch) {
 }
 
 // What fill() leaves, as the import counts it (see test_round_trip_into_another_world).
-constexpr std::uint64_t kFilledSettingsSections = 3;  // engine; privacy, diagnostics
+// The settings of a backup are whole: the sections fill() set (engine, diagnostics) and the three
+// the export completes (schema, learning, context: ConfigStore::engine_user_json); then privacy,
+// of the device settings.
+constexpr std::uint64_t kCompletedSections = 3;
+constexpr std::uint64_t kFilledPortableSections = 2 + kCompletedSections;
+constexpr std::uint64_t kFilledSettingsSections = kFilledPortableSections + 1;
 // The records of the user data (SessionManager::merge_user_data, engine/src/user_data_merge.cc):
 // 3 words (2 pinyin, 1 Wubi), the 2 entries of the manual order of "ni", 1 disabled word. The
 // learning files are empty.
@@ -718,19 +732,25 @@ void test_round_trip_into_another_world() {
         if (names.count(expected) == 0) std::printf("  missing in the archive: %s\n", expected);
         CHECK(names.count(expected) != 0);
     }
+    // The manifest is the last entry (Windows 1.9.3: it lists what was really written).
+    CHECK(!parts.empty() && parts.back().name == "manifest.json");
+    CHECK(names.count("state/input_state.json") == 1);
+    CHECK(names.count("state/ai_changes.json") == 0);  // this service has no callbacks for it
+    for (const std::string& name : names) CHECK(name.find('\\') == std::string::npos);
     for (const ZipEntry& part : parts) {
-        // The portable settings carry no privacy choice and no diagnostics; the device settings
-        // carry both, and nothing portable.
+        // The portable settings carry no privacy choice; the device settings carry only that. The
+        // diagnostics are portable since Windows 1.9.3.
         if (part.name == "config/settings.json") {
             CHECK(part.data.find("experience_program") == std::string::npos);
             CHECK(part.data.find("privacy") == std::string::npos);
-            CHECK(part.data.find("diagnostics") == std::string::npos);
-            CHECK(part.data.find("trace_mode") == std::string::npos);
+            CHECK(part.data.find("\"trace_mode\": \"verbose\"") != std::string::npos);
+            CHECK(part.data.find("\"version\"") != std::string::npos);  // whole, as Windows writes them
+            CHECK(part.data.find("\"context\"") != std::string::npos);
             CHECK(part.data.find("\"page_size\": 5") != std::string::npos);
         }
         if (part.name == "config/device.json") {
             CHECK(part.data.find("experience_program") != std::string::npos);
-            CHECK(part.data.find("\"trace_mode\": \"verbose\"") != std::string::npos);
+            CHECK(part.data.find("trace_mode") == std::string::npos);
             CHECK(part.data.find("page_size") == std::string::npos);
         }
         if (part.name == "lexicon/user_pinyin.tsv") CHECK(part.data.find(kPairText) != std::string::npos);
@@ -758,8 +778,7 @@ void test_round_trip_into_another_world() {
     CHECK(imported.result.error_code == 0);
     // What the settings window shows: how many things were taken and how many were not. The
     // filled World (fill) holds, counted as the service counts them:
-    //   settings: 3, one for each section of the merged change (engine; privacy and diagnostics
-    //     of the device settings);
+    //   settings: 6, one for each section of the merged change (kFilledSettingsSections);
     //   user data: 6 records (3 words, the 2 entries of the order of "ni", 1 disabled word);
     //   word lists: 1 list; custom phrases: 2.
     // Into an empty World everything is taken, nothing is skipped.
@@ -790,7 +809,7 @@ void test_round_trip_into_another_world() {
     // Importing the same backup again changes nothing, but the counts are not "all skipped": each
     // part counts by its own rule (written down here and in the README, a question for the
     // settings window rather than a fault):
-    //   settings: applied again as one change, its 3 sections count as taken;
+    //   settings: applied again as one change, its sections count as taken;
     //   user data: each record of the backup replaces the same record (user_data_merge.cc) and
     //     counts as taken; "skipped" there means a record that could not be taken;
     //   word lists: the list is kept already, counted as skipped;
@@ -958,7 +977,7 @@ void test_selected_components() {
     CHECK(!file_exists(nothing.path));
 }
 
-// The settings of this computer (privacy, diagnostics) and the portable ones are taken apart: an
+// The settings of this computer (privacy) and the portable ones are taken apart: an
 // import of the settings takes none of the computer's, an import of the device settings none of
 // the portable ones, also from an archive whose parts carry the other kind (made by hand, or by a
 // version that split them otherwise).
@@ -968,25 +987,25 @@ void test_settings_and_device_settings_are_taken_apart() {
         Rig rig;
         const Out out = import_from(rig.service, exported.path, kSettingsPart);
         CHECK(out.result.succeeded);
-        CHECK(out.result.imported_count == 1);  // the engine section
+        CHECK(out.result.imported_count == kFilledPortableSections);
         CHECK(out.result.skipped_count == 0);
         const std::string config = holdings(rig.world).config;
         CHECK(config.find("\"page_size\": 5") != std::string::npos);
-        CHECK(config.find("verbose") == std::string::npos);
+        CHECK(config.find("\"trace_mode\": \"verbose\"") != std::string::npos);
         CHECK(config.find("experience_program") == std::string::npos);
     }
     {
         Rig rig;
         const Out out = import_from(rig.service, exported.path, kDevicePart);
         CHECK(out.result.succeeded);
-        CHECK(out.result.imported_count == 2);  // privacy, diagnostics
+        CHECK(out.result.imported_count == 1);  // privacy
         const std::string config = holdings(rig.world).config;
-        CHECK(config.find("\"trace_mode\": \"verbose\"") != std::string::npos);
+        CHECK(config.find("trace_mode") == std::string::npos);
         CHECK(config.find("experience_program") != std::string::npos);
         CHECK(config.find("\"page_size\": 5") == std::string::npos);
     }
-    // An archive whose portable settings carry the computer's sections, and whose device settings
-    // carry a portable one.
+    // An archive whose portable settings carry the computer's section, and whose device settings
+    // carry a portable one and the diagnostics (as backups of 1.9.2 and before do: taken from there).
     std::vector<ZipEntry> files;
     for (const ZipEntry& part : parse_zip(exported.bytes)) {
         if (part.name == "manifest.json") continue;
@@ -1006,10 +1025,10 @@ void test_settings_and_device_settings_are_taken_apart() {
         Rig rig;
         const Out out = import_from(rig.service, path, kSettingsPart);
         CHECK(out.result.succeeded);
-        CHECK(out.result.imported_count == 1);
+        CHECK(out.result.imported_count == 2);  // engine, diagnostics
         const std::string config = holdings(rig.world).config;
         CHECK(config.find("\"page_size\": 6") != std::string::npos);
-        CHECK(config.find("trace_mode") == std::string::npos);
+        CHECK(config.find("\"trace_mode\": \"verbose\"") != std::string::npos);
         CHECK(config.find("experience_program") == std::string::npos);
     }
     {
@@ -1052,8 +1071,17 @@ void test_a_backup_without_word_lists_or_phrases() {
         CHECK(all.result.succeeded);
         CHECK(all.result.error_code == 0);
         CHECK(all.result.summary.components == (kAllButFolders & ~kListsAndPhrases));
-        CHECK(all.result.imported_count == 0);  // there was nothing to take
-        CHECK(holdings(other.world) == before);
+        // Nothing but the sections the export completes the settings with, and "engine" for the
+        // empty list of fuzzy pairs a whole backup without one is read as.
+        CHECK(all.result.imported_count == kCompletedSections + 1);
+        CHECK(all.result.problems.empty());
+        Holdings after = holdings(other.world);
+        Config fresh, taken;
+        CHECK(fresh.load(data_path("default.json")) && fresh.load_user_json(before.config));
+        CHECK(taken.load(data_path("default.json")) && taken.load_user_json(after.config));
+        CHECK(fresh.to_user_json() == taken.to_user_json());  // the settings are what they were
+        after.config = before.config;
+        CHECK(after == before);
         // only the parts it does not have: nothing to take, and no error
         const Out lists = import_from(other.service, path, kListsAndPhrases);
         CHECK(lists.result.succeeded);
@@ -1096,7 +1124,7 @@ void test_a_backup_without_word_lists_or_phrases() {
         CHECK(!with_settings.result.succeeded);
         CHECK(seen(with_settings.result.error_code) == ECANCELED);
         CHECK(lexicon_entries(other.world.mgr(), UserDictKind::PINYIN).empty());
-        CHECK(snapshot_custom_phrases().empty());
+        CHECK(phrases_now().empty());
     }
 }
 
@@ -1307,18 +1335,6 @@ void test_archives_that_are_wrong() {
     flaws.push_back({"an entry that announces 4 GB", with_files([](auto& list) {
                          list[0].central_uncompressed = 0xFFFFFFFFll;
                      })});
-    flaws.push_back({"a lexicon that is not one (the manifest agrees)", with_files([](auto& list) {
-                         for (ZipEntry& entry : list) {
-                             if (entry.name == "lexicon/user_pinyin.tsv") entry.data = "not a lexicon\n\x01\x02";
-                         }
-                     })});
-    flaws.push_back({"a lexicon with an invalid word", with_files([](auto& list) {
-                         for (ZipEntry& entry : list) {
-                             if (entry.name == "lexicon/user_pinyin.tsv") {
-                                 entry.data = "\xED\xA0\x80\tceshi\t1\t\n";
-                             }
-                         }
-                     })});
     flaws.push_back({"settings that are not JSON", with_files([](auto& list) {
                          for (ZipEntry& entry : list) {
                              if (entry.name == "config/settings.json") entry.data = "{not json";
@@ -1329,24 +1345,12 @@ void test_archives_that_are_wrong() {
                              if (entry.name == "config/settings.json") entry.data = "[1,2,3]";
                          }
                      })});
-    flaws.push_back({"word lists that are not JSON", with_files([](auto& list) {
-                         for (ZipEntry& entry : list) {
-                             if (entry.name == "wordlists/wordlists.json") entry.data = "garbage";
-                         }
-                     })});
-    flaws.push_back({"phrases with no phrase", with_files([](auto& list) {
-                         for (ZipEntry& entry : list) {
-                             if (entry.name == "phrases/phrases.ini") entry.data = "; only a comment\n";
-                         }
-                     })});
-
     // What inspect knows (the archive and its manifest) and what only import knows (the contents
     // of the parts: they are checked by the parts' owners) differ: the first group fails at
     // inspect, the second only at import.
-    const std::set<std::string> content_flaws = {
-        "a lexicon that is not one (the manifest agrees)", "a lexicon with an invalid word",
-        "settings that are not JSON", "settings that are an array", "word lists that are not JSON",
-        "phrases with no phrase"};
+    // Of the contents only the settings refuse the whole import: the other parts are left out one
+    // by one and named (test_a_broken_part_is_left_out_and_named).
+    const std::set<std::string> content_flaws = {"settings that are not JSON", "settings that are an array"};
     for (const Flaw& flaw : flaws) {
         const std::string path = write_archive(flaw.bytes);
         const bool content = content_flaws.count(flaw.what) != 0;
@@ -1431,7 +1435,10 @@ void test_what_the_reader_accepts_that_it_need_not() {
     {
         std::vector<ZipEntry> fewer;
         for (const ZipEntry& file : files) {
-            if (file.name != "config/settings.json") fewer.push_back(file);
+            // (state/ belongs to the settings: a backup with it and without the settings is not whole)
+            if (file.name != "config/settings.json" && file.name.compare(0, 6, "state/") != 0) {
+                fewer.push_back(file);
+            }
         }
         const std::string path = write_archive(forge(fewer));
         const Out out = inspect(rig.service, path);
@@ -1678,39 +1685,290 @@ void test_a_deflated_entry_is_read() {
     CHECK(lexicon_entries(rig.world.mgr(), UserDictKind::PINYIN) == exported.holdings.pinyin_entries);
 }
 
-// All or nothing: the settings are valid, the lexicon is not; neither is taken. And the other way.
-void test_import_is_all_or_nothing() {
-    const Exported exported = make_export();
+std::string problems_text(const UserBackupProblems& problems) {
+    std::string out;
+    for (const auto& [reason, names] : problems) {
+        for (const std::string& name : names) out += reason + ":" + name + ";";
+    }
+    return out;
+}
+
+// The archive `files` with `name` holding `data`.
+std::string forged_with(std::vector<ZipEntry> files, const std::string& name, const std::string& data) {
+    bool found = false;
+    for (ZipEntry& file : files) {
+        if (file.name == name) {
+            file.data = data;
+            found = true;
+        }
+    }
+    if (!found) files.push_back(file_entry(name, data));
+    const std::string path = temp_name("forged") + ".zip";
+    CHECK(write_file(path, forge(files)));
+    return path;
+}
+
+std::vector<ZipEntry> files_of(const std::string& bytes) {
     std::vector<ZipEntry> files;
-    for (const ZipEntry& part : parse_zip(exported.bytes)) {
+    for (const ZipEntry& part : parse_zip(bytes)) {
         if (part.name != "manifest.json") files.push_back(part);
     }
+    return files;
+}
+
+// Settings that cannot be read refuse the whole import: nothing is taken.
+void test_broken_settings_take_nothing() {
+    const Exported exported = make_export();
     Rig rig;
     const Holdings before = holdings(rig.world);
-    const std::vector<std::string> broken_parts = {"lexicon/user_pinyin.tsv", "wordlists/wordlists.json",
-                                                   "phrases/phrases.ini", "config/settings.json",
-                                                   "config/device.json", "disabled/disabled_pinyin.tsv",
-                                                   "ranking/candidate_order_pinyin.tsv"};
-    for (const std::string& broken : broken_parts) {
-        std::vector<ZipEntry> changed = files;
-        for (ZipEntry& file : changed) {
-            if (file.name == broken) file.data = "\x01 garbage that is not " + broken + " \xFF";
-        }
-        const std::string path = temp_name("broken") + ".zip";
-        CHECK(write_file(path, forge(changed)));
+    for (const char* broken : {"config/settings.json", "config/device.json"}) {
+        const std::string path = forged_with(files_of(exported.bytes), broken, "\x01 garbage \xFF");
         const Out out = import_from(rig.service, path);
-        if (out.result.succeeded || out.result.error_code != EILSEQ) {
-            std::printf("  with %s broken: succeeded=%d error=%u\n", broken.c_str(), out.result.succeeded,
-                        out.result.error_code);
-        }
         CHECK(!out.result.succeeded);
         CHECK(seen(out.result.error_code) == EILSEQ);
-        if (!(holdings(rig.world) == before)) std::printf("  with %s broken: something was taken\n", broken.c_str());
         CHECK(holdings(rig.world) == before);
     }
     CHECK(!leftover_temporaries(rig.world.user_dir()));
-    // and the backup itself is fine
-    CHECK(import_from(rig.service, exported.path).result.succeeded);
+    CHECK(import_from(rig.service, exported.path).result.succeeded);  // the backup itself is fine
+}
+
+// Windows 1.9.3: any other part that cannot be used is left out and named; every other part is
+// taken as from the good backup.
+void test_a_broken_part_is_left_out_and_named() {
+    const Exported exported = make_export();
+    const std::vector<ZipEntry> files = files_of(exported.bytes);
+    Holdings good;
+    {
+        Rig rig;
+        // Made by the same forger (no notes in its manifest), so that only the broken part differs.
+        const std::string path = temp_name("good") + ".zip";
+        CHECK(write_file(path, forge(files)));
+        const Out out = import_from(rig.service, path);
+        CHECK(out.result.succeeded && out.result.problems.empty());
+        good = holdings(rig.world);
+    }
+    struct Case {
+        const char* part;
+        std::string data;
+        const char* problems;
+        std::uint64_t lost;  // things of the good backup that do not come in
+    };
+    const std::string garbage = "\x01 garbage \xFF";
+    const std::vector<Case> cases = {
+        {"lexicon/user_pinyin.tsv", garbage, "bad_lines:user_pinyin.tsv (1);", 2},
+        {"lexicon/user_pinyin.tsv", "\xED\xA0\x80\tceshi\t1\t\n", "bad_lines:user_pinyin.tsv (1);", 2},
+        {"lexicon/user_wubi.tsv", garbage, "bad_lines:user_wubi.tsv (1);", 1},
+        {"disabled/disabled_pinyin.tsv", garbage, "bad_lines:disabled_pinyin.tsv (1);", 1},
+        {"ranking/candidate_order_pinyin.tsv", garbage, "bad_lines:candidate_order_pinyin.tsv (1);", 2},
+        {"learning/learning_english.json", garbage, "broken:learning_english.json;", 0},
+        {"wordlists/wordlists.json", garbage, "broken:wordlists.json;", 1},
+        {"phrases/phrases.ini", "; only a comment\n", "broken:phrases.ini;", 2},
+        {"state/input_state.json", garbage, "broken:input_state.json;", 0},
+        {"state/profile_stats.json", garbage, "broken:profile_stats.json;", 0},
+    };
+    for (const Case& test : cases) {
+        Rig rig;
+        const Holdings empty = holdings(rig.world);
+        const Out out = import_from(rig.service, forged_with(files, test.part, test.data));
+        const std::string problems = problems_text(out.result.problems);
+        if (problems != test.problems) std::printf("  %s: problems [%s]\n", test.part, problems.c_str());
+        CHECK(out.result.succeeded);
+        CHECK(out.result.error_code == 0);
+        CHECK(problems == test.problems);
+        if (out.result.imported_count != kFilledImported - test.lost) {
+            std::printf("  %s: imported %llu\n", test.part, static_cast<unsigned long long>(out.result.imported_count));
+        }
+        CHECK(out.result.imported_count == kFilledImported - test.lost);
+        const Holdings after = holdings(rig.world);
+        const std::string part = test.part;
+        const auto expect = [&](const auto Holdings::*field, const char* broken) {
+            CHECK(after.*field == (part == broken ? empty : good).*field);
+        };
+        expect(&Holdings::pinyin_entries, "lexicon/user_pinyin.tsv");
+        expect(&Holdings::wubi_entries, "lexicon/user_wubi.tsv");
+        expect(&Holdings::disabled, "disabled/disabled_pinyin.tsv");
+        expect(&Holdings::order, "ranking/candidate_order_pinyin.tsv");
+        expect(&Holdings::phrases, "phrases/phrases.ini");
+        CHECK(after.config == good.config);
+        CHECK((after.word_lists.find(kPairText) != std::string::npos) == (part != "wordlists/wordlists.json"));
+        CHECK(!leftover_temporaries(rig.world.user_dir()));
+    }
+}
+
+// One line that cannot be used costs that line only.
+void test_a_bad_line_of_a_lexicon() {
+    const Exported exported = make_export();
+    std::vector<ZipEntry> files = files_of(exported.bytes);
+    std::string lexicon;
+    for (const ZipEntry& file : files) {
+        if (file.name == "lexicon/user_pinyin.tsv") lexicon = file.data;
+    }
+    CHECK(!lexicon.empty());
+    Rig rig;
+    const Out out = import_from(rig.service, forged_with(files, "lexicon/user_pinyin.tsv", lexicon + "no tab here\n"));
+    CHECK(out.result.succeeded);
+    CHECK(problems_text(out.result.problems) == "bad_lines:user_pinyin.tsv (1);");
+    CHECK(out.result.imported_count == kFilledImported);
+    CHECK(lexicon_entries(rig.world.mgr(), UserDictKind::PINYIN) == exported.holdings.pinyin_entries);
+}
+
+// The record of AI changes comes with a Windows backup. Without the MCP callbacks (this build may
+// have no MCP service) it is passed over without a word; with them it is saved and merged.
+void test_ai_changes_with_and_without_callbacks() {
+    const Exported exported = make_export();
+    const std::string record = "{\"changes\":[1]}";
+    const std::string path = forged_with(files_of(exported.bytes), "state/ai_changes.json", record);
+    {
+        Rig rig;
+        CHECK(inspect(rig.service, path).result.succeeded);
+        const Out out = import_from(rig.service, path);
+        CHECK(out.result.succeeded && out.result.problems.empty());
+        CHECK(out.result.imported_count == kFilledImported);
+    }
+    Rig rig;
+    std::string merged;
+    bool save_works = true;
+    const char* answer = nullptr;
+    AiChangesBackup callbacks;
+    callbacks.save = [&](std::string* contents) { *contents = record; return save_works; };
+    callbacks.merge = [&](const std::string& contents, bool* changed) {
+        merged = contents;
+        *changed = answer == nullptr;
+        return answer;
+    };
+    UserBackupService service(&rig.world.mgr(), &rig.world.writer(), callbacks);
+    const Out out = import_from(service, path);
+    CHECK(out.result.succeeded && out.result.problems.empty());
+    CHECK(merged == record);
+    CHECK(out.result.imported_count == kFilledImported + 1);
+    answer = kBackupNotWritten;
+    CHECK(problems_text(import_from(service, path).result.problems) == "not_written:ai_changes.json;");
+    merged.clear();
+    CHECK(import_from(service, path, kLexiconPart).result.succeeded);
+    CHECK(merged.empty());  // it belongs to the settings
+
+    const std::string own = temp_name("own") + ".zip";
+    CHECK(export_to(service, own).result.problems.empty());
+    std::map<std::string, std::string> parts;
+    for (const ZipEntry& part : parse_zip(read_file(own))) parts[part.name] = part.data;
+    CHECK(parts["state/ai_changes.json"] == record);
+    save_works = false;  // named, and the rest is exported
+    const Out partly = export_to(service, own);
+    CHECK(partly.result.succeeded);
+    CHECK(problems_text(partly.result.problems) == "broken:ai_changes.json;");
+}
+
+// The language, punctuation and width in use and the typing counts go from one computer to another, into
+// the running state and its files; the larger count of a day stays, so the same backup twice adds nothing.
+void test_the_state_files_round_trip() {
+    cxxime::ProfileStats& stats = cxxime::ProfileStats::instance();
+    const auto count = [&] {
+        const nlohmann::json days = stats.to_json()["days"];
+        return days.contains("2026-12-22") ? days["2026-12-22"].dump() : std::string();
+    };
+    const std::string path = temp_name("state") + ".zip";
+    std::string state, counted;
+    {
+        Rig rig;
+        stats.reset_for_testing();
+        stats.set_today_for_testing("2026-12-22");
+        stats.load(rig.world.user_dir() + "/profile_stats.json");
+        stats.configure(*rig.world.config());
+        for (int i = 0; i < 3; ++i) stats.count_commit(cxxime::Language::kHans, "full", "\xE4\xBD\xA0\xE5\xA5\xBD");
+        bool changed = false;
+        CHECK(rig.world.mgr().import_input_state(
+            R"({"language":"en","last_chinese":"zh_hans","chinese_punct":false,"full_shape":true})", &changed));
+        CHECK(changed);
+        state = rig.world.mgr().input_state_json();
+        counted = count();
+        CHECK(!counted.empty());
+        CHECK(export_to(rig.service, path).result.problems.empty());
+    }
+    std::map<std::string, std::string> parts;
+    for (const ZipEntry& part : parse_zip(read_file(path))) parts[part.name] = part.data;
+    CHECK(parts["state/input_state.json"] == state);
+    CHECK(parts.count("state/profile_stats.json") == 1);
+    {
+        Rig rig;
+        stats.reset_for_testing();
+        stats.set_today_for_testing("2026-12-22");
+        const std::string file = rig.world.user_dir() + "/profile_stats.json";
+        stats.load(file);
+        CHECK(count().empty() && rig.world.mgr().input_state_json() != state);
+        const Out out = import_from(rig.service, path);
+        CHECK(out.result.succeeded && out.result.problems.empty());
+        CHECK(rig.world.mgr().input_state_json() == state);
+        CHECK(read_file(rig.world.user_dir() + "/input_state.json") == state);
+        CHECK(count() == counted);
+        CHECK(read_file(file).find("2026-12-22") != std::string::npos);
+        CHECK(import_from(rig.service, path).result.succeeded);
+        CHECK(count() == counted);
+        // They belong to the settings: words alone leave them.
+        bool changed = false;
+        CHECK(rig.world.mgr().import_input_state(R"({"language":"zh_hans"})", &changed));
+        const std::string other = rig.world.mgr().input_state_json();
+        CHECK(other != state);
+        CHECK(import_from(rig.service, path, kLexiconPart).result.succeeded);
+        CHECK(rig.world.mgr().input_state_json() == other);
+        // A damaged one is named; the other one is taken.
+        stats.reset_for_testing();
+        stats.set_today_for_testing("2026-12-22");
+        stats.load(temp_name("counts") + ".json");
+        const Out broken = import_from(
+            rig.service, forged_with(files_of(read_file(path)), "state/input_state.json", "[1]"));
+        CHECK(broken.result.succeeded);
+        CHECK(problems_text(broken.result.problems) == "broken:input_state.json;");
+        CHECK(rig.world.mgr().input_state_json() == other);
+        CHECK(count() == counted);
+    }
+    stats.reset_for_testing();
+    stats.set_today_for_testing("");
+}
+
+// The settings of a 1.9.3 backup are whole: what they lack goes back to its default, but not the
+// privacy choice of this computer. Those of an older backup (no note) are added to this one's.
+void test_whole_settings_replace_and_older_ones_add() {
+    const Exported exported = make_export();
+    const std::vector<ZipEntry> files = files_of(exported.bytes);
+    for (const bool whole : {true, false}) {
+        Rig rig;
+        std::string applied;
+        unsigned long error = 0;
+        CHECK(rig.world.writer().submit(UserConfigMutationKind::kMergePatch,
+                                        R"({"engine":{"fuzzy_groups":["z_zh"]},"ui":{"scale":1.5},"privacy":{"mine":true}})",
+                                        &applied, &error));
+        // forge() writes no notes, as a version before 1.9.3.
+        const std::string path = whole ? exported.path
+                                       : forged_with(files, "config/settings.json", "{\"engine\":{\"page_size\":5}}");
+        CHECK(import_from(rig.service, path, kSettingsPart).result.succeeded);
+        const std::string config = holdings(rig.world).config;
+        CHECK(config.find("\"page_size\": 5") != std::string::npos);
+        CHECK(config.find("\"mine\": true") != std::string::npos);
+        CHECK((config.find("z_zh") == std::string::npos) == whole);
+        CHECK((config.find("\"scale\"") == std::string::npos) == whole);
+    }
+}
+
+// A name the user gave a skin comes back with it.
+void test_skin_names_come_back() {
+    const std::string path = temp_name("skin") + ".zip";
+    const std::uint32_t skins = user_backup_component_flag(UserBackupComponent::kSkins);
+    std::string names_file;
+    {
+        Rig rig;
+        const std::string user = rig.world.user_dir();
+        ::mkdir((user + "/skins").c_str(), 0700);
+        ::mkdir((user + "/skins/blue").c_str(), 0700);
+        CHECK(write_file(user + "/skins/blue/skin.json", R"({"schema_version":1,"name":"Blue"})"));
+        CHECK(rename_user_skin({user + "/skins", {}}, "blue", "\xE6\x88\x91\xE7\x9A\x84").ok);
+        names_file = read_file(user + "/skins/.names.json");
+        CHECK(!names_file.empty());
+        CHECK(export_to(rig.service, path, kAll).result.succeeded);
+    }
+    Rig rig;
+    const Out out = import_from(rig.service, path, skins);
+    CHECK(out.result.succeeded && out.result.problems.empty());
+    CHECK(read_file(rig.world.user_dir() + "/skins/.names.json") == names_file);
 }
 
 // A byte flipped anywhere, and the archive cut anywhere: an error (EILSEQ) and no change, or, for
@@ -2360,6 +2618,33 @@ void test_folders_round_trip() {
     }
 }
 
+// The user files of a built-in table are merged, not kept or replaced: every computer has the table.
+// Names in the archive and in the problems have '/'.
+void test_builtin_table_files_are_merged() {
+    const std::string mine = "aaab\t\xE5\xB7\xA5\xE5\xBC\x8F\n";    // 工式
+    const std::string theirs = "aaac\t\xE5\xBC\x8F\xE5\xB7\xA5\n";  // 式工
+    const std::string path = temp_name("builtin") + ".zip";
+    {
+        Rig rig;
+        CHECK(put(rig.world.user_dir() + "/tables/cangjie5.words.tsv", theirs));
+        CHECK(put(rig.world.user_dir() + "/tables/cangjie5.user.tsv", "\xE5\xBC\x8F\xE5\xB7\xA5\taaad\t1\t\n"));
+        const Out out = export_to(rig.service, path, kAll);
+        CHECK(out.result.succeeded && out.result.problems.empty());
+    }
+    CHECK(names_of(path).count("files/tables/cangjie5.words.tsv") == 1);
+    Rig rig;
+    const std::string file = rig.world.user_dir() + "/tables/cangjie5.words.tsv";
+    CHECK(put(file, mine));
+    const Out out = import_from(rig.service, path, kAll);
+    if (!out.result.problems.empty()) std::printf("  %s\n", problems_text(out.result.problems).c_str());
+    CHECK(out.result.succeeded && out.result.problems.empty());
+    const std::string merged = read_file(file);
+    CHECK(merged.find("aaab") != std::string::npos && merged.find("aaac") != std::string::npos);
+    CHECK(read_file(rig.world.user_dir() + "/tables/cangjie5.user.tsv").find("aaad") != std::string::npos);
+    const Out again = import_from(rig.service, path, kAll);
+    CHECK(again.result.succeeded && read_file(file) == merged);
+}
+
 // Two "files/" entries that are one file on a volume that ignores case: the second cannot be
 // made (O_EXCL), so the import fails and takes nothing, as on Windows. A path that would go
 // through a link the backup itself made cannot exist (a backup holds no links).
@@ -2506,7 +2791,13 @@ int main() {
         {"size limits of an entry and the manifest", test_the_size_limits_of_an_entry_and_the_manifest},
         {"total size limits (read and write)", test_the_total_size_limits},
         {"a deflated entry is read", test_a_deflated_entry_is_read},
-        {"import is all or nothing", test_import_is_all_or_nothing},
+        {"broken settings take nothing", test_broken_settings_take_nothing},
+        {"a broken part is left out and named", test_a_broken_part_is_left_out_and_named},
+        {"a bad line of a lexicon", test_a_bad_line_of_a_lexicon},
+        {"ai changes with and without callbacks", test_ai_changes_with_and_without_callbacks},
+        {"the state files round trip", test_the_state_files_round_trip},
+        {"whole settings replace, older ones add", test_whole_settings_replace_and_older_ones_add},
+        {"skin names come back", test_skin_names_come_back},
         {"flipped and truncated archives", test_flipped_and_truncated_archives},
         {"errors of the backup file", test_errors_of_the_backup_file},
         {"service not set up, no requests", test_the_service_that_is_not_set_up_and_requests_that_are_not_requests},
@@ -2515,6 +2806,7 @@ int main() {
         {"export runs out of room", test_export_that_runs_out_of_room},
         {"requests at the same time", test_requests_at_the_same_time},
         {"folders round trip", test_folders_round_trip},
+        {"built-in table files are merged", test_builtin_table_files_are_merged},
         {"folder entries that clash", test_folder_entries_that_clash},
         {"folder imports at the same time", test_folder_imports_at_the_same_time},
         {"export temporary file", test_export_temporary_file},

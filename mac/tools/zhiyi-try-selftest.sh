@@ -182,6 +182,11 @@ run badmine 'vhgc/'
 check "mine that is not JSON: exit 1" "$rc" 1
 /bin/rm -rf "$home/Library"
 
+# Keys with a modifier held reach the app as they are written.
+run option --json --settings default 'nihao{option+left}{alt+right}{shift+tab},'
+check "{option+left}, {alt+right}, {shift+tab} and , are passed on" "$rc,$(field "$out" 0 'r["line"]')" \
+    '0,"nihao{option+left}{alt+right}{shift+tab},"'
+
 # The human output.
 run human --settings default 'vhgc/' 'vhgc{kp/}' 'nihao{space}' 'ab{left}c' 'oops'
 check "a case with an error: exit 1" "$rc" 1

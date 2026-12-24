@@ -67,7 +67,7 @@ struct SocketBackendOptions: Sendable {
 
 /// The one-request calls of the control channel.
 enum ControlRequestKind: Sendable, CaseIterable {
-    case lexicon, userBackup, wordList, plugin
+    case lexicon, userBackup, wordList, plugin, mcp
 
     var requestType: ControlMessageType {
         switch self {
@@ -75,6 +75,7 @@ enum ControlRequestKind: Sendable, CaseIterable {
         case .userBackup: return .userBackupRequest
         case .wordList: return .wordListRequest
         case .plugin: return .pluginRequest
+        case .mcp: return .mcpRequest
         }
     }
 
@@ -84,6 +85,7 @@ enum ControlRequestKind: Sendable, CaseIterable {
         case .userBackup: return .userBackupResult
         case .wordList: return .wordListResult
         case .plugin: return .pluginResult
+        case .mcp: return .mcpResult
         }
     }
 }

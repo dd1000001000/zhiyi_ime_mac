@@ -54,6 +54,7 @@ struct PinyinMethodSettings {
     bool aux_code_show = false;
     bool aux_direct = false;          // issue #93: shuangpin only (Config::AdvancedConfig)
     std::string aux_gather_key = "/";  // never aux_code_key (normalize_aux_gather_key)
+    bool aux_direct_sentence = false;  // issue #96: shuangpin only
     bool mixed_in_chinese = true;
     bool mixed_in_sentence = false;
     bool mixed_space = true;
@@ -61,6 +62,9 @@ struct PinyinMethodSettings {
     // PR #88 (owner 2026-12-18): Shift+letter with nothing typed: "english" starts English (as
     // before 1.9) or "capital" types the capital letter. Neither opens an empty candidate window.
     std::string shift_letter = "english";
+    // Issue #96: what Tab does while candidates show: "cycle" goes to the next candidate, "lock" fixes the
+    // highlighted one without committing it (CompositionState::lock).
+    std::string tab_key = "cycle";
 };
 
 // Traditional's zhuyin (注音) settings (ZHUYIN_JYUTPING_DESIGN §7). Select keys are always 1-9.
@@ -83,6 +87,7 @@ struct JyutpingSettings {
     std::vector<std::string> lazy_pairs = {"n_l", "ng_zero", "gw_g", "kw_k", "ng_n", "k_t", "ng_m"};
     bool colloquial_first = false;  // 粵語口語優先
     std::string shift_letter = "english";  // as PinyinMethodSettings::shift_letter
+    std::string tab_key = "cycle";         // as PinyinMethodSettings::tab_key
 };
 
 // A shape-code table method's settings (issue #76, docs/settings-guide.md "码表"). The defaults are
@@ -190,6 +195,9 @@ struct InputMethodsConfig {
     bool methods_loaded = false;
     bool hant_methods_loaded = false;
     int layers_read = 0;  // layers of JSON read so far (the first is the package's)
+
+    // Whether Tab locks in some pinyin method (tab_key "lock"): all the TSF client needs to know.
+    bool any_tab_locks() const;
 };
 
 // Reads one layer of JSON (Config's apply_config_json, after the old keys). Without "methods" in
@@ -236,6 +244,7 @@ std::string_view table_id_of(std::string_view method);
 bool is_table_method(std::string_view method);  // "wubi" or "table:<id>"
 // An id an imported table can have: 1-64 of a-z, 0-9 and _, not a built-in table's.
 bool valid_table_id(std::string_view id);
+bool is_builtin_table_id(std::string_view id);  // cangjie5, ... (kBuiltinTableIds)
 // A new imported table's id from its file name ("Tiger Code.dict.yaml" -> "tiger_code"): lower
 // case, a-z / 0-9 / _ only (other characters become _), "table" when nothing is left, a number
 // added when `taken` (or a built-in table) has it. Never changed afterwards.
@@ -275,7 +284,8 @@ const std::vector<std::string>& builtin_methods(Language language);
 uint16_t fuzzy_groups_of(const nlohmann::json& names);
 nlohmann::json fuzzy_group_names(uint16_t groups);
 void normalize_aux_code_values(std::string& scheme, std::string& key, std::string& match);
-// Issue #93: the gather key is "/" or "`" and never the lead key `key` (the other one then).
+// Issue #93: the gather key is "/", "`" or "," (#97) and never the lead key `key` (then the other of
+// "/" and "`").
 void normalize_aux_gather_key(const std::string& key, std::string& gather);
 
 } // namespace cxxime

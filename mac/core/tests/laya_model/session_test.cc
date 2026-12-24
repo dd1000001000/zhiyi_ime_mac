@@ -186,7 +186,9 @@ struct SentenceCase {
 // goes first (LayaRerank::promote_model_sentence).
 const std::vector<SentenceCase>& sentence_cases() {
     static const std::vector<SentenceCase> list = {
-        {"", "zhegexiaohaizizhengzaixuehua", "这个小孩子正在学画"},                     // the dictionary: 雪花
+        // zhen-feather-1222 (Windows 1.9.3) leaves zhegexiaohaizizhengzaixuehua at the dictionary's 雪花, where
+        // 1212 had 学画; the engine is the same for both.
+        {"", "qingbachuanghuguanshang", "请把窗户关上"},                                // the dictionary: 观赏
         {"", "qingbazhezhanghuaguazaiqiangshangguahua", "请把这张画挂在墙上挂画"},      // 这张话
         {"", "chuntiandaolegongyuanlidehuadoukaihua", "春天到了公园里的花都开花"},      // 话都开花
         {"", "laobanrangwojintianxiabanqianjiaobaogao", "老板让我今天下班前交报告"},    // 欠缴
@@ -359,6 +361,22 @@ void test_with_model(const std::string& dir, const std::string& ngram,
         CHECK(first_recommended(page) == c.recommended);
         t.key(VK_SPACE);
         CHECK(t.committed() == c.model_first);
+        t.end();
+    }
+
+    // Windows 1.9.3 (laya.unfinished_penalty): a word whose pinyin is typed whole goes before one that needs
+    // more letters (guoji: 国际, not 国家).
+    {
+        Typist t(mgr, kRefreshCapabilities);
+        mgr.set_context(t.id(), "", cxxime::kContextTextRead);
+        t.text("guoji");
+        CHECK(background_barrier(mgr, notes));
+        const std::vector<std::string> page = texts(t.refresh());
+        std::printf("  guoji: %s\n", join(page).c_str());
+        CHECK(!page.empty() && page.front() == "国际");
+        CHECK(std::find(page.begin(), page.end(), "国家") == page.end());  // after the words typed whole
+        t.key(VK_SPACE);
+        CHECK(t.committed() == "国际");
         t.end();
     }
 

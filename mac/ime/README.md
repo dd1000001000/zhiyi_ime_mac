@@ -1,332 +1,150 @@
 # mac/ime: the macOS input method shell
 
-The contract of the shell is the Swift files under `Adapter/` that say "CONTRACT FILE",
-`mac/bridge/ZhiyiBridge.h`, `mac/package/product.env` and this document. "Not checked" marks
-behaviour on a running system that nobody has confirmed.
+The part between macOS and the engine: it takes keys from InputMethodKit (IMK), gives them to the engine as Windows
+virtual keys, and shows the answers in the application and in the candidate window.
+
+This document, `mac/bridge/ZhiyiBridge.h`, `mac/package/product.env` and the Swift files that say "CONTRACT FILE" are the
+shell's contract. Code and tests refer to its headings and to the numbers of its rules: keep them.
+
+| To find | Read |
+|---|---|
+| where things are, how it is built | [Layout](#layout), [Build model](#build-model) |
+| start, exit, which thread | [Thread model](#thread-model) |
+| what happens to a key | [Key model](#key-model), [Translation table](#translation-table), [Default shortcuts](#default-shortcuts-on-macos) |
+| marked text, commits, focus, next words | [Composition model](#composition-model), [Closing without a key](#closing-without-a-key), [Secure input](#secure-input) |
+| the menu and the menu bar | [Menu](#menu), [Menu bar button](#menu-bar-button), [Languages](#languages-and-traditional) |
+| features | [Learning mode](#learning-mode-and-the-offline-translator), [Voice input](#voice-input) |
+| replacing files that are in use | [Dictionary reload and the data folder](#dictionary-reload-and-the-data-folder) |
+| tests | [Tests](#tests), [Key checklists](#key-behaviours-against-the-windows-documentation), [Not checked](#not-checked) |
 
 ## Layout
 
 ```
-mac/bridge/            ObjC++ facade over mac/core + SessionManager
-  ZhiyiBridge.h          contract (pure ObjC, NS_ASSUME_NONNULL, imported by Swift as `ZhiyiBridge`)
-  module.modulemap       `module ZhiyiBridge { header "ZhiyiBridge.h" export * }`
-  check_header.sh        compiles the header from a .m and from Swift 6
-  CMakeLists.txt         zhiyi-bridge (static) and zhiyi-bridge-bundle (one merged .a); *.mm collected
-  *.mm, private *.h      the implementation
+mac/bridge/            Objective-C++ facade over the engine (its README)
+mac/candidate/         the candidate window: Layout/ (pure) and AppKit/ (its README)
+mac/package/           identity (product.env), app bundle, installer (its README)
 mac/ime/
-  Adapter/               pure Swift: no AppKit, no InputMethodKit, no ZhiyiBridge import
-    BridgeSession.swift    contract: the engine as Swift values + `@MainActor protocol BridgeSession`
-    TextClient.swift       contract: the application's text input + `MarkedText`
-    CandidateWindow.swift  contract: the candidate window and the state indicator
-    KeyMap.swift           contract + table: NSEvent key codes / flags -> Windows VK, modifier events
-    InputAdapter.swift     the adapter; its public surface is part of the contract
-    MenuBarIndicator.swift the menu bar button and what it needs of the system ("Menu bar button")
-    (more files)           composition state, marked text builder, context reader, ...
-  App/                   AppKit + InputMethodKit + ZhiyiBridge
-    main.swift, AppDelegate.swift, ServiceHost.swift, ZhiyiInputController.swift,
-    IMKTextClient.swift (TextClient), BridgeBackedSession.swift (BridgeSession over ZYBSession),
-    PanelCandidateWindow.swift, PanelStatusIndicator.swift, Menu.swift, Settings.swift (runtime JSON
-    -> AdapterSettings, CandidateStyle), StartFailureAlert.swift, MenuBar.swift, Log.swift
-  Tests/                 fake-client tests, two independent suites over the same Adapter/:
-                         Tests/ (build_and_test.sh: KeyDown/Modifier/Composition/Lifecycle/..., a
-                         model engine and a differential fuzz test) and Tests/Scenario/ (its own
-                         build_and_test.sh: scripted fakes). Run both.
-  README.md, check_contract.sh
-mac/candidate/           Layout/ (pure) and AppKit/ (CandidatePanel)
-mac/package/             the app bundle, the installer and the install scripts
-  product.env            the identity (bundle id, names, support dir): the only place
-  product_env.sh         loader: `get KEY`, `export`
-  Info.plist.template, build_app.sh, dev_install.sh (run by hand, never by a build), pkg scripts,
-  default.mac.json       settings overlay (laya.rank/compose/next_words=false, font PingFang SC, Caps Lock "code")
+  Adapter/             pure Swift: no AppKit, no InputMethodKit, no ZhiyiBridge
+    InputAdapter.swift     the behaviour: keys, composition, focus, voice
+    KeyMap.swift           key codes and flags to Windows virtual keys (contract)
+    ModifierTracker.swift  which modifier went down or up
+    MarkedTextBuilder.swift, ContextReader.swift
+    BridgeSession.swift    the engine as Swift values (contract)
+    TextClient.swift       the application's text input (contract)
+    CandidateWindow.swift  the candidate window and the indicator (contract)
+    MenuBarIndicator.swift, VoiceInput.swift, SystemChange.swift, StartFailure.swift
+    ActiveAdapterRegistry.swift  which adapter owns the window
+  App/                 AppKit, InputMethodKit and the bridge; glue only (App/README.md)
+  Tests/               unit tests, Tests/Scenario/, Tests/headless/, Tests/voice/
+  check_contract.sh    type-checks the contract files and the bridge header
 ```
 
-Build directories are under `build-mac/<name>` (git-ignored). No build or test script installs or
-registers the input method.
+`Adapter/` does not know AppKit so that all behaviour can be tested with a made-up client, engine and window. New behaviour
+belongs there, not in `App/`.
 
 ## Build model
 
-* Toolchain: `xcrun --sdk macosx`, deployment target 14.0, arm64, `/usr/bin/cc`, `/usr/bin/c++`
-  (`-DCMAKE_C_COMPILER=/usr/bin/cc -DCMAKE_CXX_COMPILER=/usr/bin/c++ -DCMAKE_OSX_SYSROOT=macosx
-  -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0`). Never the Homebrew LLVM on PATH.
-* Step 1, CMake (`build-mac/<name>`): target `zhiyi-bridge-bundle` makes
-  `<build>/libzhiyi-bridge-bundle.a`: the bridge objects plus the engine, shared, platform, session,
-  ipc-protocol, sqlite3 and miniz archives merged with `libtool -static`. It is what the Swift link
-  needs and nothing else (system libraries are not in it).
-* Step 2, plain swiftc, no Xcode project:
-  ```
-  xcrun --sdk macosx swiftc -swift-version 6 -target arm64-apple-macos14.0 -sdk $SDK \
-      -module-name ZhiyiIME -I mac/bridge \
-      mac/ime/Adapter/*.swift mac/ime/App/*.swift \
-      mac/candidate/Sources/Layout/*.swift mac/candidate/Sources/AppKit/*.swift \
-      <build>/libzhiyi-bridge-bundle.a -Xlinker -lc++ \
-      -framework Cocoa -framework InputMethodKit -framework Carbon -framework Foundation -framework Security \
-      -o <app>/Contents/MacOS/<PRODUCT_NAME>
-  ```
-  `-I mac/bridge` is how `import ZhiyiBridge` is found (the module map). The `App/` main file is
-  `main.swift` (top-level code); everything is one module, in Swift 6 mode (`-warnings-as-errors`
-  in tests and CI).
-* Tests: `Adapter/*.swift` + `mac/candidate/Sources/Layout/*.swift` + `Tests/*.swift` compile into
-  one command line executable with no AppKit, no bridge, no library (`mac/ime/Tests/build_and_test.sh`,
-  modelled on `mac/candidate/build_and_test.sh`). Local tests in the git-ignored `test/mac/ime/` are
-  compiled in when present.
-* Contract check: `mac/ime/check_contract.sh` type-checks the contract files (Swift 6,
-  warnings are errors) and runs `mac/bridge/check_header.sh`.
-* Data: the dictionaries are generated by `scripts/prepare_dictionary_bundle.py` (see
-  `mac/core/tests/prepare_test_data.cmake`, which is the recipe) and copied together with
-  `default.json`, `punctuation.json`, `english.words.tsv`, `uv_chars.tsv`, `themes.json`, the
-  `ui.*.json` files and the package overlay into `<app>/Contents/Resources/data/`. The app passes
-  that folder as `dataDirectory`. `default.mac.json` (laya off, font PingFang SC, Caps Lock "code") replaces the
-  `default.json` of the bundle at packaging time, not at run time.
-* ZHIYI_HOME: an environment variable, read by `platform/macos/paths.cc` and
-  `+[ZYBService defaultUserDataDirectoryNamed:]`. When set it REPLACES the home directory for the
-  user data folder (`$ZHIYI_HOME/Library/Application Support/<APP_SUPPORT_DIR>/`). It exists for
-  tests, `--selftest` and headless runs. It never moves the dictionaries (they are in the app) and
-  an installed input method launched by the system does not have it. Set `ZHIYI_HOME`, `HOME` and
-  `TMPDIR` to a temporary directory for every test and every run by hand.
-* Identity: `mac/package/product.env`. The app reads `ZhiyiAppSupportDir` and `ZhiyiDataSubdir`
-  from its Info.plist (written by `build_app.sh` from the same file); nothing in Swift or C++
-  spells the dev names. The `CHANNEL` line stays `dev`; the release identity is asked for by name
-  (`mac/release/build_release.sh --channel release`, or `ZHIYI_CHANNEL=release` in the
-  environment).
-* Control channel (the settings program): `build_app.sh` also writes `ZhiyiControlChannel`
-  (product.env `CHANNEL`) and checks it after the build. `ProductIdentity.controlChannel` reads it;
-  only the input method itself (`main.swift` -> `LaunchOptions.controlChannel` ->
-  `ServiceHost.controlChannel`) passes it to `ZYBServiceConfiguration.controlChannel`, so the
-  bridge serves `zhiyi-<channel>.sock` in the user's temporary folder (mac/bridge/README.md). The
-  self-tests, the lifecycle child and `--headless-typing` leave it empty and bind no socket.
-  Proven: a missing key, an unfilled or wrong value (build_app.sh check) and a key that is not read
-  (`--selftest`: "control channel ... from the Info.plist"). No automated test covers that
-  main.swift, AppDelegate and ServiceHost pass the value on, or that the settings program reaches
-  the running input method (that needs the input method running as such, with its IMKServer).
+`mac/package/build_app.sh` builds the app ([docs/macos/build.md](../../docs/macos/build.md)). What it does:
+
+1. **CMake** builds the target `zhiyi-bridge-bundle`: `<build>/libzhiyi-bridge-bundle.a`, one archive with the bridge, the engine and all
+   they need. Compilers are `/usr/bin/cc` and `/usr/bin/c++`, never an LLVM from `PATH`; deployment target 14.0, arm64.
+2. **One `swiftc` call**, no Xcode project, in Swift 6 mode with warnings as errors: `Adapter/*.swift`, `App/*.swift` and
+   `mac/candidate/Sources/*/*.swift` are one module, linked with the archive. `-I mac/bridge` is how `import ZhiyiBridge` is found.
+3. **The bundle**: dictionaries and settings go to `Contents/Resources/<data>/`. `mac/package/default.mac.json` is laid over
+   `data/default.json` when packaging, not at run time.
+
+* **Identity.** Names and identifiers are only in `mac/package/product.env`; the app reads them from its `Info.plist`. Nothing in Swift or C++
+  spells them.
+* **`ZHIYI_HOME`** replaces the home folder for the user data. It is for tests and runs by hand; an input method started by the system does
+  not have it. Set `ZHIYI_HOME`, `HOME` and `TMPDIR` to a scratch folder for every run by hand.
+* **Control channel.** Only the running input method passes `ZhiyiControlChannel` to the bridge, which then serves the settings program
+  ([mac/bridge/README.md](../bridge/README.md)). Self-tests and `--headless-typing` bind no socket.
 
 ## Thread model
 
-* Everything that touches the engine or AppKit is the main thread: IMK delivers `handle(_:client:)`,
-  `activateServer`, `commitComposition` and the menu on the main thread, and the bridge classes are
-  `@MainActor` (`NS_SWIFT_UI_ACTOR`). One call at a time. `Adapter/` is `@MainActor` throughout.
-* No key handler waits for a reload, a settings write or a disk write (`SessionManager` "Threads on
-  macOS": main-thread calls never take `reload_mutex_`). The only long calls are `start` (loads the
-  dictionaries, some hundred ms) and `stop` (flushes learning, waits for a reload that runs, fsync):
-  both from the app lifecycle, never from a key handler.
-* Background threads are all inside the service (the save worker every second, the dictionary
-  monitor, the phrase watcher, log maintenance, the settings writer; with `backgroundRefresh` the
-  continuation workers). Their notifications reach Swift only through `candidatesDidChange` and
-  `configDidChange`, which the bridge hops to the main queue; they are never called from inside
-  another call of the same object. The shell never creates a thread of its own.
-* `configDidChange(json)` -> the App reparses `AdapterSettings`, `CandidateStyle` and the menu
-  language, and calls `window` restyle. Nothing is cached across it.
-* `enqueueConfigPatch` and `runtimeConfigJSON` are the two any-thread calls; the menu uses the first.
-* Lifecycle order, as `ServerApp::initialize` / `finalize` (`ServiceHost`):
-  1. `main.swift`: if the argument is `--register`, register with TIS and exit; if
-     `--selftest`, run the self test and exit; otherwise continue.
-  2. `NSApplication`, delegate; `applicationDidFinishLaunching`: read identity from Info.plist,
-     `ZYBService.start(configuration:)` (data dir from the bundle, user dir from
-     `defaultUserDataDirectory(named:)`, `runsBackgroundWorkers = true`, `backgroundRefresh =
-     true`: the continuation and next-words workers, as zhiyi-server always runs them), set `configDidChange`, THEN create the `IMKServer` with
-     `InputMethodConnectionName` from Info.plist. A failed start is logged (`os_log`, no typed text)
-     and the `IMKServer` is still created: the session factory answers nil, every key passes
-     through to the application, and the indicator shows once "知意未能启动" / "Zhiyi failed to
-     start". The process does not exit and does not loop. The failure is not final: the next
-     session request after `ServiceHost.retryInterval` (10 s; never on every key, a start takes some
-     hundred milliseconds) starts the engine again, says "failed to start" again when it fails, and
-     typing works from the first request after it succeeds (the data folder may have been missing or
-     half copied at launch). The settings and themes are loaded when that start succeeds.
-     The caret notice gives no reason, so a failed start also shows the box of the Windows server
-     (`ServerApp::initialize`): the step that failed, the files and folders it read and, for a
-     settings file, the error code (`Adapter/StartFailure.swift`; the bridge puts them into the
-     NSError, `ZYBStartStepErrorKey` / `ZYBStartPathsErrorKey`; the paths are never logged). It is a
-     system notice (`CFUserNotification`, which returns at once, so keys keep passing through). For a
-     failure Windows has no box for (the step `other`) the notice is the bridge's sentence, on a
-     Chinese system its translation (`StartFailure.chinese(reason:)`; a sentence with none follows a
-     Chinese line). It is
-     said once: again only for another reason, or after a start that worked. Only `main.swift` turns
-     it on (`LaunchOptions.showStartFailure`), so no self-test shows it. Not checked: its look on a
-     running system. Two boxes of Windows have no counterpart: "Failed to start config control
-     server." (here a control channel that does not open is only logged, and typing goes on) and
-     "Failed to start IPC server." (there is no pipe).
-  3. SIGTERM / SIGINT: a `DispatchSource` signal source on the main queue calls `NSApp.terminate`.
-  4. `applicationShouldTerminate`: take the menu bar button away, close all adapters (`close()`),
-     `ZYBService.stop()`, reply `.terminateNow`. `stop` is idempotent and blocks; that is intended.
-* No `NSEvent` monitor and no CGEventTap, and no Accessibility or Input Monitoring permission. Keys
-  come from IMK alone; what happens without a key is seen by asking the client and by NSWorkspace's
-  notices ("Closing without a key"). The menu bar button asks for the state of the Caps Lock a few
-  times a second ("Menu bar button"), which needs no permission either.
+* **Everything that touches the engine or AppKit is on the main thread.** `Adapter/` and the bridge classes are `@MainActor`.
+  `enqueueConfigPatch` and `runtimeConfigJSON` are the two calls allowed from any thread.
+* **No key handler waits** for a reload, a settings write or a disk write. The long calls are the service's `start` (some hundred
+  milliseconds) and `stop`, both made by the app's lifecycle.
+* Background threads are all inside the service. They reach Swift only through `candidatesDidChange` and `configDidChange`, on the main
+  queue, never from inside another call.
+* After `configDidChange` the app reads all settings again; nothing is cached across it.
+
+**Start.** `applicationDidFinishLaunching` starts the service, then creates the `IMKServer`. When the start fails:
+
+* the `IMKServer` is still created and every key passes to the application;
+* the indicator says once that Zhiyi failed to start, and a system notice names the step, the files and the error code
+  (`Adapter/StartFailure.swift`). Paths are shown, never logged;
+* the next session request after 10 s (`ServiceHost.retryInterval`) tries again. The data folder may have been missing or half copied.
+
+**Exit.** SIGTERM and SIGINT call `NSApp.terminate`. `applicationShouldTerminate` takes the menu bar button away, closes the adapters and
+stops the service, which blocks until everything is saved. How the process may end is in [App/README.md](App/README.md).
+
+**Permissions.** No event monitor, no event tap, no Accessibility or Input Monitoring permission. Keys come from IMK alone.
 
 ## Key model
 
-IMK delivers `keyDown` and `flagsChanged` to `handle(_:client:)` (`recognizedEvents` returns
-`keyDown | flagsChanged`, which also turns off IMK's own commit-on-click: see Composition model).
-There is no key-up. The controller converts the event and calls the adapter:
+IMK delivers `keyDown` and `flagsChanged`, never a key up. At `activateServer` the controller asks the client for the
+`com.apple.keylayout.ABC` layout, so that characters match positions. The controller only converts the event; the adapter decides.
 
-* `keyDown` -> `adapter.handleKeyDown(KeyInput(keyCode, flags: ModifierFlags(rawValue:
-  event.modifierFlags.rawValue), isRepeat: event.isARepeat), client:)`, returns its Bool.
-* `flagsChanged` -> `adapter.handleFlagsChanged(ModifierEvent(...))`; the controller returns what
-  the adapter returns (false).
-* The controller asks the client for the `com.apple.keylayout.ABC` layout at `activateServer`
-  (`overrideKeyboard(withKeyboardNamed:)`), so that characters match positions.
+`handleKeyDown` works in this order. "Pass" means that the application gets the key (`false`).
 
-`handleKeyDown`, in this order (every step before the engine is a pass-through, `false`):
+1. **Rebind** to this client; the adapter that was active before yields.
+2. **Secure input**: an open composition is dropped, not committed; next words close; pass. The engine gets no key.
+3. **Stale composition** check (Composition model 5). Next words shown at a selection that has moved are closed.
+4. **Command** in the flags: an open composition is committed (the highlighted candidate, not the letters); next words close; a pending
+   tap is cancelled; pass. The engine has no Command bit.
+5. **A key with no virtual key** (keypad =, Fn, Eisu, Kana, unknown): the same as 4. Without the commit the application's own text would
+   replace the marked text while the engine keeps a composition nobody sees. For a key that goes on, the context is sent now (Composition
+   model 8).
+6. **Key up first.** For a new press, send the key's *up* and then its *down*; for an auto-repeat only the down. The engine tells a held key
+   from a new press by the up in between, and a non-modifier key up cancels a pending Shift or Control tap. An up sent *after* the down
+   would break the repeat guard. The engine uses the same rule to stop a held Backspace where the pinyin ends, so that it does not eat the
+   text before it.
+7. **Key down**, with the modifiers (Option is the engine's Alt; the Caps Lock state is on every key), whether the window is visible, how
+   many candidates it shows, whether it draws the expanded panel, and the text around the caret when wanted (below).
+8. **`invalidSession`**: drop the marked text, make a new session and send the key again, once.
+9. **Apply the answer** and return whether it was eaten. `.toggleShape` and `.togglePunct` count as eaten: the engine has switched
+   already, so do not switch again. A key that fails while text is marked is eaten too, because Return or Space reaching the application
+   would send the wrong thing; Esc still ends the composition.
+10. **Indicator**: when the language or Caps Lock differs from the last answer, show 中, 英, 繁 or 大写 by the caret for about 0.8 s.
 
-1. Rebind: `bind(client)` (registry claim; the previous active adapter yields).
-2. Secure input (`client.isSecureInputActive`): if composing, DROP it (`clearComposition`, the marked
-   text removed; not committed: the client may be a password field by now, and a commit would insert
-   the text there and make the engine learn it); next words shown or awaited are closed
-   (Composition model 9); return false. The engine gets no key (see Secure input).
-3. Stale composition check (Composition model 5; the same check runs at every other entry point).
-   Next words shown at a selection that moved since are closed; the key goes on.
-4. `flags` contains Command: if composing, end it as `commitComposition` does (the engine commits the highlighted candidate, not the letters);
-   next words are closed; cancel a pending tap (below); return false. The engine has no Command bit.
-   It is told later that a key passed ("A key the engine did not see", below).
-5. `KeyMap.virtualKey(forKeyCode:)` nil (keypad =, Fn, Eisu, Kana, context menu, unknown): if
-   composing, commit it as `commitComposition` does (commit before letting through any
-   combination we do not handle; otherwise the application's insertText replaces the marked text and
-   the engine keeps a composition nobody shows); next words are closed; cancel a pending tap; return
-   false. The key never reaches the engine, which is told later that a key passed (below).
-   Then, for a key that goes on: while next words are awaited (none shown), a main-row digit or Esc
-   first makes the engine forget words it may already hold (`clearComposition`, before an
-   auto-repeat `commitComposition`; Composition model 9, "the notification comes late"); the context is sent (Composition model 8) and next words
-   still awaited are no longer awaited (the engine drops them at this key).
-6. Not a repeat: send `EngineKey(vk, mods, isKeyUp: true)` first and apply its answer (usually
-   nothing; it may carry a commit). A repeat (`isRepeat`) sends only the key down. The key-up goes
-   first and never after, because the engine tells a held key from a new press by the key-up in
-   between (`handled_shortcut_key_`) and a key-up after the key down would break the repeat guard;
-   and because a non-modifier key code (key-up included) is what cancels a pending Shift / Ctrl
-   tap, which is wanted here. The same key-up ends a held Backspace or Forward Delete at the end of
-   the pinyin (Windows 1.8.2): the press that empties the composition makes the engine eat that
-   key's repeats (`INPUT_MODE_SHORTCUT_HANDLED`, eaten), so they do not delete the text before it;
-   a new press sends its key-up first and goes to the application. Nothing in the adapter does
-   this beyond this step (`PanelTests`, base checklist group 11).
-7. Send the key down: `EngineKey(vk, mods, isKeyUp: false, candidateWindowVisible: window.isVisible,
-   visibleCandidateCount: window.displayedCandidateCount, wasComposing: isComposing, caret:,
-   expandSupported: window.supportsExpandedPanel)`, with
-   `mods = KeyMap.engineModifiers(for: flags)` (Shift, Control, Option as Alt, Caps Lock as the
-   lock state; the lock bit is on every key). `expandSupported` (Windows 1.8.3, issue #69) says the
-   window draws the expanded panel; it is a fixed property of the window, not of what it shows (the
-   count is 0 before the window first shows), and only key downs carry it: the key-up of step 6,
-   `VK.noKey` and the voice codes never do. The engine decides the rest (`style.layout` horizontal
-   and `style.expand_on_down`). While the panel is open `displayedCandidateCount` stays the bar's
-   own count (`layout.row0Count`), which the engine takes as the visible count. `caret` is what
-   the engine needs around the caret ("Auto pair and the space before an English word", below).
-8. `status == .invalidSession`: drop the adapter's own marked text (`clearMarkedText`, hide the
-   window), make a new session from the factory, send the key again, once. Factory nil: return false.
-9. Apply the answer (Composition model) and return `eaten`, or true when `result` is `.toggleShape`
-   or `.togglePunct` (the engine switched already; the key must not reach the application; the
-   adapter never calls `toggleFullShape` / `togglePunctuation` for a key: that would switch back).
-   `processFailed` while composing is already `eaten` in the answer. A failure the bridge answers
-   itself (a swallowed C++ exception: `processFailed` with `eaten` false) is eaten too while marked
-   text is open, because Return or Space reaching the application with the composition still shown
-   sends or types the wrong thing; Esc still ends the composition (`clearComposition`), so that a key
-   that always fails cannot trap the user. With nothing composing the key goes to the application.
-10. State indicator: when `imeStatus.chineseMode` or `capsLock` differs from the last status the
-    adapter saw (any answer), show "中" / "英" / "大写" by the caret for about 0.8 s. The first
-    status seen after activation is stored without showing.
+**A key the engine did not see.** The engine takes back what a commit taught when the next key is Backspace. After a key of steps 4 or 5,
+or a press of Command alone (a menu shortcut sends no `keyDown`), the adapter sends one `VK.noKey` before the next key, so that Backspace
+after Cmd+A does not count as "the next key". While next words are shown it waits one key longer for a digit, Esc, an arrow or Space.
+Command pressed alone also keeps what was learned, because it looks like a menu shortcut.
 
-A key the engine did not see (`InputAdapter.tellEngineAKeyPassed`). What a commit taught is taken
-back when the next key is Backspace, and kept after any other key; the same key ends "a period right
-after a number is a decimal point" (`engine.cc`, `Engine::process_key`). The Windows text service
-gives the engine every shortcut, so Ctrl+A, then Backspace, keeps what was learned. Here the adapter
-remembers a key of steps 4 and 5, and a press of Command (a shortcut of the application's menu
-sends no `keyDown` to IMK), and before the next key it sends one key down of `VK.noKey` with the
-state of the lock. Nothing is called at the shortcut itself. Not sent while composing. Before a
-digit, Esc, an arrow key or Space while next words are up (issue #87: the arrow keys move a
-highlight over them, Space types it, while the window shows them) it waits for the key after: the
-session may answer those
-without the engine (a pick, Esc closing the words), which would then still not know of the shortcut;
-a digit that was not taken did reach the engine, so nothing is sent after it. A later commit forgets
-it. One difference follows: Command
-pressed and released alone also keeps what was learned (on Windows a modifier alone decides
-nothing), because it cannot be told from a menu shortcut.
+**Modifiers** (`handleFlagsChanged`). Shift, Control and Option changes go to the engine as key downs and ups; it recognizes a tap itself.
+Always returns `false`.
 
-`handleFlagsChanged(event)`: `change = KeyMap.modifierKeyChange(keyCode:flags:previous:)` with the
-tracker's `previous` flags; store `flags` as the new previous. nil: return false. Secure input:
-return false (previous is still updated). A Command change, and any Shift / Control / Option change
-while Command is down, only cancels a pending tap and is not sent (a Command key going down also
-counts as a key that passed, above; the engine cannot see Command, so
-Cmd+Shift+<shortcut> taken by the menu or the system, where no keyDown arrives, would end as a lone
-Shift tap and switch Chinese / English; the down of a withheld key and its up are both withheld).
-Otherwise send one engine key:
-`EngineKey(change.virtualKey, mods = engineModifiers(flags after the event), isKeyUp: !change.isDown)`
-for Shift, Control, Option; for Caps Lock one key down `VK_CAPITAL` with the lock bit after the
-event for EVERY change of the lock (macOS sends one event per change; the engine toggles on the
-key down; the key up is never sent), the same as the Windows event. Apply the answer as it is (not
-leniently: a switch key or Caps Lock bound to "clear" resets a composition and commits nothing; an answer that said "composing: false" and was
-skipped would leave marked text the engine no longer has). A switch that commits ends the composition
-by inserting the typed letters. Always return false. The tap itself (down, up with no non-modifier
-key code in between) is recognised inside the engine (`AsciiComposer`), which has no clock; the
-shell adds limits of its own (below). Shift down while a letter is typed and released after it
-is a combination, not a tap, because the letter's key-up (step 6) comes in between.
+* Changes made while Command is down are withheld, down and up. Otherwise Cmd+Shift+something taken by the menu would look like a lone
+  Shift tap and switch the language.
+* Caps Lock is sent as one key *down* for every change of the lock. The answer is applied in full, also when it ends the composition.
+* **Tap limits.** The engine has no clock, so the shell adds two rules: a press longer than 0.5 s, or one during which the selection moved
+  (Shift+click), is no tap. There is no timer; the check happens at the release.
+* **Cancelling a tap** is a key up of `VK.noKey`. It is sent at activation and deactivation, a Command change, a key with no virtual key,
+  the tap limits, and a selection moved under a composition.
 
-Tap limits (the shell's, `InputAdapter.trackTap`): a first Shift / Control / Option going down
-records the time (an injectable clock, `InputAdapter.tapTimeLimit` = 0.5 s) and the selection; its
-up cancels the tap first when it came later than the limit or the selection moved meanwhile
-(Shift+click and Shift+drag extend a selection; an application that does not report its selection
-gets only the time limit). There is no timer: the check happens at the up.
+**Character movement.** Option+Left and Option+Right go to the engine as its Ctrl+Left and Ctrl+Right while full pinyin, shuangpin or 粵拼 is
+typed (`KeyMap.characterMoveModifiers`). On a Mac Option moves by words, and Ctrl+arrow switches Spaces.
 
-Cancelling a tap: send `EngineKey(VK.noKey, isKeyUp: true)` (a non-modifier key-up the engine
-ignores otherwise). Done when: activation, `yieldFocus`, `deactivate`, a Command change or
-combination, a key with no engine code, the tap limits above, the selection moved under a
-composition (stale check). Only when a modifier is currently considered
-down in the tracker. After it the tracker's previous flags are the current ones.
+**The expanded panel** (`style.layout` horizontal with `style.expand_on_down`): its keys are all the engine's. The window gets the engine's
+view with every answer and calls back with `globalCandidateClicked(index:)` and `expandedPanelAction(_:)`.
 
-The expanded panel (Windows 1.8.3, issue #69). With `style.layout` horizontal and
-`style.expand_on_down` on, Down opens a grid under the bar. Its keys (Up and Down by row, Left /
-Right / Tab / Shift+Tab by cell, PageUp / PageDown / `-` / `=` by row, a digit in the highlighted
-row, Space and Return, the first Esc closes it, a punctuation key commits the highlight with its
-symbol) are all the engine's: KeyMap gives them as ever and the adapter has no rule of its own.
-Every composing answer carries the engine's view of the panel (`KeyOutput.expanded`), and the
-window gets it with the page (`CandidateWindowContent.expanded`; nil when the panel is off for the
-session and closed, and never for next words). A move inside the panel leaves the marked text as
-it is and still updates the window, because `apply` updates the window for every answer but the
-lenient key-up of step 6 (that key-up carries the same view, so it never draws the panel closed).
-The window calls back: a click on a cell of the bar is `candidateClicked(index:)` as ever; a click
-on a cell of the grid is `globalCandidateClicked(index:)` (`selectGlobalCandidate(index:revision:)`
-with the shown revision; `staleCandidate` shows the engine's page; never while next words are
-shown; a commit by it brings no next words); the button and the wheel are
-`expandedPanelAction(_:)` (`open`, `close`, `stepNext`, `stepPrevious`, with the window's state;
-a refusal changes nothing). The session answers in this process at once, so the page and the view
-of one answer always belong together: the Windows checks of a late view (`candidate_revision`)
-have nothing to do here.
+**Text around the caret** (`EngineKey.caret`). Nothing is read in secure input or in a terminal.
 
-Auto pair and the space before an English word (Windows 1.8.3). The engine decides both; the
-adapter tells it what is around the caret (`EngineKey.caret`, a `CaretText`) and moves the caret
-when the answer says so:
+* *Auto pair* (`punctuation.auto_pair`): a key that types a symbol sends the characters before and after the caret, and the answer may
+  move the caret. IMK cannot set the selection, so the adapter inserts an empty text where the caret must go and checks the result. In an
+  application where that does not work, nothing is paired. It is tried once per application, at the first symbol key with nothing composed.
+  Backspace right after a pair deletes both halves.
+* *Space before an English word* (`engine.auto_space`): the letter that starts a composition sends the character before the selection.
 
-* `punctuation.auto_pair` (issue #63; `ZYBService.autoPairWanted`): a key that types a symbol
-  (`InputAdapter.typesSymbol`: the punctuation keys, VK 0xBA-0xC0, 0xDB-0xDF and 0xE2, and Shift
-  with a main-row digit; never with Control or Option, never the keypad) sends the UTF-16 unit
-  before and after the caret, or around the marked text while composing (0 at either end of the
-  text, and for U+FFFC and U+FFFD). Nothing is read with text selected, in secure input, in a
-  terminal (`ContextReader.mayReadText`) or when the application does not give the text. The
-  answer may move the caret (`KeyOutput.caretShift`: 1 steps over a closing symbol, a negative
-  shift puts the caret inside the commit). No IMKTextInput call sets the selection, so the adapter
-  inserts an empty text with an empty replacement range where the caret must go
-  (`TextClient.moveCaret`) and checks the selection afterwards. An application where that does not
-  move the caret must not get a pair it cannot step into, so the move is tried once per
-  application (bundle identifier), with nothing composed and nothing selected, by moving one unit
-  back and forth at its first symbol key (`ActiveAdapterRegistry.caretMoves`; in an empty input box,
-  with nothing to move over, the first pair is let through and its own move is the try). Until then, while
-  composing in it, and when the try failed, nothing is read and the engine pairs nothing; a move
-  that fails later marks the application the same way. Right after a pair was typed with the caret
-  between its halves, a plain Backspace (no Control, Option or Command; nothing composed; the same
-  input box; the caret still between them) deletes both without asking the engine; any other key,
-  a modifier going down (not the release of the Shift that typed the pair), a click on the window
-  or another input box forgets the pair. While composing in an application not tried yet nothing
-  is paired (`nihao<` gives `你好《`): moving the caret would disturb the marked text.
-* `engine.auto_space` with English in `learning.space_languages` (`ZYBService.caretBeforeWanted`):
-  the letter A-Z that starts a composition in Chinese mode (no Control or Option) sends the
-  character before the selection (`beforeOnly`; a surrogate pair joined; 0 at the start, for
-  U+FFFC and U+FFFD and for a lone half), from the text read for the model when it was read with a
-  nonzero length, else read alone. With text selected it is the character before the selection
-  (Windows sends it only when it came from the model's read; the word replaces the selection, so
-  the character before the selection is the one beside the word). Nothing in secure input or a
-  terminal, nothing on the key-up.
+**Caps Lock.** The input method declares `TICapsLockLanguageSwitchCapable`. With the system setting that switches to ABC with Caps Lock, a tap
+changes the input source and only a long press locks capitals, as in Apple's Pinyin.
 
-Caps Lock also: the input method declares `TICapsLockLanguageSwitchCapable` (Info.plist.template), so with the system
-setting "use Caps Lock to switch to and from ABC" on, a tap changes the input source and only a long press locks
-capitals, as for Apple's Pinyin. What of the tap reaches the input method is not checked; the lock bit on every key
-keeps the engine in step.
+### Translation table
 
-### Translation table (by position, ANSI key codes; the controller never looks at characters)
+By position, with ANSI key codes; the controller never looks at characters.
 
 Letters: A 0, S 1, D 2, F 3, H 4, G 5, Z 6, X 7, C 8, V 9, B 11, Q 12, W 13, E 14, R 15, Y 16,
 T 17, O 31, U 32, I 34, P 35, L 37, J 38, K 40, N 45, M 46 -> 'A'..'Z' (0x41..0x5A) of the letter.
@@ -375,988 +193,339 @@ Number-row keys with Shift (`!` `@`): the engine receives VK '1' with the Shift 
 
 ### Default shortcuts on macOS
 
-The Windows defaults are Ctrl+Space (input style), Ctrl+. (punctuation), Shift+Space (width) and a
-tap of Shift (Chinese / English). On macOS only the first conflicts: Ctrl+Space is the system's
-"Select the previous input source", which the window server takes before IMK delivers anything
-(not checked here). The macOS default of the style key is therefore
-Ctrl+; and the others stay. It is a platform default in the C++ `Config`
-(`engine/include/cxxime/config.h`, `#if defined(__APPLE__)`; the other platforms keep Ctrl+Space),
-not a line of `mac/package/default.mac.json`: `reset_switch_keys` (what a hand-edited or conflicting
-"shortcuts" block falls back to) and everything that starts from `Config{}` take the same default.
-A user config that sets a shortcut keeps it.
+The defaults are in the C++ `Config` (`engine/include/cxxime/config.h`, `#if defined(__APPLE__)`), not in `default.mac.json`, so that a broken
+`shortcuts` block falls back to the same values. Only the style key differs from Windows, because Ctrl+Space is the system's "Select the
+previous input source" and never arrives.
 
-| Action | Default | Config key | Why / notes |
-|---|---|---|---|
-| Chinese / English | tap Shift (left or right; "code": the letters typed so far are committed first) | `ascii_composer.switch_key.Shift_L` / `Shift_R` | The Mac convention. A tap is a Shift down and up with no other key between (limits: Key model) |
-| Capitals (a long press where the system switches input sources with it) | Caps Lock = "code" (`default.mac.json`) | `ascii_composer.switch_key.Caps_Lock` | The letters typed so far are committed first, as Apple's Pinyin does: the same key switches to ABC, which must not drop them. Windows keeps "clear" |
-| Input style cycle (Chinese mode); English word style (English mode) | Ctrl+; | `shortcuts.english_style` | Replaces Ctrl+Space, which macOS takes. No system or Cocoa binding on ; |
-| Chinese / English punctuation | Ctrl+. | `shortcuts.punct_toggle` | No system binding |
-| Full / half width | Shift+Space | `shortcuts.shape_toggle` | No system binding. As on Windows, a Shift still held after a capital letter makes the next space a width toggle |
-| Chinese / English as a combination | none | `shortcuts.ascii_toggle` | |
-| Voice | none | `shortcuts.voice_input` | Only with `voice.enable` in a build with `ZHIYI_VOICE` ("Voice input") |
-| Input method on / off | not used | `shortcuts.activate_ime` | Windows only (`disabled`) |
+| Action | Default | Config key |
+|---|---|---|
+| Next language | tap Shift; the letters typed so far are committed first | `ascii_composer.switch_key.Shift_L` / `Shift_R` |
+| Capitals | Caps Lock = `code` (set in `default.mac.json`): the letters are committed first, so that a switch to ABC does not lose them | `ascii_composer.switch_key.Caps_Lock` |
+| Next input style; in English the word style | Ctrl+; | `shortcuts.english_style` |
+| Chinese / English punctuation | Ctrl+. | `shortcuts.punct_toggle` |
+| Full / half width | Shift+Space | `shortcuts.shape_toggle` |
+| Language as a combination, voice | none | `shortcuts.ascii_toggle`, `shortcuts.voice_input` |
 
-Rules:
+* **Command can never be bound**: the engine has no bit for it.
+* **Option and Control combinations** that are no shortcut go to the application when nothing is typed, and are swallowed while a composition is open.
+  No default uses Option, because it types symbols. Taps of Option and Control do nothing.
+* Ctrl+Space can be set by hand, but works only when the system's own shortcut is off. Also avoid Ctrl+Option+Space, Ctrl+arrows and Ctrl+`.
+* `shortcuts.activate_ime` is for Windows only.
 
-* Command combinations are never consumed. The engine has no Command bit and a `KeyboardShortcut`
-  cannot hold one (the modifier mask is Shift, Control, Alt), so no setting can bind Command. The
-  adapter does not send a key with Command (Key model, step 4), and withholds the Shift / Control /
-  Option changes made while Command is down, so that Cmd+Shift+key is never a lone Shift tap.
-* Option is for typing symbols, and no default uses it (no switch key is set for a tap of Option). The engine
-  rejects every Control or Option combination that is not an explicit shortcut, so Option+key and
-  Control+key reach the application. While a composition is open a rejected key is still swallowed
-  and the composition stays (the Windows rule, `decide_eaten`); with nothing composing it is passed on.
-* A user can set Ctrl+Space by hand (`"english_style": "Ctrl+Space"` is accepted). It works only
-  when the system shortcut "Select the previous input source" is off; otherwise the key never
-  arrives. Other values to avoid, because macOS or applications take them: Ctrl+Option+Space,
-  Ctrl+Left / Right / Up / Down, Ctrl+Shift+anything (Ctrl+Shift combinations are no default of
-  anything), Fn / Globe, and Ctrl+` (terminals and editors).
-* A tap of Control is "noop" (`data/default.json`), and Option has no switch key: neither switches anything.
+Tests: `mac/core/tests/shortcut_defaults_test.cc`, `Tests/KeyMapTests.swift`, `KeyDownTests.swift`, `ModifierTests.swift`.
 
-Tests: `mac/core/tests/shortcut_defaults_test.cc` (the defaults, the fallback, what a user can
-still set), `session_test.cc` "default shortcuts on macOS" (the keys through SessionManager),
-`Tests/KeyMapTests.swift`, `KeyDownTests.swift` and `ModifierTests.swift` (the translation and the
-Command / Shift handling) and `Tests/headless/cases.txt` (`{ctrl+;}`, `{ctrl+space}`, `{alt+a}`).
+## Composition model
 
-## Key behaviours against the Windows documentation
+One adapter's state: `isComposing` (marked text is open), `markedLength` (UTF-16), whether next words are shown or awaited, the last status and
+the client.
 
-The Windows reference is `docs/key-gestures.md`, `docs/ascii-composer.md`, `docs/settings-guide.md`
-and the key handling in `tsf/src/text_service_key.cpp`; the Mac adapter sends every key to the same
-engine (`SessionManager::process_key`), so a key behaves as on Windows unless the adapter changes it
-(Key model). Where a Windows document and `data/default.json` disagree (for example `Shift_R` is
-`set_ascii_mode` in ascii-composer.md and `code` in the file) the checklist follows the code.
-Every row below that says "works" is a case of `Tests/headless/key_checklist.txt`, run through the
-real adapter and the real engine of a built app, and compared with `key_checklist.expected.txt`:
+1. **Marked text is never empty while composing.** When there is nothing to show it is `MarkedText.placeholder` (U+3000), because some
+   applications take Backspace and arrows when there is no marked text.
+2. **An answer is applied in one step**, in this order:
+   a. `commitText`: `insertText`, which also ends the marking;
+   b. composing: `setMarkedText`, skipped when nothing changed;
+   c. no longer composing, and nothing was committed: `clearMarkedText`;
+   d. the window: with candidates or next words it is updated and shown at the marked text's first character (IMK answers the caret rectangle
+      reliably only there), else at an earlier caret, else at the pointer;
+   e. the indicator.
+3. **What the marked text shows.**
+   * `style.preedit_type` `composition` (default): the typed line in runs, `.converted`, `.focused` (thick underline), `.plain`. Aux codes that match
+     nothing are a run of their own, `.error` (dotted red underline, where the application draws it).
+   * `preview`: the converted text and the highlighted candidate; the typed line is shown in the window. Zhuyin always uses `composition`,
+     because its sentence and caret are seen only there.
+   * **Without candidates the composition, its marked text and the window stay**, and the window shows the typed line: a code that matches nothing,
+     letters no candidate has. The window is hidden in two cases only: a `compositionOnly` answer (English begun with Shift+letter, Zhuyin with its list
+     shut), and text that is converted to its end (locked with Tab, nothing typed after it). In both it stays where the marked text would not show the
+     typing: in an application that shows no marked text, and with the placeholder of `preview`.
+   * Line breaks of a phrase are shown as spaces; the commit keeps them.
+4. **Ending the composition from outside.**
+   * `commitComposition` (another input source, deactivation): what the engine highlights is committed; the letters only when there is no candidate.
+   * `cancelComposition`: the marked letters are removed.
+   * `deactivate` and `yieldFocus` (another adapter became active): as `commitComposition`, then the focus is given up.
+   * Because the controller asks for `flagsChanged`, IMK does not commit on a click elsewhere. Rule 5 and
+     [Closing without a key](#closing-without-a-key) replace that.
+5. **Stale composition**: the application changed the text or the caret behind the input method. `isCompositionStale` runs at every entry point:
+   keys, modifiers, activation, commit, clicks, paging, refresh, menu. It is stale when the marked range is gone or has another length, when the
+   selection lies outside it, or when its text is not what was marked.
 
-    mac/ime/Tests/headless/check.sh /path/to/ZhiyiDev.app            # compare every set; --update rewrites
-                                                                     # (translator: "Checks." below)
-    mac/ime/Tests/headless/check.sh /path/to/ZhiyiDev.app --set m6   # group 19, learning mode (below)
-    mac/ime/Tests/headless/check.sh /path/to/ZhiyiDev.app --set m3   # group 18 only (--set base: groups 1-17)
-    mac/ime/Tests/headless/check.sh /path/to/ZhiyiDev.app --set m3 --match 'rq|sj'   # only the cases that match
-    mac/ime/Tests/headless/check_selftest.sh                         # check.sh itself and the fixtures, no app needed
-    mac/ime/Tests/headless/run.sh   /path/to/ZhiyiDev.app            # the older, unasserted run of cases.txt
+   **Applications report these things wrongly or not at all, so each sign counts only where the client has shown that it can be trusted**:
+   * a range only when it was reported right after the first marked text;
+   * the selection only when it differs from the one reported right after the last change (some editors always report the same one, and one
+     chat program reports a selection that grows with the marked text);
+   * the text only when the client gave back exactly what was marked, each time. It is never read in secure input or in a terminal
+     (`ContextReader.terminalBundleIdentifiers`).
 
-`check.sh` runs each case in its own process with an empty user folder (the engine learns what is
-committed, so a shared run would reorder later candidates) and compares text, marked, composing,
-passed and indicator (group 18 also what the window shows: its first candidates, highlight, the row
-labels, "page n/N", the engine's extent and the state of the page buttons, as the window's own layout
-gives them; `HeadlessTyping.swift`). The expected file depends on the bundled dictionary: after a dictionary
-change run `--update` and review the diff. The unit tests of the adapter side are in
-`Tests/KeyDownTests.swift`, `KeyMapTests.swift`, `ModifierTests.swift` and the Scenario suite.
-These runs cannot show the real IMK or the window server; what has not been checked there is listed
-below.
+   Ending it: the engine forgets the composition, nothing is committed or learned, and what is still marked is settled by the first rule that fits:
+   * no marked range: nothing is inserted or removed;
+   * the application rewrote the text itself: that text stays as ordinary text;
+   * the length is what was marked: the letters *this adapter* marked become ordinary text. In secure input and for `cancelComposition` they are
+     removed instead;
+   * anything else: nothing is touched.
 
-**How many cases.** `key_checklist.txt` has 290 lines that are neither empty nor comments; 272 of
-them are cases and 18 are `@config` directives (a directive changes the user settings of the cases
-after it and is not a case). `key_checklist.expected.txt` has one line per case, 272, and `check.sh`
-prints the number of cases it ran ("272 base key cases match"). Six of the 272 are the same line
-typed again under another heading or another setting (`nihao,`, `nihao{shift+1}`, `Hello{esc}`,
-`{shift}{shift+space}a`, and the two Caps Lock cases that run again with the interface in English),
-so 266 are different. `check.sh` pins `ui.language` to `zh-CN` for every case (a case's own `@config`
-may override it): the Caps Lock indicator is "大写" or "Caps" by the interface language, which
-`auto` takes from the machine that runs the check. The same count for group 18 is printed as "N m3 key cases". A run in which
-no case ran (a `--match` that selects nothing, a mistyped pattern) fails with exit status 1
-instead of looking green; `check_selftest.sh` proves that, the other exit statuses and the
-`--match` filter with a stand-in app that answers from the expected file.
+   The adapter lets go of the composition before it calls the client, so a call back from inside `insertText` finds nothing to end twice.
+6. **Focus.** `activate` claims the registry, makes a session when needed (`ServiceHost.clientCapabilities`), calls `focusIn` and forgets the window's
+   placement. Applications that never call `activateServer` work because every key rebinds.
+7. **Clicks and paging.** A click sends the index and the revision of the page shown; `staleCandidate` shows the engine's page and picks nothing.
+   The page buttons send Page Up and Page Down as keys.
+8. **The input box and its text.** Every key, modifier, voice key and menu command first asks whether secure input is on, whatever is switched on
+   and in every language. A password field is reported to the engine once as private, without its text, and the first key after it lifts that.
+   Before a key that may start text input, with nothing composed, at most `contextReadUnits` UTF-16 units before the caret are read (256 with the
+   shipped settings, never more than 1024). With 0 units nothing is read and the box is reported with an empty text. Never in secure input or in a
+   terminal.
+   `EngineKey.typedMayBeLogged` is true only when the box was asked for this word and is not private: only then may the diagnostic log
+   (`diagnostics.trace_mode`) hold the code. `Log.geometry` writes nothing in secure input.
+9. **Next words** (`laya.next_words`, [docs/next-words.md](../../docs/next-words.md)). The engine computes them on a worker and tells the shell later:
+   * after a commit by a key, or a picked next word, the adapter *awaits* them; `candidatesDidChange` then brings the page. Commits from
+     `commitComposition`, the menu or a click on a candidate bring none;
+   * the page is shown by the caret without marked text. The keys are the engine's: digits pick, arrows and Space when highlighted, Esc closes;
+   * **words nobody saw must not be picked.** The engine stores them before the notice arrives. So while they are awaited, a digit or Esc
+     first makes the engine forget them. Before an auto-repeat this is done with `commitComposition`, which keeps the engine's note that the key is
+     down;
+   * where the engine sees no key (Command, a click, secure input, another client, the menu, a moved selection) the adapter closes them itself
+     (`closeNextWords`);
+   * without a caret rectangle they are not shown, and the engine is told to forget them.
+10. **Input target** (`reportsInputTarget`, off by default): the application's bundle identifier is given to the engine at activation. The window title is
+    never read.
+11. **Menu commands** ([Menu](#menu)). A choice of language, method or style first commits an open composition: the engine would drop it or read it
+    differently, and the marked text would stay.
 
-**Directives of a case file** (`check.sh` header has the exact rules): `@config {json}` the user
-`default.json` of the cases after it; `@file REL SRC` copies `Tests/headless/fixtures/SRC` to `REL`
-in the user data folder of each case (used for `phrases/phrases.ini`); `@clock EPOCH` makes the
-app's `time()` answer EPOCH, with UTC as the zone (a small dynamic library,
-`fixtures/fake_clock.c`, compiled by `check.sh` and loaded with `DYLD_INSERT_LIBRARIES` into the
-app of that case only; the app has the hardened runtime, which ignores that variable, so these
-cases run a copy of it in the temporary folder, signed again ad hoc without it), so
-that the built-in date, time and weekday phrases are the same on every day. The phrases files in
-`fixtures/` are byte-exact (`fixtures/.gitattributes` keeps git from changing their line ends):
-`key_checklist_m3.phrases.ini` is UTF-8 with LF, `phrases_windows_crlf.ini` is what the Windows
-build writes (UTF-8, CRLF, `serialize_custom_phrases`), and `phrases_utf8_bom_crlf.ini`,
-`phrases_utf16le_crlf.ini` and `phrases_gbk_crlf.ini` are the same phrases saved by hand on
-Windows (BOM, UTF-16LE with BOM, GBK; CRLF); `check_selftest.sh` checks that their bytes are
-what the names say. A line that starts
-with `@` is a directive, and one that starts with `#` a comment, so the keys `@` and `#` alone are
-written `{shift+2}` and `{shift+3}`.
+## Menu
 
-| # | Behaviour | Status | Notes |
-|---|---|---|---|
-| 1 | Shift tap: Chinese / English, letters committed first (`code`); `inline_ascii`, `candidate`, `clear`, `set_ascii_mode`, `unset_ascii_mode`, `noop`; left and right told apart; Shift+letter is no tap; Control and Option taps | works | Control and Option taps are `noop` by default; set `Control_L` / `Alt_L` to act |
-| 2 | Caps Lock: English with the "大写" indicator, a second press returns; during a composition the typed letters are committed (`code`) | works | Letters pass to the application while it is on |
-| 3 | Ctrl / Alt combinations: idle ones pass; while composing the ones the engine does not know are eaten; configured ones fire by key position (F6, Alt+Z, Ctrl+Shift+E) | works | Command combinations are never taken (Key model, step 4) |
-| 4 | Tab / Shift+Tab move the highlight (wrapping); Ctrl+Tab and Alt+Tab are eaten while composing | works | Idle Tab passes |
-| 5 | Up / Down move the highlight and flip the page at its edge; Left / Right move the cursor in the preedit | works | |
-| 6 | Home / End / Delete edit the preedit, in pinyin and in inline ASCII | works | Idle ones pass |
-| 7 | PageUp / PageDown page; `- =` page by default, `, .` (or nothing) when `shortcuts.page_up` / `page_down` say so; `[ ]` never | works | A key that is no page key commits the highlight and types; idle the page keys type or pass |
-| 8 | Number select 1-9; 0 only with ten candidates; a digit past the page commits and types it; keypad digits stay literal | works | Shift+1 commits and types ！ |
-| 9 | Enter commits the raw preedit (keypad Enter, Shift+Enter too); idle it passes | works | |
-| 10 | Esc cancels the composition; idle it passes | works | |
-| 11 | Backspace edits the preedit, ends the composition at empty; idle it passes | works | |
-| 12 | Space commits the highlight; idle half width passes; full width commits U+3000 | works | |
-| 13 | Punctuation: `"` and `'` pairs, `\` gives 、, `/` symbol panel and `//`, digit rules (`3.14`), V mode (letter labels), U mode, Shift+U / Shift+V in wubi and shuangpin | works | The labels are checked in group 18 |
-| 14 | Temporary English: Shift+letter starts inline ASCII; Space, Enter, Esc as in ascii-composer.md 3.3 | works | |
-| 15 | Full / half width (Shift+Space) and Chinese / English punctuation (Ctrl+.): both toggle and are eaten, even idle | works | Ctrl+. in English mode also returns to Chinese (`session_manager.cc`), as on Windows |
-| 16 | Repeat keys: a repeat is a key down only; a held toggle fires once; after the composition ended the repeats of Space / Enter / Esc / Backspace pass | works | `{NAME*N}` in the headless syntax |
-| 17 | Command combinations, keys with no VK (Eisu, Kana, Fn, keypad =), F keys, secure input | works | Key model, steps 3-4 |
-| 18 | `Tests/headless/key_checklist_m3.txt` (812 cases, own expected file): every punctuation key that groups 1-17 do not type (`! : $ ^ ~ ` [ ] _ \ @ # % & * + { } \| - =`) idle, after letters, after a commit, in English punctuation, in full width and as Shift combinations; emoji words and the emoji switch; English word completions; the built-in date, time and weekday (`rq sj xq`, at fixed clocks, every day of the week once, the four `phrases` switches); a phrases file, also as Windows writes it and as UTF-8 with BOM, UTF-16LE and GBK, all with CRLF; the preview preedit (also after a partly picked phrase, where the converted prefix is part of the marked text); the page size (3 to 20, 0, -3, a string); candidate labels (a, b, c in V mode) and page buttons; the apostrophe typed between syllables (`xi'an`: cursor, picking the first word, editing, preview preedit); what a commit taught when a Command shortcut comes between it and Backspace; shuangpin's direct aux codes of 1.9.1 (#93: the gather key `/` or `` ` ``, Backspace, Esc, Space, Shift+/, an odd key count, the switch off) and the one or two whole sentences of an unfinished last syllable or a long input (#89) | works | See below |
+`menu()` builds the menu from `ZYBService.menuItems(for:includeSettings:)`. The tag of each item is its `MenuCommand` raw value, because the
+sender IMK gives the action may not be the item.
 
-**What group 18 records.** The rows of `key_checklist_m3.expected.txt` follow
-`data/punctuation.json`, `docs/punctuation.md`, `docs/custom-phrases.md` and the code. A key with a
-Chinese value commits the highlighted candidate and types the value (`ni!` gives 你！, `$` gives ￥,
-`^` ……, `_` ——, `[` 【, `` ` `` ·); a key with an English value (`@ # % & * + { } | - =`) passes when
-idle, joins the letters when typed after them (`ni@` stays `ni@`, Space or Enter commit the letters;
-Space adds the auto space of `engine.auto_space`, `c++{enter}` does not) and, for `- =` when `shortcuts.page_up` / `page_down` are cleared, commits the
-highlight and types the key (by default they page); in English punctuation every key is the key itself, but
-`$ ^ ~ _ @ # % & * + { } |` still join the letters (they are in `join_code`); full width gives the
-full width forms (`＄ ＾ ｛`); a digit before a punctuation key stays in the application (`1!` is the
-field's `！` and the key `1` passed); the date, time and weekday follow the clock with the half-day
-words of Windows (`上午12:00` at 00:00, `下午12:00` at noon); the user's `rq` / `sj` / `xq` in
-`phrases.ini` replace the built-in ones, `phrases.enable` off hides both; a multi-line phrase commits
-with `\n` (the bridge turns the engine's `\r\n` into it); the page size is limited to 10 on the page
-(digits) and 1 or more; a string for `engine.page_size` keeps 7. `style.candidate_count` in
-`data/default.json` is read by nothing (the page size is `engine.page_size`): the checklist records
-that setting it changes nothing. Group 18j (issue #93, 1.9.1): the gather key reaches the engine like every key of a composition
-(the adapter has no shortcut of its own for `/` or `` ` ``); `vfjz/` shows 镇 first with `jz/` as the aux
-suffix, Esc clears the whole input as on Windows, and `vfj` has the direct aux readings second and
-third. Group 18k (issue #89): the window shows the engine's pages as they are, one or two whole
-sentences then the sentence of the syllables typed in full, the others from page 2; the page size and
-paging of the window need nothing new. Groups 18g and 18h cover the explicit apostrophe (`xi'an`,
-`fang'an`), the letter labels of V mode and the page buttons of a page whose end is not yet known.
+设置… / Settings… opens `Contents/Helpers/ZhiyiSettings.app` (`Menu.swift`, `SettingsLauncher`):
 
-Known limitations of the engine (shared with Windows):
+* the app must really be inside the bundle (a symbolic link out of it is refused), be executable, and have the identifier
+  `<input method>.settings`. Its `Info.plist` is read each time, because an upgrade replaces the app under the running process;
+* when it cannot be used the item is grey and the reason is logged once;
+* a running instance from this folder is brought to the front, a stopped one is launched. A copy elsewhere is not touched.
 
-* Editing can leave an apostrophe first (`xi'an`, Home, Delete, Delete gives `'an`): no
-  candidates, and Space drops the composition.
-* Double pinyin `rq`, a code that is no syllable but reads as 日期: the list has the date forms
-  first and no `日期` (in full pinyin it is last, after `日期`). The expected file does not record
-  this case.
-* In the preview preedit, a composition without a candidate (inline English `Nihao`, `vvvv`, a wubi
-  code that matches nothing) has the marked text U+3000 and shows the letters only in the candidate
-  window (rule 1 below; the field itself looks empty).
-* `data/symbols.json` maps 爱心 to `["🤎", "🤍", "🫰"]`, so `aixin2` commits 🤎, `aixin3` 🤍 and the
-  red heart is not offered. The expected rows record what the data gives; when `symbols.json`
-  changes, these rows change with `--update`.
+Tests: `mac/package/tests/settings_menu/`, run by `build_app.sh`. They launch nothing.
 
-Differs on purpose:
+## Menu bar button
 
-* A Shift / Control / Option tap held longer than 0.5 s, or with the selection moved, is no tap
-  (`InputAdapter.tapTimeLimit`, `trackTap`). Windows has no limit (ascii-composer.md 8).
-* The key-up-before-key-down protocol (Key model, step 6) replaces the real key-up order; the engine
-  sees the same sequence as from TSF.
-* The default style key is Ctrl+; (above); the Windows documents say Ctrl+Space.
-* Alt needs no thread hook (key-gestures.md): the Option tap arrives as flagsChanged. `Alt_L` and
-  `Alt_R` are `noop` by default.
-* No feedback for a toggled width or punctuation: the indicator shows only 中 / 英 / 大写
-  (`InputAdapter.noteStatus`), Windows shows "半角 · 中文标点" in the language-bar tooltip
-  (`tsf/src/language_bar.cpp`).
+An `NSStatusItem` of the input method's process, there only while Zhiyi is the selected input source. There is no setting to turn it off.
+`Adapter/MenuBarIndicator.swift` has the behaviour, `App/MenuBar.swift` the system parts. Only `main.swift` turns it on, so no test puts anything in
+the menu bar.
 
-Keys are rebound in the settings program (its Keys page). `KeyGestureTracker` hold / tap is used by
-the voice key only ("Voice input").
+| | |
+|---|---|
+| Shows | "A" with Caps Lock on, else 繁, 中 or 英; 知 when the engine is not running |
+| Tooltip | "知意 - " / "Zhiyi - " and the four states |
+| Click | Switches between the languages |
+| Right click, Control-click | The input method's menu |
 
-Not checked on an installed build: which device-dependent flag bits IMK delivers,
-whether Caps Lock reaches the controller, autorepeat and press-and-hold of accented letters, F keys
-(need Fn by default), and the system hotkeys that take Ctrl+Space, Ctrl+arrows, Ctrl+digits or Caps
-Lock ("switch to ABC") before the input method sees them.
+* **A click leaves an open composition as it is**; the menu's language items commit it, like a switch key. Next words close in both cases. Over a
+  password field a composition is dropped first.
+* **When it appears**: the system's notice of the selected input source, not activation, so that it does not flicker between applications.
+* **Keeping it right**: the adapter tells when an answer changes the status, and the button looks every 0.25 s while it is shown, because Caps Lock
+  with no input box sends nothing. There is no timer while it is hidden or the displays sleep.
+* **Caps Lock**: when the engine's state differs from the system's, the button corrects the engine, except while a composition is open.
+
+## Languages and Traditional
+
+* **One input source.** The bundle declares one input mode, Simplified (`<bundle>.Hans`), which the Caps Lock switch to ABC needs. Traditional is a
+  language inside Zhiyi, reached with Shift or the menu once it is ticked in the settings. The system's selected source does not follow the engine; the
+  menu bar button shows the language in use.
+* **Shift** goes to the next ticked language; with one ticked it does nothing. The menu offers the ticked languages and methods.
+* **Zhuyin, 粵拼 and the tables** are read by key position through the US virtual keys, so they work with any keyboard layout.
+
+`--headless-typing` has the menu names `traditional`, `englishletters`, `zhuyin`, `jyutping`, `cangjie5`, `cangjie3`, `quick3` and `array30`.
+
+### Calls in the middle of one another
+
+A question to the application (its marked range, a text, a rectangle) waits for the answer, and InputMethodKit can hand over the next
+key while it waits. So an answer may be older than the composition it is compared with. The rules in `InputAdapter`:
+
+* What the user or the system does (a key, a click, an activation, the menu) runs at once and moves `callSerial`.
+* What comes by itself (a candidate refresh, the watch, the voice poll) never starts in the middle of such a call. A refresh is taken after
+  it; one that was overtaken judges nothing by its old answers and is begun again.
+* What the adapter remembers changes before the application is told (`setMarkedText`, `insertText`). After each such call it goes on only
+  when nothing newer was marked (`markedSerial`).
+
+Known limit: a key that comes while the key before it still asks the application reaches the engine first, so the two letters change places.
+
+## Closing without a key
+
+A click elsewhere, a scroll, another application or a closing window send no event here. Two sources stand in for them, and neither needs a
+permission:
+
+* **The watch**: while a window is on screen the adapter asks the client every 0.1 s for its marked range, its selection and the line rectangle.
+  Two looks in a row must agree. The rules are those of the stale check, without reading the text.
+* **The system's notices** (`App/SystemEvents.swift`): another application or Space, a hidden or ended client, sleep, another login session.
+
+| What happened | What the adapter does |
+|---|---|
+| The marked text is gone | The composition ends; nothing is inserted or removed |
+| The caret is outside the marked text, or its length changed | Only the window goes; the next key settles the composition (Composition model 5). Settling at once would pull the caret back from where the user clicked |
+| Next words, and the selection moved | They close |
+| The client stops answering, or secure input comes on | The window goes; next words close |
+| Scrolled, or the window moved | The candidate window follows; next words stay where they are |
+| A notice of the system | The window and the indicator go, next words and a recording are dropped. The composition is left to IMK |
+
+**The way back.** An application may only be late, so for 5 s after the watch took a window down it keeps looking and shows it again when all is
+right. A window taken down by a notice stays down until a key or a modifier goes down.
+
+**Limits.** A click that changes neither the selection nor the marked text leaves the window up. An application that reports nothing cannot be
+judged. The questions are synchronous calls on the main thread; how long a hung application can block one is not known.
+
+## Secure input
+
+While `IsSecureEventInputEnabled()` is true, no text is read and no key goes to the engine, so nothing typed can be learned or logged. The engine is
+told once that the box is private. An open composition is dropped rather than committed: the focus may already be in a password field.
 
 ## Learning mode and the offline translator
 
-The behaviour is the shared engine's (`docs/learning-mode.md`): a translation after each candidate
-in the vertical layout, Ctrl+1..9 (0 with ten rows) types its first sense,
-`learning.digits_type_translation` trades the keys, a space follows for `learning.space_languages`
-when `engine.auto_space` is on. The horizontal layout has them too since Windows 1.8.3 (until
-1.8.2 it had no translations, the learning keys were not taken and the translator was not asked):
-the bar shows the translations of its candidates, the expanded panel those of its highlighted row,
-and Ctrl+number types the translation of that row's candidate.
+The behaviour is the engine's ([docs/learning-mode.md](../../docs/learning-mode.md)). What the shell adds:
 
-**Language packs.** `<user data folder>/glossary/<source>-<target>.gloss`, that is
-`~/Library/Application Support/<APP_SUPPORT_DIR>/glossary/zh-en.gloss` or the same under a moved
-data folder (a move copies it). The engine looks at the file again at most every two seconds and
-uses it only when its header names that pair. An app built with translation carries `zh-en` and
-`en-zh` (`mac/package/build_app.sh`); the settings program copies the built-in packs there, downloads
-and removes the others (`mac/settings/README.md`, "Language packs and models"). A pack must be
-written to another name in the same folder and `rename()`d over the old one: the engine maps the
-file, so it must never be truncated or rewritten in place (see "Mapped files" below).
+* **Language packs** are `<user data folder>/glossary/<source>-<target>.gloss`. The engine maps them, so a new one must be renamed over the old one
+  ([below](#dictionary-reload-and-the-data-folder)). An app built with translation carries `zh-en` and `en-zh`.
+* **The translator** is in the app only when it was built with `ZHIYI_LLAMA_SERVER` (`mac/package/build_app.sh`). A late translation arrives as
+  `candidatesDidChange`: the page is fetched again, and neither the composition, the page nor the highlight changes. The model and the server are
+  described in [mac/core/tests/translation/README.md](../core/tests/translation/README.md).
 
-**Offline translator** (words no pack has). Only an engine configured with
-`-DZHIYI_TRANSLATION=ON` has it (`mac/package/build_app.sh` does that, and puts the server into the
-app, only when it is given `ZHIYI_LLAMA_SERVER` and what goes with it). It needs `Contents/Helpers/llama-server`, the model under
-`<user data folder>/translator/` (`mac/core/tests/translation/README.md`) and the settings
-`learning.translator` and `learning.translator_device` (`"metal"` or `"cpu"`). A translation that
-arrives after its page was shown reaches the adapter as `candidatesDidChange`: it fetches the page
-again, which changes neither the composition, the page, the highlight nor the candidate revision,
-only the translations (`mac/bridge/README.md` "Offline translation").
-
-**Checks.** `check.sh --set m6` types `Tests/headless/key_checklist_m6.txt` with the small packs of
-`fixtures/` (made by `fixtures/make_gloss.py` as each case runs; any build, no model).
-None of the case sets starts the translator. `Tests/headless/translator_check.py` does: it needs an
-app built with the translator, runs a copy of it with the tests' stand-in server (no model needed),
-or with the real `llama-server` and model, and checks the late translations, the keys on them, that
-the horizontal layout starts a server as the vertical does, that nothing starts one with the
-translator off, and that none survives the app. `check.sh` runs it only when `ZHIYI_TRANSLATOR_SERVER` is set: alone with `--set
-translator`, or after the sets in a run with no `--set` (not with `--match` or `--update`). Without
-the variable such a run says "translator check NOT RUN" and passes or fails by the rest, so a green
-run says nothing about the translator unless it also says "translator check passed". Run it after a
-change to the translator, to learning mode or to how late translations reach the page:
+`check.sh --set m6` types with small packs and starts no translator. The translator has its own check, which needs an app built with it and no model:
 
     ZHIYI_TRANSLATOR_SERVER=<build>/mac/core/tests/translation/mac_translation_fake_llama_server \
         mac/ime/Tests/headless/check.sh /path/to/ZhiyiDev.app --set translator
 
-(`<build>`: configured with `-DCXXIME_BUILD_TESTS=ON -DZHIYI_TRANSLATION=ON`.) Before a release,
-once with the real server and model: `ZHIYI_TRANSLATOR_SERVER` the `llama-server` of
-`scripts/llama_server_pos/build_macos.sh`, `ZHIYI_TRANSLATOR_MODEL` the `.gguf`.
-
-## Composition model
-
-State of one adapter: `isComposing` (marked text is open), `markedLength` (UTF-16 length of the text
-last set), `isPredicting`, `lastStatus`, the tracker's previous flags, the client reference
-(weak-equivalent: replaced on every call).
-
-Rules, and the exact client calls:
-
-1. Marked text is never empty while composing: when `displayPreedit.text` is empty the marked text is
-   `MarkedText.placeholder` (U+3000, cursor 1). Some applications let Backspace and arrows through
-   when no marked text exists.
-2. An answer is applied in one step, in this order:
-   a. `commitText` not empty: `client.insertText(commitText, replacementRange: textRangeNotFound)`
-      (replaces the marked text, ends marking). `isComposing = false`.
-   b. `composing`: `client.setMarkedText(marked, replacementRange: textRangeNotFound)`, `isComposing =
-      true`, `markedLength = marked.text.utf16.count`. Skipped when nothing is open and nothing
-      changed since the last call (same text, segments, cursor).
-   c. `!composing` and marked text is open and no commit was made: `client.clearMarkedText()`,
-      `isComposing = false`.
-   d. Window: `composing` with candidates, or `predicting` with a page: `window.update(content)`, then
-      `show` (first time) or `move`. Otherwise `hide()`. The window's rect is that of index 0 of
-      the marked text (`CaretLocator`: IMK answers `attributes(forCharacterIndex:)` reliably only
-      there), else the character before the cursor, looking back to the start of the marked text,
-      else the selection start. Windows takes only x from the composition start and y from the
-      caret's line; on Mac the caret line cannot be read reliably, so a composition that wraps onto
-      the next line may be covered. Window level: `client.windowLevel`.
-   e. The state indicator (Key model, step 10).
-   A commit and the new preedit of one answer are therefore always inserted and marked in this order
-   and never in two answers.
-3. Marked text of the `composition` preedit type (`style.preedit_type`, default): `displayPreedit.text`
-   with three style runs covering it: `[0, convertedPrefix)` `.converted`, `[focusedStart,
-   focusedEnd)` `.focused` (the thick underline: Chromium keeps only thickness and colour), the rest
-   `.plain`; ranges are clamped and made contiguous. When the aux codes typed match nothing
-   (`auxError`), the `auxSuffix` units at the end are a run of their own, `.error` (a dotted red
-   underline, where the application draws it), and the other runs end before it; the same in the
-   `preview` type, which then shows the typed text. `cursor = displayPreedit.cursor`. The `preview`
-   type: the converted prefix followed by the highlighted candidate's text, all `.focused`, and the
-   window shows the preedit line (`CandidateWindowContent.preedit`). The window also shows the preedit
-   line when the engine has no candidates.
-4. Ending the composition from outside:
-   * `commitComposition(client:)` (IMK `commitComposition:`: another input source, a click on some
-     applications, `deactivateServer`): if composing and not stale (rule 5), `out = session.commitComposition()` (the engine
-     commits what its window highlights, e.g. 你好 after "nihao", as the Windows text service does on
-     Deactivate; the typed letters only when there is no candidate), apply it; if the engine
-     answered no text, `clearMarkedText()`.
-     Always hides the window. With nothing composing it does nothing but hide.
-   * `cancelComposition(client:)`: `session.clearComposition()`, `clearMarkedText()`, hide. When the
-     composition is stale (rule 5) it is ended as a stale one with `cancelling`: the letters this
-     adapter marked are removed (never inserted), and text the application rewrote itself stays.
-   * `deactivate(client:)`: as `commitComposition`, then `session.focusOut()`, hide window and
-     indicator, `registry.release`, `window.clearHandlers`.
-   * `yieldFocus()` (another adapter claimed the registry): the same on this adapter's own client.
-   * Command combination and secure input: see Key model.
-   * Because the controller's `recognizedEvents` includes `flagsChanged`, IMK no longer commits on
-     a click elsewhere: the stale check below replaces it, and the window goes without a key
-     ("Closing without a key").
-5. Stale composition: the application changed the text or the caret behind the input method. One check
-   (`isCompositionStale`) runs, while `isComposing`, at every entry point: before every key and every
-   modifier event, in `activate`, `deactivate`, `commitComposition`, `cancelComposition` (and so in
-   `yieldFocus`, `close` and a change of client), `candidateClicked`, `pageRequested`,
-   `candidatesDidChange` and `performMenuCommand`. It asks the client for `markedRange()`,
-   `selectedRange()` and the text of the marked range:
-   * `markedRange().length == NSNotFound`: the application does not tell; no conclusion.
-   * `markedRange().location == NSNotFound` (length 0: no marked text any more), or its length differs
-     from `markedLength`, or the selection (when it tells) lies outside the closed interval
-     `[markedLocation, markedLocation + markedLength]`: the composition is stale. Both applications
-     that report the caret inside the marked text and those that report it at its end are inside the
-     interval.
-   * `text(in: markedRange)` is not the text that was marked (a programmatic change, autofill, undo
-     with the same length): stale. Asked only when the client is no secure input and no terminal
-     (below).
-   The rules that depend on what an application reports are used only where this client has shown that
-   it follows them: a selection outside the marked text counts only when it differs from the one the
-   client reported right after the last change of the marked text (an application that pins or
-   misreports the selection reports the same one every time; macOS QQ, an Electron editor, reports a
-   relative selection {0, length} that grows with the marked text; either would otherwise make every
-   key after the first start a new composition and lose the letters). Every path that changes the
-   marked text first checks for a stale composition, so a click between two keys is still seen; a marked range with no location counts only when the
-   application gave a location right after the first marked text; the text rule counts only when
-   `text(in:)` gave back exactly the marked text right after the first marked text and after every
-   change of it (an application that returns nil, normalised or delayed text is never judged by it).
-   The adapter reads NO text from a client in secure input or in a terminal (the bundle list of the
-   context reader, `ContextReader.terminalBundleIdentifiers`): neither the context before the caret
-   nor the read-back of its own marked text, so the text rule is off there and a stale composition is
-   judged by the ranges alone. The tests that watch this count every `text(in:)` call, the marked
-   range's included (`FakeTextClient.totalTextReads`). Elsewhere the read of the marked range is not
-   a read of the context (no `setContext`): it is the letters this input method put there.
-   Ending a stale composition (`endStaleComposition`): `session.clearComposition()` (nothing is
-   committed, so nothing is learned), the adapter lets go of the composition (it is no longer open
-   when the client is called, so a callback finds nothing to end twice), the window is hidden, then
-   what the application still has marked is settled, by the first rule that fits:
-   * no marked range (location not found, length 0 or not told): nothing is inserted or removed (an
-     `insertText` of the engine's commit would land at the new caret, and `clearMarkedText` to a
-     field with no marked text may replace the user's selection);
-   * the application rewrote the marked text on its own (`text(in:)` was truthful until now and no
-     longer gives the letters that were marked; not in secure input or a terminal): the text it
-     holds stays where it is as ordinary text, `insertText(held, replacementRange: textRangeNotFound)`
-     over the range it reported. This is the only case where text read from the client is put
-     back, and it replaces that very text;
-   * the marked range is as long as what was marked: the letters THIS ADAPTER marked, never text
-     read from the client, become ordinary text with `insertText(ours, ...)`, so the next
-     composition does not replace them; for `cancelComposition`, and in secure input, they are
-     removed with `clearMarkedText()` instead (the application asked for them to go; a password
-     field must not get them). The placeholder is removed in every case. Where the caret is
-     afterwards is the application's;
-   * any other length, and the client has not shown that it gives its text back: what is there is
-     not known and nothing is touched; a later marked text may replace it (the application changed
-     it behind our back, so it has to sort that out).
-   Then the call goes on as with no composition (a key is handled as a first key; `commitComposition`,
-   `deactivate`, a click and a page button do nothing more; the engine's refresh is not asked), and a
-   pending tap is cancelled. Not tested against a real application: whether `attributedSubstring`
-   of real clients gives the marked text back exactly, and where their caret is after the settling
-   `insertText`.
-6. Focus: `activate(client:)` claims the registry, makes the session if needed (capabilities
-   `ZYBClientCapabilitySegmentedSelection | ZYBClientCapabilitySegmentedPreeditPresentation |
-   ZYBClientCapabilityCandidateRefresh | ZYBClientCapabilityNextWords | ZYBClientCapabilityAuxCode |
-   ZYBClientCapabilityLongContext`, with voice input also its
-   two bits: `ServiceHost.clientCapabilities`), `session.focusIn()`, resets window placement
-   (`window.resetPlacement()`), registers the window handlers (`setHandlers(owner: self ...)`),
-   cancels a tap. Applications that never call `activateServer` work because every key rebinds.
-7. Clicks and paging from the window: `candidateClicked(index:)` -> `session.selectCandidate(index:,
-   revision:)` with the revision of the page shown (`KeyOutput.candidateRevision`); `staleCandidate`
-   applies the answer's page and picks nothing. `pageRequested(direction)` sends VK_PRIOR / VK_NEXT
-   to the engine with the window visible, as a key (there is no separate page call).
-8. Context (`AdapterSettings.readsContext` and `contextReadUnits` = the bridge's `contextWanted`
-   and `contextReadUnits`, the shared `cxxime::context_wanted` / `context_read_units` of the running
-   settings; without a running engine, any of `laya.rank`, `laya.compose`, `laya.next_words`. The
-   package overlay turns the three off, and a build that includes the model turns them on). As the Windows text service
-   (`tsf/src/text_service_key.cpp` `_ProcessKeyEvent`, `text_service_activation.cpp`
-   `_send_text_before_caret`): before a key down that may start text input
-   (`InputAdapter.startsTextInput`, Windows `can_start_text_input`: no Control or Option, and a
-   letter, a main-row digit, Space or a VK_OEM punctuation key; not the keypad, Return, Tab, the
-   arrows, Esc, Backspace, the F keys), with no composition open, and only where the model
-   recommends: Chinese mode, or English with word completion (`ImeStatus.chineseMode ||
-   englishWords` of the engine's last answer; before any answer the engine's default, Chinese).
-   Not in secure input. Read at most `contextReadUnits` UTF-16 units before the caret (256 with the
-   default settings, never more than 1024; 0: nothing is read and an empty text is sent;
-   `selectedRange` +
-   `text(in:)`, cut on a character boundary) and call `session.setContext` before the key reaches
-   the engine; `textRead` false with `newInputBox` true when the client changed and the text could
-   not be read (the same client again sends both false, which the bridge does not pass on, as
-   Windows sends nothing then). Never in a terminal (a bundle identifier list in the adapter).
-   Differs from Windows: the input box is told apart by `clientIdentifier` (else the bundle
-   identifier), Windows uses the TSF context and the focused window. A private box (secure input) is
-   reported once with `setPrivateInput(true)` (an empty text flagged read and private, as the Windows
-   text service reports a password field), and `setPrivateInput(false)` follows when another box is
-   reached; no other call reaches the engine from it.
-9. Next words (`AdapterSettings.showsNextWords` = `laya.next_words`, on its own since issue #95;
-   `KeyOutput.predicting`; docs/next-words.md). The engine never answers a commit with the page:
-   `SessionManager::schedule_next_words` empties it and asks a worker, `next_words_done` keeps the
-   words and notifies, and `refreshCandidates` returns them. So:
-   * a commit that leaves nothing open (`commitText`, not composing, not predicting) sets
-     `isAwaitingNextWords`, whatever `showsNextWords` says: the engine decides whether it computes
-     them (its settings may be newer than this adapter's copy, or that copy may not have parsed).
-     The adapter follows where the engine computes them (`session_manager.cc`): only for a commit
-     made by a key or a modifier event (`process_key`, the window's page buttons included) and for
-     a picked next word, by digit or click (`commit_next_word`). Not awaited: the commit of
-     `commitComposition` (Command, a key with no engine code, `commitComposition:`, deactivation,
-     another client or adapter, a menu choice of input mode), of `setChineseMode` (the menu's
-     Chinese / English while composing) and of a click on a candidate of a composition
-     (`select_candidate`). A key's commit is awaited also when the same answer switches Chinese /
-     English: a switch key of style "candidate" (docs/ascii-composer.md) tapped in an English word
-     commits the completion, and the engine, now in Chinese mode, computes the words after it; the
-     page is shown, as the Windows text service shows it. `process_key` decides by the mode after
-     the switch and by how the text was committed (`commit_brings_next_words`), which the answer
-     does not say, so the adapter also waits where nothing will come (style "code", Caps Lock,
-     punctuation); that costs at most one `clearComposition` later.
-     `candidatesDidChange` is taken while composing, predicting or awaiting
-     (Windows takes every refresh: `text_service_candidate.cpp` `refresh_candidates_from_server`).
-     Any key down that reaches the engine ends the waiting (the engine drops a request still on its
-     worker at that key, so a later notification is for another place and is not asked for);
-   * the notification comes late: `next_words_done` stores the words in the session BEFORE it
-     notifies, and the notification waits for the main queue, which may be running a key. A key
-     that reaches the engine in between acts on words nobody saw: a main-row digit would type one,
-     Esc would be eaten with nothing shown. So while words are awaited (none shown, nothing
-     composing), a main-row digit (0x30-0x39, any modifiers: in learning mode Control+digit would
-     type an unseen word's translation) or Esc first calls `clearComposition`
-     (it drops words held and moves the generation, so a result still on the worker is dropped
-     too); the key then goes on as with nothing open (the digit is typed, Esc reaches the
-     application). Before an auto-repeat it calls `commitComposition` instead: with nothing
-     composing that commits nothing and drops the words the same way, but keeps the engine's note
-     that the key is down (`clearComposition` forgets it: a held learning-mode digit would then
-     reach the application, a held switch key would switch back). Other keys need nothing: the
-     engine drops the words at them. Windows has the same window and does not close it;
-   * with `showsNextWords` off in this adapter, a page that comes anyway (a refresh, or the answer
-     to a modifier) is not shown, and the words are closed (as with no caret rectangle);
-   * a predicting answer shows the page by the caret (`CaretLocator.rectAtSelection`, never the
-     marked text's place: there is none), with no marked text and no preedit line, and records the
-     selection. No caret rectangle: no window, and the words are closed (below). Windows only hides
-     the window there and leaves the words to the server;
-   * the keys are the engine's (`session_manager.cc` process_key): main-row 1-9, 0 type the word
-     (an English one with a space; eaten) and ask for the next page; Esc closes the page (eaten);
-     Shift, Control, Option alone keep it (a flagsChanged answer shows it again); keypad digits type
-     digits and close it; any other key closes it and is handled as usual (a letter starts pinyin);
-     a click on a word types it. In learning mode Control+digit types the word's translation (with
-     `learning.digits_type_translation` the two are swapped). The adapter only applies the answers;
-   * where the engine sees no key, the adapter closes the next words itself (`closeNextWords`:
-     `session.clearComposition()`, which drops the words held and a request still on the worker,
-     and hides the window; Windows `_close_next_words`, `text_service_edit.cpp`): a Command key, a
-     key with no engine code, a key in secure input, `commitComposition:`, `cancelComposition`,
-     `deactivate`, `yieldFocus`, `close`, `activate`, another client bound, every engine menu
-     command, a left click of the menu bar button, an answer that switches between Chinese and English and commits nothing while words
-     are awaited (the engine drops the words at the switch itself, shown or still being computed,
-     and the window goes with the answer; the close ends the adapter's wait), and a selection that differs (location or
-     length) at the next key, a modifier change (whose answer would show the page again at the new
-     caret), a click or a refresh from the one recorded when the page was shown (macOS has no edit sink;
-     Windows closes in `OnEndEdit` when the host moves the selection; an application that does not
-     tell its selection is not judged). The same comparison also runs without any of these, see
-     "Closing without a key". So the engine never keeps words nobody sees, and a later
-     digit cannot pick an invisible word. The closes happen only while a page is shown or awaited
-     (also with `showsNextWords` off: after a key's commit, the first close
-     path or digit / Esc adds one `clearComposition`, harmless with nothing composing).
-10. The input target (`reportsInputTarget`, off by default): `session.setInputTarget(app: bundle
-    identifier, windowTitle: "")` at activation.
-11. Menu: `performMenuCommand(_:client:)` mirrors `TextService::_handle_ime_menu_command`: the
-    toggles through the session (`toggleChinese`, `switchInputMode`, `setPinyinStyle`,
-    `setEnglishWords`, `toggleFullShape`, `togglePunctuation`; `.chinese` / `.english` through
-    `setChineseMode`, whose answer may commit and is applied). An input mode, pinyin style or English
-    word choice that changes something first commits an open composition (`commitComposition`): a
-    mode switch makes the engine drop its composition and a pinyin style reads it again as letters
-    (the words picked are flattened), and the marked text would stay on screen with an engine that
-    holds something else. (A reload or a settings write that leaves the letters meaning the same
-    keeps the engine's composition: "Dictionary reload".) Settings, About, Exit are handled by
-    the App. The IMK `menu()` builds an `NSMenu` from `ZYBService.menuItems(for:includeSettings:)`;
-    the item action receives the IMK sender, which is probably a dictionary with the item
-    (`kIMKCommandMenuItemName`; not checked) so the tag of each item carries the `MenuCommand` raw
-    value and the action reads it from the menu item itself.
-
-    Settings… / 设置… (`Menu.swift`). The settings program is a second app inside the bundle,
-    `Contents/Helpers/ZhiyiSettings.app` (`mac/package/build_app.sh` builds, places and signs it;
-    its identifier is the input method's plus `.settings`). `InputMethodMenu.make` adds the line
-    itself, whatever the engine's list holds: the controller asks for the list with
-    `includeSettings: false`, so the line is inserted where the engine puts it (before About, in the
-    group About started, with the engine's text "设置…" / "Settings…" in the interface language);
-    when the list has the engine's own line, that one is kept, once. Its action is not `menuAction:`
-    but `openSettingsAction:`, a method that `Menu.swift` adds to `ZhiyiInputController` (the
-    `.settings` case of `performMenuAction` is therefore not reached from this menu).
-    `SettingsLauncher.shared` (`SettingsLauncher.forBundle(.main)`: the process's own bundle and the
-    system adapter `SystemSettingsWorkspace`) then:
-    * finds the nested app (`NestedSettingsApp.locate`): a folder at that path whose resolved path
-      stays inside the bundle (a symbolic link out of it, or to a sibling folder whose name starts
-      with the bundle's, is refused), an `APPL` with an executable (`x` bit, no slash in the name)
-      and the identifier `<own identifier>.settings`. Info.plist is read from disk every time (no
-      `Bundle` cache: an upgrade replaces the app under the running process);
-    * if it is not usable, the line is greyed out (`autoenablesItems` is off) and one line is
-      logged (`the settings program cannot be used; the Settings item is disabled: <reason>`), once
-      per reason, not at every menu; choosing it anyway logs and does nothing;
-    * otherwise a running instance whose bundle URL resolves to that folder is unhidden and
-      activated, and LaunchServices is asked to open the app at that URL
-      (`NSWorkspace.openApplication`, `activates`, never `createsNewApplicationInstance`, no recent
-      item, no LaunchServices dialog): a running one gets the reopen event (shows a window), a
-      stopped one is launched. A copy with the same identifier elsewhere is not activated. The
-      input method yields its activation to that identifier first (macOS 14 cooperative
-      activation). An error of LaunchServices is logged.
-
-    Tests: `mac/package/tests/settings_menu/` (run by `build_app.sh` after the bundle is built; it
-    compiles every App file except `main.swift` with a test main, so the code under test is the
-    app's). A fake workspace records what would be launched; nothing is launched. The system
-    adapter `SystemSettingsWorkspace` takes its three system calls (`openApplication`, the running
-    instances with `unhide`/`activate`, `yieldActivation`) as parameters, so it is tested with
-    recording closures: the URL it opens is the nested app's, the configuration it hands to
-    NSWorkspace is the launcher's, an error comes back as text on the main thread, a running
-    instance is unhidden and activated. `shared` is checked to be the process's own bundle with the
-    system adapter, and `forBundle(<built app>)` to find the nested app. With the built
-    bundle it also checks that the launcher finds the nested app `build_app.sh` placed, and that the
-    menu made from the real engine's list without Settings equals, line by line (titles, tags,
-    separators, enabled state, actions), the menu made from the engine's list with it. Not run in the
-    tests: the default closures of `SystemSettingsWorkspace` (the system calls themselves; they only
-    forward). Not checked: that IMK sends
-    `openSettingsAction:` to the controller from the system's Text Input menu (as for `menuAction:`),
-    that `openApplication` from the input method process really brings the window to the front under
-    the cooperative activation of macOS 14+, and what LaunchServices does when another copy with
-    the same identifier is running.
-
-## Menu bar button
-
-The Windows language bar button (`tsf/src/language_bar.cpp`; menu and tooltip
-`shared/include/cxxime/ime_menu.h`) as an `NSStatusItem` of the input method's process. It is in the
-menu bar only while Zhiyi is the selected keyboard input source, whichever application is in front,
-and goes when the process ends. There is no setting to turn it off.
-
-**Pieces.** `Adapter/MenuBarIndicator.swift`: all the behaviour, over three protocols (the item, the
-selected input source, the engine). `App/MenuBar.swift`: the `NSStatusItem` and its menu, the Text
-Input Sources query and notice, the screen's notices, and a bridge session of the button's own (no
-capabilities; the switch states are shared by every session; it never starts an engine and is ended
-while the button is hidden). Only `main.swift` gives the app these system parts
-(`LaunchOptions.menuBar`), so no test puts anything in the menu bar.
-
-| | Here, as on Windows unless said |
-|---|---|
-| Shows | "A" with Caps Lock on (what the Windows caps icon shows), else "繁" (Traditional, issue #62), "中" or "英": text, not icons |
-| Tooltip | "知意 - " / "Zhiyi - " and `ime_status_summary` (all four states) |
-| Left click | Switches Chinese / English (`toggle_chinese`) and nothing else |
-| Right click, Control-click | The engine's whole menu (`ime_menu_items`) with the marks, Settings… added as in the input method menu |
-| A choice | What the same choice does in the input method menu (Composition model 11); Settings, About, Exit by the App |
-| No engine (failed start, lost engine) | "知", the tooltip says that the engine is not running, the menu holds Settings…, About, Exit. Not on Windows, where the server is another process |
-
-**The left click** leaves an unfinished composition as it is: nothing is committed, the marked text
-and the candidates stay, as the toggle callback of `tsf/src/text_service.cpp` does. The menu's 中文 /
-英文 commit what is typed, like a switch key. Next words close, as at every switch of the input mode
-or scheme (the Windows button leaves them and a later digit types one: a Windows defect fixed here;
-the engine drops them too, `SessionManager::align_session_to_global`). Over a password field a
-composition is dropped first, for a click and for a choice.
-With an input box that has the focus the click goes through its adapter; with none, through an
-adapter made for that one action.
-
-**Keeping it right.** No event monitor, event tap, Accessibility or Input Monitoring permission.
-
-* Whether it is there: the system's notice `kTISNotifySelectedKeyboardInputSourceChanged`
-  (delivered at once, although this process is never in front), not activation and deactivation, so
-  it does not flicker between applications.
-* A switch by key, menu or in the focused input box: the adapter tells when the status of an answer
-  differs from the one before (one comparison per answer; nothing more is done inside a key, the
-  button is brought up to date afterwards).
-* New settings: with `configDidChange`.
-* Everything else (Caps Lock with no input box, a switch made for another application, the engine
-  going or coming, a notice that did not arrive): a look every 0.25 s (`MenuBarIndicator.pollInterval`)
-  while the button is shown. No timer while it is hidden, while the displays sleep or while another
-  user has the screen. The item is only touched when what it shows differs, or when the displays
-  changed.
-* The Caps Lock: the engine learns of it from keys, so when it differs from the system's the button
-  tells the engine (`syncCapsLock`, as the Windows text service does at a focus change), except while
-  a composition is open, where the key itself reaches the engine and decides about what is typed.
-
-**Tests:** `Tests/MenuBarTests.swift` (fake item, input source, engine and timers);
-`--selftest` (the states, tooltip, menu list and switch of the real engine); `--selftest-window` (the
-menu's items, the clicks, the notices through private centers; no status item is made);
-`--selftest-lifecycle` (the app's wiring and the removal at exit, with a recording item).
-
-On an installed build the button is in the menu bar, a click switches Chinese / English and its menu
-opens. Not checked: whether its place is kept over a restart; Control-click; whether a click makes
-IMK commit or deactivate the input box; the selection notice when a password field switches the
-source; the Caps Lock as a background process reads it; fast user switching, sleep and display
-changes.
-
-## Languages and Traditional (Windows 1.9.0: issues #62, #76, PR #88)
-
-* **Languages.** Simplified, English and Traditional are the engine's (`SessionManager::set_language`).
-  A Shift tap goes to the next ticked one (the engine reads the tap as on Windows); with one
-  language ticked it does nothing. The menu offers the ticked languages and the ticked methods of
-  the language in use (`menuItemsForStatus`, built from `SessionManager::menu_choices`). Its 中文 /
-  英文 / 繁體 send `setLanguage` (`_handle_ime_menu_command`), which commits what is typed like a
-  switch key. Zhuyin, 粵拼 and the tables (Cangjie 5 / 3, Quick 3, Array 30, Traditional's Wubi)
-  are Traditional's methods: `setTraditionalMethod` / `setTraditionalTable`; what is typed is
-  committed first. English's word completion and letters are a choice of one.
-* **The caret indicator and the menu bar** show 繁 in Traditional; a switch between Simplified and
-  Traditional is shown and closes next words as a switch to English does.
-* **Composition only (PR #88).** The sessions declare `.compositionOnly`. An answer with the flag
-  (English begun by Shift+letter, which offers nothing but the letters; Zhuyin while its list is
-  shut) shows no candidate window while the marked text shows the typing (MarkedTextBuilder, as
-  `composition_only_hides_window` of tsf/src/preedit_mode.h). In the preview style's placeholder
-  case the window stays: it is the only place the letters are seen.
-* **Zhuyin's composition.** Zhuyin always uses the composition style (the sentence, the syllable
-  being typed and the caret inside the sentence are only seen in the marked text): style.preedit_type
-  "preview" is not used for it. This is a deliberate Mac difference: the Windows 1.9.0 text service
-  applies the preview style to Zhuyin as to any other method.
-* **Applications that show no marked text.** An application that gives no marked range back after
-  the first marked text (`reportsMarkedRange` false) keeps the candidate window for a
-  composition-only answer (Shift+letter English, Zhuyin with its list shut), as Windows keeps it for
-  programs that draw no composition (`ui_element_only`): the typing is never invisible.
-* **Keys.** The Zhuyin layouts and the tables are keyed by the US characters of the keys, which the
-  engine reads from the VK. The translation is by position (the table above) and the controller asks
-  for the ABC layout, so every key of every layout, `, . / ; -` included, gives its US VK on any
-  input source (`KeyMapTests`).
-* **One input source.** The bundle declares one input mode (Info.plist `ComponentInputModeDict`):
-  Simplified `<bundle>.Hans`, which the Caps Lock switch to ABC needs. There is no input source
-  under Traditional Chinese (Mac 1.9.2, the user's decision): Traditional is a language inside
-  Zhiyi, entered with a Shift tap or the menu once it is ticked. The controller does not override
-  `setValue:forTag:client:`, so the mode IMK names (`kTextServiceInputModePropertyTag`) goes to IMK
-  as in 1.8 and never changes the engine's language. The system's selected source does not follow
-  the engine (an input method cannot select an input source for the user); the menu bar button's
-  中 / 英 / 繁 tells the language in use.
-
-**Tests:** `Tests/MenuTests.swift`, `Tests/Scenario/MenuIndicatorContextTests.swift` (the menu
-commands, the 繁 indicator), `Tests/CompositionTests.swift` (composition only,
-Zhuyin's style), `Tests/KeyMapTests.swift`; `--selftest` (the language requests on the real engine);
-`--headless-typing` has the menu names `traditional`, `englishletters`, `zhuyin`, `jyutping`,
-`cangjie5`, `cangjie3`, `quick3`, `array30`. Typing Traditional, Zhuyin and 粵拼 on the real engine is
-tested in `mac/core/tests/session_test.cc` (the ctest bundle has the Traditional data that is made
-from the repository's files) and through the adapter by the key checklist's `hant` set
-(`Tests/headless/key_checklist_hant.txt`: its cases tick Traditional in their settings; it runs only
-on an app with the Traditional data, else it is SKIPPED and says so).
-
-## Closing without a key
-
-IMK delivers keys and nothing else. A click elsewhere, a scroll, another application or Space and a
-closing window send no event here, so the candidate window and the next words are closed from two
-sources. Neither needs a permission; no event monitor or tap is installed.
-
-* **The watch** (`InputAdapter`, every `watchInterval` = 0.1 s). It runs while this adapter has
-  a window on screen, and asks the client for secure input, `markedRange()`, `selectedRange()` and,
-  to follow a scroll, the line rectangle of index 0 of the marked text (the only index that can be
-  relied on), each once per look. A finding is acted on when two looks in a row agree, so after 0.1
-  to 0.2 s. The rules are those of the stale check (Composition model, rule 5) without the read-back
-  of the text: an application that never showed that it reports a range or its selection is not
-  judged by it.
-* **The way back.** An application may only be late (a browser that reports the marked range of
-  the keystroke before). So after the watch took the window of a composition down it goes on for
-  `watchReturnLooks` = 50 looks (5 s), and when two in a row find nothing wrong the window is shown
-  again. Nothing else changes meanwhile. After that the window waits for the user, as below.
-  Next words that were closed do not come back. A key that arrives while the application is still
-  late settles the composition as stale (rule 5): the watch does not change that.
-* **The system's notices** (`App/SystemEvents.swift` -> `SystemChange` ->
-  `InputAdapter.systemDidChange`), from `NSWorkspace.shared.notificationCenter`. Only the adapter
-  that holds the registry acts.
-
-| What happened | Here | Windows |
-|---|---|---|
-| The marked text is gone (a click that ends the marking) | The composition ends: the engine forgets it, the window goes, nothing is inserted or removed | `OnCompositionTerminated`, the same |
-| Composing, the caret is outside the marked text, or its length changed | Only the window goes, and comes back if that passes ("The way back"). The application's text is not touched; the next key settles it (rule 5) | `OnEndEdit` ends the composition at once. Differs: settling here is an `insertText` over the marked range, which would pull the caret back from where the user clicked |
-| Next words, the selection differs from the one when they were shown | Closed, the engine told | `OnEndEdit` (`_close_next_words`), the same |
-| The client stops answering (`NSNotFound`), or secure input comes on | The window goes (that of a composition comes back if that passes); next words are closed | The edit target is lost (`_clear_effective_edit_target`) |
-| Scrolled, or the window moved, while composing | The window follows. One that was shown without the rectangle of the marked text (by an earlier caret or the pointer) goes to it as soon as the application gives it; one that was put by it stays there at a key where the application does not give it, until a look finds it elsewhere | `OnLayoutChange`, the same |
-| The same with next words shown | They stay where they are | The same: they are not repositioned |
-| Another application in front, the client's hidden or ended, another Space, displays asleep, another login session | Window and indicator go, next words are dropped, a recording is dropped. The composition is left to IMK's `deactivateServer:` / `commitComposition:` | The windows of a process that is not in front are hidden; losing the focus ends the composition and cancels the recording |
-| The client's window closes | Left to IMK (`deactivateServer:`); failing that, the watch sees a client that stops answering or lost its marked text | The document goes away |
-
-A window taken down by a notice stays down, also across a refresh of the engine, until a key or a
-modifier goes down (Command included), Caps Lock changes, a menu command that changes a state is
-chosen or the client is activated again; the same ends the wait of one the watch took down. Each of
-these shows the window again also when it changes nothing in the composition (a key the engine
-rejects, a Command press), unless it ends the composition or secure input is on. A modifier that is
-only released does not bring it back (Command-Tab ends with one). An activation notice for the
-client's own application is ignored.
-
-**The voice bar.** The recording is dropped by the same notices, as Windows does when the input box
-loses the focus. A click or a caret move inside the same application does not drop it, on Windows
-neither. Recognized text that is already shown stays marked.
-
-**Not possible without a permission** (and none is asked for):
-
-* A click or a scroll itself is never seen, only what the application reports afterwards. A click that
-  changes neither the selection nor the marked text (a toolbar, an empty part of the window) leaves
-  the window up.
-* An application that does not report its selection, its marked range or a caret rectangle cannot be
-  judged or followed by it: there the window stays until the next key or a notice above.
-* Which window of another application moved, closed or came in front cannot be observed (that is the
-  Accessibility API). Between two windows of one application only IMK's calls and the watch help.
-
-**Cost.** While a window is on screen, and for up to 5 s after the watch took one down, the client
-is asked about ten times a second, on the main thread. These calls are synchronous: how long one can
-block for a hung application is not known.
-
-Not checked: whether real applications (browsers,
-Electron, terminals, Spotlight) report a moved selection, a dropped marking and a scrolled line
-rectangle promptly, and how late they can be (a window wrongly taken down comes back within 5 s
-or at the next key; "marked text gone" seen twice ends the composition for good); whether the
-NSWorkspace notices reach the input method's process, and in which order with `deactivateServer:`;
-whether a text field of a helper process carries another bundle identifier than the application that
-is activated (a late notice would then take the window down until the next key); what closing the
-client's window sends; the window on a Space switch and over full screen applications; the voice bar.
-
-**Tests:** `Tests/WatchTests.swift` (fake client and timers), the fuzz test (looks and notices
-between its steps never change a field's text), `--selftest-window` (the notices through a private
-`NotificationCenter`).
-
-## Secure input
-
-`IsSecureEventInputEnabled()` (`TextClient.isSecureInputActive`): no context read, no key to the
-engine, no learning and no logging of what was typed, because nothing typed reaches the engine. The
-one thing it is told is that the box is private (`BridgeSession.setPrivateInput(true)`, once per box;
-Composition model 8), as the Windows text service tells the server. Usually the system switches to an ASCII
-source in password fields anyway (not checked for every application). A composition that is open when
-secure input comes on is dropped (not committed): the focus may have moved into a password field of
-the same client, where a commit would insert the text.
+Without the variable a run says "translator check NOT RUN". Before a release run it once with the real `llama-server` and
+`ZHIYI_TRANSLATOR_MODEL=<the .gguf>`.
 
 ## Voice input
 
-The behaviour of the Windows text service (`docs/voice-input.md`; `tsf/src/text_service_voice.cpp`,
-`text_service_gesture.cpp`). Only in a build with `ZHIYI_VOICE`, and off until `voice.enable`.
+Only in a build with `ZHIYI_VOICE`, and off until `voice.enable`. The service is described in [mac/voice/README.md](../voice/README.md).
 
-**Who may touch the microphone.** `App/main.swift`, on the path of the running input method only,
-passes `ZYBSystemVoiceDevices()` into `LaunchOptions.voiceDevices`. It is the one reference to the
-system's microphone, permission and voice bar window; `--selftest`, `--headless-typing` and every
-test start the service without devices, so they have no voice input at all. A test program that
-does not refer to it holds none of that code (`mac/bridge/tests/no_devices_check.cmake`), and the
-voice bar makes no window until `zy_voice_overlay_enable_window()`, which only that function calls.
+**Who may touch the microphone.** Only `App/main.swift`, on the path of the running input method, passes `ZYBSystemVoiceDevices()`. Self-tests, headless
+runs and tests start without devices and have no voice input at all.
 
-**Pieces.** `Adapter/VoiceInput.swift` (the voice key and timers as protocols),
-`InputAdapter.swift` "Voice input", `ZYBVoiceKeys` over `mac/core/voice_key.{h,cc}` (the voice
-key), `mac/bridge/voice/` over `mac/voice` (the service).
+**The voice key** is `shortcuts.voice_input`, and any modifier bound to `toggle_voice`. The shell reads it itself and sends press, release and cancel
+codes.
 
-**The voice key.** `shortcuts.voice_input`, and any Shift / Control / Option that
-`ascii_composer.switch_key` binds to `toggle_voice`. The shell reads it itself (capability
-`VoiceKey`) and sends the press / release / cancel codes.
-
-Before a press that may start a recording (nothing recording, nothing composing) the adapter lifts
-a private state left from a password field. With a voice plugin chosen (`voicePluginChosen`; this
-build runs none) it also sends the text before the caret, where the context is read
-(`readsContext`), as the Windows text service does (`_report_box_for_voice`); without one the press
-reads no text. Secure input is always known on macOS, so there is no box that cannot be asked; in a
-password field the press does not reach the engine.
-
-| | `voice.key_mode` "tap" | "hold" |
+| | `voice.key_mode` `tap` | `hold` |
 |---|---|---|
-| Modifier | a tap starts, a tap stops. A press over 0.5 s, or with the selection moved, is no tap (the shell's rule for every modifier; Windows has no such limit) | records from `shortcuts.hold_ms` held until released. Another key meanwhile drops the recording |
-| Combination | a press starts, a press stops | the same: IMK delivers no key up, so it cannot be held. With no modifier bound the service is told "tap", so a pause still ends the recording; with both bound the combination gets no pause end |
+| Modifier | a tap starts, a tap stops | records from `shortcuts.hold_ms` until released; another key drops the recording |
+| Combination | a press starts, a press stops | the same: IMK delivers no key up, so a combination cannot be held |
 
-While a modifier may be held the adapter ticks every 30 ms and compares with
-`NSEvent.modifierFlags`, so a release that never arrives ends the recording (not checked in a
-running input method: if the flags read empty there, a held recording would end at once).
-In "tap" nothing ticks: a release that never arrives (made while Command was down, say) is forgotten
-at the modifier's next press, which counts as a new one. Windows ticks in both modes.
+While a modifier may be held, the adapter compares with the keyboard's state every 30 ms, so that a release that never arrives still ends the recording.
+With a voice plugin chosen, a press that may start a recording also reports the input box, under the rules of Composition model 8. The plugin adds
+nothing to `contextReadUnits`: when no other feature needs text, none is read.
 
-**While recording or recognizing** the engine takes the keys (Esc gives up); Command shortcuts
-still pass. The adapter asks every 100 ms (`takeVoiceStatus`) until the state is idle or done.
+**The result** is marked text when the user ended the recording, and is inserted at once when a pause ended it or when the client reports no marked range.
 
-**The result.**
-
-| | |
+| Then | |
 |---|---|
-| Ended by the key, the stop button or the longest length | underlined marked text |
-| ... then Backspace or Esc alone | deleted, the key consumed |
-| ... then Return alone | kept, the key consumed (no new line, no message sent) |
-| ... then any other key, or a modifier or Caps Lock going down | kept, then the key as usual |
-| ... caret moved out of it, `commitComposition`, a menu mode, deactivation, another input box | kept |
-| ... `cancelComposition`, secure input | removed |
-| ... the application unmarked or removed it | forgotten: nothing is inserted again |
-| Ended by a pause (`voice.auto_stop_ms`) | inserted at once |
-| A client that reports no marked range after the text was marked | inserted at once |
+| Backspace or Esc | deleted; the key is consumed |
+| Return | kept; the key is consumed, so no message is sent |
+| any other key, moving the caret, deactivation | kept, then the key as usual |
+| secure input | removed |
 
-**Dropped recordings:** deactivation, another input box or controller, a menu mode, a click that
-sends `commitComposition`, secure input (nothing is recorded or inserted there, and the bar says
-why when a recording was running), the controller closing, another application or Space, the
-client's application hidden or ended, the displays asleep ("Closing without a key").
-
-Voice input has been used with a real microphone on an installed build. Not checked: the voice bar
-over the various kinds of applications, whether clicking its stop button makes an application send
-`commitComposition` (which would drop the recording), and which applications keep marked text of this
-kind. A press of the voice key in a password field never reaches the engine, so no message is shown
-for it.
-
-**Tests:** `Tests/VoiceTests.swift` (the adapter, with a fake voice key reader, timers, clock and
-client), `mac/core/tests/voice_key_test.cc`, `mac/bridge/tests/zhiyi_bridge_voice_test.mm`, and
-`Tests/voice/build_and_check.sh` (`Tests/headless/key_checklist_voice.txt` through the real adapter,
-bridge and engine with a made-up microphone and recognizer; and `Tests/voice/wiring.swift`: what only
-`AppEnvironment` wires, the keyboard state of its adapters and the system changes reaching them).
+A recording is dropped by deactivation, another input box, secure input, and the system's notices above. A click in the same application does not drop it.
 
 ## Dictionary reload and the data folder
 
-The dictionary monitor reloads the dictionaries when `dictionary_manifest.json` changes (an upgrade
-between the file replacement and the SIGTERM the installer sends). The reload rebuilds the engine of
-every session on a worker thread, one session at a time, under that session's lock. A composition that
-is open is carried into the new dictionaries (`Engine::apply_runtime_state(runtime, keep_composition =
-true)`, macOS only; the Windows server drops it):
+**A reload keeps the open composition** (`Engine::apply_runtime_state`; Windows drops it). The dictionary monitor reloads when
+`dictionary_manifest.json` changes.
 
-* kept: the letters typed and the cursor among them; the words already picked (the converted segments
-  with their variants, so committing still teaches them); the candidate page the user is on (the pages
-  before it are walked again with the Page Down query, so Page Up works); the highlighted candidate, by
-  its index on that page. Pinyin, Wubi and U / V / symbol compositions (the last two only while nothing
-  was picked);
-* asked of the new dictionaries again: the candidates. A page may therefore hold other words than
-  before (a word list or a user dictionary changed); the highlight stays at its index and then names
-  whatever is there, clamped to the last candidate when the new page is shorter (a page size change).
-  The page, the highlight and the picks are tested in `mac/core/tests/session_test.cc` (`reload keeps
-  highlight, page, picks`, `reload clamps the highlight`, `reload with other dictionaries`) and the
-  bridge test;
-* walked again within ONE query deadline (the first page and each page turned to): a page that cannot be
-  reached (the deadline, or the new runtime has no such page) leaves the composition on the last page
-  that could, with the first candidate highlighted (`reload stops on the last page`). A first page that
-  the deadline cuts leaves the letters with no candidates; the next key asks again (`reload: deadline
-  cuts the page`, over an engine whose deadline is set after the typing). Where the candidate a next
-  page follows is not in the new list (a list that is complete), the old sequence is gone: the walk ends
-  and the composition shows the new sequence's first page, as the Page Down key does (`reload: sequence
-  invalidated`);
-* the pinyin style stays the session's: the style key (full pinyin, shuangpin) is ahead of
-  the settings until its patch lands, and the swap must not take it back. `Engine::apply_runtime_state`
-  reads the style from the new settings only when they differ from the old settings' (`style ahead of
-  the settings`);
-* an English word being typed stays while word completion still applies (as 1.8.0 does on Windows),
-  its candidates listed again; unlike Windows, the page and the highlight stay too. The session's
-  word mode (Ctrl+;) stays unless the settings themselves changed it (`reload keeps an English
-  word`);
-* the aux code of a pinyin composition goes when aux codes are switched off or the scheme, the lead
-  key or the match mode changes; the pinyin stays (`config change drops the aux code`);
-* dropped: an inline English run, and a composition whose letters would mean
-  something else now (another pinyin scheme, another shuangpin scheme while shuangpin is in use,
-  another input mode, the Wubi dictionary gone:
-  `Engine::composition_reading`, which holds the mode, the spelling table's scheme and kind and the style
-  the session reads in, differs; `reload without the Wubi dictionary` over runtimes put together by hand,
-  since a reload of the product fails without it and keeps the old ones). The same rule decides a
-  settings change (`apply_config`): a page size or any other setting keeps the composition, switching
-  the shuangpin scheme, the style the settings name or the input mode ends it (`config change keeps or
-  ends it`).
+* Kept: the letters and the cursor, the words already picked, the page and the highlight's place. The candidates are asked of the new dictionaries, so
+  the words on the page may differ.
+* Dropped: inline English, and a composition whose letters would now mean something else (another shuangpin scheme, another input mode, a missing Wubi
+  dictionary).
+* The same rule decides a settings change: a page size keeps the composition, a changed scheme ends it. The aux code goes when its settings change; the
+  pinyin stays.
+* The session is swapped by the reload thread or by the next key, whichever takes its lock first. No key is lost or delayed. Clicks on the old page are
+  refused.
 
-The swap of a session is made by the reload thread or by the next key of the main thread, whichever takes
-the session's lock first (`process_key` applies the current snapshot before it handles the key), and it
-keeps the composition either way: a key typed before the shell hears of the reload acts on what the user
-sees (Space commits the highlighted word, a digit picks from the page shown) and no key is dropped,
-delayed or queued (the main thread waits for nothing but the session's lock, held for the apply plus the
-queries above, bounded by the engine's deadline). The page changes (`candidateRevision` advances), so a
-click on the old page is refused (`staleCandidate`) and the new page is shown. The bridge tells every session
-that installed `candidatesDidChange` afterwards, the adapter asks `refreshCandidates()` and applies what the
-engine holds: the same composition with the new page (the marked text is not set again when it is the same),
-or, for an answer that fails (a composition that was dropped), it removes the marked text; a key in the gap
-before the notice starts a new composition in that case. What keys learn during a reload is not lost: the old
-and the new dictionaries share one store of learned preferences (`reload_dictionaries`; `reload keeps
-learning`). The user data folder is made again by the
-bridge when it was removed while the service runs (the one-second save, the exit sequence and `saveTick` check it).
+**Mapped files: write a new file and rename it, never write in place.** The engine maps dictionaries and packs. Shortening a mapped file makes the next read
+raise SIGBUS, which ends the input method in every application. A rename leaves the old contents alone until the last user is done. So every program that
+replaces such a file must write a temporary file beside it and rename it (`write_file_atomically`; `ditto`, `rsync` and `install` also make new files).
 
-**Mapped files: write a new file, rename it, never rewrite in place.** The engine maps every
-dictionary read only and shared (`platform::map_file_read_only`: open, `fstat`, `mmap`, `close`; the
-mapping keeps the inode). A rename over the path, an unlink or a new file at the same path leave the
-mapped contents alone (the old inode lives until the last mapping goes). Shortening or truncating
-THE SAME inode (`open(O_TRUNC)`, `cp` over the file, an installer that writes in place) makes the
-next read past the new end raise SIGBUS and ends the process in every application it serves. So the
-rule for every writer of a file that a process may have mapped, an installer, an updater, a tool or
-a test helper: write a temporary file next to it and rename it over the path
-(`write_file_atomically`, `atomic_replace`; `ditto`, `rsync`, `tar -x` and `install` also make new
-inodes). How each path does it:
+* `dev_install.sh` copies the app beside the target and renames.
+* The package cannot rely on how the system's installer writes, so `preinstall` sets the old app's files aside and leaves a copy in their place for the
+  installer to write over. `postinstall` ends the old process when the new files are there ([mac/package/README.md](../package/README.md)).
+* The monitor also notices a file replaced by one of the same size and time, because it looks at the inode.
 
-- `dev_install.sh`: copies the app next to the target (`ditto`, new inodes), renames the old app
-  aside, renames the new one in, deletes the old tree; it checks that the install folder and its
-  scratch folder are on one volume (otherwise a rename would be a copy).
-- the `.pkg`: how `installd` writes over an installed bundle is not documented, so nothing depends on
-  it. `preinstall` ends the old process (SIGTERM, up to 10 s) so that no process has the old files
-  mapped when the installer starts to write; that is all it does. It does NOT move the old bundle
-  away (an installation that stopped after the `preinstall` would then leave a machine with no input
-  method and nothing to put it back). The gap that is left: the system may
-  start the input method between the `preinstall` and the first file written, and if the installer
-  then truncates in place, that one process dies with SIGBUS and the next use starts a new one;
-  `postinstall` ends anything started meanwhile. Upgrading an installed copy has not been tried.
-- the user data folder (settings, learned words, word lists, phrases): every write is
-  `write_file_atomically`.
-- in-app dictionary updates: macOS has none. The only runtime change of the dictionaries is the
-  monitor's reload, which reads. An updater of them must follow the rule above; the monitor notices a replacement even when size and modification time are the same
-  (its signature includes the inode).
-- not solved here: the manifest's hashes are checked by path and the dictionaries are opened by path
-  afterwards, so a swap between the two can load a mixed set (the monitor's retry covers the usual
-  case); the test helpers `Dict::create_test_dict` and `spellings_index` unlink and create, which is
-  safe for mapped readers but not atomic.
-
-Tests: `platform_test` (replace by rename, `atomic_replace` and unlink-then-create, with other
-contents and another length: the mapping keeps the old bytes, the path and a new mapping have the
-new ones; a forked child that truncates in place must die with SIGBUS; a `write_file_atomically`
-that rewrote in place would kill the test itself); `mac_core_dict_replace_test` (a `SessionManager`
-keeps typing from two threads while the five big dictionaries are replaced by files of other
-contents and sizes, so what it answers can only come from the old inodes; the reload then fails and
-keeps them; the real files come back and the reload succeeds; a forked control truncates in place
-and must die with SIGBUS); `mac_core_dictionary_monitor_test` (the monitor reloads when a file is
-replaced by another with the same size and the same modification time: the inode is in its
-signature); `mac/package/check_scripts.sh` (a probe maps `data/dict.bin`; `dev_install.sh` and the
-`preinstall` run against a simulated installer that overwrites in place; each scenario has a mutant
-with its defense removed that must make the probe die with SIGBUS; the volume check of
-`dev_install.sh` is run on a second volume).
+Tests: `platform_test`, `mac_core_dict_replace_test`, `mac_core_dictionary_monitor_test`, `mac/package/check_scripts.sh`.
 
 ## Tests
 
-`Tests/` holds the fakes (`FakeTextClient` modelling marked text, selection and an application that
-may report ranges differently; `FakeBridgeSession` scripted or over the table of the real engine
-answers; `FakeCandidateWindow`, `FakeStatusIndicator` recording calls) and scenario tests against the
-public surface of `InputAdapter` and `KeyMap`: the table of keys above, key-up before key-down, no
-key-up for repeats, tap cancel, toggle keys eaten, commit-then-mark order, placeholder, stale
-composition (marked text dropped by the application, caret moved), secure input, second adapter
-claiming the registry, invalidSession retry, Command combinations commit then pass, clicks with a stale
-revision, UTF-16 offsets with a non-BMP character in the preedit. `RegressionTests.swift` holds one
-test for each of these fixed defects (Caps Lock "clear" during a composition, Command and a pending
-tap, the tap time and selection limits, a failure of the bridge while composing, applications that
-pin the selection or hide the marked range, the menu while composing, a reload that drops the
-composition). The stale check at every entry point (commit, deactivate, cancel, activate, click, page,
-refresh, menu with the marked text dropped, kept behind or rewritten; the settle rule; the text rule
-and the clients that are never judged by it) and the reload with the engine keeping or dropping the
-composition (`ModelEngine.reload`) are tested in `RegressionTests.swift` and, over the scenario fakes,
-in `Tests/Scenario/StaleSecureTests.swift`; the C++ side is in `mac/core/tests/session_test.cc`
-(`reload keeps the composition`, `reload keeps highlight, page, picks`, `config change keeps or ends
-it`) and `mac/bridge/tests`. The stale tests that matter for the text read: a client whose `text(in:)`
-answers something else than what was marked (a liar from the start: never judged by it and never
-trusted to settle; one that rewrites the text after being truthful: its text stays; one that
-lies later: the rule goes off at the next marked text), `cancelComposition` of a stale composition
-(letters removed, not inserted), a stale composition that shows the placeholder (removed with
-`clearMarkedText`, never inserted), a client that calls back into the adapter from inside `insertText`
-(the adapter has let go of the composition before it calls, so the callback finds nothing open and the
-letters are settled once), and secure input and terminals (every `text(in:)` call counted: none).
-End to end over the real bridge is `--selftest` and `Tests/headless/`, not these suites.
+```sh
+mac/ime/Tests/build_and_test.sh [dir]             # the adapter against made-up client, engine and window; a fuzz test
+mac/ime/Tests/Scenario/build_and_test.sh [dir]    # a second suite with its own fakes
+mac/ime/check_contract.sh
+mac/ime/Tests/headless/check.sh /path/to/ZhiyiDev.app    # the key checklists on a built app (next section)
+mac/ime/Tests/voice/build_and_check.sh <build> <dir>     # voice input with a made-up microphone (a ZHIYI_VOICE build)
+```
 
-### Context and next words: what is tested, and what is not
+* The two suites were written separately on purpose. A change of behaviour usually needs both.
+* Neither links the bridge: they do not show that the engine behaves as the fakes do. In particular the fake's rule for which commits bring next
+  words is written by hand from `session_manager.cc`; check it when that rule changes. The real engine is behind `--selftest` and the headless checks.
+* `Tests/RegressionTests.swift` has one test for each defect that was fixed. Local tests in the git-ignored `test/mac/ime/` are compiled in when present.
 
-* `Tests/Scenario/NextWordsTests.swift` (scenario fakes). The fake session keeps next words as
-  `SessionManager` does (`FakeBridgeSession.modelsNextWords`: only a commit made by `processKey`
-  with nothing left open that passes `commit_brings_next_words` (Chinese mode: a candidate, not
-  raw letters; English mode: ends with a space; a letter or non-ASCII character) and a picked next
-  word start a request; `finishNextWords` keeps the words only when no key down, clear, commit or
-  focus out came since and then notifies; main-row digits pick (English with a space; learning
-  mode with translations and Control+digit), Esc drops (eaten), modifier keys keep, any other key
-  down drops and goes on; a Chinese / English switch or the Caps Lock key drops the words held; a
-  click picks; `refreshCandidates` answers the page or fails). Tested: the commit awaits, the
-  refresh shows the page by the caret with no marked text and no preedit line; off in this
-  adapter's settings a commit still awaits, and words the engine sends anyway (by a refresh or in
-  the answer to a modifier) are not shown and are dropped, so a digit picks nothing; the commit of `commitComposition` (Command, `commitComposition:`) and that of a
-  switch to English from the menu await nothing; a commit that leaves a composition open awaits nothing;
-  an empty page shows nothing; a digit types the word and the next page follows; digits pick
-  visible words only (a digit past the page passes); English words get a space; Esc closes and is
-  eaten; Shift and Control alone keep the page; keypad digits pass and close; a letter closes and
-  starts pinyin; a click types the word; no caret rectangle: no window and the engine forgets the
-  words; each close path (Command, a key with no engine code, secure input, `commitComposition`,
-  `cancelComposition`, `deactivate`, another adapter, the menu, a moved selection, another client,
-  `activate`) calls `clearComposition`, hides the page, and a later digit picks nothing, for shown
-  words and for words still being computed; a Shift tap that switches to English drops both; a moved
-  selection closes at the next key (before it reaches the engine; the key goes on), at a refresh (no
-  refresh asked) and at a click (nothing picked); the same selection keeps the page, and an
-  application that stops telling its selection is not judged; a refresh that comes after a key
-  that reached the engine is not asked for, one after a letter refreshes the composition; the key
-  after the page tells the engine the window and its word count. The late notification (words
-  stored, `finishNextWords(..., notify: false)`, then the key), with next words on and off here: a
-  digit types no word (the `clearComposition` comes before the key down) and the late refresh
-  shows nothing; 0 with ten words types no word; Esc is not eaten; a digit while the worker still
-  computes drops its result; a letter gets no extra `clearComposition`, and neither does a digit
-  or Esc with no commit before, or the second digit after one. A selection moved before a modifier
-  (Option) closes the page there (it would otherwise come back at the new caret with the
-  modifier's answer, and the next digit would type there); a selection extended at the same start
-  (Shift+Right) closes it. A "candidate" switch key in an English word: the words are awaited,
-  shown and picked; a digit or Esc before the notification finds none; with next words off here
-  they are dropped; a second switch before they arrive drops them. A "code" switch and Caps Lock
-  commit and bring nothing; a page button's commit is awaited; every path that commits without next
-  words (a click on a candidate, the menu's English, Chinese and Wubi, Command, a key with no
-  engine code, `commitComposition:`, deactivation, another adapter, another client, `close`) awaits
-  nothing and sends no `clearComposition`. A held switch shortcut, committing or with words shown,
-  gets no `clearComposition`; before an auto-repeat the words are dropped by `commitComposition`.
-  Learning mode: Control+digit types the translation shown (none: the page stays), and before the
-  notification (1, 0, keys swapped) types nothing. Picks one after another, by digit and click.
-  Words shown that a modifier's answer finds no caret rectangle for go. `cancelComposition` of an
-  adapter that does not own the window forgets its page (reached only by a page request to an
-  adapter that yielded).
-* `Tests/Scenario/CompositionTests.swift` "predicting: ... shows the page"; `SessionTests.swift` "nothing to refresh when
-  nothing is open or awaited" now runs with next words on and off.
-* `Tests/ContextTests.swift`: the keys that read the context (letters, main-row digits, Space, every
-  punctuation key including the ISO one, Shift+digit) and those that do not (Control and Option
-  combinations, keypad keys, Return, Tab, arrows, Esc, Backspace, F1); Chinese mode and English
-  word completion read it, English letter by letter does not; the mode is the engine's last answer;
-  none while composing; before any answer of the engine (it was not running at activation and
-  starts at the key) the engine's default, Chinese, reads it. `Tests/SettingsTests.swift` (App/Settings.swift and App/Log.swift are
-  compiled into the suite): each of `laya.rank`, `laya.compose`, `laya.next_words` turns the context
-  on, `laya.next_words` alone the next words, a missing or non-boolean value is off.
-* `--selftest` (run by `mac/package/build_app.sh`): the context and next words follow the bundled
-  settings (laya off), the parse of made-up settings, and that `ServiceHost.clientCapabilities`
-  has the refresh, next-words, aux-code and long-context bits; also that the configuration `ServiceHost.start` passes to the bridge has
-  `backgroundRefresh` and `runsBackgroundWorkers` (`ServiceHost.lastConfiguration`), for the first
-  start and for a retry after a failed start. The bridge has no accessor for a session's usable
-  capabilities, so that the bridge honours the flag is tested in `mac/bridge/tests`, not here.
+## Key behaviours against the Windows documentation
 
-NOT proven by any test here:
+Every key goes to the same engine as on Windows. The checklists in `Tests/headless/` type each case through the real adapter and engine of a **built app**
+and compare the result with an expected file.
 
-* that the fake's rule for which commits bring next words stays the engine's: it is written by hand
-  from `session_manager.cc`, and no test fails when the engine's rule changes;
-* the whole path from the bridge with `backgroundRefresh` through this adapter (next words do appear
-  in an installed build, but no automated test goes that way): the fake session models `SessionManager`; the real path is
-  tested in `mac/core/tests` (`laya_model_session_test`: next words after a commit, by notify and
-  refresh) and `mac/bridge/tests`, not through this adapter. An end-to-end run through
-  `BridgeBackedSession` needs the test-only next-words source (`ZYBInternal.h`,
-  `next_words_source`), which the Objective-C header does not offer and the Swift test suites do
-  not link (they have no bridge): not feasible from `Tests/` without a bridge change;
-* real applications: where their selection is right after `insertText` (an application that
-  reports it late would close the page at the next key, or by itself within 0.2 s, "Closing without
-  a key"), whether `rectAtSelection` gives a
-  rectangle with no marked text (no rectangle: no next words in that application), IMK's
-  `text(in:)` cost for the context read;
-* a caret moved in the few tens of milliseconds between the commit and the page is not seen (the
-  selection is recorded when the page is shown); the page then shows at the new caret.
+    mac/ime/Tests/headless/check.sh APP.app                              # every set
+    mac/ime/Tests/headless/check.sh APP.app --set m3 --match 'rq|sj'     # one set, only the cases that match
+    mac/ime/Tests/headless/check.sh APP.app --update                     # rewrite the expected files; review the diff
+    mac/ime/Tests/headless/check_selftest.sh                             # check.sh itself; needs no app
+
+| Set | What |
+|---|---|
+| `base` | groups 1-17: what each key does |
+| `m3` | group 18: what the window shows; punctuation, phrases, page size, aux codes |
+| `m6` | group 19: learning mode |
+| `hant` | Traditional, Zhuyin and 粵拼; skipped on an app without the Traditional data |
+| `laya` | the context model loads and answers; skipped on an app without it |
+| `translator`, `voice` | only by name or with their variables (above) |
+
+Each case runs in its own process with an empty user folder, because the engine learns. The expected files depend on the bundled dictionary: after a
+dictionary change use `--update`. The header of `check.sh` describes the directives (`@config`, `@file`, `@clock`) and the exit statuses. The phrase files in
+`fixtures/` must keep their exact bytes (`fixtures/.gitattributes`).
+
+| # | Behaviour |
+|---|---|
+| 1 | Shift tap: next language, letters committed first; the other `switch_key` styles; left and right told apart; Control and Option taps do nothing |
+| 2 | Caps Lock: capitals, letters committed first; a second press returns |
+| 3 | Ctrl / Option combinations pass when idle and are eaten while composing; Command is never taken |
+| 4 | Tab / Shift+Tab move the highlight; with `tab_key` `lock` Tab locks it (18m) |
+| 5 | Up / Down move the highlight and turn the page at its edge; Left / Right move the cursor; the expanded panel |
+| 6 | Home / End / Forward Delete edit the typed line |
+| 7 | Page Up / Page Down turn the page; `-` `=` by default, `,` `.` when set; never `[` `]` |
+| 8 | Digits select; 0 only with ten candidates; keypad digits stay digits |
+| 9 | Return commits the letters |
+| 10 | Esc cancels |
+| 11 | Backspace edits; a held one stops where the pinyin ends |
+| 12 | Space commits the highlight; without candidates it keeps what was typed (18n) |
+| 13 | Punctuation, pairs, the `/` menu, U and V mode |
+| 14 | Shift+letter starts English; the automatic space |
+| 15 | Shift+Space and Ctrl+. toggle and are eaten. Ctrl+. in English also returns to Chinese |
+| 16 | A held key: only downs; a toggle fires once |
+| 17 | Command, keys without a virtual key, F keys, secure input |
+| 18 | a punctuation keys; b emoji and English words; c date, time and weekday; d phrase files; e preview; f page size; g labels and page buttons; h typed apostrophe; i learning after a shortcut; j shuangpin's direct aux codes; k an unfinished last syllable; l aux codes inside a sentence and correcting one character; m Tab lock; n no candidates; o phrases of several lines |
+| 19 | Learning mode: translations, Ctrl+digit, swapped keys, the space |
+
+Behaviour of the engine that a checklist records and that may look like a bug:
+
+* Deleting can leave an apostrophe first (`'an`): there are no candidates, and Space keeps the text.
+* 18c: shuangpin's `rq` reads as 日期 and lists the date forms first, without 日期 itself. That is why 18c does not type it in shuangpin.
+* In `preview`, a composition without a candidate has U+3000 as its marked text; the letters are only in the window.
+* `style.candidate_count` is read by nothing; the page size is `engine.page_size`, at most 10 on a page.
+
+Different from Windows on purpose: the tap limits, the style key Ctrl+;, Option+arrows, and an indicator that does not show width and punctuation.
+
+## Not checked
+
+Nobody has confirmed these on a running system. IMK and the window server cannot be tested here.
+
+* Which device bits (left or right modifier) IMK delivers in every application. Without them the two sides count as one key.
+* What of a Caps Lock tap reaches the input method when the system switches sources with it; auto-repeat with the accent popup; F keys.
+* Whether applications report a moved selection, a dropped marking and a scrolled line quickly, and give back marked text exactly.
+* The order of the system's notices and `deactivateServer:`; what closing a window sends.
+* Whether `openApplication` from the input method always brings the settings window to the front.
+* The menu bar button after a restart, with Control-click, fast user switching and sleep.
+* The voice bar over the various kinds of applications, and whether clicking its stop button makes one commit the composition.
+* The look of the start failure notice.

@@ -72,7 +72,7 @@ enum SelfTest {
         report.check(JSONValue.parse(json) != nil, "the runtime settings parse")
         report.check(settings.adapter.preeditType == "composition", "preedit type is composition",
                      detail: settings.adapter.preeditType)
-        // Context reading and next words follow the model's three switches (issue #95: laya.rank,
+        // The text read and next words follow the model's three switches (issue #95: laya.rank,
         // laya.compose, laya.next_words) of the settings the engine runs with (the package of a
         // build without the model turns all three off).
         let laya = JSONValue.parse(json)?["laya"]
@@ -81,10 +81,8 @@ enum SelfTest {
         let nextOn = on("next_words")
         // The package has neither a model plugin nor the offline translator on: the engine wants
         // the text before the caret for the model only.
-        report.check(settings.adapter.readsContext == layaOn,
-                     "context reading follows laya.rank, laya.compose and laya.next_words (\(layaOn ? "on" : "off"))")
         report.check((settings.adapter.contextReadUnits > 0) == layaOn,
-                     "context units are read for the model only",
+                     "context units are read for laya.rank, laya.compose and laya.next_words only (\(layaOn ? "on" : "off"))",
                      detail: "\(settings.adapter.contextReadUnits)")
         report.check(settings.adapter.showsNextWords == nextOn,
                      "next words follow laya.next_words")
@@ -385,16 +383,14 @@ enum SelfTest {
         report.check(!parsed.adapter.uiLanguageIsChinese, "settings: interface language")
         report.check(parsed.style.fontName == "Test Font" && parsed.style.fontSize == 20
                          && parsed.style.orientation == .horizontal, "settings: candidate style")
-        report.check(!parsed.adapter.readsContext && !parsed.adapter.showsNextWords,
-                     "settings: no laya, no context and no next words")
+        report.check(parsed.adapter.contextReadUnits == 0 && !parsed.adapter.showsNextWords,
+                     "settings: no laya, no text read and no next words")
         let laya = AppSettings(runtimeJSON: "{\"laya\": {\"rank\": true, \"next_words\": true}}",
                                uiLanguageIsChinese: true)
-        report.check(laya.adapter.readsContext && laya.adapter.showsNextWords,
-                     "settings: laya.rank reads the context, laya.next_words shows next words")
+        report.check(laya.adapter.showsNextWords, "settings: laya.next_words shows next words")
         let layaNoNext = AppSettings(runtimeJSON: "{\"laya\": {\"rank\": true, \"next_words\": false}}",
                                      uiLanguageIsChinese: true)
-        report.check(layaNoNext.adapter.readsContext && !layaNoNext.adapter.showsNextWords,
-                     "settings: laya.next_words off")
+        report.check(!layaNoNext.adapter.showsNextWords, "settings: laya.next_words off")
         let broken = AppSettings(runtimeJSON: "{not json", uiLanguageIsChinese: true)
         report.check(broken.adapter == AdapterSettings() || broken.adapter.uiLanguageIsChinese,
                      "settings: a broken document keeps the defaults")

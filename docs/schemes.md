@@ -1,74 +1,75 @@
-# 输入方案包（macOS）
+# 输入方案包
 
-本页是 macOS 版的说明，方案包的格式和 Windows 版相同，同一个 zip 两边都能用。
+双拼方案和辅助码方案可以自己写，也可以导入别人写好的。一个方案是一个文件夹，打成 zip 就是方案包，Windows 版和 macOS 版通用。
 
-知意输入法的双拼方案和辅助码方案用同一种格式写：一个文件夹（或打成 zip），里面一个 `scheme.json` 清单，辅助码方案另有一个 `chars.tsv` 码表。内置的六种双拼（微软、小鹤、自然码、搜狗、智能ABC、首道）也是这样写的（应用内 `Contents/Resources/data/schemes/shuangpin/<id>/scheme.json`），可以照着改。
+内置的六种双拼（微软、小鹤、自然码、搜狗、智能ABC、首道）也是这种格式，在应用里的 `Contents/Resources/data/schemes/shuangpin/<id>/scheme.json`，可以照着改。
 
-## 包的样子
+## 导入和管理
+
+**导入**：设置的“语言与输入”页 → 点“双拼”或“全拼” → 点双拼方案或“形码方案”旁边的“导入…”，选 zip。检查通过后装好，并在这个面板里选上。包自己写着是哪一类，从另一类旁边导入也会装对：双拼包选进双拼方案，辅助码包选进“形码方案”。这个输入方式的辅助码关着时只装好、不选上，提示会说明。辅助码也能直接选码表文件，见[导入码表](aux-code.md#导入码表)。
+
+已经有同 id 的导入方案时，会问替换它（旧的移到废纸篓），还是两个都留着。
+
+**管理**：点旁边的“管理…”，列出所有双拼方案和辅助码方案，可以“查看键位”或“查看码表”、“导出…”、“重新检查”、“打开文件夹”和“删除”。内置方案能导出，不能删除。删除的方案移到废纸篓；还在用它的输入方式一起换回默认方案（小鹤双拼或部件首字母）。
+
+**手动放**：把方案文件夹放进数据文件夹的 `schemes/shuangpin/<id>/` 或 `schemes/aux_code/<id>/`，默认在 `~/Library/Application Support/ZhiyiIME/` 下，再到设置里选它。改了文件以后，在“管理方案”里点“重新检查”。
+
+**方案读不出来时**（文件坏了或被删了），双拼暂时改用小鹤双拼，辅助码暂时不起作用，候选窗提示一次。设置里显示“找不到：…”，保存的选择不变。
+
+## 包里有什么
 
 ```
-my_shuangpin/              ← 文件夹名 = id
-  scheme.json              ← 清单 + 双拼键位（双拼只有这一个文件）
+my_shuangpin/              ← 文件夹名就是 id
+  scheme.json              ← 清单和双拼键位
   LICENSE.txt              ← 可选
 
 my_aux/
-  scheme.json              ← 清单 + 辅码参数
+  scheme.json              ← 清单和辅助码参数
   chars.tsv                ← 字 → 码
   LICENSE.txt              ← 可选
 ```
 
-- **id**：小写字母、数字开头，之后可以有小写字母、数字、`.`、`_`、`-`，最长 64 个字符，不能以 `.` 结尾。清单里的 `id` 要和文件夹名相同。
-- 导入的方案和内置方案分开：配置里内置方案写 id 本身（`xiaohe_shuangpin`），导入的写 `custom:<id>`。导入的方案可以和内置的同名，不会盖住内置的。
-- 其他文件一律忽略。
+- **id** 以小写字母或数字开头，后面可以有小写字母、数字、`.`、`_`、`-`，最长 64 个字符，不能以 `.` 结尾。清单里的 `id` 要和文件夹名相同。
+- 配置文件里，内置方案写 id 本身（`xiaohe_shuangpin`），导入的写 `custom:<id>`。导入的方案可以和内置的同名，互不影响。
+- 其他文件不装入。
 
-## 先自己试一下
+## 用命令行检查
 
-设置程序导入方案时（“语言与输入”页全拼、双拼面板里方案下拉旁的“导入…”）会检查方案包，逐条列出错误和警告。导入成功后，新方案会在点“导入…”的那个面板的下拉里选上（马上保存，没有“应用”按钮），其他输入方式保持原来的方案；包里是另一类方案时，选上的是同一面板里那一类的下拉（比如在双拼方案旁导入了辅码方案，就选在这个双拼面板的“形码方案”里）；面板没有那一类的下拉（在全拼面板导入双拼方案）时，选上的是简体双拼的方案；那个面板的辅助码选字关着时，导入的辅码方案不选上（提示里会说），打开后再在“形码方案”里选。选中的方案会在下拉下面展开它自己的一块，列出清单里写的东西（双拼：零声母、ü、例子；辅码：码长、码元、说明、例子、拆分提示）和来源、检查结果，以及“重新检查”“重新导入…”“导出…”“打开文件夹”“删除…”；这些只显示，不能在设置里改。应用里还带有命令行工具 `zhiyi-scheme`：
+应用里带有命令行工具 `zhiyi-scheme`：
 
 ```sh
 scheme="/Library/Input Methods/ZhiyiIME.app/Contents/Helpers/zhiyi-scheme"
 "$scheme" validate ~/Desktop/my_shuangpin
 ```
 
+它列出错误和警告；没有错误时退出码是 0。双拼方案会按输入法实际用的音节编译一遍，所以撞码、码太长、缺音节都能查出来。
+
 | 命令 | 作用 |
 | --- | --- |
-| `validate <方案文件夹> [--syllables <文件>]` | 检查 `scheme.json`（辅助码方案连 `chars.tsv` 一起）；没有错误时退出码是 0 |
-| `compile <方案文件夹> --syllables <文件> --output <文件>` | 把双拼方案编译成输入法在内存里用的拼写表（`.spellings.bin`） |
+| `validate <方案文件夹> [--syllables <文件>]` | 检查方案 |
+| `compile <方案文件夹> --syllables <文件> --output <文件>` | 把双拼方案编译成拼写表（`.spellings.bin`） |
+| `list`、`import`、`export`、`remove`、`check`、`view` | 设置程序用的管理命令，输出 JSON；不带参数运行可以看用法 |
 
-`--syllables` 是音节表：一个 `.spellings.bin`（全拼拼写表），或每行一个音节的文本文件。`validate` 不写时用应用里的
-`data/pinyin.spellings.bin`。
-
-双拼方案会按输入法实际用的音节编译一遍，所以撞码、码太长这些问题在这里就能看到。设置程序导入和管理方案用的 `list`、`import`、`export`、`remove`、`check`、`view` 也在这个工具里，输出是 JSON。
-
-## 放到哪里
-
-最简单的是在设置程序的“语言与输入”页，双拼或全拼的面板里点双拼方案或辅助码方案旁边的“导入…”，选方案的 zip：检查通过后方案装进去并选用。辅助码方案旁的“导入…”也能直接选码表文件（`字=码`、`字<Tab>码`、Rime `.dict.yaml`、带表头的 CSV 等，#91），它先转换成这样一个辅码方案包（`scheme.json` 的 `converted_from` 记着原文件和格式）再照样检查、安装，格式见 [辅助码 · 导入码表](aux-code.md#导入码表)。同 id 的导入方案已经有了时会先问：替换它（旧的移到废纸篓），或者两个都留着（新的换一个 id 和名字），或者不导入。选中的方案下面展开的那一块里可以导出、删除、检查和查看方案。
-
-也可以手动放：导入的双拼方案放在 `~/Library/Application Support/ZhiyiIME/schemes/shuangpin/<id>/`，辅助码方案放在 `schemes/aux_code/<id>/`（移动过数据文件夹时在你选的位置下），然后在设置的下拉框里选它。
-
-- 方案读不出来（文件坏了、被删了、有错误）时，双拼改用小鹤双拼，辅助码暂时不起作用，配置不动；下一次打字时候选窗第一个候选后面会提示一次“方案读取失败”。设置页的下拉框里这个方案显示成“找不到：…”，不去动它的话保存的值不变。修好文件后再改一次任何设置，就会重新读。
-- 改了 `scheme.json` 也一样：下一次设置变化时重新读。
-- 在设置程序的方案管理里删除一个导入的方案时（“语言与输入”页方案那一块里的“删除…”，或“全部方案…”打开的总表），只要有一种输入方式还在用它（配置里有 `methods` 时，每种语言的全拼、双拼各有自己的 `methods.<语言>.<方式>.shuangpin_scheme` / `aux_code_scheme`，见[设置指南](settings-guide.md#语言与每种输入方式的设置languagesmethods)），它就算“正在用”：删除后所有用它的方式（连同老字段）一起改回默认方案（小鹤双拼 / 部件首字母），并立即写进配置。
+`--syllables` 是一个 `.spellings.bin`，或每行一个音节的文本文件；`validate` 不写时用应用自带的音节表。
 
 ## 清单的公共字段
 
 | 字段 | 必填 | 说明 |
 |---|---|---|
-| `schema_version` | 是 | 现在是 `1`。比输入法认识的大时不读（“这个方案需要新版知意”） |
+| `schema_version` | 是 | 现在是 `1`。比输入法认识的大时不读 |
 | `kind` | 是 | `shuangpin` 或 `aux_code` |
 | `id` | 是 | 见上 |
-| `name` / `name_en` | `name` 必填 | 中文名 1～40 字、英文名 1～80 字；没写 `name_en` 用 `name` |
-| `short_name` / `short_name_en` | 否 | Windows 版的托盘菜单用（macOS 版不显示），1～8 / 1～16 字 |
+| `name` / `name_en` | `name` 必填 | 中文名 1～40 字，英文名 1～80 字；没写 `name_en` 时用 `name` |
+| `short_name` / `short_name_en` | 否 | 1～8 / 1～16 字，只有 Windows 版显示 |
 | `version`、`author` | 否 | 只显示 |
 | `license` | 否 | SPDX 表达式或文字，最长 80 字 |
 | `source_url` | 否 | 只能是 `https://` |
 | `description` / `description_en` | 否 | 最长 400 字 |
-| `shuangpin` | kind 为 shuangpin 时必填 | 见下 |
-| `aux_code` | kind 为 aux_code 时必填 | 见下 |
+| `shuangpin` | `kind` 为 `shuangpin` 时必填 | 见下 |
+| `aux_code` | `kind` 为 `aux_code` 时必填 | 见下 |
 
-- 名字里的控制字符和不可见字符（含双向文字控制符）会被去掉。
-- 不认识的字段给警告并忽略。`scheme.json` 最大 256 KB。
-- 导入的方案检查得宽：能用的部分照用，问题写成警告；内置方案检查得严。
+- 名字里的控制字符和不可见字符会被去掉。不认识的字段忽略，并给警告。`scheme.json` 最大 256 KB。
+- 双拼方案缺码的音节不超过 5% 时也能导入：零声母音节按规则补上码，其余的打不出来，警告里会列出。
 
 ## 双拼 `shuangpin`
 
@@ -81,8 +82,8 @@ scheme="/Library/Input Methods/ZhiyiIME.app/Contents/Helpers/zhiyi-scheme"
 | `zero_initials` | 否 | 零声母音节 → 码或码的数组，逐条写；比 `zero_initial` 优先 |
 | `final_aliases_by_initial` | 否 | 某个声母后韵母换个写法再编码。不写时 j、q、x、y 后的 `u`、`uan`、`ue`、`un` 也能用 ü 的写法（`v`、`van`、`ve`、`vn`）；写 `{}` 表示不要 |
 | `syllables` | 否 | 例外音节 → 码或数组，整个替换算出来的码 |
-| `expected_collisions` | 否 | 码 → 音节数组，声明有意让几个音节共用一个码 |
-| `example` | 否 | `{"text": "你好", "keys": "nihc"}`，检查时会核对能不能打出来 |
+| `expected_collisions` | 否 | 码 → 音节数组，声明有意让几个音节共用一个码，如内置双拼的 `"lo": ["lo", "luo"]`（咯、落） |
+| `example` | 否 | `{"text": "你好", "keys": "nihc"}`，检查时只核对每两个键是不是方案里有的码，不对就警告 |
 
 `zero_initial` 的写法：
 
@@ -99,7 +100,7 @@ scheme="/Library/Input Methods/ZhiyiIME.app/Contents/Helpers/zhiyi-scheme"
 
 编码规则：在 `syllables` 里的用它的码；零声母音节按上面的规则；其余取最长的声母，余下是韵母，码 = 声母键 + 韵母键。每个码 1～2 个键，都在 `alphabet` 里，不能以 `;` 开头。模糊音按输入法固定的规则自动生成，不用写。
 
-例子（小鹤双拼，节选）：
+例子（小鹤双拼）：
 
 ```json
 {
@@ -125,31 +126,26 @@ scheme="/Library/Input Methods/ZhiyiIME.app/Contents/Helpers/zhiyi-scheme"
 
 | 字段 | 必填 | 说明 |
 |---|---|---|
-| `alphabet` | 是 | 码用到的字母（a–z 的一部分），如笔画 `hspnz` |
-| `max_code_len` | 是 | 1～24；码比它长时截短 |
+| `alphabet` | 是 | 码用到的字母（a–z 的一部分），如笔画的 `hspnz` |
+| `max_code_len` | 是 | 1～24；更长的码会截短 |
 | `data` | 是 | 只能是 `chars.tsv` |
-| `root_initial_keys` | 否 | 字根按哪种声母键，如 `{"zh": "v", "ch": "i", "sh": "u"}` |
-| `match` | 否 | 只有 `prefix`：打出的字母是码的开头就算命中 |
-| `suggested_match` | 否 | `last` 或 `any`，只在设置里提示 |
+| `root_initial_keys` | 否 | 部件按哪种声母键，如 `{"zh": "v", "ch": "i", "sh": "u"}` |
+| `match` | 否 | 只有 `prefix`：打出的字母是码的开头就算符合 |
+| `suggested_match` | 否 | 建议的“看哪个字”：`last` 或 `any`，不会替你改设置 |
 | `example` | 否 | 示例文字，如 `"张 = gc（弓 + 长）"` |
-| `hint_column` | 否 | `chars.tsv` 第三列是拆分提示 |
+| `hint_column` | 否 | `true` 表示 `chars.tsv` 第三列是拆分提示 |
 
-`chars.tsv`（UTF-8，`#` 开头是注释）：
+`chars.tsv` 是 UTF-8 文本，`#` 开头是注释：
 
 ```
-# 字<TAB>码1,码2[<TAB>提示]
+# 字<Tab>码1,码2[<Tab>提示]
 张	gz,gc	弓长
 长	zp,cp
 ```
 
-- 第一列是一个汉字；兼容汉字会折成统一汉字并给警告。
+- 第一列是一个汉字。兼容汉字换成统一汉字，并给警告。
 - 同一个字写几行会合并，先出现的码在前；每个字最多 16 个码。
 
-内置的三种辅码（部件首字母、五笔 86、笔画）也是这种包（许可 GPL-3.0，数据来自雾凇拼音等，见 [辅助码](aux-code.md) 的数据来源），随应用提供，放在应用内的 `Contents/Resources/data/auxcode/`，文件名是平的：`components.scheme.json`、`components.chars.tsv`、`components.LICENSE.txt`（五笔、笔画同样）。导入的辅码方案（`custom:<id>`）输入法直接读它文件夹里的 `chars.tsv`。
+内置的三种辅助码（部件首字母、五笔 86、笔画）内容和这种包一样，许可是 GPL-3.0，数据来源见[辅助码](aux-code.md#数据来源)。它们在应用的 `Contents/Resources/data/auxcode/` 里，三种放在同一个文件夹，用文件名区分：`components.scheme.json`、`components.chars.tsv`、`components.LICENSE.txt`。
 
-自己补的码照旧写在辅码文件夹里：内置方案写 `aux_user.<id>.tsv`（如 `aux_user.components.tsv`），导入的方案写 `aux_user.custom_<id>.tsv`。
-
-## 相关
-
-- [辅助码](aux-code.md)
-- [设置说明](settings-guide.md)
+只想给一个方案补几个码，不用改方案，见[我的码表](aux-code.md#我的码表)。

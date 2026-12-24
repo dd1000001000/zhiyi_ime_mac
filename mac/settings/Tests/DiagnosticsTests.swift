@@ -200,6 +200,8 @@ func registerDiagnosticsTests() {
         TestKit.expectEqual(message("cannot write /a: b/default.json: No space left on device (28)"),
                             "cannot write default.json: No space left on device (28)")
         TestKit.expectEqual(message("cannot write /x/秘密词语: Permission denied (13)"), "cannot write <file>: Permission denied (13)")
+        TestKit.expectEqual(message("the changes made by hand in /Users/zhangsan/秘密词语/default.json cannot be read as settings"),
+                            "the changes made by hand in default.json cannot be read as settings")
         TestKit.expectEqual(message("the new settings are not valid JSON: [json.exception.parse_error.101] parse error; last read: '\"SECRETPHRASE'"),
                             "the new settings are not valid JSON: [json.exception.parse_error.101] (details left out)")
         TestKit.expectEqual(message("the new settings are not valid JSON: SECRETPHRASE"),
@@ -222,6 +224,17 @@ func registerDiagnosticsTests() {
         TestKit.expectEqual(message("my_table cannot be used: cannot open /Users/zhangsan/SECRETTYPED.txt"),
                             "my_table cannot be used: (details left out)")
         TestKit.expectEqual(message("SECRETTYPED 词 cannot be used: x"), "<table> cannot be used: (details left out)")
+        // The service of the Playground page (Windows 1.9.3).
+        for whole in ["cannot read the package's settings", "ai_changes.json: 3 changes cannot be read",
+                      "ai_changes.json cannot be read; the record starts again",
+                      "ai_changes.json cannot be written: No space left on device (28)"] {
+            TestKit.expectEqual(message(whole), whole)
+        }
+        TestKit.expectEqual(message("settings_catalog.json: line 3 SECRETTYPED"), "settings_catalog.json: (details left out)")
+        for other in ["ai_changes.json: SECRETTYPED changes cannot be read", "ai_changes.json cannot be written: 秘密词语",
+                      "change_typing: SECRETTYPED"] {
+            TestKit.expectEqual(message(other), DiagnosticsFilters.messageLeftOut, other)
+        }
         TestKit.expectEqual(message("anything else SECRETTYPED"), DiagnosticsFilters.messageLeftOut)
         TestKit.expectEqual(message("A dictionary does not load. SECRETTYPED"), DiagnosticsFilters.messageLeftOut)
         TestKit.expectEqual(DiagnosticsFilters.problems("2026-12-07 21:00:00 ZhiyiDev [config] no dictionaries are loaded\r\nSECRETTYPED\n", redactor: r),
@@ -261,8 +274,10 @@ func registerDiagnosticsTests() {
         TestKit.expect(calls >= 15, "the scan found only \(calls) calls")
         let starts = ["the new settings are not valid JSON: ", "saving the settings failed: ", "cannot write ",
                       "cannot read the package settings ", "cannot read the themes ", "cannot load the spellings of ",
-                      "dictionary files for ", "shuangpin scheme ", "cannot load the skin: ", "cannot save the user files of "]
-        let pieces: Set<String> = [": ", " are missing or damaged: ", " cannot be loaded (", "); using ", " cannot be used: "]
+                      "dictionary files for ", "shuangpin scheme ", "cannot load the skin: ", "cannot save the user files of ",
+                      "settings_catalog.json: ", "ai_changes.json: ", "ai_changes.json cannot be written: "]
+        let pieces: Set<String> = [": ", " are missing or damaged: ", " cannot be loaded (", "); using ", " cannot be used: ", " changes cannot be read",
+                                   "the changes made by hand in ", " cannot be read as settings"]
         var unknown: [String] = []
         for (file, literal) in literals
         where !DiagnosticsFilters.fixedMessages.contains(literal) && !starts.contains(literal) && !pieces.contains(literal) {

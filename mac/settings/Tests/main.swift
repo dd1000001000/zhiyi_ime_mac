@@ -65,6 +65,7 @@ registerDiagnosticsTests()
 registerReduceTransparencyTests()
 registerTableLogicTests()
 registerProfileTests()
+registerPlaygroundTests()
 registerFirstRunTests()
 // The interop tests need the C++ test server that build_settings.sh builds (Tests/interop/).
 if let interop = ProcessInfo.processInfo.environment["ZHIYI_INTEROP_SERVER"], !interop.isEmpty {

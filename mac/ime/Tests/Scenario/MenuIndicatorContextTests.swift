@@ -223,16 +223,16 @@ func registerContextTests() {
         return false
     }
 
-    T.test("context: off by default: nothing is read, nothing is sent") {
+    T.test("context: by default nothing is read; the box is reported with no text") {
         let rig = ScenarioRig(text: "你好世界")
         rig.startComposition("ni")
-        T.expect(!rig.trace.calls().contains(where: isSetContext))
+        T.expectEqual(rig.trace.calls().filter(isSetContext), [.setContext("", textRead: true, newInputBox: false)])
         T.expectEqual(rig.client.readRanges, [])
     }
 
     T.test("context: the text before the caret goes to the engine before the first key of a composition") {
         let rig = ScenarioRig(text: "你好世界", caret: 4)
-        rig.settings.readsContext = true
+        rig.settings.contextReadUnits = ContextReader.maximumUnits
         let mark = rig.trace.count
         rig.startComposition("ni")
         let events = rig.trace.since(mark)
@@ -244,14 +244,14 @@ func registerContextTests() {
 
     T.test("context: only what is before the caret") {
         let rig = ScenarioRig(text: "你好世界", caret: 2)
-        rig.settings.readsContext = true
+        rig.settings.contextReadUnits = ContextReader.maximumUnits
         rig.startComposition("ni")
         T.expect(rig.trace.calls().contains(.setContext("你好", textRead: true, newInputBox: false)))
     }
 
     T.test("context: sent once per composition, not for every key") {
         let rig = ScenarioRig(text: "你好", caret: 2)
-        rig.settings.readsContext = true
+        rig.settings.contextReadUnits = ContextReader.maximumUnits
         rig.startComposition("ni")
         let mark = rig.trace.count
         rig.type(KC.h, answer: Reply.composing("nih", candidates: ["你好"]))
@@ -263,7 +263,7 @@ func registerContextTests() {
         // 1 + 256 + 1 units: the 256 before the caret start inside the first non-BMP character.
         let text = "a" + String(repeating: "𠮷", count: 128) + "b"
         let rig = ScenarioRig(text: text)
-        rig.settings.readsContext = true
+        rig.settings.contextReadUnits = ContextReader.maximumUnits
         rig.startComposition("ni")
         let contexts = rig.trace.calls().compactMap { call -> String? in
             if case .setContext(let context, true, _) = call { return context }
@@ -277,7 +277,7 @@ func registerContextTests() {
 
     T.test("context: exactly 256 units when the text is longer") {
         let rig = ScenarioRig(text: String(repeating: "a", count: 300) + "z")
-        rig.settings.readsContext = true
+        rig.settings.contextReadUnits = ContextReader.maximumUnits
         rig.startComposition("ni")
         let contexts = rig.trace.calls().compactMap { call -> String? in
             if case .setContext(let context, true, _) = call { return context }
@@ -291,7 +291,7 @@ func registerContextTests() {
         for bundle in ["com.apple.Terminal", "com.googlecode.iterm2"] {
             let rig = ScenarioRig(text: "ls", caret: 2)
             rig.client.bundleIdentifierValue = bundle
-            rig.settings.readsContext = true
+            rig.settings.contextReadUnits = ContextReader.maximumUnits
             rig.startComposition("ni")
             T.expect(!rig.trace.calls().contains(where: isSetContext), bundle)
             T.expectEqual(rig.client.totalTextReads, 0, bundle)
@@ -300,7 +300,7 @@ func registerContextTests() {
 
     T.test("context: never in secure input") {
         let rig = ScenarioRig(text: "secret", caret: 6)
-        rig.settings.readsContext = true
+        rig.settings.contextReadUnits = ContextReader.maximumUnits
         rig.client.secure = true
         rig.key(KC.n)
         T.expect(!rig.trace.calls().contains(where: isSetContext))
@@ -310,7 +310,7 @@ func registerContextTests() {
     T.test("context: a client whose text cannot be read is a new input box without text") {
         let rig = ScenarioRig(text: "你好", caret: 2)
         rig.client.textReadable = false
-        rig.settings.readsContext = true
+        rig.settings.contextReadUnits = ContextReader.maximumUnits
         rig.startComposition("ni")
         let contexts = rig.trace.calls().compactMap { call -> (Bool, Bool)? in
             if case .setContext(_, let read, let newBox) = call { return (read, newBox) }
@@ -323,7 +323,7 @@ func registerContextTests() {
     T.test("context: a client that does not tell its selection is not read") {
         let rig = ScenarioRig(text: "你好", caret: 2)
         rig.client.tellsSelection = false
-        rig.settings.readsContext = true
+        rig.settings.contextReadUnits = ContextReader.maximumUnits
         rig.startComposition("ni")
         T.expect(!rig.trace.calls().contains { call in
             if case .setContext(let text, true, _) = call { return !text.isEmpty }

@@ -297,6 +297,9 @@ struct EngineKey: Equatable, Sendable {
     /// when `CandidateWindow.supportsExpandedPanel`; never on a key up (the engine ignores it
     /// there).
     var expandSupported = false
+    /// The input box was asked for this word and is not private: the engine's diagnostic log may
+    /// say what was typed.
+    var typedMayBeLogged = false
 
     init(virtualKey: UInt32, modifiers: EngineModifiers = [], isKeyUp: Bool = false) {
         self.virtualKey = virtualKey

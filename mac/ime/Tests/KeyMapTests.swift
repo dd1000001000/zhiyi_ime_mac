@@ -115,6 +115,20 @@ func registerKeyMapTests() {
         T.expectEqual(KeyMap.virtualKey(forKeyCode: 18), 0x31)
     }
 
+    T.test("characterMoveModifiers: Option alone with Left or Right, in pinyin") {
+        for key in [VK.left, VK.right] {
+            T.expectEqual(KeyMap.characterMoveModifiers(key, .alt, pinyin: true), .control)
+            T.expectEqual(KeyMap.characterMoveModifiers(key, [.alt, .capsLock], pinyin: true), [.control, .capsLock])
+            T.expectNil(KeyMap.characterMoveModifiers(key, .alt, pinyin: false))
+            for other in [[], .control, .shift, [.alt, .shift], [.alt, .control]] as [EngineModifiers] {
+                T.expectNil(KeyMap.characterMoveModifiers(key, other, pinyin: true), "\(other)")
+            }
+        }
+        for key in [VK.up, VK.down, VK.home, VK.back, VK.space] {
+            T.expectNil(KeyMap.characterMoveModifiers(key, .alt, pinyin: true))
+        }
+    }
+
     // MARK: engineModifiers
 
     T.test("engine modifiers: Shift, Control, Option as Alt and the lock; Command never") {

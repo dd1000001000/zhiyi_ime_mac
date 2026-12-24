@@ -287,8 +287,7 @@ final class ModelsController: ObservableObject {
 
     /// The row's explanation, and what its number does.
     func rowNotes(_ role: ModelRole) -> [LocalText] {
-        var out: [LocalText] = [.key(role == .translate ? "models.translate_choice_hint"
-                                     : role == .voice ? "models.voice_choice_hint" : role.hintKey)]
+        var out: [LocalText] = [.key(role.hintKey)]
         // Why a built-in model is not offered.
         if !canRun(role) {
             out.append(.key(role == .voice ? "mac.voice.no_recognizer" : "mac.learning.no_translator"))

@@ -11,6 +11,7 @@ struct PrivacyPage: View {
     @State private var confirmCollect = false
     @State private var confirmDelete = false
     @State private var deletedNotice = false
+    @State private var deleteFailed = false
     @State private var confirmClearProfile = false
     @State private var profileCleared = false
 
@@ -43,17 +44,23 @@ struct PrivacyPage: View {
                 if profileCleared { HintText(text.tr("privacy.profile_cleared")) }
             }
             Section(text.tr("privacy.card_records")) {
+                HintedToggle(title: text.tr("privacy.trace"), hint: text.tr("privacy.trace_what"),
+                             isOn: model.traceBinding("diagnostics.trace_mode"))
+                    .searchAnchor("diagnostic-log")
                 HStack {
                     Button(text.tr("privacy.open_logs")) {
                         Task { await model.openLogFolder { NSWorkspace.shared.open($0) } }
                     }
                     Button(text.tr("privacy.delete_logs")) {
                         deletedNotice = false
+                        deleteFailed = false
                         confirmDelete = true
                     }
                 }
                 .searchAnchor("records")
                 if deletedNotice { HintText(text.tr("privacy.deleted")) }
+                // (which file and why: the window's message)
+                if deleteFailed { HintText(text.tr("privacy.delete_failed")) }
                 HintText(text.tr("mac.diag.privacy_note"))
             }
         }
@@ -63,7 +70,7 @@ struct PrivacyPage: View {
         }
         .confirmationDialog(text.tr("privacy.delete_confirm"), isPresented: $confirmDelete, titleVisibility: .visible) {
             Button(text.tr("privacy.delete_logs"), role: .destructive) {
-                Task { if await model.perform(.deleteExperienceRecords) { deletedNotice = true } }
+                Task { if await model.perform(.deleteExperienceRecords) { deletedNotice = true } else { deleteFailed = true } }
             }
             Button(text.tr("button.cancel"), role: .cancel) {}
         }

@@ -19,8 +19,12 @@
 #include <utility>
 #include <vector>
 
+#include <cxxime/query_budget.h>
+
 namespace cxxime {
 
+struct AuxConstraint;
+struct SlotAuxConstraint;
 struct Candidate;
 struct Config;
 struct TranslationResult;
@@ -63,7 +67,7 @@ struct LayaTyped {
     };
     Kind kind = Kind::kPinyin;
     // Zhuyin: the tone of each syllable of the input (1-5, 0 none; empty: none typed) and the symbols typed, the
-    // syllables joined by spaces ("ㄋㄧˇ ㄏㄠˇ", the training rows' code_text).
+    // syllables joined by spaces ("ㄋㄧˇ ㄏㄠˇ", the training rows' code_text). Quick (速成): the code ("jr").
     std::vector<uint8_t> tones;
     std::string text;
 };
@@ -72,18 +76,26 @@ struct LayaApplyOptions {
     // The typed pinyin goes to the model as slots (a unified model reads it); off for Wubi
     // candidates, which the model judges by the context alone.
     bool slots = true;
+    // False: the candidates read the keys as different pinyin (the direct aux codes, issue #96). The model then
+    // judges them without the typed pinyin, the n-gram as always.
+    bool one_reading = true;
+    // The model is stopped at this time, and the page then stays as it is (the direct aux codes; off: never).
+    QueryDeadline deadline;
     // The composed sentences came from the model's own lattice (span_scorer): its first sentence
     // goes first and is recommended, and the page is not reranked, unless
     // config.laya.continuation_rerank.
     bool lattice_scored = false;
     // config.laya.exact_pinyin_first (Engine::exact_spelling): whether a candidate spells the input
     // exactly. When any compared candidate does, the first slot goes to the model's best among
-    // them. Empty: no constraint.
+    // them. Empty: no constraint. Quick (slots off): a character with exactly the code typed; with fewer than
+    // two of them the model does nothing.
     std::function<bool(const Candidate&)> spells_exactly;
+    // Set when spells_exactly is not: the same question, for laya.unfinished_penalty.
+    std::function<bool(const Candidate&)> finished;
     // When given, receives the model's score (as combined with the prior and the n-gram) of each
     // candidate it compared, by text; left alone when the model did not score them (a rank
-    // plugin that adds to them, plugin_rank.h).
-    std::vector<std::pair<std::string, double>>* scores = nullptr;  // tools only: the engine passes nullptr
+    // plugin that adds to them, plugin_rank.h). The tools', and the direct aux codes' (issue #96); null for a page.
+    std::vector<std::pair<std::string, double>>* scores = nullptr;
     // Which kinds of candidate the model may judge and move: dictionary words (everything that is not a
     // composed sentence) and composed sentences. Both (the default) is the one pass over the page as it
     // always was; one of them: the page must be led by that kind (the first candidate covering the input),
@@ -93,8 +105,8 @@ struct LayaApplyOptions {
     // Fuzzy pinyin on (full pinyin, fuzzy_pinyin.h): the model's slots come from the first candidate read as
     // typed, and a candidate read through fuzzy spellings loses kFuzzyChoiceWeight per penalty unit.
     const FuzzyPinyin* fuzzy = nullptr;
-    // Zhuyin / jyutping (issue #62 M): under Traditional the word choice reads typed.text instead of the letters
-    // when it is given.
+    // Zhuyin / jyutping (issue #62 M), Quick: under Traditional the word choice reads typed.text instead of the
+    // letters when it is given.
     LayaTyped typed;
     // Issue #78: the model's time is counted for the Profile page (ProfileStats). The engine sets it outside
     // private boxes.
@@ -110,7 +122,7 @@ struct LayaRerankStats {
     bool ngram_ready = false;  // laya.ngram loaded with the model
     bool ngram_hant_ready = false;  // laya.ngram_hant loaded (issue #62: while Traditional is ticked or in use)
     bool unloaded = false;     // no scenario uses the model (LayaRerank::configure): it is not loaded
-    // The loaded model's name (its ONNX graph's name, zhiyi_feather_1212; else the graph file's name): the
+    // The loaded model's name (its ONNX graph's name, zhiyi_feather_1222; else the graph file's name): the
     // provider the profile page (issue #78) counts its picks for. Empty while no model is loaded.
     std::string model_name;
 };
@@ -163,8 +175,12 @@ public:
     // syllables as typed are, and once more as a set reading: each syllable with fuzzy readings a set slot
     // (laya::Unit::syllables) that may write any of them, its sentences losing kFuzzySentenceWeight per unit of
     // the readings they take.
+    // `aux` (issue #96; null: none): the aux code typed after the input, kLast only: the decoder writes
+    // a last character with that code. `slots` (issue #96; null: none): the codes typed inside the input, each on
+    // the character the page's candidate of the path has there (Candidate::typed_ends). Sentences cached without the code serve when all of them keep to it.
     bool prepare_sentences(const Config& config, const std::string& input, const std::string& model_pinyin,
-                           const TranslationResult& result, SpanScorer& scorer, const FuzzyPinyin* fuzzy = nullptr);
+                           const TranslationResult& result, SpanScorer& scorer, const FuzzyPinyin* fuzzy = nullptr,
+                           const AuxConstraint* aux = nullptr, const SlotAuxConstraint* slots = nullptr);
 
     // In the background (the server): a key never waits for the continuation model. The
     // scorer reads its scores from a cache only and notes the syllable paths it lacks; the

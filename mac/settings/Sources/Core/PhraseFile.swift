@@ -18,10 +18,8 @@ enum PhraseError: Error, Equatable, Sendable {
     case changed
     /// The file holds bytes that writing it again would lose.
     case unreadable(path: String)
-    /// The format cannot hold this text.
+    /// The new file does not read as the phrases that were meant (no text is known to do this).
     case unstorable
-    /// The text can be held here, but not by every program that writes the file again.
-    case firstLine
     case tooLong
     /// Larger than the input method reads (or would become so).
     case fileTooLarge(path: String)

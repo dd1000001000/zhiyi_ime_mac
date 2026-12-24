@@ -558,6 +558,8 @@ NS_SWIFT_UI_ACTOR
 // the shell's window draws the expanded panel for this session, so Down may open it; YES on every
 // key down of a session made with ZYBClientCapabilityExpandedPanel, NO otherwise (the engine
 // also checks the layout and style.expand_on_down).
+// `typedMayBeLogged`: the shell asked whether the input box is private and it is not, so the
+// diagnostic log (diagnostics.trace_mode) may say what was typed; NO leaves the times only.
 // Order inside (see mac/core): visible count, SessionManager::process_key, handled decision,
 // decoding, eaten decision. Caps Lock (VK_CAPITAL): down is sent to the engine and eaten; up is
 // not sent and eaten.
@@ -569,8 +571,9 @@ NS_SWIFT_UI_ACTOR
                     wasComposing:(BOOL)wasComposing
                        caretText:(ZYBCaretText)caretText
           expandedPanelSupported:(BOOL)expandedPanelSupported
-    NS_SWIFT_NAME(processKey(code:modifiers:isKeyUp:candidateWindowVisible:visibleCandidateCount:wasComposing:caretText:expandedPanelSupported:));
-// The same with nothing read around the caret and no expanded panel (the call of 1.8.0).
+               typedMayBeLogged:(BOOL)typedMayBeLogged
+    NS_SWIFT_NAME(processKey(code:modifiers:isKeyUp:candidateWindowVisible:visibleCandidateCount:wasComposing:caretText:expandedPanelSupported:typedMayBeLogged:));
+// The same with nothing read around the caret, no expanded panel and typedMayBeLogged NO.
 - (ZYBKeyResult *)processKeyCode:(uint32_t)keyCode
                        modifiers:(ZYBKeyModifiers)modifiers
                          isKeyUp:(BOOL)isKeyUp
@@ -918,12 +921,12 @@ NS_SWIFT_UI_ACTOR
 // (pictures, shadow, the colours with their alpha: shared/include/cxxime/skin_look.h).
 @property (nonatomic, copy, readonly) NSString *runtimeConfigJSON NS_SWIFT_NONISOLATED;
 // What the settings in force ask of the shell about the text before the caret
-// (engine context_budget.h, as the Windows text service decides it). `contextWanted`: tell the
-// engine about the input box at the start of a composition (setContext), for the built-in model,
-// a plugin (word choice, composition, next words, translation or voice) or the offline translator.
-// `contextReadUnits`: how many UTF-16 units to read,
-// at most 1024; may be 0 while wanted. `voicePluginChosen`: the settings choose a voice plugin this
-// build can run (cxxime::voice_plugin_chosen): only then does a voice key press need the box.
+// (engine context_budget.h, as the Windows text service decides it). `contextReadUnits`: how many
+// UTF-16 units to read at the start of a composition, at most 1024; 0: no text is read. The box is
+// reported all the same (setContext with an empty text, setPrivateInput), whatever is switched on.
+// `voicePluginChosen`: the settings choose a voice plugin this
+// build can run (cxxime::voice_plugin_chosen): only then is the text before the caret read for a
+// voice key press. The box itself is reported (setPrivateInput) at every voice key.
 // `nextWordsWanted`: a commit may be answered with next words (laya.next_words, the one switch of the
 // built-in model and a next-words plugin, issue #95). NO and 0 when the service is not running. Any thread.
 // `autoPairWanted` (issue #63, punctuation.auto_pair): read both neighbours of the caret for a key
@@ -932,7 +935,6 @@ NS_SWIFT_UI_ACTOR
 // letter that starts a composition (ZYBCaretTextBeforeOnly). As the Windows text service decides.
 @property (nonatomic, readonly) BOOL autoPairWanted NS_SWIFT_NONISOLATED;
 @property (nonatomic, readonly) BOOL caretBeforeWanted NS_SWIFT_NONISOLATED;
-@property (nonatomic, readonly) BOOL contextWanted NS_SWIFT_NONISOLATED;
 @property (nonatomic, readonly) NSInteger contextReadUnits NS_SWIFT_NONISOLATED;
 @property (nonatomic, readonly) BOOL voicePluginChosen NS_SWIFT_NONISOLATED;
 @property (nonatomic, readonly) BOOL nextWordsWanted NS_SWIFT_NONISOLATED;

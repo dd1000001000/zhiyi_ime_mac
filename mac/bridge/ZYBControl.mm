@@ -12,6 +12,7 @@
 //    UserBackupService and kWordListRequest to WordListService, over this core's SessionManager
 //    and settings writer; kDataFolderRequest (macOS only) to handle_data_folder_request
 //    (ZYBDataMove.mm); kPluginRequest (macOS only) to the plugin admin (ZYBPlugins.mm);
+//    kMcpRequest to McpService (ZYBMcp.mm);
 //  * every configuration the writer applied is published to the subscribers (Core::start calls
 //    publish_control_snapshot from the writer's apply handler with to_runtime_json()).
 //
@@ -154,13 +155,20 @@ bool Core::handle_control_request(cxxime::ControlMessageType request_type, const
     }
     if (request_type == cxxime::ControlMessageType::kUserBackupRequest) {
         *response_type = cxxime::ControlMessageType::kUserBackupResult;
-        UserBackupService backup(&mgr_, &writer_);
+        UserBackupService backup(
+            &mgr_, &writer_,
+            {[this](std::string* contents) { return mcp_->backup_changes(contents); },
+             [this](const std::string& contents, bool* changed) { return mcp_->merge_changes(contents, changed); }});
         return backup.handle_request(payload, response_payload);
     }
     if (request_type == cxxime::ControlMessageType::kWordListRequest) {
         *response_type = cxxime::ControlMessageType::kWordListResult;
         WordListService word_lists(&mgr_);
         return word_lists.handle_request(payload, response_payload);
+    }
+    if (request_type == cxxime::ControlMessageType::kMcpRequest) {
+        *response_type = cxxime::ControlMessageType::kMcpResult;
+        return mcp_->handle_request(payload, response_payload);
     }
     if (request_type == cxxime::ControlMessageType::kDataFolderRequest) {
         // The user data folder: query, check, move (ZYBDataMove.mm). A move is only scheduled

@@ -148,6 +148,12 @@ actor FakeSchemeTool: HelperTool {
                 done["chars"] = .int(3)
                 done["skipped"] = .int(1)
                 done["skipped_examples"] = .array([.string("4: # x")])
+                // A name with "yin": the codes start with the reading (Windows 1.9.3).
+                let reading = id.contains("yin")
+                done["dropped"] = .int(reading ? 2 : 0)
+                done["dropped_examples"] = .array(reading ? [.string("5: x9")] : [])
+                done["reading"] = .string(reading ? "general.shuangpin_xiaohe" : "")
+                done["no_aux"] = .int(reading ? 7 : 0)
             }
             return Self.answer(.object(done))
         }

@@ -50,6 +50,8 @@ struct DataFolderMoveStatus: Equatable, Sendable {
     var copiedBytes: UInt64 = 0
     /// Old files that could not be deleted.
     var left: UInt64 = 0
+    /// The old folders that still hold files that are not Zhiyi's: those are never moved.
+    var other: [String] = []
 
     var isOver: Bool { state == .done || state == .failed || state == .none }
 }
@@ -170,6 +172,7 @@ struct DataFolderClient: Sendable {
             status.totalBytes = Self.unsigned(last.value(at: ["total_bytes"]))
             status.copiedBytes = Self.unsigned(last.value(at: ["copied_bytes"]))
             status.left = Self.unsigned(last.value(at: ["left"]))
+            status.other = (last.value(at: ["other"])?.arrayValue ?? []).compactMap(\.stringValue)
             info.lastMove = status
         }
         return info
@@ -298,8 +301,13 @@ enum DataFolderText {
             return ErrorMessage(key: "mac.general.data_removable")
         case "temporary_folder":
             return ErrorMessage(key: "mac.general.data_temporary")
-        case "target_not_folder", "target_not_empty":
+        case "target_not_folder":
+            return ErrorMessage(key: "mac.general.data_not_folder", args: [check.target])
+        case "target_not_empty":
+            // Other files there are no obstacle; an unfinished copy or a name the data needs is.
             return ErrorMessage(key: "mac.general.data_not_empty", args: [check.target])
+        case "linked_data":
+            return ErrorMessage(key: "mac.general.data_linked", args: [check.target])
         case "not_writable":
             return ErrorMessage(key: "general.data_not_writable")
         case "no_space":
@@ -321,6 +329,15 @@ enum DataFolderText {
         // the middle): in every case nothing was moved and the data stays where it was (the input
         // method made sure of it before it said "failed").
         ErrorMessage(key: "general.data_copy_failed")
+    }
+
+    /// The end of a move that worked (dictionary_page.cc): what could not be deleted, then where
+    /// files that are not Zhiyi's stay. Empty when there is nothing to say.
+    static func finished(_ status: DataFolderMoveStatus) -> [ErrorMessage] {
+        let left = status.left > 0 ? ErrorMessage(key: "general.data_left", args: [String(status.left)]) : nil
+        guard !status.other.isEmpty else { return left.map { [$0] } ?? [] }
+        return [left ?? ErrorMessage(key: "general.data_moved"),
+                ErrorMessage(key: "general.data_other", args: [status.other.joined(separator: "\n")])]
     }
 
     /// The line under a move: how far it is, as far as the input method says. `status` nil: it does
@@ -362,15 +379,19 @@ enum DataFolderMeasure {
 
     /// The bytes of the files in `folder` while a copy into it is under way, else nil. Counted as
     /// data_size of ZYBDataMove.mm: regular files, no link followed, Finder's .DS_Store left out.
-    static func copied(into folder: URL) -> UInt64? {
+    /// `source`: the folder copied from; what `folder` has and it does not (other files that were
+    /// there before) is not counted.
+    static func copied(into folder: URL, from source: URL? = nil) -> UInt64? {
         var info = stat()
         guard lstat(folder.appendingPathComponent(incompleteMarker).path, &info) == 0 else { return nil }
-        return size(of: folder.path)
+        let names = source.flatMap { try? FileManager.default.contentsOfDirectory(atPath: $0.path) }
+        return size(of: folder.path, only: names.map(Set.init))
     }
 
-    private static func size(of folder: String) -> UInt64 {
+    private static func size(of folder: String, only names: Set<String>? = nil) -> UInt64 {
         var total: UInt64 = 0
-        for name in (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? [] where name != ".DS_Store" {
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
+        where name != ".DS_Store" && names?.contains(name) != false {
             let path = folder + "/" + name
             var info = stat()
             guard lstat(path, &info) == 0 else { continue }
@@ -399,22 +420,31 @@ final class DataFolderFlow: ObservableObject {
 
     @Published private(set) var info: DataFolderInfo?
     @Published private(set) var phase: Phase = .idle
-    /// What the card shows below the folder: a refusal, a failure, the old files left behind.
-    @Published private(set) var notice: ErrorMessage?
+    /// What the card shows below the folder, a paragraph each: a refusal, a failure, the old files
+    /// left behind, the folders that keep files that are not Zhiyi's.
+    @Published private(set) var notices: [ErrorMessage] = []
+    private(set) var notice: ErrorMessage? {
+        get { notices.first }
+        set { notices = newValue.map { [$0] } ?? [] }
+    }
+    /// False when the notice only tells how a move that worked went.
+    var noticeIsProblem: Bool { notice.map { $0.key != "general.data_moved" } ?? false }
     /// The input method could not be asked (not running, an old version without the request).
     @Published private(set) var unavailable: SettingsError?
     /// How far the move under way is (shown while `isMoving`).
     @Published private(set) var progress = DataFolderText.progress(nil)
 
-    /// A copy into `folder` of `total` bytes.
+    /// A copy from `source` into `folder` of `total` bytes.
     private struct Copying: Sendable {
+        var source: URL?
         var folder: URL
         var total: UInt64
 
-        init?(mode: String, folder: String, total: UInt64) {
+        init?(mode: String, source: String, folder: String, total: UInt64) {
             // Using the data that is there copies nothing.
             guard mode == DataFolderMode.copy.rawValue || mode == DataFolderMode.replace.rawValue,
                   folder.hasPrefix("/"), total > 0 else { return nil }
+            self.source = source.hasPrefix("/") ? URL(fileURLWithPath: source, isDirectory: true) : nil
             self.folder = URL(fileURLWithPath: folder, isDirectory: true)
             self.total = total
         }
@@ -513,7 +543,7 @@ final class DataFolderFlow: ObservableObject {
         progress = DataFolderText.progress(fresh.lastMove)
         phase = .moving(fresh.lastMove.id)
         let move = fresh.lastMove
-        await follow(move.id, Copying(mode: move.mode, folder: move.to, total: move.totalBytes))
+        await follow(move.id, Copying(mode: move.mode, source: move.from, folder: move.to, total: move.totalBytes))
     }
 
     /// The user picked `folder` (nil: the default).
@@ -589,7 +619,8 @@ final class DataFolderFlow: ObservableObject {
             }
             progress = DataFolderText.progress(nil)
             phase = .moving(answer.moveID)
-            await follow(answer.moveID, Copying(mode: mode.rawValue, folder: check.target, total: check.sizeBytes))
+            await follow(answer.moveID, Copying(mode: mode.rawValue, source: info?.path ?? "", folder: check.target,
+                                                 total: check.sizeBytes))
         } catch {
             notice = ErrorMessages.message(for: error as? SettingsError ?? .malformedReply("\(error)"))
             phase = .idle
@@ -630,8 +661,8 @@ final class DataFolderFlow: ObservableObject {
         let interval = measureInterval
         return Task { [weak self] in
             while !Task.isCancelled {
-                let folder = copying.folder
-                let bytes = await Task.detached(priority: .utility) { DataFolderMeasure.copied(into: folder) }.value
+                let (source, folder) = (copying.source, copying.folder)
+                let bytes = await Task.detached(priority: .utility) { DataFolderMeasure.copied(into: folder, from: source) }.value
                 if Task.isCancelled { return }
                 if let self, let bytes, bytes > 0 {
                     var status = DataFolderMoveStatus()
@@ -656,10 +687,8 @@ final class DataFolderFlow: ObservableObject {
             notice = nil
         } else if status.state == .failed {
             notice = DataFolderText.failure(status.error)
-        } else if status.left > 0 {
-            notice = ErrorMessage(key: "general.data_left", args: [String(status.left)])
         } else {
-            notice = nil
+            notices = DataFolderText.finished(status)
         }
     }
 }

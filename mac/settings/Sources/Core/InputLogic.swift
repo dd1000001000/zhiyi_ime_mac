@@ -139,6 +139,15 @@ enum InputNames {
         }
     }
 
+    /// The name of an aux-code key (the lead key's and the gather key's lists).
+    static func auxKey(_ key: String) -> String {
+        switch key {
+        case "/": return "advanced.aux_code_key_slash"
+        case ",": return "advanced.aux_code_key_comma"
+        default: return "advanced.aux_code_key_backtick"
+        }
+    }
+
     /// The zhuyin layouts' names, in the order the list shows them.
     static func zhuyinLayout(_ id: String) -> String { "zhuyin.layout_\(ZhuyinMethodSettings.layouts.contains(id) ? id : "dachen")" }
 }
@@ -167,7 +176,8 @@ enum InputPlaces {
         "shuangpin-scheme": .shuangpin,
         "fuzzy-enable": .pinyin, "fuzzy-region": .pinyin, "fuzzy-initials": .pinyin, "fuzzy-finals": .pinyin,
         "aux-code": .pinyin, "aux-scheme": .pinyin, "aux-key": .pinyin, "aux-match": .pinyin, "aux-show": .pinyin,
-        "aux-user": .pinyin, "aux-direct": .shuangpin, "aux-gather": .shuangpin, "shift-letter": .pinyin, "english-candidates": .pinyin, "english-mixed": .pinyin,
+        "aux-user": .pinyin, "aux-direct": .shuangpin, "aux-direct-sentence": .shuangpin, "aux-gather": .shuangpin,
+        "tab-key": .pinyin, "shift-letter": .pinyin, "english-candidates": .pinyin, "english-mixed": .pinyin,
         "mixed-space": .pinyin,
         "english-correction": .words, "auto-space": .words,
         "punctuation": .hansPanel, "punctuation-en": .englishPanel,
@@ -179,7 +189,7 @@ enum InputPlaces {
         "table-pinyin-key": .table, "table-make": .table,
         "zy-layout": .zhuyin, "zy-mode": .zhuyin, "zy-tone": .zhuyin, "zy-initials": .zhuyin, "zy-select-from": .zhuyin,
         "zy-space": .zhuyin, "zy-esc": .zhuyin, "zy-tab-break": .zhuyin, "zy-select-keys": .zhuyin,
-        "jp-initials": .jyutping, "jp-lazy": .jyutping, "jp-pairs": .jyutping, "jp-colloquial": .jyutping,
+        "jp-initials": .jyutping, "jp-tab-key": .jyutping, "jp-lazy": .jyutping, "jp-pairs": .jyutping, "jp-colloquial": .jyutping,
         "jp-data": .jyutping,
     ]
 
@@ -375,11 +385,14 @@ final class InputController: ObservableObject {
 
     /// Sets `path` by the page's rules; false (and nothing changes) when they refuse it.
     @discardableResult
-    func set(_ path: String, _ value: JSONValue) -> Bool {
+    func set(_ path: String, _ value: JSONValue) -> Bool { trySet(path, value) == nil }
+
+    /// `set` with the reason of a refusal (`disabled` too while no settings are loaded).
+    func trySet(_ path: String, _ value: JSONValue) -> InputSetError? {
         let before = state
         var next = before
-        guard InputRules.set(&next, path, value, context: context) == nil else { return false }
-        return model.writeInput(next, before: before)
+        if let error = InputRules.set(&next, path, value, context: context) { return error }
+        return model.writeInput(next, before: before) ? nil : .disabled
     }
 
     func value(_ path: String) -> JSONValue? { InputRules.value(state, path, hantReady: availability.hantReady) }

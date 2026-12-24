@@ -401,7 +401,8 @@ KeyDispatchOutput dispatch_process_key(SessionManager& sessions, const KeyDispat
     const ProcessKeyResult r = sessions.process_key(input.session_id, input.event,
                                                     visible_candidate_count, input.caret,
                                                     input.expand_supported,
-                                                    input.candidate_panel_visible);
+                                                    input.candidate_panel_visible,
+                                                    input.typed_may_be_logged);
 
     const bool key_handled = is_key_handled_result(r);
     // Voice (voice_service.h): the voice key starts or stops recording; Esc while recording drops

@@ -405,6 +405,7 @@ private:
             case ControlMessageType::kLexiconRequest:
             case ControlMessageType::kUserBackupRequest:
             case ControlMessageType::kWordListRequest:
+            case ControlMessageType::kMcpRequest:
             case ControlMessageType::kDataFolderRequest:
             case ControlMessageType::kPluginRequest: {
                 const ControlMessageType expected_response =
@@ -412,6 +413,8 @@ private:
                         ? ControlMessageType::kLexiconResult
                     : message.type == ControlMessageType::kUserBackupRequest
                         ? ControlMessageType::kUserBackupResult
+                    : message.type == ControlMessageType::kMcpRequest
+                        ? ControlMessageType::kMcpResult
                     : message.type == ControlMessageType::kDataFolderRequest
                         ? ControlMessageType::kDataFolderResult
                     : message.type == ControlMessageType::kPluginRequest

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <utility>
@@ -35,7 +36,7 @@ enum class TranslationStatus {
 // Auxiliary codes (F1, aux_code.h) for one translation. `active`: the lead key was pressed, so the
 // candidates are the ones that spell the whole pinyin (no partial ones), those matching `aux` first
 // (the matching block), the rest after (the tail). `table` is the snapshot the whole translation
-// uses (AuxCodeTable::shared() taken once); it is never null while `active`.
+// uses (AuxCodeTable::shared, taken once); it is never null while `active`.
 struct AuxConstraint {
     bool active = false;
     std::shared_ptr<const AuxCodeTable> table;
@@ -46,6 +47,66 @@ struct AuxConstraint {
     bool on() const { return active && table != nullptr; }
     std::uint64_t table_version() const { return table ? table->version() : 0; }
 };
+
+// Issue #96: an aux code typed inside the input, for the character whose syllable ends at the byte `at` (before
+// the separators typed there); or that character itself, which stays as it is.
+struct SlotAux {
+    std::size_t at = 0;
+    std::string code;   // a-z, or the character (not ASCII)
+    bool kept = false;  // one of ActiveSegment::kept, not a corrected one (AuxMark::corrected)
+
+    bool is_character() const { return !code.empty() && static_cast<unsigned char>(code[0]) > 0x7f; }
+};
+
+// The codes of one translation (ActiveSegment::aux_marks). Unlike AuxConstraint, which orders the list, they are
+// binding: a candidate whose character there lacks the code is not listed. The last-character match, whatever
+// advanced.aux_code_match says: the place names the character.
+struct SlotAuxConstraint {
+    std::shared_ptr<const AuxCodeTable> table;
+    AuxScheme scheme = AuxScheme::kComponents;
+    std::vector<SlotAux> marks;  // by rising `at`
+
+    bool on() const { return table != nullptr && !marks.empty(); }
+    // For the caches; empty when off.
+    std::string key() const {
+        if (!on()) return {};
+        std::string key;
+        for (const SlotAux& mark : marks) key += std::to_string(mark.at) + (mark.kept ? '=' : ':') + mark.code + ',';
+        return key + '#' + std::to_string(static_cast<int>(scheme)) + '#' + std::to_string(table->version());
+    }
+    // The codes of the bytes [begin, end) read as an input of their own.
+    SlotAuxConstraint part(std::size_t begin, std::size_t end) const {
+        SlotAuxConstraint part{table, scheme, {}};
+        for (const SlotAux& mark : marks) {
+            if (begin < mark.at && mark.at <= end) part.marks.push_back({mark.at - begin, mark.code, mark.kept});
+        }
+        return part;
+    }
+    SlotAuxConstraint within(std::size_t size) const { return part(0, size); }
+    // Without ActiveSegment::kept: the candidates for a part of the input are free of them.
+    SlotAuxConstraint without_kept() const {
+        return only([](const SlotAux& mark) { return !mark.kept; });
+    }
+    // Without any character that stays.
+    SlotAuxConstraint codes_only() const {
+        return only([](const SlotAux& mark) { return !mark.is_character(); });
+    }
+    void add(SlotAux mark) {
+        const auto later = std::find_if(marks.begin(), marks.end(), [&](const SlotAux& m) { return m.at > mark.at; });
+        marks.insert(later, std::move(mark));
+    }
+
+private:
+    template <typename Keep>
+    SlotAuxConstraint only(Keep keep) const {
+        SlotAuxConstraint some{table, scheme, {}};
+        std::copy_if(marks.begin(), marks.end(), std::back_inserter(some.marks), keep);
+        return some;
+    }
+};
+
+// The codes each syllable's character must have, a list a syllable (empty: any character).
+using SlotCodeList = std::vector<std::vector<std::string>>;
 
 struct TranslationRequest {
     CompositionScheme scheme = CompositionScheme::kPinyin;
@@ -68,6 +129,12 @@ struct TranslationRequest {
     SpanScorer* span_scorer = nullptr;
     // F1: off (both flags false) for every input outside the aux state; then nothing changes.
     AuxConstraint aux;
+    // Issue #96: the codes inside the input (off: none).
+    SlotAuxConstraint slots;
+    // Issues #93, #96: `input` is whole two-key shuangpin syllables, found so by the direct aux codes
+    // (direct_aux.h): no key is read as an initial and nothing is completed. Such readings only cost time there
+    // (most of a translation of 8 syllables or more), and these requests have a few ms.
+    bool whole_syllables = false;
     // Issue #57 (later_pages.h): the later pages' query of long pinyin. The single characters of the
     // first syllable are looked up first, with a scan budget and a limit of their own
     // (kMaxFirstSyllableCharCount), outside the 32 parts taken in turn. Off for every first page.
@@ -124,9 +191,10 @@ struct TranslationResult {
     std::vector<CandidateEntry> entries;
     // V mode: the candidates are labelled and chosen with a, b, c ... (its digits are input).
     bool letter_labels = false;
-    // F1 aux state: no candidate matches the typed aux letters (the matching block is empty) while
-    // the list is not. The list is then the tail, nothing is highlighted, and Space, digits and
-    // punctuation commit nothing (Context and Engine read context.translation().aux_error).
+    // F1 aux state: no candidate matches the typed aux letters (the matching block is empty); or
+    // (issue #96) no character has the code typed inside the input. The list is then the tail (#96: the
+    // parts before that code), perhaps empty, nothing is highlighted, and Space, digits and punctuation
+    // commit nothing (Context and Engine read context.translation().aux_error). See set_aux_error.
     bool aux_error = false;
     // F1 aux state: the first aux_block_size entries match (the matching block); the translator
     // reports it for the entries it returns, Engine::translate_composition uses it inside. Not
@@ -152,6 +220,14 @@ struct TranslationResult {
     std::vector<SlotRequest> slot_requests;
 
     bool usable() const { return status != TranslationStatus::kFailed; }
+
+    // The error state is an answer to show, also when the search was cut short and lists nothing: dropped as
+    // failed, the page would not say that no character has the code.
+    void set_aux_error() {
+        aux_error = true;
+        highlighted = -1;
+        if (!usable()) status = TranslationStatus::kStableDegraded;
+    }
 
     CandidatePage candidate_page() const {
         CandidatePage page;

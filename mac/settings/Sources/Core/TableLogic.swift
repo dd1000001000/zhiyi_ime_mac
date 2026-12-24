@@ -8,7 +8,8 @@
 //   import    the helper copies and compiles the file; the table is added to shape_tables, its
 //             options to methods, and it goes last in its language's list, ticked. When the save
 //             fails, its files are removed again.
-//   reimport  new files under the same id and name; only its shape_tables entry changes.
+//   reimport  new files under the same id and name; its shape_tables entry changes, and its longest
+//             code when the setting still was the old file's own (Windows 1.9.3).
 //   delete    the table leaves the settings first (the language's method in use moves to the
 //             first ticked one), then its files go to the Trash.
 //
@@ -46,6 +47,8 @@ final class TableController: ObservableObject {
         var file: URL?
         var preview: TablePreview?
         var failure: LocalText?
+        /// Under `failure`: the lines of the file that are the reason.
+        var failureNotes: [LocalText] = []
         var name = ""
         var running = false
         /// Closed before its import finished: what it made is removed.
@@ -235,6 +238,7 @@ final class TableController: ObservableObject {
         draft.file = file
         draft.preview = nil
         draft.failure = nil
+        draft.failureNotes = []
         draft.running = true
         importDraft = draft
         let result: Result<TablePreview, TableToolError>
@@ -249,7 +253,9 @@ final class TableController: ObservableObject {
         now.running = false
         switch result {
         case .success(let preview): now.preview = preview
-        case .failure(let error): now.failure = error.text
+        case .failure(let error):
+            now.failure = error.text
+            now.failureNotes = error.skipped.texts(refused: true)
         }
         importDraft = now
     }
@@ -268,6 +274,7 @@ final class TableController: ObservableObject {
         defer { busy = false }
         draft.running = true
         draft.failure = nil
+        draft.failureNotes = []
         importDraft = draft
         let language = draft.language
         let serial = draft.serial
@@ -365,18 +372,41 @@ final class TableController: ObservableObject {
             if let index = next.methods.shapeTables.firstIndex(where: { $0.value(at: ["id"])?.stringValue == id }) {
                 next.methods.shapeTables[index] = made.entry
             }
+            Self.followLength(made, language: panel.language, in: &next.methods)
             next.methods.inUserFile = true
             let failures = model.failedSaves
             // The files are in already: the input method finds them on its next read.
             guard model.writeInput(next, before: before) else { throw TableToolError(code: "apply_failed") }
             await model.flush()
             if model.failedSaves != failures { throw TableToolError(code: "apply_failed") }
-            notice = .filled("tables.reimported", [.filled("tables.entries", [.literal(String(made.entries))])])
+            var notes = made.skipped.texts(refused: false)
+            let longest = InputRules.tableOptions(input.state.methods, panel.language, method).maxCodeLen
+            if Self.hasOptions(input.state.methods, panel.language, method), made.options.maxCodeLen > longest {
+                notes.insert(.filled("tables.reimported_longer", [.literal(String(made.options.maxCodeLen)), .literal(String(longest))]), at: 0)
+            }
+            notice = Self.report(.filled("tables.reimported", [.filled("tables.entries", [.literal(String(made.entries))])]), notes)
             await load(panel)
         } catch {
             let failure = (error as? TableToolError) ?? .noAnswer
-            notice = failure.code == "apply_failed" ? .key("tables.err_apply_failed") : failure.text
+            notice = failure.code == "apply_failed" ? .key("tables.err_apply_failed")
+                : Self.report(failure.text, failure.skipped.texts(refused: true))
         }
+    }
+
+    /// The outcome, and a line for each thing to read: it stays under the panel.
+    nonisolated static func report(_ text: LocalText, _ notes: [LocalText]) -> LocalText {
+        notes.isEmpty ? text : .lines([text] + notes)
+    }
+
+    /// tables_service.cc update_table: a longest code the user never changed (it is the old file's)
+    /// becomes the new file's, so that its longer codes can be typed to the end.
+    nonisolated static func followLength(_ made: TableTool.Imported, language: InputLanguage, in m: inout InputMethods) {
+        let method = "table:" + made.id
+        guard made.oldMaxCodeLen > 0, hasOptions(m, language, method) else { return }
+        var options = InputRules.tableOptions(m, language, method)
+        guard options.maxCodeLen == made.oldMaxCodeLen else { return }
+        options.maxCodeLen = made.options.maxCodeLen
+        InputRules.setTableOptions(&m, language, method, options)
     }
 
     /// "Delete…" (after the question): out of the settings, then its files to the Trash.

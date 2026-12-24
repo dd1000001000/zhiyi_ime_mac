@@ -19,8 +19,11 @@
 #include <unordered_map>
 
 #include <cxxime/experience_log.h>
+#include <cxxime/profile_stats.h>
 #include <utility>
 #include <vector>
+
+#include <json.hpp>
 
 #include <cxxime/candidate_presentation.h>
 #include <cxxime/config.h>
@@ -76,7 +79,6 @@ private:
     std::shared_ptr<const cxxime::PunctMapping> punct_mapping_hant;
     // English's (every key itself by default; punctuation.en.keys), for English input only.
     std::shared_ptr<const cxxime::PunctMapping> punct_mapping_en;
-    std::string punct_path;   // Stored for reload
     std::string dict_path;    // Stored for dictionary reload
     std::string wubi_dict_path;
     std::string manifest_path;
@@ -141,6 +143,14 @@ public:
     std::shared_ptr<cxxime::Dict> jyutping_pinyin_dict();
     // The Traditional pinyin dictionary (or 粵拼's) when it is open now; never opens it.
     std::shared_ptr<cxxime::Dict> open_language_dict(bool jyutping) const;
+    // The open table (table_for) with the user file `file_name` ("learning_wubi_hant.tsv",
+    // "tables\\cangjie5.order.tsv"), and what of the user that file holds; null dict: none.
+    struct OpenTableFile {
+        std::shared_ptr<cxxime::Dict> dict;
+        cxxime::LexiconResource resource = cxxime::LexiconResource::kUserLexicon;
+    };
+    OpenTableFile open_table_file(const std::string& file_name) const;
+    std::vector<std::shared_ptr<cxxime::Dict>> open_table_dicts() const;
 #ifndef _WIN32
     // macOS: what the menu is built from (SessionManager::menu_choices). Opens nothing.
     struct MenuView {
@@ -155,7 +165,6 @@ public:
     // when it cannot be (logged once), and the method is then skipped like Wubi without its
     // dictionary. Simplified Wubi 86: null (the runtime's wubi_dict).
     std::shared_ptr<const cxxime::LoadedTable> table_for(cxxime::Language chinese, const std::string& method);
-    bool load_punctuation(const std::string& path);
     bool prepare_config(const std::shared_ptr<const cxxime::Config>& next_config);
     bool commit_prepared_config(const std::shared_ptr<const cxxime::Config>& next_config);
     void cancel_prepared_config();
@@ -248,6 +257,14 @@ struct SessionEntry {
     // plugin gets anything of the session.
     bool plugins_allowed = false;
 #endif
+    // Where counts and records of what is typed go: nullptr in a private box, which leaves none. Everything
+    // that keeps something of a session's typing gets its store here (Engine::may_learn for learned words).
+    cxxime::ProfileStats* profile() const {
+        return private_input ? nullptr : &cxxime::ProfileStats::instance();
+    }
+    cxxime::ExperienceLog* experience() const {
+        return private_input ? nullptr : &cxxime::ExperienceLog::instance();
+    }
     int plugin_refreshes = 0;    // plugin questions asked again after a refresh, since the key
     // F8 §4.4: a scheme that failed to load is named once in the candidate window: the failure
     // shown in the current composition, and the one whose composition has ended (not again).
@@ -315,7 +332,7 @@ class RankWorker;
 //  * The main thread (the input method's), one call at a time: initialize, create_session,
 //    destroy_session, process_key, select_candidate, commit_composition, clear_composition,
 //    focus_in, focus_out, refresh_candidates, set_chinese_mode, toggle_*, switch_input_mode,
-//    set_input_style, set_pinyin_style, sync_ascii_mode, sync_caps_lock, set_input_target,
+//    set_input_style, set_pinyin_style, sync_caps_lock, set_input_target,
 //    set_context, set_plugins_allowed, set_voice_capture, get_ime_status, client_capabilities, punctuation_table,
 //    set_config_patch_handler, start_ and stop_background_continuation, drop_legacy_initial_state,
 //    and at exit freeze_and_save_candidate_preferences, close_english_learning, save_input_state.
@@ -329,7 +346,7 @@ class RankWorker;
 //    apply_config. They build the new runtime with no session lock and lock each session for its
 //    own apply only.
 //  * Control request threads (lexicon, backup and word list requests) and the dictionary
-//    monitor's thread: reload_dictionaries, reload_punctuation (only tests and tools call it),
+//    monitor's thread: reload_dictionaries,
 //    the user dictionary, candidate preference and candidate order functions, snapshot_user_data,
 //    validate_user_data, merge_user_data, search_candidates, record_search_result. Most of them
 //    serialize on reload_mutex_ (one reload, import or apply at a time), which can be held for
@@ -397,7 +414,6 @@ public:
     void set_config_patch_handler(ConfigPatchHandler handler);
     void set_input_switch_handler(InputSwitchHandler handler);
     cxxime::IPCStatus reload_dictionaries();
-    bool reload_punctuation(const std::string& path);
 
     std::pair<cxxime::IPCStatus, cxxime::ImeStatus> get_ime_status(uint32_t id);
     // F8 GET_SCHEME_NAME: the session's status and the short names (Chinese, English) of the
@@ -450,19 +466,20 @@ public:
     // gives way to the first ticked one. In Traditional set_pinyin_style comes here too.
     std::pair<cxxime::IPCStatus, cxxime::ImeStatus> set_traditional_method(uint32_t id,
                                                                           const std::string& method);
-    cxxime::IPCStatus sync_ascii_mode(uint32_t id, bool ascii_mode);
     std::pair<cxxime::IPCStatus, cxxime::ImeStatus> sync_caps_lock(uint32_t id, bool caps_lock);
 
     // caret: the text around the caret the client read with the key (issue #63, pairing symbols).
     // expand_supported (issue #69): the server's window draws this session's candidates, so Down
     // may open the expanded panel (Engine::set_expand_supported). page_shown: the client shows
     // candidates (its presenter is not NONE); only then do the arrow keys and Space work on the next
-    // words (a page the client does not show leaves them to the program).
+    // words (a page the client does not show leaves them to the program). typed_may_be_logged:
+    // kKeyTypedMayBeLogged; without it the diagnostic log gets no code.
     ProcessKeyResult process_key(uint32_t id, const cxxime::KeyEvent& event,
                                  uint32_t visible_candidate_count = 0,
                                  const cxxime::CaretText& caret = {},
                                  bool expand_supported = false,
-                                 bool page_shown = false);
+                                 bool page_shown = false,
+                                 bool typed_may_be_logged = false);
     cxxime::CandidatePage search_candidates(const std::string& input);
     bool record_search_result(const std::string& input, const std::string& result);
     // global (issue #69, SELECT_GLOBAL_CANDIDATE): `index` is a global index of the expanded
@@ -511,6 +528,7 @@ public:
     std::shared_ptr<const cxxime::PunctMapping> punctuation_table(uint32_t id);
     // Whether English is the language typed now (issue #62: English's punctuation table).
     bool typing_english();
+    cxxime::Language typing_language();
 #ifndef _WIN32
     // For tests and tools (zhiyi-cli): the query deadline of the engines of sessions created from
     // now on, in milliseconds (0: no deadline, so that the candidates do not depend on how fast
@@ -612,16 +630,19 @@ public:
                             std::map<std::string, std::string>* files);
     // Whether every file holds valid contents for its name (nothing is changed).
     bool validate_user_data(const std::map<std::string, std::string>& files) const;
+    // *skipped_count: lines that cannot be used. *failed: the files that could not be merged.
     void merge_user_data(const std::map<std::string, std::string>& files,
-                         std::size_t* imported_count, std::size_t* skipped_count);
+                         std::size_t* imported_count, std::size_t* skipped_count,
+                         std::vector<std::string>* failed = nullptr);
     // At exit, in this order (the destructor only stops the workers, it saves nothing):
     // stop_background_continuation, freeze_and_save_candidate_preferences (and stop the save
     // worker), close_english_learning, save_input_state.
     bool freeze_and_save_candidate_preferences();
     // Issue #62: whether the dictionary of a Traditional pinyin or 粵拼 user file (user_pinyin_hant.tsv,
-    // learning_jyutping.tsv, ...) is open now (merge_user_data then merges into it).
+    // learning_jyutping.tsv, ...) or of a table's (learning_wubi_hant.tsv, tables\cangjie5.user.tsv)
+    // is open now (merge_user_data then merges into it).
     bool user_file_dictionary_open(const std::string& file_name);
-    // Issue #62: the open Traditional pinyin and 粵拼 dictionaries write what they hold to their user
+    // Issue #62: the open Traditional pinyin and 粵拼 dictionaries and tables write what they hold to their user
     // files (a backup reads those files).
     bool save_language_user_data();
     bool close_english_learning();
@@ -629,6 +650,11 @@ public:
     // when switched since the last call (the save worker calls it every second and at exit),
     // read when the server starts. Each language's method is in the settings (persist_*).
     bool save_input_state();
+    // For a backup: input_state.json as it would be written now, and a backup's taken over as a
+    // switch is (save_input_state then writes it). A language not ticked here gives way as at start.
+    // False: not such a file. *changed: it was another state.
+    std::string input_state_json();
+    bool import_input_state(const std::string& contents, bool* changed);
     // The settings file still holds "initial_state" from an older version (its values went into
     // input_state.json when that did not exist yet): remove it.
     void drop_legacy_initial_state();
@@ -700,6 +726,9 @@ private:
     std::shared_ptr<SessionEntry> lookup_session(uint32_t id);
 
     void reset_global_state(const SharedResourceSnapshot& resources);
+    // The state from and to input_state.json.
+    static void read_input_state(const nlohmann::json& j, GlobalVisibleState& state);
+    static std::string write_input_state(const GlobalVisibleState& state);
     GlobalVisibleState snapshot_global_state();
     void commit_global_state(GlobalVisibleState next);
     void align_session_to_global(SessionEntry& entry);

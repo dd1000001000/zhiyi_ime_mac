@@ -665,9 +665,16 @@ void test_aux_direct_gather_key() {
     CHECK(!on.context().aux_error());
     CHECK(!on.shown().empty() && on.shown().front() == "镇");
     CHECK(on.hint(0).find("jz") != std::string::npos);
-    // Letters after it are eaten; Backspace puts the letters back as keys.
-    on.type("q");
-    CHECK(on.context().aux_input() == "jz");
+    // Letters after it start the next syllable and the code stays on its character (Windows 1.9.3, issue
+    // #96; eaten before). Backspace takes them off, then puts the code's letters back as keys.
+    on.type("zi");
+    CHECK(!on.context().aux_active());
+    CHECK(on.context().active_input() == "vfzi");
+    CHECK(on.context().composition().active().aux_marks.size() == 1 &&
+          on.context().composition().active().aux_marks[0].code == "jz");
+    on.press(VK_BACK);
+    on.press(VK_BACK);
+    CHECK(on.context().aux_gathered() && on.context().aux_input() == "jz");
     on.press(VK_BACK);
     CHECK(!on.context().aux_active());
     CHECK(on.context().active_input() == "vfjz");

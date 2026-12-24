@@ -1,7 +1,8 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
 // The parts of the Profile page (ProfilePage.swift): the head with the period menu, the totals,
-// the year of typing (a grid drawn here), and a card per model with its charts (Swift Charts).
+// the year of typing (a grid drawn here), a card per model with its charts (Swift Charts), and the
+// group of the other models.
 // Hovering a mark shows its day and value, as the Windows page's tooltips do.
 
 import Charts
@@ -277,6 +278,39 @@ struct ProfileModelCard: View {
             if !line.isEmpty { Text(line).font(.callout).foregroundStyle(.secondary).textSelection(.enabled) }
         }
         .padding(.vertical, 4)
+    }
+}
+
+/// Translation, voice and the plugins, folded until asked for: the system's disclosure group, so
+/// that VoiceOver and the keyboard have its triangle.
+struct ProfileOthers: View {
+    @EnvironmentObject var text: Localizer
+    @EnvironmentObject var profile: ProfileController
+    @EnvironmentObject var router: Router
+    let providers: [ProfileProvider]
+    let words: ProfileText
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $profile.othersShown) {
+            VStack(alignment: .leading, spacing: 18) {
+                ForEach(providers) { provider in ProfileModelCard(provider: provider, words: words) }
+                if !providers.contains(where: \.plugin) {
+                    HStack {
+                        Text(text.tr("profile.no_plugins")).foregroundStyle(.secondary)
+                        Button(text.tr("profile.browse")) { router.show(.models, anchor: "") }
+                            .buttonStyle(.link)
+                    }
+                }
+            }
+            // Without it the first text of a row is missing when the page is drawn into a bitmap.
+            .compositingGroup()
+        } label: {
+            // The heading is the search's place: the whole group can be taller than the window.
+            Text(text.tr("profile.others")).font(.headline)
+                .searchAnchor("profile-plugins")
+                .contentShape(Rectangle())
+                .onTapGesture { profile.othersShown.toggle() }
+        }
     }
 }
 

@@ -78,7 +78,7 @@ candidate order and anything about behavior. No animation, no scripts, no networ
 - A font family name must be shorter than 32 characters (a Windows limit); a longer one is always
   "not installed". Write the 31-character name Windows shows instead.
 - Windows font names (`Microsoft YaHei`, `KaiTi`, `Consolas`) are not macOS fonts. For a skin
-  that should also suit the coming macOS version (not released), add Mac families to `fallback`
+  that should also suit the macOS version, add Mac families to `fallback`
   after the Windows ones: `PingFang SC`, `Songti SC`, `Kaiti SC`, `Menlo`.
 - A skin is ONE look: there is no light/dark variant (a `variants` key is ignored with a warning;
   make a second skin for a second look). `base` (`moon_light` or `moon_dark`) says which built-in

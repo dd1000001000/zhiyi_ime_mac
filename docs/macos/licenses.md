@@ -2,11 +2,11 @@
 
 [返回 macOS 版说明](README.md)
 
-这里列出 macOS 安装包带的和设置程序下载的第三方软件与数据：每一项的许可、许可文本在哪里，以及收到或转发它的人
+macOS 安装包里和设置程序下载的第三方软件与数据：每一项是什么许可、许可文本在哪里，以及使用或转发时
 应当知道的限制。许可全文和署名以 [LICENSE](../../LICENSE)、[NOTICE](../../NOTICE)、
 [THIRD_PARTY_NOTICES.txt](../../THIRD_PARTY_NOTICES.txt) 和 `data/licenses/` 为准。本页**不是法律意见**。
-写到的上游许可大多是仓库里这些文件的说法，没有逐个到上游核对；从上游取过原文的几项在
-“从上游取得的许可原文”一节列出。
+上游许可大多照仓库里这些文件的说法写，没有逐个到上游核对；从上游取过原文的几项列在
+[从上游取得的许可原文](#从上游取得的许可原文)。
 
 下面“包内”指应用的 `Contents/Resources/licenses/`（开发版应用是 `ZhiyiDev.app`）。
 
@@ -15,17 +15,16 @@
 每个应用的包内都有（清单在 `mac/package/license_files.sh`）：
 
 - 仓库根的 `LICENSE`、`NOTICE`、`THIRD_PARTY_NOTICES.txt`；
-- `data/licenses/` 的全部文件（`llama-server` 里几段代码的许可原文也在这里，没带翻译的应用里同样有；缺了它们构建
-  同样失败）；
+- `data/licenses/` 的全部文件（没带翻译的应用里也有 `llama-server` 里几段代码的许可原文）；
 - `darts-clone-LICENSE.txt`、`sqlite-PUBLIC-DOMAIN.txt`、`nlohmann-json-LICENSE.txt`。
 
-带 ONNX Runtime、`llama-server`、语音识别程序的应用另有它们和相应模型、语言包的声明（见下表）。
-`build_app.sh` 和 `make_pkg.sh` 都检查，缺一个就失败。`make_pkg.sh` 把上面这些通用文件和翻译、语言包、语音模型的
-声明与仓库里的来源逐字节比较；ONNX Runtime 和 llama.cpp 的声明在给了 `LAYA_ORT_DIR`、`ZHIYI_LLAMA_DIR` 时
+带 ONNX Runtime、`llama-server`、语音识别程序的应用另有它们和相应模型、语言包的声明（见下面的表）。
+`build_app.sh` 和 `make_pkg.sh` 都检查，缺一个就失败。`make_pkg.sh` 把上面这些通用文件，以及翻译、语言包、语音模型和繁體 n-gram 的
+声明，与仓库里的来源逐字节比较；ONNX Runtime 和 llama.cpp 的声明在给了 `LAYA_ORT_DIR`、`ZHIYI_LLAMA_DIR` 时
 与来源比较（`mac/release/build_release.sh` 给了），没给时只要求非空。
 
 安装器的许可页显示 `LICENSE`（GPL-3.0）。结束页只在 `mac/package/product.env` 设了 `SOURCE_URL` 时写出源码地址；
-正式版（release）渠道没有它时 `make_pkg.sh` 拒绝出包，开发版渠道照常出包、不写源码地址。构建脚本不检查那个地址上
+正式版（release）渠道没有它时 `make_pkg.sh` 拒绝出包，开发版照常出包、不写源码地址。构建脚本不检查那个地址上
 有没有对应的源码。
 
 ## 再分发安装包
@@ -47,7 +46,7 @@
 
 | 内容 | 许可 | 许可文本 |
 |---|---|---|
-| 知意输入法的程序（输入法、设置程序） | GPL-3.0-only | 包内 `LICENSE` |
+| 知意输入法的程序（输入法、设置程序、命令行工具、`zhiyi-mcp`） | GPL-3.0-only | 包内 `LICENSE` |
 | CxxIME（引擎等的基础） | Apache-2.0 | 包内 `Apache-2.0.txt`、`NOTICE` |
 | darts-clone v0.32h（它的头文件由构建时的词典索引生成器使用，`tools/topn_index/index_writer.cc`；引擎里读取索引的代码按它的单元格式写成） | BSD 2-Clause | 包内 `darts-clone-LICENSE.txt` |
 | JSON for Modern C++ 3.11.3（编译进程序） | MIT | 包内 `nlohmann-json-LICENSE.txt` |
@@ -76,37 +75,38 @@ macOS 版另外只使用系统自带的框架。设置程序不含第三方代�
 | `llama-server`（llama.cpp b11480 加知意的补丁，静态链接） | MIT；补丁同。其中的第三方代码见下 | 包内 `llama.cpp-LICENSE.txt`、`llama-server-ThirdPartyNotices.txt`，另有下一段列出的文件 |
 | 中英、英中语言包 | GPL-3.0-only | 包内 `glossary-NOTICE.txt` 和 `rime-ice-GPL-3.0.txt`；文本词表在 github.com/dd1000001000/zhiyi-glossary（版本 2 对应提交 c878e01067d7bcfa85a8523c88f7e9b8afb81372） |
 | 语音识别程序 `zhiyi-asr-worker` | 知意代码，GPL-3.0-only | 同上“知意输入法的程序” |
-| 繁體拼音词库 `pinyin-hant.*`、地区用词权重（1.9.0 起，发布的包都带，下同；由 rime-ice、OpenCC、rime-luna-pinyin、libchewing-data、words.hk 和知意繁體 n-gram 生成） | 整体 GPL-3.0-only；各来源：OpenCC Apache-2.0、rime-luna-pinyin LGPL-3.0、libchewing-data LGPL-2.1-or-later、words.hk 公有领域 | 包内 `rime-ice-GPL-3.0.txt`、`Apache-2.0.txt`、`LGPL-3.0.txt`、`LGPL-2.1.txt`，署名在 `THIRD_PARTY_NOTICES.txt` |
+| 繁體拼音词库 `pinyin-hant.*`、地区用词权重（发布的包都带，下同；由 rime-ice、OpenCC、rime-luna-pinyin、libchewing-data、words.hk 和知意繁體 n-gram 生成） | 整体 GPL-3.0-only；各来源：OpenCC Apache-2.0、rime-luna-pinyin LGPL-3.0、libchewing-data LGPL-2.1-or-later、words.hk 公有领域 | 包内 `rime-ice-GPL-3.0.txt`、`Apache-2.0.txt`、`LGPL-3.0.txt`、`LGPL-2.1.txt`，署名在 `THIRD_PARTY_NOTICES.txt` |
 | 注音字调表 `zhuyin-tones.bin`（由 libchewing-data 生成） | LGPL-2.1-or-later | 包内 `LGPL-2.1.txt` |
 | 粵拼词库 `jyutping.*`、`yue_colloquial.txt`（由 rime-cantonese、words.hk 生成；rime-cantonese 的地名文件是 ODbL，不用、不带） | CC BY 4.0（rime-cantonese） | 包内 `CC-BY-4.0.txt`，署名在 `THIRD_PARTY_NOTICES.txt` |
 | OpenCC 转换表 `opencc/` | Apache-2.0 | 包内 `Apache-2.0.txt` |
 | 五笔 86（繁體）`wubi86-hant.*`（由 rime-wubi86-jidian 和繁體拼音词库生成） | GPL-3.0-only | 包内 `rime-ice-GPL-3.0.txt`、`Apache-2.0.txt` |
 | 倉頡五代（rime-cangjie）、倉頡三代和速成（ibus-table-chinese）、行列 30（rime-array） | 倉頡五代按 GPL-3.0 分发；倉頡三代、速成“可自由再分发”；行列 30 为 GPL-3.0 加行列输入法公共许可 | 包内 `rime-ice-GPL-3.0.txt`、`Array-Input-Method-Public-License.txt`，详情在 `THIRD_PARTY_NOTICES.txt` |
-| 繁體词 n-gram `zh-Hant.ngram`（和推荐模型一起带） | Apache-2.0 | 包内 `Apache-2.0.txt`，说明在 `THIRD_PARTY_NOTICES.txt` |
+| 繁體词 n-gram `zh-Hant.ngram`（和推荐模型一起带） | Apache-2.0 | 包内 `Apache-2.0.txt`、`ngram-hant-NOTICE.txt`（含 jieba 的 MIT 许可），说明在 `THIRD_PARTY_NOTICES.txt` |
 
-推荐模型的来历按 `THIRD_PARTY_NOTICES.txt`：这一系列模型登记的上游是 Laya（`convaiinnovations/laya`，Apache-2.0），
-早期版本由微调过的 Laya 检查点蒸馏而来；zhen-feather-1127 记为知意自己的较小模型整体重训的版本，训练中
-用 Qwen 系列模型（Apache-2.0）打分和出词，不含它们的权重。现在带的是 zhen-feather-1212：它就是 zhen-feather-1206
-（先预训练、再联合训练），只把解码器接着训练成在联想里也给标点，新加的训练行取自 FineWeb-2 的网页文本（cmn_Hani，ODC-By 1.0）
-和 LCCC-base 的对话（MIT）。1206 的预训练文本（FineWeb-2、FineWeb、LCCC、CSL、SODA）和读音来源（pypinyin、OpenCC、
-rime-cantonese、rime-essay）也写在 `THIRD_PARTY_NOTICES.txt` 里，同样适用于 1212。
+推荐模型现在是 zhen-feather-1222（1.9.3 起）。来历、训练数据和各版本的署名在 `THIRD_PARTY_NOTICES.txt` 的
+“Laya decision model”一节，要点是：
+
+- 这一系列模型登记的上游是 Laya（`convaiinnovations/laya`，Apache-2.0）；1121 起是知意自己的较小模型。
+- 训练中用过 Qwen 系列模型（Apache-2.0）打分和出词，不含它们的权重。
+- 训练文本来自 FineWeb-2、FineWeb（ODC-By 1.0）、LCCC（MIT，另见下文）、CSL（Apache-2.0）、SODA（CC BY 4.0）等，早期版本还用过 C4、SkyPile-150B、Tatoeba 和粤语维基百科。
+- 读音和候选用过 pypinyin、OpenCC、rime-cantonese、rime-essay、rime-array 和 OpenVanilla 的大易码表等，它们只用来生成训练数据，
+  不在模型里；大易码表不随应用分发。
 
 与它有关、使用者应当知道的两点：
 
 - mmBERT-small 的模型卡写明它的分词器是 Gemma 2 的分词器，包内的 `tokenizer.json` 是其词表的 32k 子集。Google 以
   “Gemma Terms of Use”（https://ai.google.dev/gemma/terms ）发布 Gemma；mmBERT 标注 MIT。
 - `THIRD_PARTY_NOTICES.txt` 记载推荐模型和翻译模型的训练文本用过 LCCC。LCCC 的数据集标注 MIT，它的作者另外声明数据集仅限
-  科研用途（`zhiyi_models` 仓库的 `benchmarks/neutral-v4/LICENSE-LCCC.txt` 记有这句话）。
+  科研用途（见 https://github.com/thu-coai/CDial-GPT 的中文声明）。
 
 `llama-server-ThirdPartyNotices.txt` 由 `mac/package/translation_files.py` 从所用的 llama.cpp 源码里摘出：
 cpp-httplib、JSON for Modern C++（及其中的代码）、miniaudio、stb_image、subprocess.h、xxHash、SHA-1、SHA-256、
 rotate-bits、base64、llamafile sgemm、YaRN、ggllm.cpp 分词代码。脚本只能发现带许可文件或脚本里列出的内容；
 源文件里只写了“改编自”而没有许可文本的代码不会被发现。
 
-下面的内容按 b11480 在 macOS 上编译到的源文件和头文件（含内嵌的 Metal 着色器源码）里的来源注释整理：源码写着移植、
-改编、抄自、复刻或基于别处代码（port、adapted、copied、borrowed、replicates、based on 等）的，以及需要署名的几处。
-这是对注释的检索，没有写来源注释的代码不在其中；只写参考（ref、see 等）的地方见下文。
-另外补上的许可原文在 `data/licenses/`，随每个应用进包内：
+下面按 b11480 在 macOS 上编译到的源文件和头文件（含内嵌的 Metal 着色器源码）里的来源注释整理，列出注明移植、改编、
+抄自或基于别处代码的，以及需要署名的几处。没有写来源注释的代码不在其中；只写“参考”的地方见下文。
+换 llama.cpp 版本时要重新查。补上的许可原文在 `data/licenses/`，随每个应用进包内：
 
 | 代码（在 llama.cpp 里的位置） | 许可 | 包内文件 |
 |---|---|---|
@@ -119,7 +119,7 @@ rotate-bits、base64、llamafile sgemm、YaRN、ggllm.cpp 分词代码。脚本�
 | 对话模板引擎 `common/jinja`，llama.cpp 说明最初受 huggingface.js 的 Jinja 包启发，解析器和词法部分与之对应 | MIT | `HuggingFace-jinja-MIT.txt` |
 | DeepSeek-V4-Flash-Vision 的图像预处理，源码注明移植自 DeepSeek 模型仓库的 `inference/image_processor.py`（`tools/mtmd/mtmd-image.cpp`，图像块排布在 `tools/mtmd/clip.cpp`） | MIT | `DeepSeek-MIT.txt` |
 
-下面两项（依据是源码里指向它们的注释）的上游是 Apache-2.0（原文就是包内的 `Apache-2.0.txt`，上游仓库没有 `NOTICE` 文件），版权行照上游文件写在
+下面两项的上游是 Apache-2.0（原文就是包内的 `Apache-2.0.txt`，上游仓库没有 `NOTICE` 文件），版权行照上游文件写在
 `THIRD_PARTY_NOTICES.txt`：
 
 | 代码（在 llama.cpp 里的位置） | 上游和取版权行时的版本 |
@@ -131,7 +131,7 @@ rotate-bits、base64、llamafile sgemm、YaRN、ggllm.cpp 分词代码。脚本�
 
 `src/unicode-data.cpp` 的字符表由 Unicode 字符数据库生成，Unicode-3.0 原文在包内 `THIRD_PARTY_NOTICES.txt`。
 源码里另外两处借用注明只在别的处理器上编译，不在 Apple 芯片版里：OpenVINO 的 SVE 函数（`vec.h`）和 xxHash 里来自
-HighwayHash 的 VSX / AVX2 代码。换 llama.cpp 版本时要重新查。
+HighwayHash 的 VSX / AVX2 代码。
 
 使用者应当知道的两点：
 
@@ -191,18 +191,16 @@ SkyPile-150B 的科技类网页（Skywork Community License）、C4 中文部分
 
 | 内容 | 许可 | 许可文本 |
 |---|---|---|
-| 其他语言包 | GPL-3.0-only | 应用内的 `glossary-NOTICE.txt` 只写了中英两个包 |
-| 离线翻译模型（知意 v5） | Apache-2.0（见 `NOTICE`）；底座 NiuTrans LMT-60-0.6B 标注 Apache-2.0；蒸馏所用译文来自 Hy-MT2，v5 另有 Qwen3.8-27B 写的译文（均标注 Apache-2.0） | 下载不带许可文件；应用内有 `zhiyi-mt-NOTICE.txt` |
+| 其他语言包 | GPL-3.0-only | 应用内 `LICENSE`；应用内的 `glossary-NOTICE.txt` 只写了中英两个包 |
+| 知意翻译模型 V5 | Apache-2.0（见 `NOTICE`）；底座 NiuTrans LMT-60-0.6B 标注 Apache-2.0；蒸馏所用译文来自 Hy-MT2，v5 另有 Qwen3.8-27B 写的译文（均标注 Apache-2.0） | 下载不带许可文件；应用内有 `zhiyi-mt-NOTICE.txt` |
 | SenseVoice-Small | FunASR Model Open Source License 1.1（仓库里只有链接） | 随下载的 `LICENSE-SenseVoice.txt`；应用内 `voice-models-NOTICE.txt` 有链接 |
 | Qwen3-ASR-0.6B（知意导出为 ONNX 并量化） | Apache-2.0 | 随下载的 `LICENSE-Qwen3-ASR.txt` |
-| Silero VAD v4 | MIT | 应用内 `voice-models-NOTICE.txt` 有全文 |
+| Silero VAD v4 | MIT | 应用内 `silero-vad-MIT.txt` 和 `voice-models-NOTICE.txt` 都有全文 |
 
 按下载清单：SenseVoice 的下载带 `LICENSE-SenseVoice.txt` 和 `LICENSE-silero-vad.txt`；
-Qwen3-ASR 的下载带 `LICENSE-Qwen3-ASR.txt`，其中的 Silero VAD 没有单独的许可文件，它的 MIT 原文在应用内的
-`voice-models-NOTICE.txt`。
+Qwen3-ASR 的下载带 `LICENSE-Qwen3-ASR.txt`，其中的 Silero VAD 没有单独的许可文件，它的 MIT 原文在应用内。
 
-Mac 版只下载模型文件，下载里不带许可文本和署名；它们在应用内的 `zhiyi-mt-NOTICE.txt`。清单里给 Windows 版的运行库
-压缩包带有 `licenses/LICENSE-zhiyi-mt.txt`（写的是 v4）。
+翻译模型只下载模型文件，许可和署名在应用内的 `zhiyi-mt-NOTICE.txt`。
 
 翻译模型的训练数据：随 V5-Preview 发布的 NOTICE（huggingface.co/zhiyi-ime/zhiyi-ime-translator-0.5B）写明被翻译的
 原文取自 SkyPile-150B、LCCC、C4 与 mC4、FineWeb-2、粤语维基百科和 Tatoeba；带上文的译文由 Qwen3.8-27B 写成，强化学习时用

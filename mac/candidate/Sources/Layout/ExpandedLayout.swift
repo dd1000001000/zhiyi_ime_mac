@@ -228,6 +228,7 @@ func calculateExpandedLayout(_ request: ExpandedLayoutRequest,
     // text fits with it. A candidate wider than its cells (a whole row) is cut in the middle.
     func makeCell(_ candidate: CandidateItem, row: Int, place: ExpandedCellPlace, placeInRow: Int,
                   top: CGFloat) -> CandidateRow {
+        let candidate = candidate.onOneLine
         let span = min(max(place.span, 1), columns)
         let column = min(max(place.column, 0), columns - span)
         let left = gridLeft + CGFloat(column) * cellWidth

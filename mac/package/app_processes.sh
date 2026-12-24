@@ -1,7 +1,8 @@
 # Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 #
 # Finding and ending the processes of ONE app bundle: the input method, the settings program nested
-# in it and the programs in Contents/Helpers (llama-server, zhiyi-asr-worker). Only processes of the
+# in it and the programs in Contents/Helpers (llama-server, zhiyi-asr-worker, and zhiyi-mcp, which AI
+# apps start from there and may start again by themselves). Only processes of the
 # app at the given path, never by name: a copy of the app elsewhere (a build, the other channel)
 # is left alone.
 #

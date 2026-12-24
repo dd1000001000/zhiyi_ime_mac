@@ -5,6 +5,7 @@
 // is for error descriptions of the system or the engine's start-up (a file kind, an errno); it is
 // logged private, which the unified log redacts unless the machine is set up to show it.
 
+import Carbon.HIToolbox
 import Foundation
 import os
 
@@ -30,7 +31,11 @@ enum Log {
 
     /// Geometry only (character indexes and screen rectangles, never text): where the application
     /// said the caret is and where the candidate window went. Logged public, at debug level.
-    static func geometry(_ message: String) {
+    /// Nothing in secure input: how far the caret moves tells how much was typed.
+    static func geometry(_ message: @autoclosure () -> String,
+                         isPrivate: () -> Bool = { IsSecureEventInputEnabled() }) {
+        guard !isPrivate() else { return }
+        let message = message()
         logger.debug("\(message, privacy: .public)")
     }
 }

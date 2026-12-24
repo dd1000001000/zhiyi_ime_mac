@@ -376,6 +376,7 @@ struct TableImportSheet: View {
                     }
                     if let failure = draft?.failure {
                         Text(failure.resolve(text.strings)).foregroundStyle(.red).textSelection(.enabled)
+                        TableWarnings(texts: draft?.failureNotes ?? [], text: text)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -414,7 +415,7 @@ struct TablePreviewView: View {
 
     var body: some View {
         let formatKey = ["rime": "tables.format_rime", "cin": "tables.format_cin", "plain": "tables.format_plain",
-                         "fcitx": "tables.format_fcitx", "ibus-table": "tables.format_ibus", "yong": "tables.format_yong",
+                         "fcitx": "tables.format_fcitx", "ibus": "tables.format_ibus", "yong": "tables.format_yong",
                          "jidian": "tables.format_jidian"][preview.format]
         Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 3) {
             row("tables.pv_format", (formatKey.map { text.tr($0) } ?? preview.format)
@@ -435,24 +436,25 @@ struct TablePreviewView: View {
                                                          String(preview.scriptPercent), text.tr(InputNames.language(language))]))
                 .foregroundStyle(.orange)
         }
-        if preview.badCount > 0 {
-            let lines = preview.badLines.map { line in
-                text.strings.format("tables.pv_bad_line", [String(line.line), text.tr("tables.bad_" + line.reason)])
-            }.joined(separator: text.tr("tables.list_sep"))
-            Text(text.strings.format("tables.pv_bad", [String(preview.badCount), lines])).foregroundStyle(.orange)
-        }
-        if preview.unreadableLines > 0 {
-            Text(text.strings.format("tables.pv_unreadable", [String(preview.unreadableLines)])).foregroundStyle(.orange)
-        }
-        ForEach(preview.warnings, id: \.self) { warning in
-            Text(text.tr("tables.warn_" + warning)).foregroundStyle(.orange)
-        }
+        TableWarnings(texts: preview.skipped.texts(refused: false), text: text)
     }
 
     private func row(_ key: String, _ value: String) -> some View {
         GridRow {
             Text(text.tr(key)).foregroundStyle(.secondary)
             Text(value).textSelection(.enabled)
+        }
+    }
+}
+
+/// What was left out of a file, a line for each.
+struct TableWarnings: View {
+    let texts: [LocalText]
+    @ObservedObject var text: Localizer
+
+    var body: some View {
+        ForEach(Array(texts.enumerated()), id: \.offset) { _, warning in
+            Text(warning.resolve(text.strings)).foregroundStyle(.orange).textSelection(.enabled)
         }
     }
 }

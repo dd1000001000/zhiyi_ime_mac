@@ -212,13 +212,13 @@ func registerPunctuationTests() {
 
     TestKit.test("punct: the card says how many keys the engine has changed") {
         @MainActor func status(_ json: String) -> LocalText { PunctuationController.status(of: try! JSONValue.parse(json)) }
-        TestKit.expectEqual(status("{}"), .key("punct.all_default"))
-        TestKit.expectEqual(status(#"{"punctuation": {"keys": []}}"#), .key("punct.all_default"))
-        TestKit.expectEqual(status(#"{"punctuation": {"keys": [{"key": "/", "half": "a"}]}}"#), .key("punct.all_default"))
+        TestKit.expectEqual(status("{}"), .key("mac.punct.all_default"))
+        TestKit.expectEqual(status(#"{"punctuation": {"keys": []}}"#), .key("mac.punct.all_default"))
+        TestKit.expectEqual(status(#"{"punctuation": {"keys": [{"key": "/", "half": "a"}]}}"#), .key("mac.punct.all_default"))
         TestKit.expectEqual(status(#"{"punctuation": {"keys": [{"key": ",", "half": "a"}, {"key": ".", "join_code": true}, {"key": ",", "full": "b"}]}}"#),
-                            .key("punct.changed", named: ["count": .literal("2")]))
+                            .key("mac.punct.changed", named: ["count": .literal("2")]))
         let strings = UIStrings.load(language: "zh-CN", from: URL(fileURLWithPath: TestKit.stagedStringsDirectory))
-        TestKit.expectEqual(LocalText.key("punct.changed", named: ["count": .literal("2")]).resolve(strings), "已修改 2 个键")
+        TestKit.expectEqual(LocalText.key("mac.punct.changed", named: ["count": .literal("2")]).resolve(strings), "已修改 2 个键")
     }
 
     TestKit.test("punct: setPunctuationKeys saves the list and nothing else; not before a load") {

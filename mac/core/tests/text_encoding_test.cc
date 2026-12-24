@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
 // The text encodings of the files a user brings: word lists
-// (cxxime::parse_word_list: text, Sogou .scel, Rime) and custom phrase files (decode_phrase_file,
+// (cxxime::parse_word_list: text, Sogou .scel, Rime) and custom phrase files (decode_import_text,
 // parse_custom_phrases). On macOS wchar_t is 4 bytes, so a file's UTF-16 must be read as 16-bit
 // units and a surrogate pair must come out as one character. No dictionaries: made-up bytes only.
 //
@@ -21,6 +21,7 @@
 #include <zhiyi/unicode.h>
 
 #include <cxxime/custom_phrases.h>
+#include <cxxime/import_text.h>
 #include <cxxime/word_list.h>
 
 #include "test_support.h"
@@ -91,7 +92,7 @@ void test_word_list_unicode_encodings() {
     check_list(utf16_bytes(list, true, true), "UTF-16BE with BOM");
     // Without a BOM the byte pattern says which: a unit with a zero high byte (ASCII) in one
     // position and none with a zero in the other. U+1F600's low surrogate is 0xDE00 and ends in
-    // a zero byte, which breaks that rule (so does a plain 一, U+4E00: see the README), so these
+    // a zero byte, which breaks that rule, so these
     // two use the list without the pictograph line.
     std::string plain;
     for (const std::string& line : {std::string("\xE4\xBD\xA0\xE5\xA5\xBD\tni hao\r\n"),
@@ -136,12 +137,9 @@ void test_word_list_gbk() {
     CHECK(rare_source.words.size() == 2 && rare_source.words[0].text == "\xE4\xB8\x82");  // 丂 (U+4E02)
 }
 
-// GB18030's four-byte forms are not read: the decoder is code page 936 (as on Windows), where a
-// lead byte followed by a byte that cannot be a trail byte (0x94 then the digit 0x39) is one '?'
-// and the digit stays a digit. So 好 + U+1F600 (BA C3 94 39 FC 36) comes out as "好?9?6": the line
-// is kept as a word with that text (an open data question, README). The other lines are read
-// exactly, and every word is valid UTF-8 without a replacement character.
-void test_word_list_gb18030_four_byte_form_does_not_spoil_the_rest() {
+// GB18030's four-byte forms are characters since Windows 1.9.3 (code page 54936, import_text.h; it was
+// 936 before, which gave "好?9?6"): 好 + U+1F600 is BA C3 94 39 FC 36.
+void test_word_list_gb18030_four_byte_form() {
     const std::string bytes =
         "\xC4\xE3\xBA\xC3\tni hao\r\n"             // 你好
         "\xBA\xC3\x94\x39\xFC\x36\thao xiao\r\n"   // 好 and U+1F600 in GB18030
@@ -150,7 +148,7 @@ void test_word_list_gb18030_four_byte_form_does_not_spoil_the_rest() {
     CHECK(parse_word_list(bytes, "list.txt", &source) == WordListReadError::kNone);
     CHECK(source.words.size() == 3);
     CHECK((word_texts(source) == std::vector<std::string>{"\xE4\xBD\xA0\xE5\xA5\xBD",   // 你好
-                                                          "\xE5\xA5\xBD?9?6",           // 好?9?6
+                                                          "\xE5\xA5\xBD\xF0\x9F\x98\x80",  // 好 and U+1F600
                                                           "\xE4\xB8\x96\xE7\x95\x8C"}));  // 世界
     if (source.words.size() == 3) {
         CHECK(source.words[0].syllables == "ni:hao");
@@ -161,13 +159,48 @@ void test_word_list_gb18030_four_byte_form_does_not_spoil_the_rest() {
         CHECK(valid_utf8(word.text));
         CHECK(word.text.find("\xEF\xBF\xBD") == std::string::npos);  // no replacement character
     }
-    // The four-byte form alone in a line of its own: the same '?' and digits, nothing read past
-    // the end of the file (the form is the last bytes).
+    // The four-byte form alone in a line of its own, whole and cut: nothing read past the end of the
+    // file (the form is the last bytes).
+    for (const char* tail : {"\x94\x39\xFC", "\x94\x39", "\x94"}) {
+        WordListSource cut;
+        CHECK(parse_word_list(std::string("\xC4\xE3\xBA\xC3\tni hao\r\n") + tail, "list.txt", &cut) ==
+              WordListReadError::kNone);
+        CHECK(word_texts(cut) == std::vector<std::string>{"\xE4\xBD\xA0\xE5\xA5\xBD"});  // the other line is dropped
+    }
     WordListSource last;
     CHECK(parse_word_list("\xC4\xE3\xBA\xC3\tni hao\r\n\x94\x39\xFC\x36", "list.txt", &last) ==
           WordListReadError::kNone);
     CHECK(!last.words.empty() && last.words[0].text == "\xE4\xBD\xA0\xE5\xA5\xBD");
     for (const auto& word : last.words) CHECK(valid_utf8(word.text));
+}
+
+// Big5 (code page 950), as Traditional tables and lists come: 你好 / 世界 / 學校.
+void test_word_list_big5() {
+    const std::string big5 =
+        "\xA7\x41\xA6\x6E\tni hao\r\n"
+        "\xA5\x40\xAC\xC9\tshi jie\r\n"
+        "\xBE\xC7\xAE\xD5\txue xiao\r\n";
+    WordListSource source;
+    CHECK(parse_word_list(big5, "list.txt", &source) == WordListReadError::kNone);
+    CHECK((word_texts(source) == std::vector<std::string>{"\xE4\xBD\xA0\xE5\xA5\xBD", "\xE4\xB8\x96\xE7\x95\x8C",
+                                                          "\xE5\xAD\xB8\xE6\xA0\xA1"}));
+    CHECK(decode_import_text("\xBE\xC7\xAE\xD5\r\xA7\x41\xA6\x6E\r") ==  // an old Mac file: CR alone
+          "\xE5\xAD\xB8\xE6\xA0\xA1\n\xE4\xBD\xA0\xE5\xA5\xBD\n");
+}
+
+// One line that cannot be read is dropped and counted, with the reason; the others stay.
+void test_word_list_damaged_line() {
+    const std::string bytes =
+        "\xC4\xE3\xBA\xC3\tni hao\r\n"  // 你好 in GBK
+        "\xFF\xFF\tshi jie\r\n"
+        "\xCA\xC0\xBD\xE7\tshi jie\r\n";  // 世界
+    CHECK(decode_import_text(bytes) == "\xE4\xBD\xA0\xE5\xA5\xBD\tni hao\r\n" + std::string(kUnreadableText) +
+                                           "\n\xE4\xB8\x96\xE7\x95\x8C\tshi jie\r\n");
+    WordListSource source;
+    CHECK(parse_word_list(bytes, "list.txt", &source) == WordListReadError::kNone);
+    CHECK((word_texts(source) ==
+           std::vector<std::string>{"\xE4\xBD\xA0\xE5\xA5\xBD", "\xE4\xB8\x96\xE7\x95\x8C"}));
+    CHECK(source.skips.count(WordSkipReason::kUnreadable) == 1 && source.skips.total() == 1);
 }
 
 void test_word_list_broken_unicode() {
@@ -439,7 +472,7 @@ void test_phrase_file_encodings() {
     CHECK(phrases.size() == 3);
     CHECK(phrases.size() == 3 && phrases[1].text == "\xE5\x8C\x97\xE4\xBA\xAC\xE5\xB8\x82");
     CHECK(phrases.size() == 3 && phrases[2].text == "\xE4\xBD\xA0\xE5\xA5\xBD");
-    CHECK(decode_phrase_file(gbk).find("\xE5\x8C\x97\xE4\xBA\xAC\xE5\xB8\x82") != std::string::npos);
+    CHECK(decode_import_text(gbk).find("\xE5\x8C\x97\xE4\xBA\xAC\xE5\xB8\x82") != std::string::npos);
 }
 
 void test_phrase_file_broken_input() {
@@ -450,7 +483,7 @@ void test_phrase_file_broken_input() {
         // phrase before it).
         std::string bytes = utf16_bytes(good, false, true) + utf16_bytes("; ", false, false) +
                             std::string("\x00\xD8", 2) + utf16_bytes("\r\nab,1=cd\r\n", false, false);
-        const std::string decoded = decode_phrase_file(bytes);
+        const std::string decoded = decode_import_text(bytes);
         CHECK(valid_utf8(decoded));
         const auto phrases = parse_custom_phrases(bytes);
         CHECK(!phrases.empty() && phrases[0].text == "\xE4\xBD\xA0\xE5\xA5\xBD");
@@ -458,26 +491,26 @@ void test_phrase_file_broken_input() {
     }
     {
         const std::string bytes = utf16_bytes(good, false, true) + std::string("\x42\xD8", 2);
-        CHECK(valid_utf8(decode_phrase_file(bytes)));
-        CHECK(valid_utf8(decode_phrase_file(bytes + "\x41")));
+        CHECK(valid_utf8(decode_import_text(bytes)));
+        CHECK(valid_utf8(decode_import_text(bytes + "\x41")));
         CHECK(parse_custom_phrases(bytes + "\x41").size() == 1);
     }
-    CHECK(decode_phrase_file(std::string("\xFF\xFE", 2)).empty());
-    CHECK(decode_phrase_file(std::string("\xFF", 1)) == "?" || valid_utf8(decode_phrase_file(std::string("\xFF", 1))));
+    CHECK(decode_import_text(std::string("\xFF\xFE", 2)).empty());
+    CHECK(decode_import_text(std::string("\xFF", 1)) == "?" || valid_utf8(decode_import_text(std::string("\xFF", 1))));
     CHECK(parse_custom_phrases(std::string("\xFF\xFE", 2)).empty());
     CHECK(parse_custom_phrases("").empty());
-    // UTF-16BE is not read (the file says LE or is GBK): not text, but valid text comes out.
-    CHECK(valid_utf8(decode_phrase_file(utf16_bytes(good, true, true))));
+    // UTF-16BE is read since Windows 1.9.3.
+    CHECK(decode_import_text(utf16_bytes(good, true, true)) == good);
     // Invalid UTF-8 is read as GBK: valid text comes out, the good lines are kept.
     {
         const std::string bytes = "ab,1=\xE4\xBD\r\n" + good + "cd,1=\xFF\xFE\xFD\r\n";
-        CHECK(valid_utf8(decode_phrase_file(bytes)));
+        CHECK(valid_utf8(decode_import_text(bytes)));
         for (const auto& phrase : parse_custom_phrases(bytes)) CHECK(valid_utf8(phrase.text));
     }
     // CESU-8 and overlong forms.
     for (const char* bad : {"\xED\xA0\x81\xED\xB0\x80", "\xC0\x80", "\xF4\x90\x80\x80"}) {
         const std::string bytes = std::string("ab,1=") + bad + "\r\n" + good;
-        CHECK(valid_utf8(decode_phrase_file(bytes)));
+        CHECK(valid_utf8(decode_import_text(bytes)));
         for (const auto& phrase : parse_custom_phrases(bytes)) CHECK(valid_utf8(phrase.text));
     }
 }
@@ -498,7 +531,7 @@ void test_phrase_file_random_bytes() {
             default: bytes.resize(random() % (bytes.size() + 1)); break;
             }
         }
-        if (!valid_utf8(decode_phrase_file(bytes))) {
+        if (!valid_utf8(decode_import_text(bytes))) {
             CHECK(false);
             return;
         }
@@ -538,7 +571,9 @@ int main() {
     const std::vector<std::pair<const char*, std::function<void()>>> tests = {
         {"word list: Unicode encodings", test_word_list_unicode_encodings},
         {"word list: GBK", test_word_list_gbk},
-        {"word list: GB18030 four-byte form", test_word_list_gb18030_four_byte_form_does_not_spoil_the_rest},
+        {"word list: GB18030 four-byte form", test_word_list_gb18030_four_byte_form},
+        {"word list: Big5", test_word_list_big5},
+        {"word list: a damaged line", test_word_list_damaged_line},
         {"word list: broken Unicode", test_word_list_broken_unicode},
         {"word list: random bytes", test_word_list_random_bytes},
         {".scel: surrogate pairs", test_scel_surrogate_pairs},

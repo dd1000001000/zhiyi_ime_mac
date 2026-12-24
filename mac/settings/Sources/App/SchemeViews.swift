@@ -24,7 +24,7 @@ struct SchemeButtons: View {
             if manager.working && !manager.managing { ProgressView().controlSize(.small) }
             Button(text.tr("scheme.import")) { chooseSchemeToImport() }
                 .disabled(manager.tool == nil || manager.working)
-            Button(text.tr("scheme.manage")) { manager.open(kind) }
+            Button(text.tr("input.scheme_all")) { manager.open(kind) }
                 .disabled(manager.tool == nil)
         }
     }

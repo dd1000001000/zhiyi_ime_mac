@@ -43,15 +43,19 @@ struct PinyinMethodSettings: Equatable, Sendable {
     var auxCodeMatch = "last"
     var auxCodeShow = false
     /// Issue #93 (Windows 1.9.1), shuangpin only: one more letter after the code is an aux code
-    /// without the lead key; `auxGatherKey` ("/" or "`", never the lead key) after two of them.
+    /// without the lead key; `auxGatherKey` ("/", "`" or ",", never the lead key) after two of them.
     var auxDirect = false
     var auxGatherKey = "/"
+    /// Issue #96, shuangpin only: that letter also after a syllable inside the sentence.
+    var auxDirectSentence = false
     var mixedInChinese = true
     var mixedInSentence = false
     var mixedSpace = true
     var shuangpinScheme = "xiaohe_shuangpin"
     /// PR #88: Shift+letter with nothing typed starts English ("english") or types the capital.
     var shiftLetter = "english"
+    /// Issue #96: Tab goes to the next candidate ("cycle") or fixes the highlighted one ("lock").
+    var tabKey = "cycle"
 }
 
 /// Traditional's zhuyin (注音).
@@ -77,6 +81,7 @@ struct JyutpingMethodSettings: Equatable, Sendable {
     var lazyPairs = JyutpingMethodSettings.allLazyPairs
     var colloquialFirst = false
     var shiftLetter = "english"
+    var tabKey = "cycle"
 }
 
 /// A shape-code table's settings (Wubi 86 or an imported table, issue #76). The table panel is the
@@ -249,6 +254,7 @@ struct InputMethods: Equatable, Sendable {
         p.auxCodeShow = bool("advanced.aux_code_show", defaults.auxCodeShow)
         p.auxDirect = bool("advanced.aux_direct", defaults.auxDirect)
         p.auxGatherKey = string("advanced.aux_gather_key", defaults.auxGatherKey)
+        p.auxDirectSentence = bool("advanced.aux_direct_sentence", defaults.auxDirectSentence)
         // config.cc reads them so (normalize_aux_gather_key after the lead key's own check).
         var lead = p.auxCodeKey
         Self.keep(&lead, oneOf: ["`", "/"])
@@ -315,6 +321,7 @@ struct InputMethods: Equatable, Sendable {
         read(j["aux_code_show"], into: &p.auxCodeShow)
         read(j["aux_direct"], into: &p.auxDirect)
         read(j["aux_gather_key"], into: &p.auxGatherKey)
+        read(j["aux_direct_sentence"], into: &p.auxDirectSentence)
         if p.auxCodeScheme.isEmpty { p.auxCodeScheme = PinyinMethodSettings().auxCodeScheme }
         keep(&p.auxCodeKey, oneOf: ["`", "/"])
         keep(&p.auxCodeMatch, oneOf: ["last", "any"])
@@ -325,12 +332,14 @@ struct InputMethods: Equatable, Sendable {
         read(j["shuangpin_scheme"], into: &p.shuangpinScheme)
         read(j["shift_letter"], into: &p.shiftLetter)
         keep(&p.shiftLetter, oneOf: ["english", "capital"])
+        read(j["tab_key"], into: &p.tabKey)
+        keep(&p.tabKey, oneOf: ["cycle", "lock"])
     }
 
-    /// config.cc normalize_aux_gather_key (issue #93): "/" or "`", and never the lead key (the other
-    /// one then).
+    /// config.cc normalize_aux_gather_key (issue #93): "/", "`" or "," (#97), and never the lead key
+    /// (the other of "/" and "`" then).
     static func normalizeAuxGatherKey(lead: String, _ gather: inout String) {
-        if gather != "`" && gather != "/" { gather = PinyinMethodSettings().auxGatherKey }
+        if !ConfigSchema.auxGatherKeys.contains(gather) { gather = PinyinMethodSettings().auxGatherKey }
         if gather == lead { gather = lead == "/" ? "`" : "/" }
     }
 
@@ -371,12 +380,14 @@ struct InputMethods: Equatable, Sendable {
         read(j["lazy_pairs"], into: &y.lazyPairs)
         read(j["colloquial_first"], into: &y.colloquialFirst)
         read(j["shift_letter"], into: &y.shiftLetter)
+        read(j["tab_key"], into: &y.tabKey)
         normalizeJyutping(&y)
     }
 
     static func normalizeJyutping(_ y: inout JyutpingMethodSettings) {
         y.lazyPairs = knownIDs(y.lazyPairs, known: JyutpingMethodSettings.allLazyPairs)
         keep(&y.shiftLetter, oneOf: ["english", "capital"])
+        keep(&y.tabKey, oneOf: ["cycle", "lock"])
     }
 
     private static func readTable(_ j: [String: JSONValue], into t: inout TableMethodOptions) {
@@ -508,6 +519,7 @@ struct InputMethods: Equatable, Sendable {
             "mixed_in_sentence": .bool(p.mixedInSentence),
             "mixed_space": .bool(p.mixedSpace),
             "shift_letter": .string(p.shiftLetter),
+            "tab_key": .string(p.tabKey),
         ]
         if shuangpin {
             j["shuangpin_scheme"] = .string(p.shuangpinScheme)
@@ -515,6 +527,7 @@ struct InputMethods: Equatable, Sendable {
             // keys is not written, as on Windows: it has no use for them.
             j["aux_direct"] = .bool(p.auxDirect)
             j["aux_gather_key"] = .string(p.auxGatherKey)
+            j["aux_direct_sentence"] = .bool(p.auxDirectSentence)
         }
         return .object(j)
     }
@@ -527,7 +540,8 @@ struct InputMethods: Equatable, Sendable {
 
     static func jyutpingJSON(_ y: JyutpingMethodSettings) -> JSONValue {
         .object(["initials_only": .bool(y.initialsOnly), "lazy": .bool(y.lazy), "lazy_pairs": strings(y.lazyPairs),
-                 "colloquial_first": .bool(y.colloquialFirst), "shift_letter": .string(y.shiftLetter)])
+                 "colloquial_first": .bool(y.colloquialFirst), "shift_letter": .string(y.shiftLetter),
+                 "tab_key": .string(y.tabKey)])
     }
 
     static func tableJSON(_ t: TableMethodOptions) -> JSONValue {
@@ -591,6 +605,7 @@ struct InputMethods: Equatable, Sendable {
             ("advanced.aux_code_show", .bool(p.auxCodeShow)),
             ("advanced.aux_direct", .bool(p.auxDirect)),
             ("advanced.aux_gather_key", .string(p.auxGatherKey)),
+            ("advanced.aux_direct_sentence", .bool(p.auxDirectSentence)),
             ("english.mixed_in_chinese", .bool(p.mixedInChinese)),
             ("english.mixed_in_sentence", .bool(p.mixedInSentence)),
             ("engine.shuangpin_scheme", .string(hansPinyin["shuangpin"]?.shuangpinScheme ?? PinyinMethodSettings().shuangpinScheme)),

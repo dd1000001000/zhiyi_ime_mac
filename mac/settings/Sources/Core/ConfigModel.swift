@@ -141,6 +141,15 @@ final class ConfigModel: ObservableObject {
         }
     }
 
+    /// When the window opens: what `load` got are the settings in force, without what was changed in
+    /// default.json by hand since. The empty patch has the input method read the file
+    /// (ConfigStore::read_hand_edits), so that a group sent whole (`pendingPatch`) does not put the old
+    /// values back. Windows reads the file itself. A failure changes nothing.
+    func takeHandEdits() async {
+        guard loadState == .ready, let reply = try? await backend.applyPatch(.object([:])) else { return }
+        receive(external: reply)
+    }
+
     /// Reads the configuration again after something outside the window changed it (a backup was
     /// imported: settings/editor_backup.cc loads the configuration again). It is taken like a change
     /// made elsewhere (`receive`): edits not saved yet stay on top. A failure changes nothing (the

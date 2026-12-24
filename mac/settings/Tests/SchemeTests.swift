@@ -85,7 +85,6 @@ func registerSchemeTests() {
         for name in [AuxUserTables.ownTable] + AuxUserTables.supplements {
             TestKit.expect(header.contains("\"\(name)\""), "the engine reads \(name)")
         }
-        TestKit.expect(engine.contains("kMaxUserCodeLength = \(AuxUserTables.maxCodeLength);"))
         let loader = readText(TestKit.repositoryRoot + "/engine/src/config.cc")
         for name in ["theme_follow_system", "skin"] {
             TestKit.expect(loader.contains("\"\(name)\""), "config.cc reads \(name)")
@@ -156,38 +155,84 @@ func registerSchemeTests() {
         TestKit.expectEqual(Set(SchemeFolders.imported(.shuangpin, dataFolder: data).map(\.id)), Set(ConfigSchema.shuangpinSchemes))
     }
 
-    TestKit.test("schemes: the lines of the user's aux tables are counted as the engine reads them") {
-        func counted(_ text: String, supplement: Bool = false) -> [Int] {
+    TestKit.test("schemes: the lines of the user's aux tables are counted as the engine reads them (Windows 1.9.3)") {
+        func counted(_ text: String, _ file: String = AuxUserTables.ownTable) -> AuxUserTables {
             var tables = AuxUserTables()
-            tables.count(Array(text.utf8), supplement: supplement)
+            tables.count(Array(text.utf8), file: file)
+            return tables
+        }
+        func numbers(_ text: String, _ file: String = AuxUserTables.ownTable) -> [Int] {
+            let tables = counted(text, file)
             return [tables.characters, tables.skipped]
         }
-        TestKit.expectEqual(counted(""), [0, 0])
-        TestKit.expectEqual(counted("\u{FEFF}# a comment\r\n\r\n   \r\n张\tgc\r\n章\tlz, lx\n"), [2, 0])
-        TestKit.expectEqual(counted(" 张 \tgc\textra"), [1, 0], "the character is trimmed, more fields are ignored")
-        TestKit.expectEqual(counted("张\tabcdef"), [1, 0])
-        for bad in ["张", "张\t", "张章\tgc", "a\tgc", "\tgc", "张 gc", "张\tGC", "张\tg1", "张\tabcdefg", "张\tgc,,lz", "张\tgc,",
-                    "张\t-gc"] {
-            TestKit.expectEqual(counted(bad), [0, 1], bad)
+        // Every answer here is read_aux_chars' (engine/src/scheme_chars.cc) to the same text.
+        TestKit.expectEqual(numbers(""), [0, 0])
+        TestKit.expectEqual(numbers("\u{FEFF}# a comment\r\n\r\n   \r\n张\tgc\r\n章\tlz, lx\n"), [2, 0])
+        TestKit.expectEqual(numbers(" 张 \tgc\textra"), [1, 0], "the character is trimmed, more fields are ignored")
+        for good in ["张\tabcdef", "张 gc", "张=gc"] { TestKit.expectEqual(numbers(good), [1, 0], good) }
+        TestKit.expectEqual(numbers("张\tabcdefg"), [1, 0], "a longer code is cut, not refused")
+        for (bad, reason) in [("张", "no code"), ("张\t", "no code"), ("张=", "no code"), ("张章\tgc", "not one character"),
+                              ("a\tgc", "not a Chinese character"), ("\tgc", "not one character"),
+                              ("张 GC", "a code with keys outside the alphabet"), ("张\tGC", "a code with keys outside the alphabet"),
+                              ("张\tg1", "a code with keys outside the alphabet"), ("张\tgc,,lz", "a code with keys outside the alphabet"),
+                              ("张\tgc,", "a code with keys outside the alphabet"), ("张\t-gc", "a code with keys outside the alphabet")] {
+            let tables = counted(bad)
+            TestKit.expectEqual([tables.characters, tables.skipped], [0, 1], bad)
+            TestKit.expectEqual(tables.problems, [.init(file: "aux_user.tsv", key: "scheme.warn_skipped", args: ["1", "\(reason); 1: \(bad)"])], bad)
         }
-        TestKit.expectEqual(counted("张\t-gc,lz", supplement: true), [1, 0], "a supplement may take a code away")
-        TestKit.expectEqual(counted("张\t-", supplement: true), [0, 1])
-        TestKit.expectEqual(counted("\r# not a comment: a return is trimmed from the end of a line only"), [0, 1])
-        TestKit.expectEqual(counted("#\n\u{FEFF}\tgc"), [1, 0], "a mark in the middle of a file is a character to the engine")
+        TestKit.expectEqual(numbers("张\t-gc,lz", "aux_user.wubi.tsv"), [1, 0], "a supplement may take a code away")
+        TestKit.expectEqual(numbers("张\t-", "aux_user.wubi.tsv"), [0, 1])
+        TestKit.expectEqual(numbers("张\thsp\n王\tab", "aux_user.strokes.tsv"), [1, 1], "the strokes' five keys")
+        TestKit.expectEqual(numbers("\r# not a comment: a return is trimmed from the end of a line only"), [0, 1])
+        TestKit.expectEqual(numbers("#\n\u{FEFF}\tgc"), [0, 1], "a mark in the middle of a file is no Chinese character")
+        // Compatibility ideographs count, kana and private use do not; the reasons come in their order.
+        let mixed = counted("\u{F900}\tgc\n\u{FA0E}\tgc\nか\tgc\n\u{E000}\tgc\n")
+        TestKit.expectEqual([mixed.characters, mixed.skipped], [2, 2])
+        TestKit.expectEqual(mixed.problems.map { $0.args[1] },
+                            ["U+FFFD, private use or control character; 4: \u{E000}\tgc", "not a Chinese character; 3: か\tgc"])
+        TestKit.expectEqual(counted("张\t" + String(repeating: "a", count: 1100)).problems.map { $0.args[1] },
+                            ["line longer than 1 KB; 1: 张\t" + String(repeating: "a", count: 56)])
+        TestKit.expectEqual(counted("x" + String(repeating: "张", count: 26)).problems.map { $0.args[1] },
+                            ["not one character; 1: x" + String(repeating: "张", count: 19)], "no character cut in two")
+        TestKit.expectEqual(counted("a\nb\nc\nd").problems.map(\.args), [["4", "not a Chinese character; 1: a; 2: b; 3: c"]], "three examples")
+        // A file that is not UTF-8 is not read, and its first bad line is named.
         var broken = AuxUserTables()
-        broken.count([0xE5, 0xBC, 0x09, 0x67, 0x63], supplement: false)  // half a character
-        TestKit.expectEqual(broken.skipped, 1)
+        broken.count(Array("张\tgc\n".utf8) + [0xE5, 0xBC, 0x09, 0x67, 0x63], file: AuxUserTables.ownTable)
+        TestKit.expectEqual(broken, AuxUserTables(problems: [.init(file: "aux_user.tsv", key: "scheme.err_encoding", args: ["aux_user.tsv", "2"])]))
+        let many = counted(String(repeating: "张\tgc\n", count: AuxUserTables.maxLines + 1))
+        TestKit.expectEqual(many, AuxUserTables(characters: AuxUserTables.maxLines, problems: [
+            .init(file: "aux_user.tsv", key: "scheme.err_too_big", args: ["200001 lines", "200000 lines"])]))
+        let limits = readText(TestKit.repositoryRoot + "/engine/include/cxxime/scheme_chars.h")
+        for text in ["max_bytes = 64ULL * 1024ULL * 1024ULL;", "max_lines = 200000;", "max_line_bytes = 1024;"] {
+            TestKit.expect(limits.contains(text), text)
+        }
 
         let folder = makeFolder("tables")
         defer { try? FileManager.default.removeItem(at: folder) }
         TestKit.expectEqual(AuxUserTables.read(in: folder), AuxUserTables(), "no files")
         write("张\t-gc\nx\n", to: folder.appendingPathComponent("aux_user.wubi.tsv"))
-        TestKit.expectEqual(AuxUserTables.read(in: folder), AuxUserTables(hasOwnTable: false, characters: 1, skipped: 1))
+        let one = AuxUserTables(characters: 1, skipped: 1, problems: [
+            .init(file: "aux_user.wubi.tsv", key: "scheme.warn_skipped", args: ["1", "not a Chinese character; 2: x"])])
+        TestKit.expectEqual(AuxUserTables.read(in: folder), one)
         write("张\tgc\n王\tw\n", to: folder.appendingPathComponent("aux_user.tsv"))
-        TestKit.expectEqual(AuxUserTables.read(in: folder), AuxUserTables(hasOwnTable: true, characters: 3, skipped: 1))
-        write(String(repeating: "#\n", count: AuxUserTables.maxBytes / 2) + "张\tgc\n", to: folder.appendingPathComponent("aux_user.tsv"))
-        TestKit.expectEqual(AuxUserTables.read(in: folder), AuxUserTables(hasOwnTable: true, characters: 1, skipped: 1),
-                            "a larger file is there but not read")
+        TestKit.expectEqual(AuxUserTables.read(in: folder), AuxUserTables(hasOwnTable: true, characters: 3, skipped: 1, problems: one.problems))
+        // A file one byte over the limit, without its content being written.
+        let own = folder.appendingPathComponent("aux_user.tsv")
+        if let handle = try? FileHandle(forWritingTo: own) {
+            try? handle.truncate(atOffset: UInt64(AuxUserTables.maxBytes + 1))
+            try? handle.close()
+        }
+        let big = AuxUserTables.read(in: folder)
+        TestKit.expectEqual([big.characters, big.skipped], [1, 1], "a larger file is there but not read")
+        TestKit.expect(big.hasOwnTable)
+        TestKit.expectEqual(big.problems.first, .init(file: "aux_user.tsv", key: "scheme.err_too_big", args: ["aux_user.tsv", "64 MB"]))
+        // In words, the file named once.
+        let en = strings("en-US")
+        for problem in big.problems + broken.problems {
+            let text = problem.text(en)
+            TestKit.expectEqual(text.components(separatedBy: problem.file).count, 2, text)
+            TestKit.expect(!text.contains("scheme.") && !text.contains("{"), text)
+        }
     }
 
     TestKit.test("schemes: the catalog says what the data of the chosen aux scheme is, and opens the tables' folder") {
@@ -228,6 +273,13 @@ func registerSchemeTests() {
         write("x", to: data.appendingPathComponent("schemes/aux_code/mine/chars.tsv"))
         await catalog.load()
         TestKit.expectEqual(status("user"), "Data: Your table is ready")
+        TestKit.expectEqual(catalog.userTableLine(en), "Characters read: 1; lines skipped: 0")
+        write("x\n", to: tables.appendingPathComponent("aux_user.wubi.tsv"))
+        await catalog.load()
+        TestKit.expectEqual(catalog.userTableLine(en), "Characters read: 1; lines skipped: 1 · aux_user.wubi.tsv: "
+            + en.format("scheme.warn_skipped", ["1", "not a Chinese character; 1: x"]))
+        try? FileManager.default.removeItem(at: tables.appendingPathComponent("aux_user.wubi.tsv"))
+        await catalog.load()
         TestKit.expectEqual(status("custom:mine"), "Data: Ready (the imported scheme brings its codes)")
         TestKit.expectEqual(catalog.userTableStatus?.resolve(en), "Characters read: 1; lines skipped: 0")
         TestKit.expectEqual(catalog.choices(.aux, configured: "custom:mine", language: "zh-CN").last?.value, "custom:mine")

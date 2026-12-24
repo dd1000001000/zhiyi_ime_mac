@@ -24,6 +24,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -1739,28 +1740,31 @@ void test_shuangpin_direct_aux_codes_through_dispatch() {
     test_support::remove_tree(root);
 }
 
-// A translate or voice plugin alone, the built-in model off, makes the shell tell the engine about
-// the input box (context_budget.h), where this build can run plugins at all (kPluginHostAvailable).
-void test_context_wanted_for_translate_and_voice_plugins() {
+// How much text before the caret a translate or voice plugin alone, the built-in model off, makes the
+// shell read (context_budget.h), where this build can run plugins at all (kPluginHostAvailable). The
+// box itself is reported whatever is chosen (mac/ime/Tests/ContextTests.swift).
+void test_text_read_for_translate_and_voice_plugins() {
     cxxime::Config config;
     config.laya.rank = false;
     config.laya.compose = false;
     config.laya.next_words = false;
     config.mt_enable = false;
-    CHECK(!cxxime::context_wanted(config));
+    CHECK(cxxime::context_read_units(config) == 0);
     config.plugins.enable = true;
     config.plugins.voice = "my.voice";
-    CHECK(cxxime::external_plugin_chosen(config) == cxxime::kPluginHostAvailable);
-    CHECK(cxxime::context_wanted(config) == cxxime::kPluginHostAvailable);
+    CHECK(cxxime::voice_plugin_chosen(config) == cxxime::kPluginHostAvailable);
+    CHECK(cxxime::context_read_units(config) == 0);  // a voice plugin has no number of its own
     config.plugins.voice.clear();
     config.plugins.translate = "my.translate";
-    CHECK(cxxime::context_wanted(config) == cxxime::kPluginHostAvailable);
+    CHECK(cxxime::translate_plugin_chosen(config) == cxxime::kPluginHostAvailable);
+    CHECK(cxxime::context_read_units(config) == 0);  // no translations are shown
     // The translate plugin gets exactly context.translate, while learning mode shows translations.
     config.chinese_gloss_target = "en";
     config.layout = "vertical";
     const int chars = cxxime::role_chars(config, cxxime::ContextRole::kTranslate);
     CHECK(cxxime::role_read_units(config, cxxime::ContextRole::kTranslate) ==
           (cxxime::kPluginHostAvailable ? chars : 0));
+    CHECK(cxxime::context_read_units(config) == (cxxime::kPluginHostAvailable ? chars : 0));
 }
 
 // The pinyin style the user chose with the style key is the session's, and the settings may not
@@ -3475,6 +3479,58 @@ void test_private_box_learns_nothing() {
     end_session(mgr, open.id());
 }
 
+// The diagnostic log (diagnostics.trace_mode) says what was typed only for a key whose box the shell
+// asked and found not private (KeyDispatchInput::typed_may_be_logged), and never once the session knows
+// that the box is private. The other keys leave a record marked private, with no code and no counts.
+void test_private_box_in_the_diagnostic_log() {
+    World world;
+    SessionManager& mgr = world.mgr();
+    auto config = std::make_shared<cxxime::Config>(*world.config());
+    config->diagnostics.trace_mode = cxxime::DiagnosticTraceMode::kVerbose;
+    CHECK(mgr.apply_config(config));
+    const std::string path = world.user_dir() + "/logs/server-trace.jsonl";
+    Typist t(mgr);
+    const auto type = [&](const std::string& letters, std::optional<bool> may_be_logged) {
+        for (const char ch : letters) {
+            KeyDispatchInput input;
+            input.session_id = t.id();
+            input.event.keycode = vk_for(ch);
+            if (may_be_logged) input.typed_may_be_logged = *may_be_logged;
+            CHECK(dispatch_process_key(mgr, input).composing);
+        }
+        dispatch_clear_composition(mgr, t.id());
+    };
+    type("ni", true);
+    type("hao", std::nullopt);  // the default
+    CHECK(dispatch_set_context(mgr, t.id(), "", cxxime::kContextPrivate) == cxxime::IPCStatus::OK);
+    type("zhong", true);  // the session knows better
+    CHECK(dispatch_set_context(mgr, t.id(), "", cxxime::kContextNewInputBox) == cxxime::IPCStatus::OK);
+    type("wo", true);
+
+    // The records are written in order, so the last one brings all before it.
+    const auto has = [](const std::string& log, const char* code) {
+        return log.find(std::string("\"input\":\"") + code + "\"") != std::string::npos;
+    };
+    CHECK(wait_for([&] { return has(read_file(path), "wo"); }, 20000));
+    const std::string log = read_file(path);
+    CHECK(has(log, "n") && has(log, "ni"));
+    for (const char* code : {"h", "ha", "hao", "z", "zh", "zho", "zhon", "zhong"}) CHECK(!has(log, code));
+    std::size_t hidden = 0;
+    std::istringstream lines(log);
+    for (std::string line; std::getline(lines, line);) {
+        const auto record = nlohmann::json::parse(line, nullptr, false);
+        CHECK(record.is_object());
+        if (!record.is_object() || !record.value("private", false)) continue;
+        ++hidden;
+        CHECK(record.value("input", "?").empty());
+    }
+    CHECK(hidden >= 8);  // "hao" and "zhong", a key each
+    end_session(mgr, t.id());
+    config = std::make_shared<cxxime::Config>(*config);
+    config->diagnostics.trace_mode = cxxime::DiagnosticTraceMode::kOff;
+    CHECK(mgr.apply_config(config));
+}
+
 // Issue #64 (Windows 1.8.3): a typo the engine reads as other letters is marked in the preedit
 // (the corrected range, display and logical) while a candidate that corrects it is highlighted;
 // Enter commits the letters as typed.
@@ -3691,7 +3747,7 @@ int main() {
         {"config change drops the aux code", test_config_change_drops_the_aux_code},
         {"uppercase aux letters", test_uppercase_aux_letters_in_the_preedit},
         {"shuangpin direct aux codes (#93)", test_shuangpin_direct_aux_codes_through_dispatch},
-        {"context for translate, voice plugins", test_context_wanted_for_translate_and_voice_plugins},
+        {"text for translate, voice plugins", test_text_read_for_translate_and_voice_plugins},
         {"style ahead of the settings", test_style_ahead_of_settings},
         {"reload without the Wubi dictionary", test_reload_without_the_wubi_dictionary},
         {"reload: deadline cuts the page", test_reload_deadline_cuts_the_first_page},
@@ -3708,6 +3764,7 @@ int main() {
         {"apostrophe: cursor, focus, editing", test_apostrophe_cursor_focus_and_editing},
         {"expanded panel", test_expanded_panel},
         {"private box learns nothing", test_private_box_learns_nothing},
+        {"private box in the diagnostic log", test_private_box_in_the_diagnostic_log},
         {"corrected range and Enter", test_corrected_range_and_enter},
         {"Shoudao status", test_shoudao_status},
         {"auto pair", test_auto_pair},

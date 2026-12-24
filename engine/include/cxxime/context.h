@@ -35,12 +35,6 @@ struct CandidateNavigationRequest {
     bool highlight_last = false;
 };
 
-struct CompositionOrigin {
-    CompositionScheme scheme = CompositionScheme::kPinyin;
-    std::string input;
-    std::size_t cursor = 0;
-};
-
 // Issue #57 §3.2b: the pages after the first of a pinyin or Wubi composition (engine/src/later_pages.h has
 // the design). Engine::translate_later_page builds it at the first PageDown from the first page (Wubi's
 // grows); a page is a slice of `seq`, which only grows, so a page shown again is the same. The Context
@@ -87,6 +81,9 @@ public:
     // Config::page_up_key / page_down_key, copied by the engine for the processors.
     char page_up_key = 0;
     char page_down_key = 0;
+    // Issue #96: Tab locks the highlighted candidate (Config::tab_key "lock"). Set by the engine with the
+    // input method.
+    bool tab_locks = false;
     // Issue #69: Down may open the expanded panel: the horizontal layout, style.expand_on_down
     // and a window that draws it (Engine::set_expand_supported). Set by the engine every key.
     bool expand_allowed = false;
@@ -102,11 +99,24 @@ public:
     bool aux_active() const { return composition_.active().aux_active; }
     const std::string& aux_input() const { return composition_.active().aux; }
     char aux_lead() const { return composition_.active().aux_lead; }
+    // Issue #96: letters typed join the code.
+    bool aux_open() const { return composition_.active().aux_open(); }
+    // Letters typed join a code inside the input (the lead key with the cursor in the pinyin).
+    bool correcting() const { return composition_.active().correcting(); }
+    // The code they join, there or at the end.
+    const std::string& code_typed() const { return composition_.active().code_typed(); }
     bool aux_error() const { return translation_.aux_error; }
     // User 2026-12-08: in the error state the literal sentence (Candidate::literal_letters, uppercase letters read
     // as an aux code: shiVQ -> 是VQ at the end of page 1) is still a choice, by its number and by click. Its index
     // on the page, or -1 (not the error state, or no such entry).
     int aux_error_literal_index() const;
+    // Issue #96, with Tab locking: every key typed is converted and nothing follows. Such a composition commits
+    // as the candidates it was made of, not as letters.
+    bool only_converted() const {
+        return tab_locks && composition_.has_converted_segments() && active_input().empty() &&
+               composition_scheme() == CompositionScheme::kPinyin;
+    }
+    bool release_last_character() { return composition_.release_last_character(); }
     const CompositionState& composition() const { return composition_; }
     const TranslationResult& translation() const { return translation_; }
     TranslationResult& translation() { return translation_; }
@@ -123,6 +133,7 @@ public:
     bool start_composition(CompositionScheme scheme, std::string text, std::size_t cursor);
     bool enter_inline_ascii(bool preserve_origin);
     bool restore_composition_origin();
+    bool restore_active(ActiveSegment active) { return composition_.restore_active(std::move(active)); }
     void clear_preedit();
     bool insert_preedit(char ch);
     bool erase_preedit_before_cursor();
@@ -131,24 +142,31 @@ public:
     bool move_preedit_cursor_right();
     bool move_preedit_cursor_home();
     bool move_preedit_cursor_end();
+    void move_preedit_cursor_to(std::size_t at) { composition_.move_cursor_to(at); }
     bool edit_preedit(const KeyEvent& event);
     // F1 (CompositionState's): the lead key, a letter, Backspace, leaving the aux state.
     bool enter_aux(char lead) { return composition_.enter_aux(lead); }
+    bool enter_aux_at(char lead, std::size_t at, std::vector<KeptCharacter> kept) {
+        return composition_.enter_aux_at(lead, at, std::move(kept));
+    }
+    void note_corrected(std::vector<KeptCharacter> shown) { composition_.note_corrected(std::move(shown)); }
     bool gather_aux(char key, std::size_t letters) { return composition_.gather_aux(key, letters); }
     bool aux_gathered() const { return composition_.active().aux_gathered; }
     bool append_aux(char letter, std::size_t max_letters) {
         return composition_.append_aux(letter, max_letters);
     }
+    bool close_aux(bool by_key) { return composition_.close_aux(by_key); }
     bool erase_aux() { return composition_.erase_aux(); }
-    bool clear_aux() { return composition_.clear_aux(); }
-    // Off, or the lead key and the letters still fit as text (always, given the checks on the way
+    // No aux code, or the codes' keys still fit as text (always, given the checks on the way
     // in; Shift's inline styles check it before turning the composition into inline ASCII).
     bool aux_fits_as_text() const { return composition_.aux_fits_as_text(); }
     void reset();
     bool commit_candidate(int index);
     bool commit_entry(const CandidateEntry& entry);
     bool finalize_raw(CommitSource source);
-    bool request_candidate_selection(int index);
+    // `lock` (issue #96): to stay in the composition, not to commit.
+    bool request_candidate_selection(int index, bool lock = false);
+    bool lock_requested() const { return lock_requested_; }  // of the request taken last
     std::optional<int> take_requested_candidate_selection();
     CommitLearningPlan take_commit_learning_plan();
     std::string commit();
@@ -194,7 +212,8 @@ public:
     // an index past the candidates the window shows changes nothing.
     void set_highlighted(int index);
 
-    const std::optional<CompositionOrigin>& composition_origin() const {
+    // The input before it became inline ASCII, its aux codes with it (enter_inline_ascii).
+    const std::optional<ActiveSegment>& composition_origin() const {
         return composition_origin_;
     }
     // PR #88: the composition is English begun by Shift+letter with nothing typed (Chinese mode,
@@ -246,10 +265,11 @@ private:
     CommitSource commit_source_ = CommitSource::kRawCode;
     CommitLearningPlan commit_learning_plan_;
     std::optional<int> requested_candidate_index_;
+    bool lock_requested_ = false;
     std::optional<CandidateNavigationRequest> requested_navigation_;
     PagingState paging_state_;
     ExpandedPanelState expanded_panel_;
-    std::optional<CompositionOrigin> composition_origin_;
+    std::optional<ActiveSegment> composition_origin_;
     bool shift_english_ = false;
     WordSpacing word_spacing_;
     // Issue #64: the input of the last page that showed a typo correction (pinyin_typo.h). Kept while

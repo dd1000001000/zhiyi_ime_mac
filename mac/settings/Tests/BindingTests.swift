@@ -50,6 +50,28 @@ func registerBindingTests() {
         TestKit.expectEqual(await f.patches(), [#"{"advanced":{"u_mode":false},"engine":{"page_size":9},"theme":"moon_dark"}"#])
     }
 
+    TestKit.test("bindings: the diagnostic log's switch is off for \"off\" and keeps another mode while it is on") {
+        let f = await Fixture.make()
+        let key = "diagnostics.trace_mode"
+        let trace = f.model.traceBinding(key)
+        TestKit.expect(!trace.wrappedValue, "off by default")
+        trace.wrappedValue = true
+        TestKit.expectEqual(f.model.string(key), "normal")
+        await f.settle()
+        TestKit.expectEqual(await f.patches(), [#"{"diagnostics":{"trace_mode":"normal"}}"#])
+        for mode in ["error", "verbose"] {
+            f.model.set(key, .string(mode))
+            TestKit.expect(trace.wrappedValue, mode)
+            trace.wrappedValue = true
+            TestKit.expectEqual(f.model.string(key), mode, "a mode written in the file stays")
+        }
+        trace.wrappedValue = false
+        TestKit.expectEqual(f.model.string(key), "off")
+        TestKit.expect(!f.model.set(key, .string("on")), "no mode of the input method")
+        let names = readText(TestKit.repositoryRoot + "/shared/src/diagnostics_config.cc")
+        for mode in TraceMode.all { TestKit.expect(names.contains("return \"\(mode)\";"), mode) }
+    }
+
     TestKit.test("bindings: the input log switch asks through `confirm` and does not turn itself on") {
         let f = await Fixture.make()
         var asked = 0
@@ -110,12 +132,14 @@ func registerBindingTests() {
         let f = await Fixture.make()
         let size = f.model.fontSizeBinding("style.font_point")
         TestKit.expectEqual(size.wrappedValue, .medium, "the default 14")
-        for choice in [FontSizeChoice.large, .small, .medium, .large] {
+        for choice in [FontSizeChoice.large, .xsmall, .small, .medium, .xlarge, .xxlarge, .large] {
             size.wrappedValue = choice
             TestKit.expectEqual(f.model.int("style.font_point"), choice.point, "\(choice)")
             TestKit.expectEqual(size.wrappedValue, choice)
         }
-        f.model.set("style.font_point", .int(30))
+        f.model.set("style.font_point", .int(18))
         TestKit.expectEqual(size.wrappedValue, .large)
+        f.model.set("style.font_point", .int(30))
+        TestKit.expectEqual(size.wrappedValue, .xxlarge)
     }
 }

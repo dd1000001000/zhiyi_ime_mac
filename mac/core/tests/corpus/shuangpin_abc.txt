@@ -71,3 +71,6 @@ aa
 oa
 oo
 ee
+lo
+lllo
+lllo{space}

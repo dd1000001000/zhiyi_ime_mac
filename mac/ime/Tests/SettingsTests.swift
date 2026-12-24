@@ -17,19 +17,21 @@ func registerSettingsTests() {
         AppSettings(runtimeJSON: json, uiLanguageIsChinese: true).adapter
     }
 
-    T.test("settings: each laya switch reads the context, laya.next_words alone shows next words") {
+    T.test("settings: laya.next_words alone shows next words; no switch decides here how much text is read") {
         let all = adapter(#"{"laya": {"rank": true, "compose": true, "next_words": true}}"#)
-        T.expect(all.readsContext && all.showsNextWords)
+        T.expect(all.showsNextWords)
         let noNext = adapter(#"{"laya": {"rank": true, "compose": true, "next_words": false}}"#)
-        T.expect(noNext.readsContext && !noNext.showsNextWords)
+        T.expect(!noNext.showsNextWords)
         let rank = adapter(#"{"laya": {"rank": true, "compose": false, "next_words": false}}"#)
-        T.expect(rank.readsContext && !rank.showsNextWords)
+        T.expect(!rank.showsNextWords)
         let compose = adapter(#"{"laya": {"rank": false, "compose": true, "next_words": false}}"#)
-        T.expect(compose.readsContext && !compose.showsNextWords)
+        T.expect(!compose.showsNextWords)
         let onlyNext = adapter(#"{"laya": {"rank": false, "compose": false, "next_words": true}}"#)
-        T.expect(onlyNext.readsContext && onlyNext.showsNextWords, "next words do not need the other two")
+        T.expect(onlyNext.showsNextWords, "next words do not need the other two")
         let off = adapter(#"{"laya": {"rank": false, "compose": false, "next_words": false}}"#)
-        T.expect(!off.readsContext && !off.showsNextWords)
+        T.expect(!off.showsNextWords)
+        // ZYBService.contextReadUnits says it (ServiceHost.appSettings).
+        for parsed in [all, noNext, rank, compose, onlyNext, off] { T.expectEqual(parsed.contextReadUnits, 0) }
     }
 
     T.test("settings: laya missing, or not booleans, is off") {
@@ -39,11 +41,7 @@ func registerSettingsTests() {
                      #"{"laya": {"enable": true}}"#, "{not json"] {
             let parsed = adapter(json)
             T.expect(!parsed.showsNextWords, "\(json): no next words")
-            if json.contains(#""rank": true"#) {
-                T.expect(parsed.readsContext, "\(json): word choice is on")
-            } else {
-                T.expect(!parsed.readsContext, "\(json): no context")
-            }
+            T.expectEqual(parsed.contextReadUnits, 0, "\(json): no text read")
         }
     }
 
@@ -82,6 +80,5 @@ func registerSettingsTests() {
         let parsed = adapter(#"{"style": {"preedit_type": "preview"}, "privacy": {"collect_input": true}, "laya": {"rank": true}}"#)
         T.expectEqual(parsed.preeditType, "preview")
         T.expect(parsed.reportsInputTarget)
-        T.expect(parsed.readsContext)
     }
 }

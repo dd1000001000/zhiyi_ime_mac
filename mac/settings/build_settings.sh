@@ -231,20 +231,6 @@ if [ "$interop" -eq 1 ]; then
 else
     echo "interop: SKIPPED (--no-interop)"
 fi
-# The engine's phrase parser as it is, for the differential tests of the Swift port
-# (Tests/PhraseOracleTests.swift). Optional, as the interop server.
-phrase_oracle=""
-if [ "$interop" -eq 1 ]; then
-    if /usr/bin/c++ -std=c++17 -isysroot "$sdk" -mmacosx-version-min="$min_macos" -O1 -Wall -Wextra -Werror \
-        -I"$root/engine/include" -I"$root/platform/include" \
-        "$root/engine/src/custom_phrases.cc" "$root/platform/macos/unicode.cc" "$here/Tests/interop/phrase_oracle.cc" \
-        -framework CoreFoundation -o "$out/phrase-oracle" > "$out/oracle-build.log" 2>&1; then
-        phrase_oracle="$out/phrase-oracle"
-        echo "phrase oracle: $phrase_oracle"
-    else
-        echo "phrase oracle: SKIPPED (the C++ parser did not build; see $out/oracle-build.log)"
-    fi
-fi
 # The engine's own lookup of installed language packs and models, as it is (Tests/PackOracleTests.swift).
 # Optional, as the interop server.
 pack_oracle=""
@@ -282,7 +268,7 @@ config_oracle() {
         "$out"/miniz/*.o \
         -framework CoreFoundation
 }
-# The oracles below (zhiyi-table, the switch key, punctuation and input oracles) check the Swift port
+# The oracles below (zhiyi-table, the phrases, the switch key, punctuation and input oracles) check the Swift port
 # against the C++ it ports: when their sources are in this tree and they do not build, the run FAILS
 # (a skipped comparison must not pass for a good one). Only sources that are not here are a skip,
 # said loudly.
@@ -346,9 +332,29 @@ elif [ "$interop" -eq 1 ]; then
     fi
 fi
 
+# The engine's phrase parser and its reader of other programs' text files as they are, for the
+# differential tests of the Swift port (Tests/PhraseOracleTests.swift), linked from the archive made
+# for zhiyi-table (import_text.cc and table_source.cc need much of the engine). When its sources are
+# here it must build.
+phrase_oracle=""
+if [ "$interop" -eq 1 ] && { [ ! -f "$root/engine/src/custom_phrases.cc" ] || [ -z "$table_tool" ]; }; then
+    oracle_absent "phrase oracle" "engine/src/custom_phrases.cc or tools/zhiyi_table is not in this tree"
+elif [ "$interop" -eq 1 ]; then
+    if /usr/bin/c++ -std=c++17 -isysroot "$sdk" -mmacosx-version-min="$min_macos" -O1 -Wall -Wextra -Werror \
+        -I"$root/engine/include" -I"$root/engine/src" -I"$root/shared/include" -I"$root/platform/include" \
+        -I"$root/third_party/nlohmann" "$here/Tests/interop/phrase_oracle.cc" "$root/engine/src/custom_phrases.cc" "$root/engine/src/import_text.cc" \
+        "$root/engine/src/table_source.cc" "$out/table-tool/libtable-engine.a" \
+        -framework CoreFoundation -framework Foundation -o "$out/phrase-oracle" > "$out/oracle-build.log" 2>&1; then
+        phrase_oracle="$out/phrase-oracle"
+        echo "phrase oracle: $phrase_oracle"
+    else
+        oracle_failed "phrase oracle" "$out/oracle-build.log"
+    fi
+fi
+
 # The engine's switch key rules and the Windows program's boxes as they are, for the differential
-# tests of the Swift port (Tests/SwitchKeyOracleTests.swift): settings/switch_keys.cc is v1.9.1's,
-# byte for byte. When it is here it must build.
+# tests of the Swift port (Tests/SwitchKeyOracleTests.swift): settings/switch_keys.cc is the
+# file of the Windows release this tree is synced to. When it is here it must build.
 switch_oracle=""
 if [ "$interop" -eq 1 ] && [ ! -f "$root/settings/switch_keys.cc" ]; then
     oracle_absent "switch key oracle" "settings/switch_keys.cc is not in this tree"
@@ -378,11 +384,11 @@ elif [ "$interop" -eq 1 ]; then
 fi
 # The Windows program's Languages & input rules over the engine's configuration, for
 # Tests/InputOracleTests.swift: settings/input_view_model.{h,cc}, aux_code_data.h and
-# settings_view_model.h are v1.9.1's, byte for byte (input_oracle.cc has the four functions of
-# settings_view_model.cc it calls). When they are here it must build.
+# settings_view_model.h are the files of the Windows release this tree is synced to (input_oracle.cc
+# has the four functions of settings_view_model.cc it calls). When they are here it must build.
 input_oracle=""
 if [ "$interop" -eq 1 ] && [ ! -f "$root/settings/input_view_model.cc" ]; then
-    oracle_absent "input oracle" "settings/input_view_model.cc (v1.9.1) is not in this tree"
+    oracle_absent "input oracle" "settings/input_view_model.cc is not in this tree"
 elif [ "$interop" -eq 1 ]; then
     if config_oracle -I"$root/settings" "$root/settings/input_view_model.cc" "$here/Tests/interop/input_oracle.cc" \
         -o "$out/input-oracle" > "$out/input-oracle-build.log" 2>&1; then

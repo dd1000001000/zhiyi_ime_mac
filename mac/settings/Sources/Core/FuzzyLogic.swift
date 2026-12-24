@@ -41,7 +41,7 @@ enum FuzzyRules {
         FuzzyRegion(titleKey: key, groups: ConfigSchema.fuzzyGroups.filter(groups.contains))
     }
 
-    /// The pairs of `choice`; nil for Custom or a choice that is not there (FuzzyRegionSelection::mask_of).
+    /// The pairs of `choice`; nil for Custom or a choice that is not there (fuzzy_box.js maskOf).
     static func groups(of choice: FuzzyChoice, presets: [FuzzyPreset]) -> [String]? {
         switch choice {
         case .custom: return nil
@@ -94,7 +94,7 @@ final class FuzzySelection {
 
     init() {}
 
-    /// The row to show for the pairs and presets the window has (FuzzyRegionSelection::refresh):
+    /// The row to show for the pairs and presets the window has (fuzzy_box.js choiceFor):
     /// what the page chose while it still has those pairs, else what has them.
     func shown(groups: [String], presets: [FuzzyPreset]) -> FuzzyChoice {
         let sorted = ConfigSchema.fuzzyGroups.filter(groups.contains)

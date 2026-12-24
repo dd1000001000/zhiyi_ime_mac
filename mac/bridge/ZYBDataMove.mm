@@ -10,7 +10,8 @@
 // settings program (copy and compare sizes, switch, delete counting what is left; remove a partial
 // copy on failure; refuse a target inside the data, the data inside the target, the program, the
 // system; a write probe; data already there: use it or replace it; free space >= size + 64 MB).
-// Different from Windows: the files are flushed to the disk before the switch; "replace" moves
+// What is moved is what is on the list of cxxime/data_files.h, as in settings/dictionary_page.cc
+// (move_data_without_browser). Different from Windows: the files are flushed to the disk before the switch; "replace" moves
 // the data that was there aside first (and back on failure) instead of copying over it; the
 // new folder is started before the old one is deleted (a folder that does not start is switched
 // back); privacy-protected, removable, network and temporary places are refused.
@@ -26,14 +27,17 @@
 #include <sys/xattr.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdlib>
 #include <map>
 #include <mutex>
+#include <set>
 #include <vector>
 
 #include <json.hpp>
 
+#include <cxxime/data_files.h>
 #include <zhiyi/file.h>
 #include <zhiyi/paths.h>
 
@@ -128,18 +132,243 @@ void step_hook(const char* step) {
     if (hook) hook(step);
 }
 
-// The entries of `dir` other than Finder's .DS_Store.
-std::vector<std::string> entries_of(const std::string& dir) {
+// The entries of `dir` other than Finder's .DS_Store. `*readable`: whether it could be read.
+std::vector<std::string> entries_of(const std::string& dir, bool* readable = nullptr) {
     std::vector<std::string> names;
     DIR* handle = opendir(without_slash(dir).c_str());
+    if (readable) *readable = handle != nullptr;
     if (!handle) return names;
-    while (dirent* entry = readdir(handle)) {
+    for (dirent* entry = nullptr; errno = 0, (entry = readdir(handle)) != nullptr;) {
         const std::string name = entry->d_name;
         if (name == "." || name == ".." || name == ".DS_Store") continue;
         names.push_back(name);
     }
+    if (errno != 0 && readable) *readable = false;
     closedir(handle);
     return names;
+}
+
+// ---- What is Zhiyi's in a data folder (cxxime/data_files.h) ----
+
+enum class Owner { kZhiyi, kLocal, kFinder, kUser };
+
+// Whose an entry directly in a data folder (`top`) or in its local/ is. Links are never followed:
+// one under a name of the list is Zhiyi's as the link it is (copied and deleted as a link), and so
+// is a link "local", which a user makes to keep the models elsewhere.
+Owner owner_of(const std::string& name, mode_t mode, bool top) {
+    const bool local = top && cxxime::is_data_name(name, cxxime::kLocalDataFolder);
+    if (S_ISLNK(mode)) {
+        return local || cxxime::is_data_entry(name, true) || cxxime::is_data_entry(name, false) ? Owner::kZhiyi
+                                                                                                : Owner::kUser;
+    }
+    if (S_ISDIR(mode)) {
+        if (local) return Owner::kLocal;
+        return cxxime::is_data_entry(name, true) ? Owner::kZhiyi : Owner::kUser;
+    }
+    if (!S_ISREG(mode)) return Owner::kUser;
+    if (name == ".DS_Store" || name.compare(0, 2, "._") == 0) return Owner::kFinder;
+    return cxxime::is_data_entry(name, false) ? Owner::kZhiyi : Owner::kUser;
+}
+
+struct DataEntries {
+    std::vector<std::string> zhiyi;         // relative paths: "skins", "local/voice"
+    std::string local;                      // the name of the real folder local/, empty without one
+    std::vector<std::string> finder;        // Finder's files in the folder, and in local/
+    std::vector<std::string> local_finder;
+    bool other = false;                     // something else is in the folder, or in local/
+    bool local_other = false;
+    bool unreadable = false;                // one of the two folders could not be read
+};
+
+// The entries of `dir` with their kinds; false when it, or what one of them is, cannot be read.
+bool list_folder(const std::string& dir, std::vector<std::pair<std::string, mode_t>>* entries) {
+    DIR* handle = opendir(without_slash(dir).c_str());
+    if (!handle) return false;
+    bool readable = true;
+    for (;;) {
+        errno = 0;
+        dirent* entry = readdir(handle);
+        if (!entry) {
+            if (errno != 0) readable = false;
+            break;
+        }
+        const std::string name = entry->d_name;
+        if (name == "." || name == "..") continue;
+        struct stat info;
+        if (lstat((with_slash(dir) + name).c_str(), &info) != 0) {
+            if (errno != ENOENT) readable = false;  // (gone meanwhile: nothing to report)
+            continue;
+        }
+        entries->push_back({name, info.st_mode});
+    }
+    closedir(handle);
+    return readable;
+}
+
+DataEntries data_entries(const std::string& dir) {
+    DataEntries found;
+    std::vector<std::pair<std::string, mode_t>> entries;
+    if (!list_folder(dir, &entries)) found.unreadable = true;
+    for (const auto& [name, mode] : entries) {
+        switch (owner_of(name, mode, true)) {
+        case Owner::kZhiyi: found.zhiyi.push_back(name); break;
+        case Owner::kFinder: found.finder.push_back(name); break;
+        case Owner::kUser: found.other = true; break;
+        case Owner::kLocal: {
+            found.local = name;
+            std::vector<std::pair<std::string, mode_t>> inner;
+            if (!list_folder(with_slash(dir) + name, &inner)) found.unreadable = true;
+            for (const auto& [inner_name, inner_mode] : inner) {
+                const std::string relative = name + "/" + inner_name;
+                switch (owner_of(inner_name, inner_mode, false)) {
+                case Owner::kZhiyi: found.zhiyi.push_back(relative); break;
+                case Owner::kFinder: found.local_finder.push_back(relative); break;
+                default: found.local_other = true; break;
+                }
+            }
+            break;
+        }
+        }
+    }
+    return found;
+}
+
+// The data of `source` has a link "local" where `target` has a real folder local/: the folder has to
+// make way as a whole.
+bool link_takes_local(const DataEntries& source, const DataEntries& target) {
+    return !target.local.empty() &&
+           std::any_of(source.zhiyi.begin(), source.zhiyi.end(), [](const std::string& relative) {
+               return cxxime::is_data_name(relative, cxxime::kLocalDataFolder);
+           });
+}
+
+// Something of the user's in `to` has a name that the data of `from` needs there.
+bool blocked(const std::string& from, const std::string& to) {
+    const DataEntries source = data_entries(from);
+    const DataEntries target = data_entries(to);
+    if (target.local_other && link_takes_local(source, target)) return true;
+    std::vector<std::string> needed = source.zhiyi;
+    if (!source.local.empty()) needed.push_back(source.local);
+    for (const std::string& relative : needed) {
+        struct stat info;
+        if (lstat((with_slash(to) + relative).c_str(), &info) != 0) continue;
+        if (owner_of(base_name(relative), info.st_mode, relative.find('/') == std::string::npos) == Owner::kUser) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Where the link `path` leads in the end, resolved; empty when nothing is there.
+std::string resolved(const std::string& path) {
+    char* real = realpath(path.c_str(), nullptr);
+    if (!real) return std::string();
+    const std::string found = real;
+    free(real);
+    return found;
+}
+
+// `path` is a link that leads into `folder`, or a folder with one somewhere in it.
+bool leads_into(const std::string& path, const std::string& folder) {
+    struct stat info;
+    if (lstat(path.c_str(), &info) != 0) return false;
+    if (S_ISLNK(info.st_mode)) {
+        const std::string end = resolved(path);
+        return !end.empty() && within(with_slash(end), folder);
+    }
+    if (!S_ISDIR(info.st_mode)) return false;
+    for (const std::string& name : entries_of(path)) {
+        if (leads_into(path + "/" + name, folder)) return true;
+    }
+    return false;
+}
+
+// A link in the data of `dir` leads into `other`. One of the two is deleted in a move, and the data
+// would go with it.
+bool data_leads_into(const std::string& dir, const std::string& other) {
+    const std::string folder = real_dir(other).empty() ? with_slash(other) : real_dir(other);
+    for (const std::string& relative : data_entries(dir).zhiyi) {
+        if (leads_into(with_slash(dir) + relative, folder)) return true;
+    }
+    return false;
+}
+
+// What the copy in `to` of the link `relative` of `from` says, so that it leads to the same thing:
+// one into the data that moves (`moved`) leads to the copy of it, and one to anything else to where
+// that is now, also when it was written relative to the old folder.
+std::string link_for_copy(const std::string& link, const std::string& relative, const std::string& from,
+                          const std::string& to, const std::vector<std::string>& moved) {
+    const std::string end = resolved(with_slash(from) + relative);
+    if (end.empty()) return link;  // leads nowhere: as it is
+    const bool absolute = link[0] == '/';
+    const std::string root = real_dir(from);
+    if (!root.empty() && end.compare(0, root.size(), root) == 0) {
+        const std::string inside = end.substr(root.size());
+        for (const std::string& entry : moved) {
+            if (inside != entry && inside.compare(0, entry.size() + 1, entry + "/") != 0) continue;
+            // A relative link that never leaves the folder is right in the copy too.
+            long depth = std::count(relative.begin(), relative.end(), '/');
+            bool leaves = absolute;
+            for (std::size_t at = 0; at < link.size() && !leaves;) {
+                const std::size_t slash = std::min(link.find('/', at), link.size());
+                const std::string part = link.substr(at, slash - at);
+                if (part == "..") {
+                    leaves = --depth < 0;
+                } else if (!part.empty() && part != ".") {
+                    ++depth;
+                }
+                at = slash + 1;
+            }
+            return leaves ? with_slash(to) + inside : link;
+        }
+    }
+    return absolute ? link : end;
+}
+
+// A file, a link or something that cannot be read is at `path` or below it (Finder's files and
+// empty folders do not count).
+bool holds_something(const std::string& path) {
+    struct stat info;
+    if (lstat(path.c_str(), &info) != 0) return errno != ENOENT;
+    if (!S_ISDIR(info.st_mode)) return true;
+    bool readable = false;
+    for (const std::string& name : entries_of(path, &readable)) {
+        if (name.compare(0, 2, "._") != 0 && holds_something(path + "/" + name)) return true;
+    }
+    return !readable;
+}
+
+bool has_marker(const std::string& dir) {
+    struct stat info;
+    return lstat((with_slash(dir) + kIncompleteMarker).c_str(), &info) == 0;
+}
+
+// Bytes of the regular files under `dir`, without Finder's .DS_Store (it is not copied).
+std::uint64_t tree_size(const std::string& dir) {
+    std::uint64_t total = 0;
+    const std::string root = with_slash(dir);
+    for (const std::string& name : entries_of(root)) {
+        const std::string path = root + name;
+        struct stat info;
+        if (lstat(path.c_str(), &info) != 0) continue;
+        if (S_ISDIR(info.st_mode)) {
+            total += tree_size(path);
+        } else if (S_ISREG(info.st_mode)) {
+            total += static_cast<std::uint64_t>(info.st_size);
+        }
+    }
+    return total;
+}
+
+// Removes `dir` when nothing but Finder's files is in it.
+void remove_if_empty(const std::string& dir) {
+    std::vector<std::pair<std::string, mode_t>> entries;
+    if (!is_dir(dir) || !list_folder(dir, &entries)) return;
+    for (const auto& [name, mode] : entries) {
+        if (owner_of(name, mode, false) != Owner::kFinder) return;
+    }
+    for (const auto& entry : entries) unlink((with_slash(dir) + entry.first).c_str());
+    rmdir(without_slash(dir).c_str());
 }
 
 // Copies one regular file: written, flushed to the disk, compared by size. `*created`: the
@@ -211,7 +440,7 @@ nlohmann::json status_json(const Status& status) {
             {"mode", status.mode},     {"from", status.from},
             {"to", status.to},         {"error", status.error},
             {"total_bytes", status.total_bytes}, {"copied_bytes", status.copied_bytes},
-            {"left", status.left}};
+            {"left", status.left},     {"other", status.other}};
 }
 
 }  // namespace
@@ -321,8 +550,7 @@ const char* mode_name(Mode mode) {
 }
 
 bool has_zhiyi_data(const std::string& dir) {
-    struct stat marker;
-    if (lstat((with_slash(dir) + kIncompleteMarker).c_str(), &marker) == 0) return false;
+    if (has_marker(dir)) return false;
     // 1.9.0 adds Traditional's and 粵拼's dictionaries (the user's words and what was learned)
     // and the profile's numbers (profile_stats.json): a folder with only those is data too.
     for (const char* name : {"default.json", "learning_pinyin.tsv", "user_pinyin.tsv",
@@ -335,15 +563,40 @@ bool has_zhiyi_data(const std::string& dir) {
     return false;
 }
 
+// What a move to `dir` would replace, and a person may want to keep: settings, words, numbers, and
+// whatever is in one of Zhiyi's folders. Not what the program makes by itself at a start or can make
+// again. (Not asked of a parent folder: one with a folder "skins" is not Zhiyi data.)
+bool has_replaceable_data(const std::string& dir) {
+    if (has_marker(dir)) return false;
+    for (const std::string& relative : data_entries(dir).zhiyi) {
+        const std::string path = with_slash(dir) + relative;
+        struct stat info;
+        if (lstat(path.c_str(), &info) != 0) continue;
+        const std::string name = base_name(relative);
+        if (S_ISREG(info.st_mode)) {
+            for (const wchar_t* start : {L"default.json", L"profile_stats.json", L"user_", L"learning_", L"words_",
+                                         L"disabled_", L"candidate_order_"}) {
+                if (cxxime::ascii_starts_with(name, start)) return true;
+            }
+            continue;
+        }
+        bool made_again = false;
+        for (const wchar_t* folder : {L"logs", L"updates", L".backup-staging", L"laya-cache", L"webview2"}) {
+            made_again = made_again || cxxime::is_data_name(name, folder);
+        }
+        if (!made_again && holds_something(path)) return true;
+    }
+    return false;
+}
+
 std::uint64_t data_size(const std::string& dir) {
     std::uint64_t total = 0;
-    const std::string root = with_slash(dir);
-    for (const std::string& name : entries_of(root)) {
-        const std::string path = root + name;
+    for (const std::string& relative : data_entries(dir).zhiyi) {
+        const std::string path = with_slash(dir) + relative;
         struct stat info;
         if (lstat(path.c_str(), &info) != 0) continue;
         if (S_ISDIR(info.st_mode)) {
-            total += data_size(path);
+            total += tree_size(path);
         } else if (S_ISREG(info.st_mode)) {
             total += static_cast<std::uint64_t>(info.st_size);
         }
@@ -381,7 +634,15 @@ Check check(const Context& context, const std::string& chosen, bool to_default, 
     const std::string target = folder + context.name + "/";
     result.target = target;
 
-    if (within(target, current) && within(current, target)) {
+    // The same name, but for its case on a volume that tells the cases apart, is another folder.
+    struct stat target_info;
+    struct stat current_info;
+    const bool target_there = stat(target.c_str(), &target_info) == 0;
+    const bool current_there = stat(current.c_str(), &current_info) == 0;
+    const bool one_folder = target_there == current_there &&
+                            (!target_there || (target_info.st_dev == current_info.st_dev &&
+                                               target_info.st_ino == current_info.st_ino));
+    if (one_folder && within(target, current) && within(current, target)) {
         // The data is there already: only the pointer may change.
         result.same = true;
         result.ok = true;
@@ -437,10 +698,14 @@ Check check(const Context& context, const std::string& chosen, bool to_default, 
     bool made = false;
     if (lstat(without_slash(target).c_str(), &info) == 0) {
         if (!S_ISDIR(info.st_mode)) return refuse("target_not_folder");
-        if (has_zhiyi_data(target)) {
-            result.existing = true;
-        } else if (!entries_of(target).empty()) {
-            return refuse("target_not_empty");
+        if (has_marker(target)) return refuse("target_not_empty");
+        result.existing = has_replaceable_data(target);
+        const bool replaces = mode == Mode::kCopy || mode == Mode::kReplace ||
+                              (mode == Mode::kNone && !result.existing);
+        if (replaces && blocked(current, target)) return refuse("target_not_empty");
+        if ((replaces && data_leads_into(current, target)) ||
+            (mode == Mode::kUseExisting && data_leads_into(target, current))) {
+            return refuse("linked_data");
         }
     } else {
         if (mkdir(without_slash(target).c_str(), 0700) != 0) return refuse("not_writable");
@@ -476,104 +741,184 @@ bool copy_data(const Plan& plan, Undo* undo, std::string* error, const std::atom
     *undo = Undo();
     if (plan.mode == Mode::kUseExisting) return true;
     const std::string to = without_slash(plan.to);
+    const std::string to_root = with_slash(plan.to);
     auto fail = [&](const char* why) {
         *error = why;
         return false;
     };
+    // Moves an entry of plan.to into the folder of replaced data, which is next to plan.to: a
+    // rename on the same volume, so that a failed copy can put it back.
+    auto put_aside = [&](const std::string& relative) {
+        if (undo->aside.empty()) {
+            const std::string stem = parent_of(plan.to) + "." + base_name(plan.to) + ".zhiyi-replaced";
+            for (int n = 0; n < 1000 && undo->aside.empty(); ++n) {
+                const std::string aside = stem + (n == 0 ? std::string() : "-" + std::to_string(n));
+                if (mkdir(aside.c_str(), 0700) == 0) {
+                    undo->aside = aside;
+                } else if (errno != EEXIST) {
+                    return false;
+                }
+            }
+            if (undo->aside.empty()) return false;
+        }
+        for (std::size_t slash = relative.find('/'); slash != std::string::npos; slash = relative.find('/', slash + 1)) {
+            const std::string folder = undo->aside + "/" + relative.substr(0, slash);
+            if (mkdir(folder.c_str(), 0700) == 0) {
+                undo->aside_folders.push_back(folder);
+            } else if (errno != EEXIST) {
+                return false;
+            }
+        }
+        if (rename((to_root + relative).c_str(), (undo->aside + "/" + relative).c_str()) != 0) return false;
+        undo->moved.push_back(relative);
+        return true;
+    };
+
     struct stat info;
+    std::vector<std::string> replaced;
     if (lstat(to.c_str(), &info) == 0) {
         if (!S_ISDIR(info.st_mode)) return fail("target_not_folder");
-        if (plan.mode == Mode::kReplace && has_zhiyi_data(plan.to)) {
-            // The data that is there goes aside (a rename in the same folder: same volume), so
-            // that a failed copy can put it back and the new copy starts from an empty folder.
-            const std::string parent = parent_of(plan.to);
-            std::string aside;
-            for (int n = 0; n < 1000; ++n) {
-                aside = parent + "." + base_name(plan.to) + ".zhiyi-replaced" +
-                        (n == 0 ? std::string() : "-" + std::to_string(n));
-                struct stat taken;
-                if (lstat(aside.c_str(), &taken) != 0) break;
-            }
-            if (rename(to.c_str(), aside.c_str()) != 0) return fail("not_writable");
-            undo->aside = aside;
-        } else {
-            if (!entries_of(plan.to).empty()) return fail("target_not_empty");
-            undo->to_existed = true;
+        if (has_marker(plan.to) || blocked(plan.from, plan.to) ||
+            (plan.mode == Mode::kCopy && has_replaceable_data(plan.to))) {
+            return fail("target_not_empty");
         }
-    }
-    if (!undo->to_existed) {
+        if (data_leads_into(plan.from, plan.to)) return fail("linked_data");
+        const DataEntries target = data_entries(plan.to);
+        if (target.unreadable) return fail("not_writable");
+        if (plan.mode == Mode::kReplace) replaced = target.zhiyi;
+        if (link_takes_local(data_entries(plan.from), target)) {
+            const std::string inside = target.local + "/";
+            replaced.erase(std::remove_if(replaced.begin(), replaced.end(),
+                                          [&](const std::string& relative) {
+                                              return relative.compare(0, inside.size(), inside) == 0;
+                                          }),
+                           replaced.end());
+            replaced.push_back(target.local);
+        }
+    } else {
         if (mkdir(to.c_str(), 0700) != 0) return fail("not_writable");
-        undo->created.push_back(to);
+        undo->made_to = true;
     }
     // The marker first: until it is removed at the end, the folder is not Zhiyi data.
-    const std::string marker = with_slash(plan.to) + kIncompleteMarker;
     {
+        const std::string marker = to_root + kIncompleteMarker;
         const int fd = open(marker.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
         if (fd < 0) return fail("not_writable");
-        undo->created.push_back(marker);
+        undo->marker = marker;
         const bool flushed = fsync(fd) == 0;
         close(fd);
         if (!flushed) return fail("copy_failed");
     }
+    for (const std::string& relative : replaced) {
+        if (!put_aside(relative)) return fail("not_writable");
+    }
+    const DataEntries source_data = data_entries(plan.from);
+    if (source_data.unreadable) return fail("copy_failed");
+    for (const std::string& relative : data_entries(plan.to).zhiyi) {
+        if (relative != kIncompleteMarker) undo->kept.push_back(relative);
+    }
+    undo->started = true;
+
+    // The folder local/ itself, unless all that is in the old one is the user's.
+    std::string to_local;
+    const bool local_is_users = source_data.local_other &&
+        std::none_of(source_data.zhiyi.begin(), source_data.zhiyi.end(),
+                     [](const std::string& relative) { return relative.find('/') != std::string::npos; });
+    if (!source_data.local.empty() && !local_is_users) {
+        to_local = to_root + source_data.local;
+        if (lstat(to_local.c_str(), &info) == 0 && !S_ISDIR(info.st_mode) && !put_aside(source_data.local)) {
+            return fail("not_writable");
+        }
+        if (lstat((with_slash(plan.from) + source_data.local).c_str(), &info) != 0) return fail("copy_failed");
+        if (mkdir(to_local.c_str(), (info.st_mode & 0777) | S_IRWXU) == 0) {
+            undo->made_local = to_local;
+        } else if (errno != EEXIST) {
+            return fail("copy_failed");
+        }
+    }
     int files = 0;
     std::uint64_t total = 0;
+    // What this copy made. On a volume that tells the cases of names apart the data can have two
+    // files that are one name in the target: the second must not take the place of the first.
+    std::set<std::pair<dev_t, ino_t>> made;
+    auto remember_made = [&](const std::string& path) {
+        struct stat now;
+        if (lstat(path.c_str(), &now) == 0) made.insert({now.st_dev, now.st_ino});
+    };
     // Depth first, folders before their contents (so the undo removes them in reverse order).
-    std::vector<std::string> pending = {""};
+    std::vector<std::string> pending(source_data.zhiyi.rbegin(), source_data.zhiyi.rend());
     while (!pending.empty()) {
         const std::string relative = pending.back();
         pending.pop_back();
-        const std::string from_dir = with_slash(plan.from) + relative;
-        for (const std::string& name : entries_of(from_dir)) {
-            if (cancel && cancel->load(std::memory_order_acquire)) return fail("cancelled");
-            const std::string source = from_dir + name;
-            const std::string destination = with_slash(plan.to) + relative + name;
-            struct stat entry;
-            if (lstat(source.c_str(), &entry) != 0) return fail("copy_failed");
-            if (S_ISDIR(entry.st_mode)) {
-                if (mkdir(destination.c_str(), (entry.st_mode & 0777) | S_IRWXU) != 0) {
-                    return fail("copy_failed");
-                }
+        if (relative == kIncompleteMarker) continue;
+        if (cancel && cancel->load(std::memory_order_acquire)) return fail("cancelled");
+        const std::string source = with_slash(plan.from) + relative;
+        const std::string destination = to_root + relative;
+        struct stat entry;
+        if (lstat(source.c_str(), &entry) != 0) return fail("copy_failed");
+        const bool folder = S_ISDIR(entry.st_mode);
+        if (!folder && !S_ISLNK(entry.st_mode) && !S_ISREG(entry.st_mode)) {
+            continue;  // sockets, pipes, devices: not data; not copied
+        }
+        // Zhiyi's own leftovers there (kCopy): a folder is filled up, anything else is replaced.
+        bool there = lstat(destination.c_str(), &info) == 0;
+        if (there && !(folder && S_ISDIR(info.st_mode))) {
+            if (made.count({info.st_dev, info.st_ino}) != 0) return fail("copy_failed");
+            if (!put_aside(relative)) return fail("not_writable");
+            there = false;
+        }
+        if (folder) {
+            if (!there) {
+                if (mkdir(destination.c_str(), (entry.st_mode & 0777) | S_IRWXU) != 0) return fail("copy_failed");
                 undo->created.push_back(destination);
-                pending.push_back(relative + name + "/");
-            } else if (S_ISLNK(entry.st_mode)) {
-                char link[PATH_MAX] = {};
-                const ssize_t length = readlink(source.c_str(), link, sizeof(link) - 1);
-                if (length < 0 || symlink(std::string(link, static_cast<size_t>(length)).c_str(),
-                                          destination.c_str()) != 0) {
-                    return fail("copy_failed");
-                }
-                undo->created.push_back(destination);
-            } else if (S_ISREG(entry.st_mode)) {
-                step_hook("copy_file");
-                {
-                    std::lock_guard<std::mutex> lock(g_mutex);
-                    if (g_hooks.fail_after_files >= 0 && files >= g_hooks.fail_after_files) {
-                        *error = "copy_failed";
-                        return false;
-                    }
-                }
-                std::uint64_t size = 0;
-                bool created = false;
-                const bool ok = copy_file(source, destination, entry.st_mode, &size, &created, cancel);
-                if (created) undo->created.push_back(destination);
-                if (!ok) {
-                    return fail(cancel && cancel->load(std::memory_order_acquire) ? "cancelled"
-                                                                                  : "copy_failed");
-                }
-                ++files;
-                total += size;
-                if (copied) copied->store(total, std::memory_order_release);
+                remember_made(destination);
             }
-            // Sockets, pipes, devices: not data; not copied.
+            bool readable = false;
+            for (const std::string& name : entries_of(source, &readable)) pending.push_back(relative + "/" + name);
+            if (!readable) return fail("copy_failed");
+        } else if (S_ISLNK(entry.st_mode)) {
+            char link[PATH_MAX] = {};
+            const ssize_t length = readlink(source.c_str(), link, sizeof(link) - 1);
+            if (length <= 0 ||
+                symlink(link_for_copy(std::string(link, static_cast<size_t>(length)), relative, plan.from, plan.to,
+                                      source_data.zhiyi).c_str(),
+                        destination.c_str()) != 0) {
+                return fail("copy_failed");
+            }
+            undo->created.push_back(destination);
+            remember_made(destination);
+        } else {
+            step_hook("copy_file");
+            {
+                std::lock_guard<std::mutex> lock(g_mutex);
+                if (g_hooks.fail_after_files >= 0 && files >= g_hooks.fail_after_files) {
+                    *error = "copy_failed";
+                    return false;
+                }
+            }
+            std::uint64_t size = 0;
+            bool created = false;
+            const bool ok = copy_file(source, destination, entry.st_mode, &size, &created, cancel);
+            if (created) undo->created.push_back(destination);
+            if (!ok) {
+                return fail(cancel && cancel->load(std::memory_order_acquire) ? "cancelled"
+                                                                              : "copy_failed");
+            }
+            remember_made(destination);
+            undo->copied[relative] = {entry.st_size, entry.st_mtimespec.tv_sec, entry.st_mtimespec.tv_nsec};
+            ++files;
+            total += size;
+            if (copied) copied->store(total, std::memory_order_release);
         }
     }
     // Complete: the marker goes, and the folders' entries go to the disk (the files were flushed
     // one by one).
-    if (unlink(marker.c_str()) != 0) return fail("copy_failed");
-    const int dir_fd = open(to.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (dir_fd >= 0) {
-        fsync(dir_fd);
-        close(dir_fd);
+    if (unlink(undo->marker.c_str()) != 0) return fail("copy_failed");
+    for (const std::string& folder : {to_local, to}) {
+        const int fd = folder.empty() ? -1 : open(folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (fd < 0) continue;
+        fsync(fd);
+        close(fd);
     }
     return true;
 }
@@ -588,11 +933,28 @@ void undo_copy(const Plan& plan, const Undo& undo) {
             unlink(it->c_str());
         }
     }
-    if (!undo.aside.empty()) {
-        if (rename(undo.aside.c_str(), without_slash(plan.to).c_str()) != 0) {
-            log_error_code("the replaced data could not be put back", errno);
+    const std::string to = with_slash(plan.to);
+    if (undo.started) {
+        // What an engine wrote that was started there and is gone again.
+        for (const std::string& relative : data_entries(to).zhiyi) {
+            if (relative == kIncompleteMarker) continue;
+            if (std::find(undo.kept.begin(), undo.kept.end(), relative) == undo.kept.end()) remove_tree(to + relative);
         }
     }
+    // Before the replaced data returns: it can hold a link "local".
+    if (!undo.made_local.empty()) remove_if_empty(undo.made_local);
+    for (auto it = undo.moved.rbegin(); it != undo.moved.rend(); ++it) {
+        // Never over something that is there now: the data then stays in the folder it was put in.
+        int code = 0;
+        if (!zhiyi::platform::rename_exclusive(undo.aside + "/" + *it, to + *it, &code)) {
+            log_error_code("the replaced data could not be put back", code);
+        }
+    }
+    for (auto it = undo.aside_folders.rbegin(); it != undo.aside_folders.rend(); ++it) rmdir(it->c_str());
+    if (!undo.aside.empty()) rmdir(undo.aside.c_str());
+    // Last: until here the folder is not Zhiyi data.
+    if (!undo.marker.empty()) unlink(undo.marker.c_str());
+    if (undo.made_to) remove_if_empty(to);
 }
 
 std::uint64_t drop_aside(const Undo& undo) {
@@ -624,8 +986,55 @@ std::uint64_t remove_tree(const std::string& dir) {
             }
         }
     }
-    rmdir(root.c_str());
+    // A folder that could not be read or removed counts once, unless what is in it was counted.
+    if (rmdir(root.c_str()) != 0 && left == 0) ++left;
     return left;
+}
+
+namespace {
+
+// remove_tree for old data that was copied: a file that is new or has changed since stays, and
+// counts as left. (Something wrote it while the copy ran; it is in no other place.)
+std::uint64_t remove_copied(const std::string& root, const std::string& relative, const CopiedFiles& copied) {
+    const std::string path = root + relative;
+    struct stat info;
+    if (lstat(path.c_str(), &info) != 0) return errno == ENOENT ? 0 : 1;
+    if (S_ISREG(info.st_mode) && base_name(relative) != ".DS_Store") {
+        const auto known = copied.find(relative);
+        const CopiedFile now{info.st_size, info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec};
+        if (known == copied.end() || !(known->second == now)) return 1;
+    }
+    if (!S_ISDIR(info.st_mode)) return unlink(path.c_str()) == 0 ? 0 : 1;
+    std::uint64_t left = 0;
+    for (const std::string& name : entries_of(path)) left += remove_copied(root, relative + "/" + name, copied);
+    if (left == 0) unlink((path + "/.DS_Store").c_str());
+    if (rmdir(path.c_str()) != 0 && left == 0) ++left;
+    return left;
+}
+
+}  // namespace
+
+Removed remove_data(const std::string& dir, const CopiedFiles* copied) {
+    Removed removed;
+    const std::string root = with_slash(dir);
+    struct stat info;
+    if (lstat(without_slash(dir).c_str(), &info) != 0) return removed;
+    const DataEntries data = data_entries(root);
+    if (data.unreadable) ++removed.left;
+    // local/ first: it is in the other folder, which can only go when it is empty.
+    for (const bool local : {true, false}) {
+        for (const std::string& relative : data.zhiyi) {
+            if ((relative.find('/') != std::string::npos) != local) continue;
+            // The logs go in any case: a line may have been written after the copy.
+            const bool compare = copied && !cxxime::is_data_name(relative, L"logs");
+            removed.left += compare ? remove_copied(root, relative, *copied) : remove_tree(root + relative);
+        }
+        if (local && !data.local.empty()) remove_if_empty(root + data.local);
+    }
+    if (data.other) removed.other.push_back(root);
+    if (data.local_other) removed.other.push_back(root + data.local + "/");
+    remove_if_empty(root);  // (not a link to the folder)
+    return removed;
 }
 
 // ---- Status ----
@@ -679,7 +1088,8 @@ TestHooks test_hooks() {
 // "accepted" false with "error", ZYBDataMove.h), {"succeeded": false, "error": "bad_request"}
 // otherwise.
 //   query: path, default_path, is_default, movable, pointed_path, pointer_unavailable,
-//          size_bytes, last_move {id, state, mode, from, to, error, total_bytes, copied_bytes, left}
+//          size_bytes, last_move {id, state, mode, from, to, error, total_bytes, copied_bytes, left,
+//          other}; other: the old folders (trailing '/') where something not Zhiyi's stays
 //   check: ok, error, target, same, existing, default, size_bytes, free_bytes, needed_bytes
 //   move:  accepted, error, move_id, target, switched_only (the target was the folder in use:
 //          only the pointer changed, nothing stopped)

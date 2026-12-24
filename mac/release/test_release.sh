@@ -448,7 +448,7 @@ for file in Resources/laya/laya.feather.onnx Resources/ngram/zh.ngram Resources/
     Resources/data/pinyin-hant.dict.bin Resources/data/tables/cangjie5.dict.bin Resources/data/jyutping.dict.bin \
     Resources/data/zhuyin-tones.bin Resources/data/opencc/STPhrases.txt \
     Frameworks/libonnxruntime.dylib Helpers/zhiyi-asr-worker Helpers/zhiyi-plugin-guard Helpers/zhiyi-skin Helpers/zhiyi-scheme \
-    Helpers/zhiyi-table; do
+    Helpers/zhiyi-table Helpers/zhiyi-mcp Resources/data/settings_catalog.json; do
     echo made >"$app/$file"
 done
 # FAKE_LEAVE_OUT: a part of the app this stand-in does not make.
@@ -535,7 +535,7 @@ run_refused() { # message, arguments of channel_run
 }
 expect "another channel name is refused" run_refused "--channel is dev or release" c-other --channel nightly
 for part in Contents/Resources/ngram/zh-Hant.ngram Contents/Resources/data/pinyin-hant.dict.bin Contents/Resources/data/tables/cangjie5.dict.bin \
-    Contents/Helpers/zhiyi-table; do
+    Contents/Helpers/zhiyi-table Contents/Helpers/zhiyi-mcp Contents/Resources/data/settings_catalog.json; do
     left_out() { FAKE_LEAVE_OUT=${1#Contents/} channel_run "c-left-$(basename "$1")" && return 1; grep -q -F -- "the app lacks $1" "$scratch/rel.log"; }
     expect "an app without $part is refused" left_out "$part"
 done

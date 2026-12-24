@@ -53,7 +53,7 @@ struct WordListsSection: View {
     }
 
     private var filesSection: some View {
-        Section(text.tr("wordlists.card")) {
+        Section(text.tr("wordlists.card_imported")) {
             HintText(text.tr("wordlists.hint"))
                 .searchAnchor("wordlists-list")
             HStack {

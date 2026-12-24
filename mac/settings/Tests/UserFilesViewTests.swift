@@ -92,6 +92,7 @@ func registerUserFilesViewTests() {
             "backupFirst": [("mac.backup.backup_first_button", "chooseBackupBeforeImport()"),
                             ("mac.backup.import_without_button", "backup.importWithoutBackup()"),
                             ("button.cancel", "backup.cancelImport()")],
+            "backupLeftOut": [("backup.import_do", "backup.importWithoutBackup()"), ("button.cancel", "backup.cancelImport()")],
             "exported": [("mac.backup.show_in_finder", "showExported()"), ("button.ok", "backup.prompt = nil")],
             "imported": [("button.ok", "backup.prompt = nil")],
             "packsMissing": [("mac.backup.open_learning_button", "openLearning()"),

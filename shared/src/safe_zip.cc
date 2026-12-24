@@ -728,7 +728,9 @@ bool SafeZip::open(const ZipPath& zip_path, const ZipLimits& limits, ZipError* e
             fail(error, "zip 里的路径不安全：" + why_zh, "an unsafe path in the zip: " + why_en);
             return false;
         }
-        if (directory != (stat.m_is_directory != 0)) {
+        // Windows PowerShell 5.1 writes an empty folder as "name\\", which miniz takes for a file.
+        const bool empty_folder = directory && stat.m_uncomp_size == 0;
+        if (directory != (stat.m_is_directory != 0) && !empty_folder) {
             s.close();
             fail(error, "zip 文件损坏", "the zip file is damaged");
             return false;

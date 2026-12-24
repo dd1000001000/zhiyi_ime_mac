@@ -1,8 +1,9 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
-// The Swift port of the phrase files against engine/src/custom_phrases.cc itself, on the same bytes:
-// the fixtures, made files in every encoding (made by a generator with a fixed seed, so a failure
-// repeats), every GBK pair, and the limits. And the other way round: every file the settings program
+// The Swift port of the phrase files and of the reader of other programs' text files against
+// engine/src/custom_phrases.cc and import_text.cc themselves, on the same bytes: the fixtures, made
+// files in every encoding (made by a generator with a fixed seed, so a failure repeats), every pair of
+// GBK, and the limits. And the other way round: every file the settings program
 // writes is read by the C++ parser as the phrases that were meant.
 // build_settings.sh builds the C++ side (Tests/interop/phrase_oracle.cc).
 
@@ -11,7 +12,12 @@ import Foundation
 private struct OracleResult {
     var decoded: [UInt8] = []
     var sogou: [CustomPhrase] = []
+    var sogouSkips = PhraseSkips()
+    /// As another program's file.
+    var imported: [CustomPhrase] = []
+    var importedSkips = PhraseSkips()
     var rime: [CustomPhrase] = []
+    var rimeSkips = PhraseSkips()
     var serialized: [UInt8] = []
     var serializedRime: [UInt8] = []
     var skipped = 0
@@ -21,6 +27,9 @@ private func record(_ bytes: [UInt8]) -> [UInt8] {
     let n = UInt32(bytes.count)
     return [UInt8(n & 0xFF), UInt8(n >> 8 & 0xFF), UInt8(n >> 16 & 0xFF), UInt8(n >> 24 & 0xFF)] + bytes
 }
+
+/// Before the bytes of an input of which only the decoded text is asked.
+private let decodeOnly = utf8("decode-only:")
 
 private func runOracle(_ program: String, _ inputs: [[UInt8]]) -> [OracleResult] {
     let folder = makeTemporaryDirectory("oracle")
@@ -47,19 +56,25 @@ private func runOracle(_ program: String, _ inputs: [[UInt8]]) -> [OracleResult]
         defer { at += count }
         return Array(bytes[at..<(at + count)])
     }
-    func phrases() -> [CustomPhrase] {
-        (0..<number()).map { _ in
+    func phrases() -> ([CustomPhrase], PhraseSkips) {
+        let skips = PhraseSkips(badRow: number(), badCode: number(), badText: number(), overLimit: number())
+        return ((0..<number()).map { _ in
             let code = String(decoding: string(), as: UTF8.self)
             let position = number()
             return CustomPhrase(code: code, position: position, textBytes: string())
-        }
+        }, skips)
     }
     var results: [OracleResult] = []
-    while at < bytes.count {
+    for input in inputs where at < bytes.count {
         var result = OracleResult()
         result.decoded = string()
-        result.sogou = phrases()
-        result.rime = phrases()
+        if input.starts(with: decodeOnly) {
+            results.append(result)
+            continue
+        }
+        (result.sogou, result.sogouSkips) = phrases()
+        (result.imported, result.importedSkips) = phrases()
+        (result.rime, result.rimeSkips) = phrases()
         result.serialized = string()
         result.serializedRime = string()
         result.skipped = number()
@@ -87,6 +102,8 @@ private let fragments = [
     ",", ",1=", ",2=", ",0=", ",9=", ",10=", ",99999999999999999999=", ",=", ", 1=", ",-1=", "=",
     " ", " ", "  ", "\t", "\t", "\t", ";", "#", "$year", "\r", "", "★", "知意", "é", "e\u{301}", "😀", "€", "\u{feff}",
     "\u{2028}", "\u{0}", "3", "-5", "+7", "99999999999999999999", "-99999999999999999999", "2147483648", "x y",
+    "/", "a/", "\\", "\\;", "\\\\x", "ab1,2=", "ab; , 3 = x", ";b,1=x", "\u{fffd}", "\n\u{fffd}\n", "\n" + CustomPhrases.escapeLine + "\n",
+    "\n" + CustomPhrases.fileHeading + "\n", "---", "1.5", "nan", "inf", "1e3", "0x10", "爺學臺", "的一是",
 ]
 
 private func madeText(_ random: inout Random) -> String {
@@ -94,10 +111,10 @@ private func madeText(_ random: inout Random) -> String {
     for _ in 0..<random.below(14) {
         switch random.below(5) {
         case 0:  // an entry of Sogou's
-            text += random.pick(["a", "bc", "DH", "z"]) + random.pick([",1=", ",3=", ",12=", ",1="]) + random.pick(fragments)
+            text += random.pick(["a", "bc", "DH", "z", "bc/", "a//", "x1", " a ", "a;"]) + random.pick([",1=", ",3=", ",12=", ",1="]) + random.pick(fragments)
         case 1:  // a row of Rime's
-            text += random.pick(fragments) + "\t" + random.pick(["a", "bc", "B C", "q1", "z"])
-            if random.below(3) > 0 { text += "\t" + random.pick(["", " 3", "1", "9", "-2", "abc", "\t4", "2147483647", "2147483648", "-2147483649", "99999999999999999999", "5\t1"]) }
+            text += random.pick(fragments) + "\t" + random.pick(["a", "bc", "B C", "q1", "z", "z/", "/"])
+            if random.below(3) > 0 { text += "\t" + random.pick(["", " 3", "1", "9", "-2", "abc", "\t4", "2147483647", "2147483648", "-2147483649", "99999999999999999999", "5\t1", "2.5", "nan", "-inf", "1e2"]) }
         case 2: text += "; " + random.pick(fragments)
         default:
             for _ in 0..<random.below(5) { text += random.pick(fragments) }
@@ -107,9 +124,8 @@ private func madeText(_ random: inout Random) -> String {
     return text
 }
 
-private func gbk(_ text: String) -> [UInt8] {
-    let encoding = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(
-        CFStringEncoding(CFStringEncodings.dosChineseSimplif.rawValue)))
+private func gbk(_ text: String, as system: CFStringEncodings = .GB_18030_2000) -> [UInt8] {
+    let encoding = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(system.rawValue)))
     var out: [UInt8] = []
     for character in text {
         if let data = String(character).data(using: encoding) { out += data } else { out += Array(String(character).utf8) }
@@ -120,9 +136,17 @@ private func gbk(_ text: String) -> [UInt8] {
 private func madeFile(_ random: inout Random) -> [UInt8] {
     let text = madeText(&random)
     var bytes: [UInt8]
-    switch random.below(5) {
+    switch random.below(7) {
     case 0: bytes = utf8(text)
     case 1: bytes = [0xEF, 0xBB, 0xBF] + utf8(text)
+    case 4: bytes = gbk(text, as: random.below(2) == 0 ? .dosChineseTrad : .dosChineseSimplif)
+    case 5:  // UTF-16, big endian or without a BOM; an old Mac file
+        switch random.below(4) {
+        case 0: bytes = [0xFE, 0xFF] + text.utf16.flatMap { [UInt8($0 >> 8), UInt8($0 & 0xFF)] }
+        case 1: bytes = text.utf16.flatMap { [UInt8($0 >> 8), UInt8($0 & 0xFF)] }
+        case 2: bytes = text.utf16.flatMap { [UInt8($0 & 0xFF), UInt8($0 >> 8)] }
+        default: bytes = utf8(text).filter { $0 != 13 }.map { $0 == 10 ? 13 : $0 }
+        }
     case 2:
         var units = Array(text.utf16)
         if random.below(4) == 0 && !units.isEmpty { units[random.below(units.count)] = random.pick([0xD800, 0xDC00, 0xDBFF]) }
@@ -159,7 +183,7 @@ func registerPhraseOracleTests(oracle: String) {
         let long = String(repeating: "x", count: CustomPhrases.maxPhraseBytes)
         let many = (0..<(CustomPhrases.maxPhrases + 3)).map { "a,1=\($0)\n" }.joined()
         let rimeMany = (0..<(CustomPhrases.maxPhrases + 3)).map { "\($0)\ta\n" }.joined()
-        return [utf8("a,1=\(long)\nb,1=\(long)x\nc,1=\(long)   \n\n"), utf8(many), utf8(rimeMany), [], [0xFF, 0xFE], [0xEF, 0xBB, 0xBF]]
+        return [utf8("a,1=\(long)\nb,1=\(long)x\nc,1=\(long)   \n\nd,1=\n\(long)\n\n"), utf8(many), utf8(rimeMany), [], [0xFF, 0xFE], [0xEF, 0xBB, 0xBF]]
     }
 
     func compare(_ inputs: [[UInt8]], _ what: String) {
@@ -177,17 +201,17 @@ func registerPhraseOracleTests(oracle: String) {
             }
         }
         for (index, (input, result)) in zip(inputs, results).enumerated() {
-            check(CustomPhrases.decode(input).bytes, result.decoded, "decode", index)
-            check(CustomPhrases.parse(input), result.sogou, "parse", index)
-            check(CustomPhrases.parseRime(input), result.rime, "parseRime", index)
+            check(ImportText.decode(input).bytes, result.decoded, "decode", index)
+            let own = CustomPhrases.parseCounting(input), imported = CustomPhrases.parseCounting(input, imported: true)
+            check(own.phrases, result.sogou, "parse", index)
+            check(own.skips, result.sogouSkips, "what parse skipped", index)
+            check(imported.phrases, result.imported, "parse as another program's", index)
+            check(imported.skips, result.importedSkips, "what that skipped", index)
+            let table = CustomPhrases.parseRimeCounting(input)
+            check(table.phrases, result.rime, "parseRime", index)
+            check(table.skips, result.rimeSkips, "what parseRime skipped", index)
             check(PhraseDocument(file: input).phrases, result.sogou, "the document", index)
-            // The one case where the writer differs on purpose: a first line that reads as a
-            // comment or an entry (the C++ would lose it).
-            let special = result.sogou.contains {
-                let lines = CustomPhrases.entryLines($0)
-                return lines.count > 1 && lines[0] != utf8("\($0.code),\($0.position)=")
-            }
-            if !special { check(CustomPhrases.serialize(result.sogou), result.serialized, "serialize", index) }
+            check(CustomPhrases.serialize(result.sogou), result.serialized, "serialize", index)
             let rime = CustomPhrases.serializeRime(result.sogou)
             check(rime.bytes, result.serializedRime, "serializeRime", index)
             check(rime.skipped, result.skipped, "skipped", index)
@@ -215,19 +239,58 @@ func registerPhraseOracleTests(oracle: String) {
         compare(allPairs(), "pairs")
     }
 
+    TestKit.test("phrase oracle: other programs' text is decoded as the engine decodes it (GB18030 or Big5, damaged lines)") {
+        var random = Random(state: 193)
+        let simplified = "的一是在不了有和人这中大为上个国我以要他时来用们生到作地于出就分对成会可主发年动同工也能下过子说产种面而方后多定行学法所民得经"
+        let traditional = "的一是在不了有和人這中大為上個國我以要他時來用們生到作地於出就分對成會可主發年動同工也能下過子說產種面而方後多定行學法所民得經"
+        var inputs: [[UInt8]] = []
+        var guesses = Set<String>()
+        for _ in 0..<1500 {
+            let source = Array(random.below(2) == 0 ? simplified : traditional)
+            var bytes: [UInt8] = []
+            let kind = random.below(3)
+            for _ in 0..<(1 + random.below(random.below(10) == 0 ? 250 : 6)) {
+                let line = String((0..<(1 + random.below(8))).map { _ in random.pick(source) })
+                switch kind {
+                case 0: bytes += gbk(line)
+                case 1: bytes += gbk(line, as: .dosChineseTrad)
+                default: bytes += utf8(line)
+                }
+                bytes += random.pick([[10], [13, 10], [13]])
+            }
+            for _ in 0..<random.below(4) {
+                bytes.insert(random.pick([0x80, 0x81, 0xA1, 0xC7, 0xF9, 0xFF, 0x30, 0x0A]), at: random.below(bytes.count + 1))
+            }
+            inputs.append(bytes)
+        }
+        let results = runOracle(oracle, inputs.map { decodeOnly + $0 })
+        guard results.count == inputs.count else { return TestKit.fail("the C++ side answered \(results.count) of \(inputs.count)") }
+        for (input, result) in zip(inputs, results) {
+            let decoded = ImportText.decode(input)
+            guesses.insert("\(decoded.encoding) \(decoded.lossless)")
+            TestKit.expect(decoded.bytes == result.decoded, "\(input.prefix(120)): \(decoded.encoding)")
+        }
+        for wanted in ["utf8 true", "utf8 false", "gb18030 true", "gb18030 false", "big5 true", "big5 false"] {
+            TestKit.expect(guesses.contains(wanted), "no file read as \(wanted)")
+        }
+    }
+
     TestKit.test("phrase oracle: what the settings program writes, the C++ parser reads as meant") {
         var random = Random(state: 77)
         var files: [[UInt8]] = []
         var meant: [[CustomPhrase]] = []
+        var refused: [String] = []
         func random_phrase() -> CustomPhrase? {
             var draft = PhraseDraft(original: nil)
-            draft.code = random.pick(["a", "bc", "dz"])
+            draft.code = random.pick(["a", "bc", "dz", "dz/"])
             draft.position = 1 + random.below(9)
             draft.text = (0..<(1 + random.below(3))).map { _ in random.pick(fragments) + random.pick(fragments) }
                 .joined(separator: random.pick(["\n", "\r\n", "\n\n"]))
-            return try? draft.phrase()
+            do { return try draft.phrase() } catch {
+                if !CustomPhrases.isBlank(PhraseDraft.fileText(draft.text)) { refused.append(draft.text) }
+                return nil
+            }
         }
-        var refused = 0
         for _ in 0..<3000 {
             // Some file there already, then an edit of each kind.
             let existing = random.below(2) == 0 ? madeFile(&random) : CustomPhrases.serialize([phrase("k", 1, "v")])
@@ -250,21 +313,26 @@ func registerPhraseOracleTests(oracle: String) {
                     wanted = []
                     document.removeAll()
                 default:
-                    if let new = random_phrase() {
+                    // Typed, or read from another file.
+                    if random.below(3) == 0, let new = CustomPhrases.parseAny(madeFile(&random)).phrases.last {
                         wanted.append(new)
                         document.append(new)
-                    } else {
-                        refused += 1
+                    } else if let new = random_phrase() {
+                        wanted.append(new)
+                        document.append(new)
                     }
                 }
             }
             files.append(document.bytes())
             meant.append(wanted)
-            files.append(CustomPhrases.sogouExport(wanted))
-            meant.append(wanted)
+            // The export drops a "\r" that ends a line inside a phrase, as the C++ does.
+            if !wanted.contains(where: { String(decoding: $0.textBytes, as: UTF8.self).utf8.contains(13) }) {
+                files.append(CustomPhrases.sogouExport(wanted))
+                meant.append(wanted)
+            }
         }
-        // And the phrases the C++ reads from made files, exported again (with the special first lines).
-        for first in [";)", "cd,2=x", "  ", "#"] {
+        // And the phrases the C++ reads from made files, exported again (with first lines that need an escape).
+        for first in [";)", "cd,2=x", "  ", "#", "", "\\", "ab1 , 2 = x", "\u{fffd}"] {
             let item = phrase("k", 3, "\(first)\nsecond")
             files.append(CustomPhrases.serialize([item]))
             meant.append([item])
@@ -282,6 +350,7 @@ func registerPhraseOracleTests(oracle: String) {
             }
         }
         TestKit.expectEqual(failures, 0)
+        TestKit.expectEqual(refused, [], "every text that is not blank can be stored")
         TestKit.expect(files.count > 3000, "\(files.count) files")
     }
 }

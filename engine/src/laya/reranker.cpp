@@ -5,6 +5,7 @@
 #include <windows.h>
 #include <intrin.h>
 #else
+#include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include <sys/sysctl.h>
 #if defined(__x86_64__)
@@ -49,6 +50,77 @@ const char* const kNextHeadFile = "laya.next.head.w4.onnx";
 const char* const kNextStepFile = "laya.next.step.w4.onnx";
 
 namespace {
+
+// The options of a run that may not be stopped.
+const Ort::RunOptions& usual_options() {
+  static const Ort::RunOptions options{nullptr};
+  return options;
+}
+
+// Stops the runs made with options() at a given time: ONNX Runtime reads the flag before each node of the graph,
+// and such a run throws.
+class StopAt {
+ public:
+  explicit StopAt(std::chrono::steady_clock::time_point until) {
+    // Being stopped is no error here, and writing it down as one takes about 1 ms; a real failure still throws.
+    options_.SetRunLogSeverityLevel(ORT_LOGGING_LEVEL_FATAL);
+#ifdef _WIN32
+    // A high resolution timer: the others only tick every 15.6 ms, more than the whole time asked for here.
+    timer_ = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    if (!timer_) timer_ = CreateWaitableTimerW(nullptr, FALSE, nullptr);  // Windows before 10 1803
+    if (!timer_) return;
+    const auto left = std::chrono::duration_cast<std::chrono::nanoseconds>(until - std::chrono::steady_clock::now());
+    LARGE_INTEGER due;
+    due.QuadPart = -(std::max)(left.count() / 100, 1LL);  // from now, in 100 ns
+    if (SetWaitableTimer(timer_, &due, 0, nullptr, nullptr, FALSE)) {
+      RegisterWaitForSingleObject(&wait_, timer_, &StopAt::stop, &options_, INFINITE, WT_EXECUTEONLYONCE);
+    }
+#else
+    // A strict dispatch timer without leeway (others may be delayed to save power), on a queue of its own.
+    queue_ = dispatch_queue_create_with_target("zhiyi.laya.stop", DISPATCH_QUEUE_SERIAL,
+                                               dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0));
+    timer_ = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, DISPATCH_TIMER_STRICT, queue_);
+    if (!timer_) return;
+    const auto left = std::chrono::duration_cast<std::chrono::nanoseconds>(until - std::chrono::steady_clock::now());
+    dispatch_set_context(timer_, &options_);
+    dispatch_source_set_event_handler_f(timer_, &StopAt::stop);
+    dispatch_source_set_timer(timer_, dispatch_time(DISPATCH_TIME_NOW, (std::max)(static_cast<int64_t>(left.count()), int64_t{1})),
+                              DISPATCH_TIME_FOREVER, 0);
+    dispatch_activate(timer_);
+#endif
+  }
+  ~StopAt() {
+#ifdef _WIN32
+    if (wait_) UnregisterWaitEx(wait_, INVALID_HANDLE_VALUE);  // waits for a stop() already begun
+    if (timer_) CloseHandle(timer_);
+#else
+    if (timer_) {
+      dispatch_source_cancel(timer_);                       // no stop() begins from here on
+      dispatch_sync_f(queue_, nullptr, [](void*) {});       // waits for a stop() already begun
+      dispatch_release(timer_);
+    }
+    if (queue_) dispatch_release(queue_);
+#endif
+  }
+  StopAt(const StopAt&) = delete;
+  StopAt& operator=(const StopAt&) = delete;
+  const Ort::RunOptions& options() const { return options_; }
+
+ private:
+#ifdef _WIN32
+  static void CALLBACK stop(void* options, BOOLEAN) { static_cast<Ort::RunOptions*>(options)->SetTerminate(); }
+
+  Ort::RunOptions options_;
+  HANDLE timer_ = nullptr;
+  HANDLE wait_ = nullptr;
+#else
+  static void stop(void* options) { static_cast<Ort::RunOptions*>(options)->SetTerminate(); }
+
+  Ort::RunOptions options_;
+  dispatch_queue_t queue_ = nullptr;
+  dispatch_source_t timer_ = nullptr;
+#endif
+};
 
 std::string guess_state(const std::string& context) { return "已输入的上文: " + context; }
 
@@ -727,7 +799,7 @@ std::vector<float> Reranker::score(const std::string& context, const std::string
 }
 
 std::vector<float> Reranker::score(const std::string& context, const std::vector<std::string>& candidates,
-                                   const std::vector<Unit>& units) const {
+                                   const std::vector<Unit>& units, Time until) const {
   if (candidates.empty()) return {};
   Sequence seq = build(context, candidates, units);
   // The card's fixed length: drop the oldest context until the sequence fits (build() would cut
@@ -736,7 +808,7 @@ std::vector<float> Reranker::score(const std::string& context, const std::vector
     chars -= (std::min)(chars, (std::max)(size_t{8}, chars / 4));
     seq = build(utf8_tail(context, chars), candidates, units);
   }
-  return score(seq);
+  return score(seq, until);
 }
 
 Sequence Reranker::build_hant(const std::string& context, const std::string& typed,
@@ -770,14 +842,14 @@ Sequence Reranker::build_hant(const std::string& context, const std::string& typ
 }
 
 std::vector<float> Reranker::score_hant(const std::string& context, const std::string& typed,
-                                        const std::vector<std::string>& candidates) const {
+                                        const std::vector<std::string>& candidates, Time until) const {
   if (candidates.empty()) return {};
-  return score(build_hant(context, typed, candidates));
+  return score(build_hant(context, typed, candidates), until);
 }
 
 bool Reranker::run(Sequence seq, std::vector<float>* logits, std::vector<float>* char_logits,
-                   size_t* chars, Encoded* encoded) const {
-  if (one_) return run_one(seq, logits, char_logits, chars);
+                   size_t* chars, Encoded* encoded, const Ort::RunOptions* stop) const {
+  if (one_) return run_one(seq, logits, char_logits, chars, stop);
   const int64_t used = static_cast<int64_t>(seq.ids.size());
   const int64_t K = static_cast<int64_t>(seq.markers.size());
   const int64_t S = static_cast<int64_t>(seq.slots.size());
@@ -832,7 +904,7 @@ bool Reranker::run(Sequence seq, std::vector<float>* logits, std::vector<float>*
   if (out_names.empty()) return false;
   std::unique_lock<std::mutex> gpu_lock;
   if (gpu_) gpu_lock = std::unique_lock<std::mutex>(gpu_run_mutex_);
-  auto out = session_->Run(Ort::RunOptions{nullptr}, in_names.data(), in.data(), in.size(), out_names.data(),
+  auto out = session_->Run(stop ? *stop : usual_options(), in_names.data(), in.data(), in.size(), out_names.data(),
                            out_names.size());
   size_t next = 0;
   if (logits) {
@@ -869,7 +941,8 @@ bool Reranker::run(Sequence seq, std::vector<float>* logits, std::vector<float>*
 }
 
 std::shared_ptr<const ContextKV> Reranker::context_kv(const std::vector<int64_t>& ids,
-                                                       const std::vector<int64_t>& units, bool need_cross) const {
+                                                       const std::vector<int64_t>& units, bool need_cross,
+                                                       const Ort::RunOptions* stop) const {
   need_cross = need_cross && next_graph_;
   {
     std::lock_guard<std::mutex> lk(contexts_mutex_);
@@ -943,7 +1016,7 @@ std::shared_ptr<const ContextKV> Reranker::context_kv(const std::vector<int64_t>
   const size_t kv_outputs = out_names.size();
   if (cross_out && ctx_tail_) out_names.push_back("cross_mask_out");  // (1, block + the table's positions)
   if (next_head_) out_names.push_back("hidden");  // Lite: kept for the next-word head
-  auto out = session_->Run(Ort::RunOptions{nullptr}, in_names.data(), in.data(), in.size(), out_names.data(),
+  auto out = session_->Run(stop ? *stop : usual_options(), in_names.data(), in.data(), in.size(), out_names.data(),
                            out_names.size());
   auto kv = std::make_shared<ContextKV>();
   kv->ids = ids;
@@ -1130,7 +1203,7 @@ bool Reranker::next_step(const ContextKV& context, const std::vector<int64_t>& p
 }
 
 bool Reranker::run_one(const Sequence& seq, std::vector<float>* logits, std::vector<float>* char_logits,
-                       size_t* chars) const {
+                       size_t* chars, const Ort::RunOptions* stop) const {
   // The leading block: up to and including the first [SEP]. Markers and slots come after it.
   const auto sep = std::find(seq.ids.begin(), seq.ids.end(), tok_->sep_id());
   if (sep == seq.ids.end()) return false;
@@ -1143,7 +1216,8 @@ bool Reranker::run_one(const Sequence& seq, std::vector<float>* logits, std::vec
     if (p < static_cast<int64_t>(n)) return false;
   const std::shared_ptr<const ContextKV> kv =
       context_kv(std::vector<int64_t>(seq.ids.begin(), seq.ids.begin() + static_cast<std::ptrdiff_t>(n)),
-                 std::vector<int64_t>(seq.units.begin(), seq.units.begin() + static_cast<std::ptrdiff_t>(n)));
+                 std::vector<int64_t>(seq.units.begin(), seq.units.begin() + static_cast<std::ptrdiff_t>(n)),
+                 /*need_cross=*/false, stop);
   if (!kv) return false;
 
   // Key mode: the rest of the sequence, positions continuing after the block; markers and slots
@@ -1201,7 +1275,7 @@ bool Reranker::run_one(const Sequence& seq, std::vector<float>* logits, std::vec
   if (logits) out_names.push_back("logits");
   if (char_logits) out_names.push_back("char_logits");
   if (out_names.empty()) return false;
-  auto out = session_->Run(Ort::RunOptions{nullptr}, in_names.data(), in.data(), in.size(), out_names.data(),
+  auto out = session_->Run(stop ? *stop : usual_options(), in_names.data(), in.data(), in.size(), out_names.data(),
                            out_names.size());
   size_t next = 0;
   if (logits) {
@@ -1219,11 +1293,23 @@ bool Reranker::run_one(const Sequence& seq, std::vector<float>* logits, std::vec
   return true;
 }
 
-std::vector<float> Reranker::score(const Sequence& seq) const {
+std::vector<float> Reranker::score(const Sequence& seq, Time until) const {
   const size_t K = seq.markers.size();
   if (K == 0) return {};
   std::vector<float> p;
-  if (!run(seq, &p, nullptr, nullptr, nullptr) || p.size() != K) return {};
+  if (until == Time::max()) {
+    if (!run(seq, &p, nullptr, nullptr, nullptr)) return {};
+  } else {
+    if (std::chrono::steady_clock::now() >= until) return {};
+    const StopAt stop(until);
+    try {
+      if (!run(seq, &p, nullptr, nullptr, nullptr, &stop.options())) return {};
+    } catch (const Ort::Exception&) {
+      if (std::chrono::steady_clock::now() < until) throw;  // not stopped: it failed
+      return {};
+    }
+  }
+  if (p.size() != K) return {};
   float mx = *std::max_element(p.begin(), p.end());
   float sum = 0;
   for (auto& v : p) sum += (v = std::exp(v - mx));

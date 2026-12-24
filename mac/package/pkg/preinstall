@@ -35,7 +35,7 @@
 # When the files cannot be set aside (no room, no permission, the app is a symbolic link), the old
 # processes are ended here instead, before the installer writes: SIGTERM, which makes the input
 # method flush its learning and exit (never SIGKILL, that loses the learning), and the same for
-# llama-server, zhiyi-asr-worker and the settings program, found by the path of the app
+# llama-server, zhiyi-asr-worker, zhiyi-mcp and the settings program, found by the path of the app
 # (app_processes.sh), never by name. A process that does not end in 10 s is NOT left alone silently:
 # the script goes on and says what that means. Its mapped files are then written over by the
 # installer, possibly in place, and the process dies with SIGBUS at its next lookup (one crash

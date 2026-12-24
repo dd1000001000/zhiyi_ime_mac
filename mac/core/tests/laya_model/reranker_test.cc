@@ -165,8 +165,12 @@ void check_answers(const Answers& a) {
     }
     if (a.next.empty()) return;
     // The decoder alone, its list of words (predict: dec_word's word mode), after 今天天气.
-    CHECK(!a.next[0].empty() && a.next[0][0].text == "怎么样");
-    CHECK(std::any_of(a.next[0].begin(), a.next[0].end(), [](const laya::NextWord& w) { return w.text == "不错"; }));
+    std::printf("  next words after 今天天气:");
+    for (const laya::NextWord& w : a.next[0]) std::printf(" %s %.3f", w.text.c_str(), w.ln_p);
+    std::printf("\n");
+    // zhen-feather-1222 (Windows 1.9.3) has 不错 first; 1212 had 怎么样.
+    CHECK(!a.next[0].empty() && a.next[0][0].text == "不错");
+    CHECK(std::any_of(a.next[0].begin(), a.next[0].end(), [](const laya::NextWord& w) { return w.text == "怎么样"; }));
     for (const auto& words : a.next) {
         CHECK(!words.empty());
         for (const auto& w : words) {
@@ -233,6 +237,37 @@ void test_english(const laya::Reranker& model) {
     const auto p = model.score("I would like to", "go", {"good", "go", "got", "gone"}, laya::Task::kEnglish);
     CHECK(p.size() == 4);
     if (p.size() == 4) CHECK(p[1] > 0.9f);
+}
+
+// Windows 1.9.3: a time the model is stopped at. A run that is stopped answers nothing, soon, and is no
+// failure; the model answers as before afterwards.
+void test_stopped_in_time(const laya::Reranker& model) {
+    using Clock = std::chrono::steady_clock;
+    const std::string context = "这个问题的";
+    std::vector<std::string> candidates;
+    for (int i = 0; i < 12; ++i) {
+        candidates.push_back("关键在于我们怎样一起把这件事情做好" + std::to_string(i));
+    }
+    const auto full = model.score(context, candidates, {});
+    CHECK(full.size() == candidates.size());
+    CHECK(model.score(context, candidates, {}, Clock::now()).empty());  // over already: not run
+    // A time with room for the run: the same answer as without one, to the bit.
+    CHECK(model.score(context, candidates, {}, Clock::now() + std::chrono::minutes(5)) == full);
+
+    // Shorter times until the run is stopped in the middle.
+    const Clock::time_point begin = Clock::now();
+    CHECK(model.score(context, candidates, {}) == full);
+    const auto whole = Clock::now() - begin;
+    int stopped = 0;
+    for (int part = 2; part <= 10; ++part) {
+        const Clock::time_point start = Clock::now();
+        const auto answer = model.score(context, candidates, {}, start + whole / part);
+        CHECK(answer.empty() || answer == full);
+        if (answer.empty()) ++stopped;
+        CHECK(model.score(context, candidates, {}) == full);
+    }
+    std::printf("  a run of %.2f ms: %d of 9 stopped\n", std::chrono::duration<double, std::milli>(whole).count(), stopped);
+    CHECK(stopped > 0);
 }
 
 void test_next_with_ngram(const laya::Reranker& model, const laya::NextWords& next) {
@@ -476,6 +511,7 @@ int main() {
         CHECK(same(answers(model, dir, &next), reference, 0.0));
     });
     part("english", [&] { test_english(model); });
+    part("stopped in time", [&] { test_stopped_in_time(model); });
     part("next words with the n-gram", [&] { test_next_with_ngram(model, next); });
     // LAYA_MODEL_TEST_THREADS_ONLY=1 (ThreadSanitizer runs, where every load takes minutes): only
     // the parts with threads after the answers; the loads of the other parts are left out.

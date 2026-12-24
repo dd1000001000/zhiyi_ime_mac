@@ -15,7 +15,7 @@ struct UpdatePage: View {
 
     var body: some View {
         PageScaffold(title: text.tr("nav.update")) {
-            Section(text.tr("update.card")) {
+            Section(text.tr("nav.update")) {
                 // Not before the input method has answered.
                 if model.loadState == .ready {
                     HintedToggle(title: text.tr("update.notify"), hint: updates.notifyHint.resolve(text.strings),

@@ -7,10 +7,11 @@
 // (cxxime::set_user_data_dir, shared/src/diagnostic_log_path.cc) and move with the data.
 //
 // What is deleted is what cxxime::ExperienceLog::delete_all_logs deletes
-// (engine/src/experience_log.cc): experience.jsonl, experience.1.jsonl and every input-*.jsonl
-// that is not a folder. Everything else in the log folder (problems.log, the diagnostic traces)
-// stays. Unlike the engine's function, a file that cannot be deleted is reported: the page says
-// "all records were deleted" only when they were.
+// (engine/src/experience_log.cc): experience.jsonl, experience.1.jsonl, every input-*.jsonl and,
+// since Windows 1.9.3, every diagnostic log (server-trace.jsonl and its older parts, and the names of
+// the Windows text service) that is not a folder. Everything else in the log folder (problems.log)
+// stays. A file that cannot be deleted is reported with its path: the page says "all records were
+// deleted" only when they were. The input method may have server-trace.jsonl open; it makes a new one.
 //
 // The logs of one channel can be in more than one folder: the data folder in use, the default one
 // (written while a chosen folder was not there) and a chosen folder that is not in use now. All of
@@ -31,6 +32,35 @@ enum ExperienceRecords {
     static func isInputLog(_ name: [UInt8]) -> Bool {
         name.count >= inputPrefix.utf8.count + inputSuffix.utf8.count
             && name.starts(with: inputPrefix.utf8) && name.reversed().starts(with: inputSuffix.utf8.reversed())
+    }
+
+    /// Whether a file of this name is a diagnostic log (is_trace_log_filename of
+    /// shared/src/diagnostic_log_maintenance.cc): server-trace.jsonl, tsf-<n>-trace.jsonl, each maybe
+    /// with a number after it, and host-<name>.jsonl, in either case.
+    static func isTraceLog(_ name: [UInt8]) -> Bool {
+        let lower = name.map { $0 >= UInt8(ascii: "A") && $0 <= UInt8(ascii: "Z") ? $0 + 32 : $0 }
+        func number(_ text: ArraySlice<UInt8>) -> Bool {
+            !text.isEmpty && text.allSatisfy { $0 >= UInt8(ascii: "0") && $0 <= UInt8(ascii: "9") }
+        }
+        /// Nothing, or "." and a number.
+        func part(_ text: ArraySlice<UInt8>) -> Bool { text.isEmpty || (text.first == UInt8(ascii: ".") && number(text.dropFirst())) }
+        let server = Array("server-trace.jsonl".utf8), tsf = Array("-trace.jsonl".utf8), jsonl = Array(".jsonl".utf8)
+        if lower.starts(with: server) { return part(lower[server.count...]) }
+        if lower.starts(with: "tsf-".utf8) {
+            let rest = lower.dropFirst(4)
+            let digits = rest.prefix { $0 != UInt8(ascii: "-") }
+            let tail = rest.dropFirst(digits.count)
+            return number(digits) && tail.starts(with: tsf) && part(tail.dropFirst(tsf.count))
+        }
+        if lower.starts(with: "host-".utf8) {
+            let rest = lower.dropFirst(5)
+            let host = rest.prefix {
+                ($0 >= UInt8(ascii: "a") && $0 <= UInt8(ascii: "z")) || number([$0]) || $0 == UInt8(ascii: "-") || $0 == UInt8(ascii: "_")
+            }
+            let tail = rest.dropFirst(host.count)
+            return !host.isEmpty && (tail.elementsEqual(jsonl) || tail.elementsEqual(".jsonl.1".utf8))
+        }
+        return false
     }
 
     // MARK: Where the records are
@@ -137,7 +167,7 @@ enum ExperienceRecords {
             // The name is read where it is: an entry ends after its name, so taking the whole
             // d_name array by value reads past readdir's buffer.
             let name = Array(UnsafeRawBufferPointer(start: UnsafeRawPointer(entry) + nameOffset, count: length))
-            if isInputLog(name) { names.append(name) }
+            if isInputLog(name) || isTraceLog(name) { names.append(name) }
         }
         let readFailure = errno
         closedir(directory)

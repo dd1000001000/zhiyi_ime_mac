@@ -199,7 +199,7 @@ func registerPunctuationControllerTests() {
         TestKit.expectEqual(patches.count, 1)
         TestKit.expectEqual(patches.first?.objectValue?.keys.sorted(), ["punctuation"])
         TestKit.expectEqual(PunctuationController.status(of: w.model.document),
-                            .key("punct.changed", named: ["count": .literal("3")]))
+                            .key("mac.punct.changed", named: ["count": .literal("3")]))
     }
 
     TestKit.test("punct table: Cancel writes nothing; OK with nothing changed writes nothing") {
@@ -234,7 +234,7 @@ func registerPunctuationControllerTests() {
         await w.enter(",", "")
         await w.table.okPressed(byKey: false)
         same(w.items, "[]")
-        TestKit.expectEqual(PunctuationController.status(of: w.model.document), .key("punct.all_default"))
+        TestKit.expectEqual(PunctuationController.status(of: w.model.document), .key("mac.punct.all_default"))
     }
 
     TestKit.test("punct table: a value that cannot be used changes nothing and keeps the table open") {
@@ -431,7 +431,7 @@ func registerPunctuationControllerTests() {
         same(w.items, #"[{"key": ",", "half": "x"}]"#, "Simplified's list stays")
         TestKit.expectEqual(written?.value(at: ["punctuation", "zh_hant"]), nil, "an English edit does not freeze Traditional's")
         TestKit.expectEqual(PunctuationController.status(of: w.model.document, language: .english),
-                            .key("punct.changed", named: ["count": .literal("1")]))
+                            .key("mac.punct.changed", named: ["count": .literal("1")]))
 
         await w.table.open(.hant)
         TestKit.expectEqual(w.table.value(code("["), fullWidth: false), "「", "Traditional's corner brackets")

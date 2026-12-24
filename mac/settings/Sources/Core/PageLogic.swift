@@ -13,6 +13,8 @@ enum ControlRules {
     /// empty when the control is always usable. Every key here belongs to the page of the control it
     /// guards.
     static func guardKeys(of key: ConfigKey) -> [ConfigKey] {
+        // Nothing is open to AI apps while the switch above the methods is off.
+        if McpKeys.isMethod(key) { return [McpKeys.enable] }
         switch key.description {
         case "engine.shuangpin_scheme": return [ConfigKey("engine.input_style")]
         case "english.correction": return [ConfigKey("english.word_mode")]

@@ -348,6 +348,28 @@ func registerInteropTests(server binary: String) {
         await lists.remove(id)
         TestKit.expectEqual(await last("wordlist"), SocketTest.json(#"{"operation":"remove","path":"","id":"\#(id)","enabled":true}"#))
         TestKit.expect(lists.fileLists.isEmpty && lists.prompt == nil, "\(String(describing: lists.prompt))")
+        // What a file left out and why, the tables it misses (Windows 1.9.3), through the C++ codec.
+        let mixed = source.appendingPathComponent("mixed.txt")
+        writeFile("你好\n!one\n!two\n?长安\n@地名\n", to: mixed)
+        var leftOut = WordListInfo()
+        leftOut.skips = [WordListSkip(reason: "format", count: 2, example: "one")]
+        leftOut.missingTables = ["地名"]
+        leftOut.unusedPinyin = WordListSkip(count: 1, example: "长安")
+        let mixedAnswer = try? await backend.previewWordList(path: mixed.path)
+        TestKit.expectEqual(mixedAnswer?.skips, leftOut.skips)
+        TestKit.expectEqual(mixedAnswer?.missingTables, leftOut.missingTables)
+        TestKit.expectEqual(mixedAnswer?.unusedPinyin, leftOut.unusedPinyin)
+        TestKit.expectEqual(mixedAnswer?.invalid, 2)
+        let tablesOnly = source.appendingPathComponent("tables.txt")
+        writeFile("@地名\n", to: tablesOnly)
+        let noWords = await SocketTest.error { try await backend.previewWordList(path: tablesOnly.path) } as? WordListRefusal
+        TestKit.expectEqual(noWords?.code, WordListOps.errorNoWords)
+        TestKit.expectEqual(noWords?.list.missingTables, ["地名"], "a refusal says what the file held")
+        // A box of a file: `more` reaches the input method; a box typed in has none.
+        _ = try? await backend.addWords("more one", more: true)
+        TestKit.expectEqual(await last("wordlist")?.value(at: ["more"]), .bool(true))
+        _ = try? await backend.addWords("more two")
+        TestKit.expectEqual(await last("wordlist")?.value(at: ["more"]), nil)
         // Refusals with the C++ codes.
         let unknown = await SocketTest.error { try await backend.removeWordList(id: "list-99") } as? WordListRefusal
         TestKit.expectEqual(unknown?.code, Int(ENODATA))
@@ -418,6 +440,22 @@ func registerInteropTests(server binary: String) {
         TestKit.expectEqual(importedBackup?.value(at: ["operation"]), .string("import"))
         TestKit.expectEqual(importedBackup?.value(at: ["components"]), .int(4063))
         TestKit.expectEqual(FilesTest.staged(staging), [])
+        // What a backup and an import left out, by reason, through the C++ codec.
+        let problems: BackupProblems = ["broken": ["tables\\坏"], "in_use": ["a", "b"]]
+        _ = try? await backend.applyPatch(SocketTest.json(#"{"interop_problems":{"broken":["tables\\坏"],"in_use":["a","b"]}}"#))
+        let partial = documents.appendingPathComponent("partial.zhiyi-backup")
+        await backup.export(to: partial)
+        TestKit.expectEqual(backup.prompt, .exported(path: partial.path, leftOut: problems))
+        await backup.beginImport(from: partial)
+        backup.confirmImport()
+        await backup.backUpFirst(to: documents.appendingPathComponent("before.zhiyi-backup"))
+        guard case .backupLeftOut? = backup.prompt else { return TestKit.fail("no question: \(String(describing: backup.prompt))") }
+        TestKit.expectEqual(await last("backup")?.value(at: ["operation"]), .string("export"), "nothing imported yet")
+        await backup.importWithoutBackup()
+        TestKit.expectEqual(await last("backup")?.value(at: ["operation"]), .string("import"))
+        TestKit.expectEqual(backup.prompt, .imported)
+        let note = backup.importedMessage
+        TestKit.expect("\(note)".contains("backup.import_left_out") && "\(note)".contains("tables/坏"), "\(note)")
         // A file that is not a backup: EILSEQ from the C++ side, the "not a backup" text here.
         let bad = documents.appendingPathComponent("bad.zhiyi-backup")
         writeFile("not a backup\n", to: bad)

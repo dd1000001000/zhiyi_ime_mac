@@ -2,6 +2,7 @@
 
 #include <cxxime/user_backup_control.h>
 
+#include <algorithm>
 #include <utility>
 
 #ifdef _WIN32
@@ -136,7 +137,15 @@ bool encode_user_backup_result(const UserBackupControlResult& result, std::strin
         object["imported_count"] = result.imported_count;
         object["skipped_count"] = result.skipped_count;
     }
-    *payload = object.dump();
+    for (const auto& [reason, all] : result.problems) {
+        std::vector<std::string> names(all.begin(),
+                                       all.begin() + (std::min)(all.size(), kMaxProblemNames));
+        if (names.size() < all.size()) {
+            names.push_back("\xE2\x80\xA6");
+        }
+        object["problems"][reason] = std::move(names);
+    }
+    *payload = object.dump(-1, ' ', false, json::error_handler_t::replace);
     if (payload->size() > CONTROL_MAX_PAYLOAD) {
         payload->clear();
         return false;
@@ -176,6 +185,7 @@ bool decode_user_backup_result(const std::string& payload, UserBackupControlResu
             parsed.imported_count = object.value("imported_count", std::uint64_t{0});
             parsed.skipped_count = object.value("skipped_count", std::uint64_t{0});
         }
+        parsed.problems = object.value("problems", UserBackupProblems());
         *result = std::move(parsed);
         return true;
     } catch (const json::exception&) {

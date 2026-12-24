@@ -3,13 +3,14 @@
 # cxxime-control-socket: the macOS transport of the control channel: the
 # ControlServer, ControlClient, send_control_request and replace_user_config of ipc/include over
 # a Unix domain socket. The sources are in ipc/src (control_socket_posix.*, control_server_posix.cc,
-# control_client_posix.cc); the Windows pipe sources are in the Windows repository. Included by
+# control_client_posix.cc, and mcp_control.cc for zhiyi-mcp); the Windows pipe sources are in the Windows repository. Included by
 # cmake/ZhiyiMacos.cmake. See README.md.
 
 add_library(cxxime-control-socket STATIC
     ${CMAKE_SOURCE_DIR}/ipc/src/control_socket_posix.cc
     ${CMAKE_SOURCE_DIR}/ipc/src/control_server_posix.cc
     ${CMAKE_SOURCE_DIR}/ipc/src/control_client_posix.cc
+    ${CMAKE_SOURCE_DIR}/ipc/src/mcp_control.cc
 )
 # The public headers are ipc/include/cxxime/control_server.h and control_client.h; ipc/src is public
 # too, for control_socket_posix.h (the options and the framing helpers the tests use).

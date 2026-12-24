@@ -175,6 +175,18 @@ enum KeyMap {
         return result
     }
 
+    /// Option+Left / Option+Right as the engine's Ctrl+Left / Ctrl+Right, which move the cursor by
+    /// a character of the pinyin typed (Engine::moves_by_character, Windows 1.9.3): on a Mac Option
+    /// is the key that moves by words, and Control+arrow switches Spaces. nil for every other key:
+    /// Option alone with an arrow only, and only while pinyin is typed (`pinyin`; not zhuyin and not
+    /// a table, whose cursor the engine moves by keys).
+    static func characterMoveModifiers(_ virtualKey: UInt32, _ modifiers: EngineModifiers,
+                                       pinyin: Bool) -> EngineModifiers? {
+        guard pinyin, virtualKey == VK.left || virtualKey == VK.right,
+              modifiers.subtracting(.capsLock) == .alt else { return nil }
+        return modifiers.subtracting(.alt).union(.control)
+    }
+
     /// Which modifier key a flagsChanged event is about, and whether it went down or up. nil for
     /// a key code that is not Shift, Control, Option, Command or Caps Lock (Fn, an unknown code).
     ///

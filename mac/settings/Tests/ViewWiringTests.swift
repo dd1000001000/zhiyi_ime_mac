@@ -147,7 +147,7 @@ func scanControls(_ source: String) -> [ScannedControl] {
             let args = reader.text((open + 1)..<(end - 1))
             let title = firstMatch(#"^\s*(?:title:\s*)?text\.tr\("([^"]+)"\)"#, in: args)?[1]
                 ?? args.prefix { $0 != "(" && $0 != "," }.trimmingCharacters(in: .whitespacesAndNewlines)
-            let bindings = allMatches(#"(?:bool|choice|inputStyle|fuzzyRegion|int|member|fontSize|settingsTheme|role|feature)Binding\("([^"]+)""#, in: args)
+            let bindings = allMatches(#"(?:bool|choice|inputStyle|fuzzyRegion|int|member|fontSize|settingsTheme|role|feature|trace)Binding\("([^"]+)""#, in: args)
             let after = reader.modifiers(after: end)
             controls.append(ScannedControl(title: title, key: bindings.count == 1 ? bindings[0][1] : nil, bindingText: args,
                                            disabled: after.modifiers.filter { $0.name == "disabled" }.map(\.args)))
@@ -257,7 +257,11 @@ func registerViewWiringTests() {
                         "phrases.builtin_time": "phrases.builtin_time", "phrases.builtin_week": "phrases.builtin_week"],
         "AdvancedPage": ["advanced.u_mode": "advanced.u_mode", "advanced.v_mode": "advanced.v_mode"],
         "PrivacyPage": ["privacy.experience": "privacy.experience_program", "privacy.collect_input": "privacy.collect_input",
-                        "profile.enabled": "profile.enabled"],
+                        "profile.enabled": "profile.enabled",
+                        // Windows 1.9.3: the diagnostic log's switch over its mode.
+                        "privacy.trace": "diagnostics.trace_mode"],
+        // Windows 1.9.3; the methods' switches are McpMethodRow (PlaygroundTests).
+        "PlaygroundPage": ["playground.mcp.title": "playground.mcp.enable"],
         "ProfilePage": [:],
         "AboutPage": [:],
         "LearningPage": ["learning.chinese": "learning.chinese_target", "learning.english": "learning.english_target",
@@ -357,6 +361,7 @@ func registerViewWiringTests() {
             + ModelRole.allCases.map(\.pluginKey.description) + ModelRole.allCases.compactMap { $0.contextKey?.description },
                       "VoicePage": ["voice.model"],
                       "SkinPage": ["theme"],
+                      "PlaygroundPage": ConfigSchema.mcpMethods.map(\.key.description),
                       // Written through the page's rules (ConfigModel.writeInput) and, for the saved fuzzy
                       // presets, by "Save as preset" / "Delete preset" of InputPanels.swift.
                       "InputPage": ConfigSchema.inputPageKeys.map(\.description)]
@@ -465,7 +470,7 @@ func registerViewWiringTests() {
                              ("dictionary", "DictionaryPage"), ("wordlists", "WordListsPage"), ("phrases", "PhrasesPage"),
                              ("advanced", "AdvancedPage"), ("privacy", "PrivacyPage"), ("about", "AboutPage"),
                              ("learning", "LearningPage"), ("models", "ModelsPage"), ("voice", "VoicePage"), ("update", "UpdatePage"),
-                             ("guide", "GuidePage")] {
+                             ("guide", "GuidePage"), ("playground", "PlaygroundPage"), ("profile", "ProfilePage")] {
             TestKit.expect(root.contains("case .\(page): \(name)()"), "RootView shows \(name) for .\(page)")
         }
         TestKit.expect(root.contains("case .ready: pageView(router.selection)"), "the ready window shows the selected page")

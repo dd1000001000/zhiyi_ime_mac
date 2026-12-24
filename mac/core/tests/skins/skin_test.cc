@@ -542,6 +542,12 @@ void test_command() {
     run = tool({"validate", g_root + "sources/bad", "--json"});
     CHECK(run.code == kExitError && run.document()["ok"] == false && !run.document()["errors"].empty());
 
+    // The usage names what this system has: the Trash, and no preview command.
+    run = tool({"help"});
+    CHECK(run.code == kExitOk && run.out.find("Trash") != std::string::npos);
+    CHECK(run.out.find("Recycle Bin") == std::string::npos && run.out.find("回收站") == std::string::npos);
+    CHECK(run.out.find("zhiyi-skin preview") == std::string::npos && run.out.find('\\') == std::string::npos);
+
     const std::string archive = g_root + "command.zip";
     write(archive, make_zip({{"skin.json", figure_json()}, {"assets/figure.png", figure_png()}}));
     run = tool({"import", archive, "--id", "fig", "--json"});

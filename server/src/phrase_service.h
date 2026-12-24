@@ -17,6 +17,8 @@
 #include <cxxime/dictionary_monitor.h>
 #endif
 
+#include <cxxime/user_backup_control.h>
+
 // Threads: start() and stop() are called from the main thread, once. The file is read once in
 // start(), then again by a watcher thread of the service whenever it changes
 // (load_custom_phrases() on that thread; it only replaces the shared table, which sessions read
@@ -50,13 +52,13 @@ std::string custom_phrases_path();
 // Reads the file into the shared table (none: an empty table).
 void load_custom_phrases();
 
-// Backups (user_backup_service.cc): the file's text, empty when there is no phrase; a backup's
-// text checked before anything is imported; and its phrases merged in (those this computer does
-// not have, by letters and text). merge_custom_phrases_backup() writes the file (on macOS with a
-// flush to the disk) and reloads the table: call it from a worker thread, as the backup import
-// is, not from the key path.
-std::string snapshot_custom_phrases();
-bool validate_custom_phrases_backup(const std::string& contents);
-bool merge_custom_phrases_backup(const std::string& contents, std::size_t* imported);
+// Backups (user_backup_service.cc): the file's text, empty when there is no phrase; and a
+// backup's phrases merged in (those this computer does not have, by letters and text). What
+// cannot be read, does not fit (kMaxCustomPhrases) or cannot be written is named in *problems.
+// merge_custom_phrases_backup() writes the file (on macOS with a flush to the disk) and reloads the
+// table: call it from a worker thread, as the backup import is, not from the key path.
+std::string snapshot_custom_phrases(cxxime::UserBackupProblems* problems);
+void merge_custom_phrases_backup(const std::string& contents, std::size_t* imported,
+                                 cxxime::UserBackupProblems* problems);
 
 #endif  // CXXIME_SERVER_PHRASE_SERVICE_H_

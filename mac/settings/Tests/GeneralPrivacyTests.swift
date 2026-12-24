@@ -52,9 +52,13 @@ private func makeFolder(_ url: URL) {
 }
 
 /// The records of both tiers, as the engine names them.
-private let records = ["experience.jsonl", "experience.1.jsonl", "input-20261201.jsonl", "input-20261208.jsonl", "input-.jsonl"]
+private let records = ["experience.jsonl", "experience.1.jsonl", "input-20261201.jsonl", "input-20261208.jsonl", "input-.jsonl",
+                       "server-trace.jsonl", "server-trace.jsonl.1", "Server-Trace.JSONL.12", "tsf-4312-trace.jsonl", "tsf-4312-trace.jsonl.2",
+                       "host-notes_1.jsonl", "host-a-b.jsonl.1"]
 /// What is in a log folder (or looks close to a record) and must stay.
-private let others = ["problems.log", "problems.log.1", "server-trace.jsonl", "experience.2.jsonl", "experience.jsonl.bak",
+private let others = ["problems.log", "problems.log.1", "server-trace.jsonl.bak", "server-trace.jsonl.", "my-server-trace.jsonl",
+                      "server-trace.json", "tsf-trace.jsonl", "tsf--trace.jsonl", "tsf-x1-trace.jsonl", "tsf-1-trace.jsonl.x",
+                      "host-.jsonl", "host-a.jsonl.2", "host-a.b.jsonl", "host-a b.jsonl", "experience.2.jsonl", "experience.jsonl.bak",
                       "input.jsonl", "input-20261201.json", "input-20261201.jsonl.bak", "my-input-20261201.jsonl", "notes.txt"]
 
 /// <folder>/logs/ with records and other files, and files beside logs/ that are not the engine's.
@@ -299,10 +303,18 @@ func registerGeneralPrivacyTests() {
         TestKit.expectEqual(firstMatch(#"constexpr wchar_t kInputPrefix\[\] = L"([^"]+)";"#, in: engine)?[1],
                             ExperienceRecords.inputPrefix)
         TestKit.expect(engine.contains("const std::string suffix = \"\(ExperienceRecords.inputSuffix)\";"))
-        let body = engine.components(separatedBy: "void ExperienceLog::delete_all_logs").last ?? ""
-        TestKit.expect(body.contains("{kExperienceFile, kExperienceOldFile}") && body.contains("input_files(dir)"),
-                       "delete_all_logs still deletes these two sets and no other")
-        TestKit.expectEqual(allMatches(#"delete_file\("#, in: body).count, 2)
+        let all = engine.components(separatedBy: "bool ExperienceLog::delete_all_logs").last ?? ""
+        let body = all.components(separatedBy: "#else").last?.components(separatedBy: "#endif").first ?? ""
+        TestKit.expect(body.contains(#"{dir + L"/" + kExperienceFile, dir + L"/" + kExperienceOldFile}"#)
+                       && body.contains("input_files(dir)") && body.contains("trace_files(dir)"),
+                       "delete_all_logs still deletes these three sets")
+        TestKit.expectEqual(allMatches(#"paths"#, in: body).count, 3, "and no other")
+        // The names of the diagnostic log are is_trace_log_filename's.
+        let traces = source("shared/src/diagnostic_log_maintenance.cc").components(separatedBy: "bool is_trace_log_filename(").last ?? ""
+        TestKit.expect(traces.contains(#"L"server-trace.jsonl""#) && traces.contains(#"L"tsf-""#)
+                       && traces.contains(#"L"-trace.jsonl""#) && traces.contains("return is_host_trace_filename(lower);"))
+        for name in others { TestKit.expect(!ExperienceRecords.isTraceLog(Array(name.utf8)), name) }
+        for name in records { TestKit.expectEqual(ExperienceRecords.isTraceLog(Array(name.utf8)), !name.hasPrefix("experience") && !name.hasPrefix("input"), name) }
         TestKit.expect(source("shared/src/diagnostic_log_path.cc").contains("user_dir + \"\(ExperienceRecords.logFolderName)\""),
                        "the logs of macOS are in <user data folder>/logs")
         for name in records.filter({ $0.hasPrefix("input") }) { TestKit.expect(ExperienceRecords.isInputLog(Array(name.utf8)), name) }
@@ -311,12 +323,13 @@ func registerGeneralPrivacyTests() {
         }
     }
 
-    TestKit.test("records: only the experience and input logs are deleted") {
+    TestKit.test("records: only the experience, input and diagnostic logs are deleted") {
         let data = makeTemporaryDirectory("记录 data")
         fillDataFolder(data)
         let logs = data.appendingPathComponent("logs", isDirectory: true)
         // A folder that only looks like a log, and logs of a subfolder: both stay.
         makeFolder(logs.appendingPathComponent("input-folder.jsonl"))
+        makeFolder(logs.appendingPathComponent("server-trace.jsonl.7"))
         writeFile("kept", to: logs.appendingPathComponent("input-folder.jsonl/input-1.jsonl"))
         // A link named like a log goes; what it points to stays.
         let target = data.appendingPathComponent("target.txt")
@@ -330,6 +343,7 @@ func registerGeneralPrivacyTests() {
         symlink(linked.path, folderLink)
         TestKit.expectEqual(thrownError { try ExperienceRecords.delete(ExperienceRecords.Folders(dataFolders: [data.path])) }, nil)
         TestKit.expectEqual(tree(data), (filledAfterDeleting + ["logs/input-folder.jsonl/", "logs/input-folder.jsonl/input-1.jsonl",
+                                                                "logs/server-trace.jsonl.7/",
                                                                 "target.txt"]).sorted())
         TestKit.expectEqual(readText(target.path), "kept")
         var info = stat()
@@ -432,7 +446,7 @@ func registerGeneralPrivacyTests() {
         fillDataFolder(data)
         let work = Task { try await s.backend.perform(.deleteExperienceRecords) }
         let taken = await DataFolderSocket.serve(s.server, "query", queryAnswer(path: data.path + "/"))
-        TestKit.expectEqual(taken?.type, 14)
+        TestKit.expectEqual(taken?.type, ControlMessageType.dataFolderRequest.rawValue)
         do { try await work.value } catch { TestKit.fail("\(error)") }
         TestKit.expectEqual(tree(data), filledAfterDeleting)
         // Nobody to ask: nothing is guessed and nothing deleted.
@@ -478,6 +492,8 @@ func registerGeneralPrivacyTests() {
         let page = source("mac/settings/Sources/App/PrivacyPage.swift")
         TestKit.expect(page.contains("Button(text.tr(\"privacy.open_logs\")) {")
                        && page.contains("await model.openLogFolder { NSWorkspace.shared.open($0) }"))
+        TestKit.expect(page.contains("if await model.perform(.deleteExperienceRecords) { deletedNotice = true } else { deleteFailed = true }")
+                       && page.contains(#"if deleteFailed { HintText(text.tr("privacy.delete_failed")) }"#), "a failure is said on the page")
     }
 
     // MARK: Data folder progress, About, versions

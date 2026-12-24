@@ -218,13 +218,42 @@ func backupTransitions(_ dismissal: Dismissal, _ strings: URL) async {
         await s.backup.beginImport(from: source)
         guard await s.appears(s.title("backup.import_confirm")) else { continue }
         s.click("mac.backup.import_button")
-        guard await s.appears(s.title("backup.backup_first")) else { continue }
+        guard await s.appears(s.title("mac.backup.backup_first")) else { continue }
         if fails { await s.backend.fake.failNextRequests([.serverError(EILSEQ)]) }
         let result = s.title(fails ? "backup.import_invalid" : "backup.imported")
         await s.answer("mac.backup.import_without_button", then: [result]) {
             !s.backup.busy && s.backup.prompt != nil && s.backup.prompt != .backupFirst
         }
         await s.answer("button.ok", then: []) { s.backup.prompt == nil }
+    }
+    // Back Up First… left something out: the question, Cancel and Import (Windows 1.9.3).
+    for cancels in [true, false] {
+        Tally.scenario = "backup lacks something, \(cancels ? "Cancel" : "Import"), sheets \(dismissal.name)"
+        let s = await Screen(.dictionary, dismissal, strings: strings)
+        defer { s.close() }
+        let source = s.folder.appendingPathComponent("a.zhiyi-backup")
+        _ = try? await s.backend.fake.exportBackup(path: source.path, timeout: 5)
+        await s.backend.fake.setBackupProblems(["in_use": ["user.db"]])
+        await s.backup.beginImport(from: source)
+        guard await s.appears(s.title("backup.import_confirm")) else { continue }
+        s.click("mac.backup.import_button")
+        guard await s.appears(s.title("mac.backup.backup_first")) else { continue }
+        // The button leaves the question and opens the save panel (chooseBackupBeforeImport), which is
+        // not opened here: what its answer starts.
+        s.backup.prompt = nil
+        guard await wait(until: { s.window.attachedSheet == nil }) else {
+            expect(false, "the question stayed")
+            continue
+        }
+        await s.backup.backUpFirst(to: s.folder.appendingPathComponent("before.zhiyi-backup"))
+        guard await s.appears(s.title("backup.backup_left_out")) else { continue }
+        if cancels {
+            await s.answer("button.cancel", then: []) { s.backup.prompt == nil }
+        } else {
+            await s.answer("backup.import_do", then: [s.title("backup.imported")]) { !s.backup.busy && s.backup.prompt == .imported }
+        }
+        let imports = await s.backend.fake.requests.filter { $0.value.value(at: ["operation"])?.stringValue == "import" }.count
+        expect(imports == (cancels ? 0 : 1), "\(imports) imports")
     }
 }
 
@@ -318,7 +347,7 @@ func dataFolderTransitions(_ dismissal: Dismissal, _ strings: URL) async {
         expect(await wait { flow.canChooseDefault }, "the card did not learn where the data is")
         await flow.choose(folder: nil)
         if withData {
-            guard await s.appears(s.title("general.data_existing")) else { continue }
+            guard await s.appears(s.title("mac.general.data_existing")) else { continue }
             s.click("mac.general.data_replace")
         }
         guard await s.appears(s.title("general.data_confirm")) else { continue }
@@ -409,12 +438,12 @@ func phraseTransitions(_ dismissal: Dismissal, _ strings: URL) async {
         expect(false, "no letters field in the Add dialog")
     }
     s.phrases.editor?.code = "f"
-    s.phrases.editor?.text = "x\n;lost"
+    s.phrases.editor?.text = String(repeating: "x", count: CustomPhrases.maxPhraseBytes + 1)
     await s.phrases.saveEditor()
     await pause(0.6)
     expect(s.window.attachedSheet != nil && s.phrases.editor?.failure != nil, "the dialog closed without saving")
     expect(onDisk() == ["e"], "\(onDisk())")
-    s.phrases.editor?.text = "kept"
+    s.phrases.editor?.text = "x\n;kept"  // any line can be stored since Windows 1.9.3
     await s.phrases.saveEditor()
     expect(await wait { s.window.attachedSheet == nil }, "the dialog stayed after the save")
     expect(onDisk() == ["e", "f"], "\(onDisk())")
@@ -1266,7 +1295,7 @@ func missingPacksTransitions(_ dismissal: Dismissal, _ strings: URL) async {
         await s.backup.beginImport(from: source)
         guard await s.appears(s.title("backup.import_confirm")) else { continue }
         s.click("mac.backup.import_button")
-        guard await s.appears(s.title("backup.backup_first")) else { continue }
+        guard await s.appears(s.title("mac.backup.backup_first")) else { continue }
         await s.answer("mac.backup.import_without_button", then: [s.title("backup.imported")]) {
             !s.backup.busy && s.backup.prompt == .imported
         }

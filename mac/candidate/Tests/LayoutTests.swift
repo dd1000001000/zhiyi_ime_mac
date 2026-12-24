@@ -38,6 +38,22 @@ func registerLayoutTests() {
         T.expectEqual(candidateLabel(index: 7, letters: true), "h.")
     }
 
+    T.test("line breaks: a candidate of several lines is one row, a space for each run of breaks") {
+        T.expectEqual(oneLine("a\nb"), "a b")
+        T.expectEqual(oneLine("a\r\n\r\nb\rc\u{2028}d\u{2029}e\u{85}f\u{0B}g\u{0C}h"), "a b c d e f g h")
+        T.expectEqual(oneLine("你 好"), "你 好")
+        T.expectEqual(oneLine("\n"), " ")
+        let broken = CandidateItem(text: "ab\ncd", comment: "x", recommended: true, gloss: "g")
+        T.expectEqual(broken.onOneLine, CandidateItem(text: "ab cd", comment: "x", recommended: true, gloss: "g"))
+        for layout in [{ horizontal($0) }, { vertical($0) }] as [([CandidateItem]) -> CandidateLayoutResult] {
+            let one = layout(items("ab cd", "e")), two = layout(items("ab\r\ncd", "e"))
+            T.expectEqual(two.rows.map(\.text), ["ab cd", "e"])
+            T.expectEqual(two.rows.map(\.textRect), one.rows.map(\.textRect), "measured as it is drawn")
+            T.expectEqual(two.width, one.width)
+            T.expectEqual(two.height, one.height)
+        }
+    }
+
     T.test("gloss: senses are split, labelled and cut to a count") {
         let encoded = "n.\u{1F}now\u{1E}adv.\u{1F}at present\u{1E}\u{1E}plain\u{1E}v.\u{1F}"
         let parts = decodeCandidateGloss(encoded)

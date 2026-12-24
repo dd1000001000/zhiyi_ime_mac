@@ -204,7 +204,7 @@ struct InputLanguageList: View {
     private func sideKey(_ language: InputLanguage, _ method: String) -> String? {
         switch (language, method) {
         case (.hans, "full"), (.hant, "full"): return "input.side_full"
-        case (_, "wubi"): return "input.side_wubi"
+        case (_, "wubi"): return "tables.side_builtin"
         case (_, "jyutping"): return "input.side_jyutping"
         case (.english, "words"): return "input.side_words"
         case (.english, "letters"): return "input.side_letters"
@@ -440,6 +440,10 @@ struct PinyinPanel: View {
         Section(text.tr("input.group_aux")) {
             auxRows(p)
         }
+        // Issue #96 (Windows 1.9.3): what Tab does while candidates show.
+        Section(text.tr("zhuyin.group_choose")) {
+            TabKeyRow(path: p + "tab_key").searchAnchor("tab-key")
+        }
         Section(text.tr("input.group_mixed")) {
             VStack(alignment: .leading, spacing: 3) {
                 Picker(text.tr("input.shift_letter"), selection: input.pick(p + "shift_letter")) {
@@ -499,11 +503,16 @@ struct PinyinPanel: View {
             HintedToggle(title: text.tr("input.aux_direct"), hint: text.tr("input.aux_direct_hint"), isOn: input.flag(p + "aux_direct"))
                 .disabled(!input.enabled(p + "aux_direct"))
                 .searchAnchor("aux-direct")
+            // Issue #96 (Windows 1.9.3): the letter may also follow a syllable inside the sentence.
+            HintedToggle(title: text.tr("input.aux_direct_sentence"), hint: text.tr("input.aux_direct_sentence_hint"),
+                         isOn: input.flag(p + "aux_direct_sentence"))
+                .disabled(!input.enabled(p + "aux_direct_sentence"))
+                .searchAnchor("aux-direct-sentence")
             let lead = input.value(p + "aux_code_key")?.stringValue ?? "`"
             VStack(alignment: .leading, spacing: 3) {
                 Picker(text.tr("input.aux_gather_key"), selection: input.pick(p + "aux_gather_key")) {
                     ForEach(InputRules.gatherKeyChoices(lead: lead), id: \.self) { key in
-                        Text(text.tr(key == "/" ? "advanced.aux_code_key_slash" : "advanced.aux_code_key_backtick")).tag(key)
+                        Text(text.tr(InputNames.auxKey(key))).tag(key)
                     }
                 }
                 HintText(text.tr("input.aux_gather_key_hint"))
@@ -515,7 +524,7 @@ struct PinyinPanel: View {
             Button(text.tr("advanced.aux_code_user_open")) { Task { await schemes.openUserTableFolder() } }
         } label: {
             Text(text.tr("advanced.aux_code_user"))
-            Text([schemes.userTableStatus?.resolve(text.strings), text.tr("input.aux_user_hint")].compactMap { $0 }.joined(separator: " "))
+            Text([schemes.userTableLine(text.strings), text.tr("input.aux_user_hint")].compactMap { $0 }.joined(separator: " "))
                 .font(.callout).foregroundStyle(.secondary)
             // The file's format and where it is explained (Windows 1.9.1, input_panels.js in-aux-format).
             Text(text.tr("advanced.aux_code_user_format")).font(.callout).foregroundStyle(.secondary)
@@ -527,6 +536,24 @@ struct PinyinPanel: View {
         .disabled(!on)
         .searchAnchor("aux-user")
         if let failure = schemes.openFailure { HintText(failure.resolve(text.strings)) }
+    }
+}
+
+/// "Tab key" of a pinyin method and of jyutping (issue #96): the next candidate, or fixing the
+/// highlighted one so that typing goes on after it.
+struct TabKeyRow: View {
+    @EnvironmentObject var text: Localizer
+    @EnvironmentObject var input: InputController
+    let path: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Picker(text.tr("input.tab_key"), selection: input.pick(path)) {
+                Text(text.tr("input.tab_key_cycle")).tag("cycle")
+                Text(text.tr("input.tab_key_lock")).tag("lock")
+            }
+            HintText(text.tr("input.tab_key_hint"))
+        }
     }
 }
 
@@ -744,6 +771,7 @@ struct JyutpingPanel: View {
                 }
                 HintText(text.tr("input.shift_letter_hint"))
             }
+            TabKeyRow(path: p + "tab_key").searchAnchor("jp-tab-key")
         }
         Section(text.tr("jyutping.group_lazy")) {
             HintedToggle(title: text.tr("jyutping.lazy"), hint: text.tr("jyutping.lazy_hint"), isOn: input.flag(p + "lazy"))

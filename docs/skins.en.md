@@ -1,25 +1,45 @@
-# Skins (macOS)
+# Skins
 
 **English** | [中文](skins.md)
 
-This page describes skins in the macOS version. The skin format is the one of the Windows version
-([upstream documentation](https://github.com/dd1000001000/zhiyi_ime/blob/main/docs/skins.en.md)),
-so the same skin folder or `.zip` works on both.
-
 A skin changes how the **candidate window** looks: colors, spacing, font, a background picture, a
 picture for the selected candidate, an icon on the preedit line, a shadow and small pictures around
-the window. A skin is data only (one JSON file and a few pictures); it contains no code. The
-settings window, the input method's menus, the voice input bar and the font size are not affected.
+the window. The settings window, the input method's menus, the voice input bar and the font size are
+not affected. A skin is data only (one JSON file and a few pictures); it contains no code.
+
+The format is the one of the Windows version: the same skin folder or `.zip` works on both.
 
 ## Using a skin
 
-On macOS, skins are imported, used, renamed and deleted on the Skins page of the settings window.
-The command line tool `zhiyi-skin`, which is inside the input method, does the same:
+In Settings > Skins, under "Choose a skin":
+
+- **Change the skin**: pick a skin and press "Use" (or double-click it); the candidate window changes
+  at once. "Zhiyi Light" and "Zhiyi Dark" are built in and cannot be renamed or deleted.
+- **Follow the system**: with "Follow the system's light / dark appearance" on, the buttons become
+  "Use in light mode" and "Use in dark mode"; choose one skin for each.
+- **Import…**: choose the skin's `.zip`. When you already have a skin of that name, replace it or keep
+  both. Press "Use" after importing.
+- **Rename…**: at most 40 characters; only the name shown changes. **Delete**: the folder goes to the
+  Trash and can be put back.
+- **Refresh**: read the skins again after changing the folder yourself. **Open skins folder**: opens it
+  in the Finder.
+
+Where a skin gives spacing and corner sizes, they win over your settings; the font size stays yours.
+When the chosen skin is missing, the built-in look is used.
+
+Skins you install are in `~/Library/Application Support/ZhiyiIME/skins/` (in the new place if you
+changed the data location). The folder name is the skin's id (lower-case a-z, digits and `. _ -`, at
+most 64 characters). The export on the Dictionary page takes them along; importing a backup keeps a
+skin this Mac already has under the same id.
+
+Pictures in a skin may be under copyright; check where they come from before sharing or using them.
+
+## The command line tool
+
+`zhiyi-skin` is inside the application. It does the same, and checks skins you make:
 
 ```sh
 skin="/Library/Input Methods/ZhiyiIME.app/Contents/Helpers/zhiyi-skin"
-# or, when the input method is installed for one user:
-# skin="$HOME/Library/Input Methods/ZhiyiIME.app/Contents/Helpers/zhiyi-skin"
 
 "$skin" import ~/Downloads/paper.zip    # check and install
 "$skin" list                            # the installed skins, * marks the one in use
@@ -27,30 +47,18 @@ skin="/Library/Input Methods/ZhiyiIME.app/Contents/Helpers/zhiyi-skin"
 "$skin" reset                           # back to the built-in look
 ```
 
-- Skins you install are in `~/Library/Application Support/ZhiyiIME/skins/` (in the data folder you
-  chose, if you moved it); `"$skin" where` prints the folder. The folder name is the skin's id
-  (lower-case a-z, digits and `. _ -`, at most 64 characters).
-- `@light` and `@dark` are the built-in looks. A skin is one look, with no light / dark choice
-  (choosing it sets the candidate window's mode to its `base`).
-- Where a skin gives spacing and sizes, they win over yours; the font size stays your setting.
-- The export on the Dictionary page takes the skins you installed (the skin folders in `skins`);
-  importing keeps a skin this computer already has under the same id. When the chosen skin is
-  missing, the built-in theme is used.
-- Pictures in a skin may be under copyright; check where they come from before sharing or using them.
-
-## Making a skin
-
 | Command | What it does |
 | --- | --- |
 | `new <path or id> [--template basic\|figure]` | New skin from a template. A bare id goes into your skins folder; write `./id` for the current folder |
 | `validate <folder or id> [--json] [--strict]` | Check `skin.json` and the pictures |
-| `apply <folder, id, @light or @dark>` | Use the skin; a folder from elsewhere is copied in first |
+| `apply <folder, id, @light or @dark>` | Use the skin in light and dark mode alike; a folder from elsewhere is copied into your skins folder first |
 | `import <zip or folder> [--id id] [--replace\|--rename]` | Check and install into your skins folder (a zip, a skin folder or a `skin.json`). A taken id fails by default and suggests a free one; `--replace` moves the old skin to the Trash, `--rename` picks a free id |
 | `remove <id> [--reset]` | Move one of your skins to the Trash; one in use needs `--reset` (back to the built-in look first) |
 | `rename <id> <name>` | Change the skin's display name (`skin.json` is not touched) |
 | `reset [--light\|--dark]` | Back to a built-in look; without the option the current light / dark stays |
-| `list [--json]` | The two built-in looks and the installed skins |
+| `list [--json]` | The two built-in looks (`@light`, `@dark`) and the installed skins |
 | `where` | Your skins folder |
+| `help` | Usage |
 
 Exit codes: 0 fine (warnings allowed), 1 warnings with `--strict`, 2 error. Only `apply`, `import`,
 `remove`, `rename`, `reset` and `new` with a bare id change your data. `import` takes only
@@ -59,8 +67,15 @@ disk. `remove` and `import --replace` only move a folder to the Trash. `apply` n
 method to be running. When it replaces an earlier copy of a skin with the same id, the replaced
 files are kept in `skins/.<id>.previous/`.
 
-There is **no `preview` command on macOS yet**: the loop is edit → `validate` → `apply` → type and
-look. After editing the skin that is in use, run `apply` again.
+## Making a skin
+
+1. `"$skin" new ./my-skin` makes one from a template (add `--template figure` for the one with a
+   figure).
+2. Edit `skin.json` and the pictures.
+3. `"$skin" validate ./my-skin` checks it.
+4. `"$skin" apply ./my-skin` uses it; type and look. Repeat 2 to 4 after changes.
+
+There is no `preview` command on macOS (Windows has one): you see a skin only by using it.
 
 The `AGENTS.md` in each template is written for AI coding agents: let the agent work in the skin's
 folder.
@@ -94,16 +109,17 @@ Unknown keys give a warning and are ignored. Lengths are in DIP; on a Mac one DI
 | `schema_version` | Required, `1` |
 | `name` | Required, at most 40 characters |
 | `name_en`, `version`, `author`, `description`, `license`, `$schema` | Optional |
-| `base` | The built-in theme that supplies colors you do not give: `moon_light` (default) or `moon_dark`. Choosing the skin also sets the candidate window's light / dark mode to it. The colors are those of the two themes before 1.8.0 (the built-in look became glass then; skins are not affected and draw as before) |
+| `base` | The built-in theme that supplies colors you do not give: `moon_light` (default) or `moon_dark`. Choosing the skin also sets the candidate window's light / dark mode to it. The colors are the opaque ones of these two themes, not the glass of the present built-in look |
 | `glass` | Optional. `true` puts the candidate window on the system's translucent material, as the built-in look; the opacity of `colors.background` is how strong the tint over it is (an opaque color gives 70% in light mode, 75% in dark mode). With "Reduce transparency" there is no material and the box is opaque in the colors of `base`. Default `false` |
 | `candidate` | The look of the candidate window (below) |
 
 Merge order: `candidate` → `candidate.layouts.horizontal` / `vertical` (by candidate layout).
 Objects merge key by key, other values and arrays replace, `null` removes (back to the default).
 
-A skin is one look, with no light / dark variants: the old `variants` key now only gives a warning
-("variants is no longer supported and is ignored"). For both a light and a dark look make two
-skins; the dark one has `"base": "moon_dark"` and gives every color it uses.
+A skin is one look, with no light / dark variants (the old `variants` key is ignored with a warning).
+For both a light and a dark look make two skins; the dark one has `"base": "moon_dark"` and gives
+every color it uses. Then turn on "Follow the system's light / dark appearance" on the Skins page and
+choose one for each.
 
 ### candidate
 
@@ -130,7 +146,7 @@ skins; the dark one has `"base": "moon_dark"` and gives every color it uses.
   `highlight_padding` {x, y} 0–24, `highlight_corner_radius` 0–16, `min_width` 0–2000, `max_width`
   0–4000 (0: automatic). `row_gap` is the gap between rows in the vertical layout and between the
   rows of the panel that Down opens in the horizontal layout.
-- `expanded`: the panel of more candidates that Down opens in the horizontal layout (#69). Its one
+- `expanded`: the panel of more candidates that Down opens in the horizontal layout. Its one
   key is `cell_min_width` (0–400 DIP, the narrowest cell; a cell always holds its number and three Chinese characters,
   the width when left out or 0). The
   vertical layout has no such panel, so write it under `layouts.horizontal`, for example
@@ -230,7 +246,7 @@ PNG or RGB JPEG (no CMYK or grayscale JPEG), each at most 4 MB and 2048×2048, a
 files and 32 MB decoded per skin. `validate`, `apply`, `import` and the input method read every
 picture used completely: for a PNG every chunk checksum is checked and the pixel data is inflated
 in full and checked against the size; for a JPEG the segments and scan data must be whole and end
-with the end-of-image marker (the scan data itself is not decoded). A cut-off or damaged picture is an error naming the picture. A file over 4 MB makes
+with the end-of-image marker (the scan data itself is not decoded). A cut-off or damaged picture is an error naming the picture. A skin folder or zip may hold at most 200 files and 64 MB in all. A file over 4 MB makes
 the import fail even when `skin.json` does not use it; the error names the file. A `.webp` or
 `.gif` path gets the path-format error ("an image path must be relative ... .png/.jpg/.jpeg"), not
 an image-type error; the totals (too many pictures, too many bytes decoded) have no JSON pointer.

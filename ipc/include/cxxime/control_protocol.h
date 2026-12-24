@@ -33,16 +33,23 @@ enum class ControlMessageType : std::uint16_t {
     kUserBackupResult = 11,
     kWordListRequest = 12,
     kWordListResult = 13,
+    kMcpRequest = 14,
+    kMcpResult = 15,
+#ifndef _WIN32
+    // Numbers from 100 on are the Mac's own: those below are the Windows program's, which adds to
+    // them. The settings program has the same numbers (mac/settings/Sources/Core/ControlWire.swift).
+    //
     // The user data folder of the macOS input method: where it is, whether a folder can take it,
     // and moving it there (JSON both ways; mac/bridge/ZYBDataMove.h). The Windows server does
     // not handle it (its settings program moves the data itself, settings/data_move.cc).
-    kDataFolderRequest = 14,
-    kDataFolderResult = 15,
+    kDataFolderRequest = 100,
+    kDataFolderResult = 101,
     // The model plugins of the macOS input method: what is installed, import, confirm, delete
     // (JSON both ways; server/src/plugin_admin.h). The Windows server does not handle it (its
     // settings program does this on the files itself).
-    kPluginRequest = 16,
-    kPluginResult = 17,
+    kPluginRequest = 102,
+    kPluginResult = 103,
+#endif
 };
 
 enum class UserConfigMutationKind : std::uint8_t {

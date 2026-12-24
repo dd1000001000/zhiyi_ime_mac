@@ -35,7 +35,7 @@ enum SelfTest {
                 FileHandle.standardError.write(Data("selftest FAILED: \(problem)\n".utf8))
                 exit(1)
             }
-            print("selftest ok: \(PageRegistry.sidebar.count) pages, the shuangpin panel, the not-running pane (and the guide and About without the input method), the Info.plist channel, quit saved the pending edit")
+            print("selftest ok: \(PageRegistry.sidebar.count) pages, the shuangpin panel, the Playground's changes, the not-running pane (and the guide and About without the input method), the Info.plist channel, quit saved the pending edit")
             exit(0)
         }
         RunLoop.main.run()
@@ -95,6 +95,7 @@ enum SelfTest {
         // A shuangpin method's panel of the Languages & input page draws its keyboard too (Windows
         // 1.8.2, moved by 1.9.0): it differs from the full pinyin panel drawn before.
         if let problem = await checkShuangpin(context, hosting) { return problem }
+        if let problem = await checkPlayground(context, hosting, arguments: arguments) { return problem }
         if let problem = await checkNotRunning(arguments: arguments) { return problem }
         if let problem = checkChannelWiring() { return problem }
         return await checkQuit(delegate)
@@ -121,6 +122,37 @@ enum SelfTest {
             if let shuangpin = await drawn(), shuangpin != plain { return nil }
         }
         return "input, shuangpin: not drawn, or drawn as the full pinyin panel"
+    }
+
+    /// The Playground page's list of changes (Windows 1.9.3): read from the input method, drawn, and
+    /// not as the methods' switches are.
+    private static func checkPlayground(_ context: AppContext, _ hosting: NSView, arguments: [String]) async -> String? {
+        let playground = context.files.playground
+        defer { playground.tab = .methods }
+        func pixels(_ bitmap: NSBitmapImageRep) -> Data {
+            bitmap.bitmapData.map { Data(bytes: $0, count: bitmap.bytesPerRow * bitmap.pixelsHigh) } ?? Data()
+        }
+        var methods: Data?
+        for tab in PlaygroundController.Tab.allCases {
+            playground.tab = tab
+            guard context.router.select(.playground) else { return "cannot select the Playground page" }
+            var pane: NSBitmapImageRep?
+            let deadline = Date().addingTimeInterval(3)
+            repeat {
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                hosting.layoutSubtreeIfNeeded()
+                pane = detailPane(in: hosting).flatMap { draw($0.0, in: $0.1) }
+            } while (pane.flatMap(checkNotBlank) != nil || pane.map(pixels) == methods || playground.history == nil) && Date() < deadline
+            guard let pane, checkNotBlank(pane) == nil else { return "playground, \(tab): not drawn" }
+            guard playground.history?.changes.isEmpty == false else { return "playground: the changes were not read" }
+            if pixels(pane) == methods { return "playground: the changes are drawn as the methods are" }
+            methods = pixels(pane)
+            if let flag = arguments.firstIndex(of: "--png-dir"), flag + 1 < arguments.count,
+               let png = pane.representation(using: .png, properties: [:]) {
+                try? png.write(to: URL(fileURLWithPath: arguments[flag + 1]).appendingPathComponent("playground-\(tab).png"))
+            }
+        }
+        return nil
     }
 
     /// The app as the user launches it (no option at all) must use the control socket of the

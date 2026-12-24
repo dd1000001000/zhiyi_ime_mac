@@ -33,6 +33,7 @@ func registerMyWordsInteropTests(server binary: String) {
         let requests: [(String, JSONValue)] = [
             ("preview", await made { _ = try? await $0.previewWords(awkward) }),
             ("add", await made { _ = try? await $0.addWords(awkward) }),
+            ("add more", await made { _ = try? await $0.addWords(awkward, more: true) }),
             ("query all", await made { _ = try? await $0.queryWords("", offset: 0, limit: 100) }),
             ("query", await made { _ = try? await $0.queryWords("hang zh", offset: 300, limit: 200) }),
             ("set_reading", await made { try? await $0.setReading(word, pinyin: "e li") }),

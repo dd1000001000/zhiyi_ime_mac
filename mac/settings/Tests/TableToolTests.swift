@@ -69,11 +69,30 @@ func registerTableToolTests(tool path: String) {
             // A line that is not a table's is skipped and said.
             let many = (0..<60).map { "a\(String(UnicodeScalar(97 + $0 % 26)!))\t字\($0)" }.joined(separator: "\n") + "\n"
             let bad = try await client.preview(write(many + "x\n", "bad.txt", in: fixtures))
-            TestKit.expectEqual(bad.badCount, 1)
-            TestKit.expectEqual(bad.badLines.first?.line, 61)
+            TestKit.expectEqual(bad.skipped.badCount, 1)
+            TestKit.expectEqual(bad.skipped.badLines.first?.line, 61)
             TestKit.expectEqual(bad.entries, 60)
+            TestKit.expectEqual(bad.skipped.warnings, [])
+            // What was read otherwise, each with how many lines it is about (Windows 1.9.3).
+            let upper = try await client.preview(write(many + "AC\t甲\nAD\t乙\n", "upper.txt", in: fixtures))
+            TestKit.expectEqual(upper.skipped.warnings, [TableSkipped.Warning(code: "lowered_codes", count: 2)])
+            // A name that is too long is cut at a whole character: 64 bytes hold 21 of these.
+            let long = try await client.preview(write(cin.replacingOccurrences(of: "测试码", with: String(repeating: "码", count: 30)),
+                                                      "long.cin", in: fixtures))
+            TestKit.expectEqual(long.name, String(repeating: "码", count: 21))
         } catch {
             TestKit.fail("preview: \(error)")
+        }
+        // Refused for its bad lines: they are said with the reason.
+        do {
+            _ = try await client.preview(write(plain + (0..<20).map { "字\($0)\n" }.joined(), "worse.txt", in: fixtures))
+            TestKit.fail("too many bad lines")
+        } catch let error as TableToolError {
+            TestKit.expectEqual(error.code, "too_many_bad_lines")
+            TestKit.expectEqual(error.skipped.badCount, 20)
+            TestKit.expect(!error.skipped.badLines.isEmpty)
+        } catch {
+            TestKit.fail("worse.txt: \(error)")
         }
         for (name, text, code) in [("missing.txt", nil, "read"), ("empty.txt", "", "not_a_table")] as [(String, String?, String)] {
             let file = text.map { write($0, name, in: fixtures) } ?? fixtures.appendingPathComponent(name)
@@ -82,6 +101,7 @@ func registerTableToolTests(tool path: String) {
                 TestKit.fail("\(name) is no table")
             } catch let error as TableToolError {
                 TestKit.expectEqual(error.code, code, name)
+                TestKit.expectEqual(error.skipped, TableSkipped(), name)
             } catch {
                 TestKit.fail("\(name): \(error)")
             }
@@ -152,10 +172,28 @@ func registerTableToolTests(tool path: String) {
             }
 
             // Import again: a new file under the same id and name; the old one goes away.
-            let newer = write(cin.replacingOccurrences(of: "b 月\n", with: "b 月\nbb 朋\n"), "t.cin", in: fixtures)
+            let newer = write(cin.replacingOccurrences(of: "b 月\n", with: "b 月\nbb 朋\nabc 朋\nAC 日\n"), "t.cin", in: fixtures)
             let re = try await client.reimport(id: "t", file: newer, language: .hans, name: "测试码", shortCodeFirst: true, sha256: "")
             TestKit.expectEqual(re.id, "t")
-            TestKit.expectEqual(re.entries, 4)
+            TestKit.expectEqual(re.entries, 6)
+            TestKit.expectEqual(re.oldMaxCodeLen, 2, "what the old file gave")
+            TestKit.expectEqual(re.options.maxCodeLen, 3)
+            TestKit.expectEqual(re.skipped, TableSkipped(), "capitals are a .cin's usual way")
+            // A refused file changes nothing; its bad lines are the answer.
+            do {
+                _ = try await client.reimport(id: "t", file: write(plain + String(repeating: "x\n", count: 20), "worse.txt", in: fixtures),
+                                              language: .hans, name: "测试码", shortCodeFirst: true, sha256: "")
+                TestKit.fail("too many bad lines")
+            } catch let error as TableToolError {
+                TestKit.expectEqual(error.code, "too_many_bad_lines")
+                TestKit.expectEqual(error.skipped.badCount, 20)
+            }
+            TestKit.expectEqual(try await client.info(.hans, "table:t", file: source).entries, 6)
+            // A typed name over 64 bytes is cut, not refused.
+            let named = try await client.importTable(file, language: .hans, name: "a" + String(repeating: "名", count: 40), defaultName: "{0}",
+                                                     number: 3, taken: ["t", again.id], sha256: "")
+            TestKit.expectEqual(named.name, "a" + String(repeating: "名", count: 21))
+            TestKit.expect(try await client.remove(id: named.id, forGood: true))
 
             // Removal: the files go to the trash folder of the test; a made copy is removed for good.
             TestKit.expect(try await client.remove(id: "t"), "removed")
@@ -167,6 +205,26 @@ func registerTableToolTests(tool path: String) {
             TestKit.expectEqual(after.count, trashed.count, "discard does not use the trash")
         } catch {
             TestKit.fail("import: \(error)")
+        }
+    }
+
+    TestKit.test("table tool: a Rime dictionary staged with the tables it names reads as the original") {
+        // The same header rules in C++ (read_rime_dict_header) and here (Core/RimeTables.swift).
+        let (client, _, _, fixtures) = setUp("table-rime")
+        try? FileManager.default.createDirectory(at: fixtures.appendingPathComponent("子"), withIntermediateDirectories: true)
+        _ = write("---\nname: base\nimport_tables: [ 'more' ]\n...\n工\ta\n式\tab\n", "子/base.dict.yaml", in: fixtures)
+        _ = write("---\nname: more\n...\n了\tb\n子\tbb\n", "子/more.dict.yaml", in: fixtures)
+        let main = write("# a\nname: main\nimport_tables:\n  - \"子/base\"  # the words\n...\n日\tc\n", "main.dict.yaml", in: fixtures)
+        let staging = StagingArea(root: makeTemporaryDirectory("rime-staging").appendingPathComponent("staging", isDirectory: true))
+        do {
+            let item = try staging.stage(copyOf: main)
+            defer { staging.discard(item) }
+            try RimeTables.stage(namedBy: main, beside: item)
+            let original = try await client.preview(main), copy = try await client.preview(item.file)
+            TestKit.expectEqual(original.entries, 5)
+            TestKit.expectEqual(copy, original)
+        } catch {
+            TestKit.fail("\(error)")
         }
     }
 

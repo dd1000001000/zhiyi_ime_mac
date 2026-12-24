@@ -27,6 +27,7 @@
 #include <variant>
 #include <vector>
 
+#include <cxxime/aux_code.h>
 #include <cxxime/config.h>
 #include <cxxime/data_path.h>
 #include <cxxime/english_lexicon.h>
@@ -54,6 +55,7 @@
 #include <zhiyi/log.h>
 #include <zhiyi/paths.h>
 #endif
+#include "slot_aux.h"
 
 namespace cxxime {
 
@@ -838,6 +840,36 @@ std::string compose_key(const std::string& context, const std::vector<laya::Unit
     return key;
 }
 
+// Issue #96: the aux codes the sentences of one syllable path keep to: the character written in slot i has every
+// code of codes[i] (none: any character). No codes at all: an ordinary path.
+struct SlotCodes {
+    SlotAuxConstraint constraint;  // the table and the scheme; its marks are `codes`, by slot
+    SlotCodeList codes;
+
+    bool on() const { return !codes.empty(); }
+    // Goes after the path's compose_key; empty without codes.
+    std::string key() const {
+        if (!on()) return {};
+        return "\x1b" + codes_key(codes, 0, codes.size()) + '#' + std::to_string(constraint.table->version()) + ':' +
+               std::to_string(static_cast<int>(constraint.scheme));
+    }
+    bool matches(const std::string& sentence) const {
+        return laya::utf8_length(sentence) == codes.size() && word_has_codes(constraint, codes, 0, sentence);
+    }
+    // ComposeInput::slot_filter: the vocabulary's characters with each slot's code.
+    std::vector<std::vector<uint8_t>> filter(const laya::UnifiedVocab& vocab) const {
+        std::vector<std::vector<uint8_t>> rows(codes.size());
+        for (size_t i = 0; i < codes.size(); ++i) {
+            if (codes[i].empty()) continue;
+            rows[i].reserve(vocab.char_count());
+            for (const auto& character : vocab.chars()) {
+                rows[i].push_back(has_codes(constraint, character, codes[i]) ? 1 : 0);
+            }
+        }
+        return rows;
+    }
+};
+
 using ComposedPtr = std::shared_ptr<const ComposedRows>;
 
 ComposedPtr cached_composed(const std::string& key) {
@@ -852,16 +884,24 @@ void cache_composed(const std::string& key, ComposedPtr rows) {
     s.composed.insert(key, std::move(rows));
 }
 
+laya::ComposeInput compose_input(const laya::DecoderComposer& composer, const std::string& context,
+                                 const std::vector<laya::Unit>& units, uint32_t erhua, const SlotCodes& codes,
+                                 const ComposeSettings& cs) {
+    laya::ComposeInput in = composer.sequence(context, units, cs.lang);
+    in.erhua = erhua;
+    in.slot_filter = codes.filter(composer.vocab());
+    return in;
+}
+
 // The decoder's sentences for one path (compose_lm, a single sentence with its language-model term too: the scale
 // of score_texts); none when it fails, so the key is not asked again; nullptr when `stale` (may be empty) said the
 // work went stale between the search and the language model (nothing to cache).
 ComposedPtr run_compose(const laya::DecoderComposer& composer, const std::string& context,
-                        const std::vector<laya::Unit>& units, uint32_t erhua, const ComposeSettings& cs,
-                        const std::function<bool()>& stale = {}) {
+                        const std::vector<laya::Unit>& units, uint32_t erhua, const SlotCodes& codes,
+                        const ComposeSettings& cs, const std::function<bool()>& stale = {}) {
     auto rows = std::make_shared<ComposedRows>();
     try {
-        laya::ComposeInput in = composer.sequence(context, units, cs.lang);
-        in.erhua = erhua;
+        const laya::ComposeInput in = compose_input(composer, context, units, erhua, codes, cs);
         auto scored = composer.compose_scored(context, in, cs.search, cs.lm_weight, stale);
         if (!scored) return nullptr;
         rows->rows = std::move(*scored);
@@ -883,11 +923,11 @@ std::shared_ptr<const ForcedScore> cached_forced(const std::string& key) {
 // The page's candidates `texts` on one path (DecoderComposer::score_texts), each cached, NaN too (not asked again).
 std::vector<double> score_and_cache(const laya::DecoderComposer& composer, const std::string& context,
                                     const std::string& path_key, const std::vector<laya::Unit>& units,
-                                    uint32_t erhua, const ComposeSettings& cs, const std::vector<std::string>& texts) {
+                                    uint32_t erhua, const SlotCodes& codes, const ComposeSettings& cs,
+                                    const std::vector<std::string>& texts) {
     std::vector<double> ln_p(texts.size(), std::numeric_limits<double>::quiet_NaN());
     try {
-        laya::ComposeInput in = composer.sequence(context, units, cs.lang);
-        in.erhua = erhua;
+        const laya::ComposeInput in = compose_input(composer, context, units, erhua, codes, cs);
         ln_p = composer.score_texts(context, in, texts, cs.search, cs.lm_weight);
     } catch (const std::exception& e) {
         laya_log(L"scoring a candidate failed: " + laya::utf8_to_wide(e.what()));
@@ -920,6 +960,7 @@ struct ContinuationWork {
     std::string context;
     std::vector<std::vector<laya::Unit>> units;  // one per syllable path the scorer lacked
     std::vector<uint32_t> erhua;  // a decoder-composing model's: per path, its 儿 slots (slot_units)
+    std::vector<SlotCodes> codes;  // ... and its aux codes (issue #96)
     // ... and per path, the page's candidates to score on it besides its sentences (promote_model_sentence's lead).
     std::vector<std::vector<std::string>> texts;
 };
@@ -931,6 +972,7 @@ struct PathSentences {
     std::string syllables;   // as the composer joins them (a:b:c)
     std::string code;        // the composer's Candidate::code and input_code for the path
     std::string input_code;
+    std::vector<uint16_t> typed_ends;  // the page's candidate's (Candidate::typed_ends)
     SlotScores scores;  // the head's slot scores the rows came from
     std::vector<laya::ScoredSentence> rows;
     // A decoder-composing model's: the page's other candidates on this path, on the rows' scale (NaN: cannot spell).
@@ -1291,6 +1333,10 @@ public:
           background_(background) {}
     void set_erhua_key(char key) { erhua_key_ = key; }
     void set_typed(LayaTyped typed) { typed_ = std::move(typed); }
+    // Issue #96: the aux code typed after the input, for the last character (AuxMatchMode::kLast), and those
+    // typed inside it.
+    void set_aux(const AuxConstraint& aux) { aux_ = aux; }
+    void set_slot_aux(const SlotAuxConstraint& slots) { slots_ = slots; }
 
     bool prepare(const CompositionPath&, const std::string&) override { return false; }
     bool score(const std::string&, size_t, size_t, double&) const override { return false; }
@@ -1324,7 +1370,8 @@ public:
         }
         std::unordered_set<std::string> seen;
         size_t paths = 0;
-        if (fuzzy) add_fuzzy_paths(input, result, *fuzzy, max_slots, seen, paths);
+        // No candidate names the slots of the codes inside the input on a fuzzy path.
+        if (fuzzy && !slots_.on()) add_fuzzy_paths(input, result, *fuzzy, max_slots, seen, paths);
         for (const CandidateEntry& entry : result.entries) {
             if (paths >= max_paths_) break;
             const TextSelectionAction* a = text_action(entry);
@@ -1344,8 +1391,10 @@ public:
             ps.syllables = join_syllables(syllables);
             ps.code = c.code.empty() ? input : c.code;
             ps.input_code = c.input_code;
+            ps.typed_ends = c.typed_ends;
+            const SlotCodes codes = slot_codes(syllables.size(), c.typed_ends);
             const bool first = paths++ == 0;
-            add_path(key, units, erhua, ps);
+            add_path(key, units, erhua, codes, ps);
             // The first path's last syllable typed in full may be unfinished ("...zu" for 座 zuo); in full pinyin
             // and jyutping only (above; a zhuyin syllable is finished).
             if (!first || !model_pinyin.empty() || typed_.kind == LayaTyped::Kind::kZhuyin ||
@@ -1354,7 +1403,7 @@ public:
                 continue;
             }
             const std::string prefix_key = compose_key(context_, units, erhua, settings_);
-            if (seen.insert(prefix_key).second) add_path(prefix_key, units, erhua, ps);
+            if (seen.insert(prefix_key).second) add_path(prefix_key, units, erhua, codes, ps);
         }
     }
 
@@ -1391,9 +1440,11 @@ public:
         work->context = context_;
         work->units = std::move(missing_);
         work->erhua = std::move(missing_erhua_);
+        work->codes = std::move(missing_codes_);
         work->texts = std::move(missing_texts_);
         missing_.clear();
         missing_erhua_.clear();
+        missing_codes_.clear();
         missing_texts_.clear();
         missing_keys_.clear();
         return work;
@@ -1428,7 +1479,7 @@ private:
                 ps.syllables = join_syllables(typed);
                 ps.code = input;
                 ++paths;
-                add_path(key, units, erhua, std::move(ps));
+                add_path(key, units, erhua, slot_codes(units.size(), {}), std::move(ps));
             }
         }
         // The set reading.
@@ -1461,23 +1512,50 @@ private:
             ps.set_slots.push_back(std::move(readings));
         }
         const std::string key = compose_key(context_, units, erhua, settings_);
-        if (any && seen.insert(key).second) add_path(key, units, erhua, std::move(ps));
+        if (any && seen.insert(key).second) add_path(key, units, erhua, slot_codes(units.size(), {}), std::move(ps));
     }
 
-    void add_path(const std::string& key, const std::vector<laya::Unit>& units, uint32_t erhua, PathSentences ps) {
+    // The aux codes of a path of `slots` syllables: the one typed after the input on its last, those typed inside
+    // it where the path's syllables end (`typed_ends`, of the page's candidate).
+    SlotCodes slot_codes(size_t slots, const std::vector<uint16_t>& typed_ends) const {
+        const bool end_code = aux_.on() && !aux_.aux.empty();
+        if (slots == 0 || (!end_code && !slots_.on())) return {};
+        SlotCodes codes{{end_code ? aux_.table : slots_.table, end_code ? aux_.scheme : slots_.scheme, {}},
+                        SlotCodeList(slots)};
+        if (end_code) codes.codes.back().push_back(aux_.aux);
+        for (const SlotAux& mark : slots_.marks) {
+            const auto at = std::find(typed_ends.begin(), typed_ends.end(), mark.at);
+            const size_t slot = static_cast<size_t>(at - typed_ends.begin());
+            if (at != typed_ends.end() && slot < slots) codes.codes[slot].push_back(mark.code);
+        }
+        return codes;
+    }
+
+    // `plain_key`: the path's compose_key, without its aux codes.
+    void add_path(const std::string& plain_key, const std::vector<laya::Unit>& units, uint32_t erhua,
+                  SlotCodes codes, PathSentences ps) {
         // The page's candidates of this path's length: the ones it may have to weigh.
         std::vector<std::string> texts;
         for (const auto& t : rivals_)
             if (laya::utf8_length(t) == units.size()) texts.push_back(t);
-        ComposedPtr rows = cached_composed(key);
+        ComposedPtr rows = cached_composed(plain_key);
+        // The sentences written before the code was typed serve when every one keeps to it.
+        if (rows && codes.on()) {
+            const bool all_match = std::all_of(rows->rows.begin(), rows->rows.end(),
+                                               [&](const laya::ScoredSentence& r) { return codes.matches(r.text); });
+            if (all_match) codes = {};
+            else rows = nullptr;
+        }
+        const std::string key = plain_key + codes.key();
+        if (!rows && codes.on()) rows = cached_composed(key);
         if (!rows && background_) {
-            queue(key, units, erhua, std::move(texts));
+            queue(key, units, erhua, codes, std::move(texts));
             trace(ps, key, "(computed in the background)");
             return;
         }
         trace(ps, key, rows ? "(cached)" : "(model call)");
         if (!rows) {
-            rows = run_compose(*composer_, context_, units, erhua, settings_);
+            rows = run_compose(*composer_, context_, units, erhua, codes, settings_);
             cache_composed(key, rows);
         }
         if (rows->rows.empty()) return;
@@ -1486,9 +1564,9 @@ private:
         std::vector<std::string> missing = unscored(key, *rows, texts);
         if (!missing.empty()) {
             if (background_) {
-                queue(key, units, erhua, missing);
+                queue(key, units, erhua, codes, missing);
             } else {
-                score_and_cache(*composer_, context_, key, units, erhua, settings_, missing);
+                score_and_cache(*composer_, context_, key, units, erhua, codes, settings_, missing);
             }
         }
         for (const auto& t : texts) {
@@ -1498,11 +1576,12 @@ private:
         sentences_.push_back(std::move(ps));
     }
 
-    void queue(const std::string& key, const std::vector<laya::Unit>& units, uint32_t erhua,
+    void queue(const std::string& key, const std::vector<laya::Unit>& units, uint32_t erhua, const SlotCodes& codes,
                std::vector<std::string> texts) {
         if (!missing_keys_.insert(key).second) return;
         missing_.push_back(units);
         missing_erhua_.push_back(erhua);
+        missing_codes_.push_back(codes);
         missing_texts_.push_back(std::move(texts));
     }
 
@@ -1523,9 +1602,12 @@ private:
     bool background_;
     char erhua_key_ = 'r';  // the scheme's erhua key (F8 §6.5; slot_units)
     LayaTyped typed_;       // zhuyin's tones, jyutping's units (issue #62 M)
+    AuxConstraint aux_;     // set_aux; off: none
+    SlotAuxConstraint slots_;  // set_slot_aux; off: none
     std::vector<std::string> rivals_;  // the page's candidates covering the input (read_paths)
     std::vector<std::vector<laya::Unit>> missing_;  // the paths left for the background
     std::vector<uint32_t> missing_erhua_;
+    std::vector<SlotCodes> missing_codes_;
     std::vector<std::vector<std::string>> missing_texts_;
     std::unordered_set<std::string> missing_keys_;
     std::vector<PathSentences> sentences_;
@@ -1574,9 +1656,12 @@ std::unique_ptr<SpanScorer> LayaRerank::span_scorer(const Config& config, const 
 }
 
 bool LayaRerank::prepare_sentences(const Config& config, const std::string& input, const std::string& model_pinyin,
-                                   const TranslationResult& result, SpanScorer& scorer, const FuzzyPinyin* fuzzy) {
+                                   const TranslationResult& result, SpanScorer& scorer, const FuzzyPinyin* fuzzy,
+                                   const AuxConstraint* aux, const SlotAuxConstraint* slots) {
     auto* composed = dynamic_cast<ComposeScorer*>(&scorer);
     if (!composed || !laya_needs(config).sentences) return false;
+    if (aux) composed->set_aux(*aux);
+    if (slots) composed->set_slot_aux(*slots);
     composed->read_paths(input, model_pinyin, result, fuzzy);
     return true;
 }
@@ -1622,11 +1707,12 @@ bool LayaRerank::compute_continuation(const Config& config, const ContinuationWo
         // its search and its language model is not cached.
         return counted(laya::run_until_stale(work.units.size(), stale, [&](size_t i) {
             const uint32_t erhua = i < work.erhua.size() ? work.erhua[i] : 0;
-            const std::string key = compose_key(work.context, work.units[i], erhua, cs);
+            const SlotCodes codes = i < work.codes.size() ? work.codes[i] : SlotCodes{};
+            const std::string key = compose_key(work.context, work.units[i], erhua, cs) + codes.key();
             ComposedPtr rows = cached_composed(key);
             if (!rows) {
                 ran = true;
-                rows = run_compose(*composer, work.context, work.units[i], erhua, cs, stale);
+                rows = run_compose(*composer, work.context, work.units[i], erhua, codes, cs, stale);
                 if (!rows) return false;
                 cache_composed(key, rows);
             }
@@ -1635,7 +1721,7 @@ bool LayaRerank::compute_continuation(const Config& config, const ContinuationWo
             if (texts.empty()) return true;
             if (stale && stale()) return false;
             ran = true;
-            score_and_cache(*composer, work.context, key, work.units[i], erhua, cs, texts);
+            score_and_cache(*composer, work.context, key, work.units[i], erhua, codes, cs, texts);
             return true;
         }));
     }
@@ -1703,9 +1789,12 @@ bool LayaRerank::apply(const Config& config, const std::string& context, const s
     auto exact = [&](size_t i) {
         return options.spells_exactly && options.spells_exactly(result.entries[i].candidate);
     };
-    bool any_exact = false;
+    size_t exact_count = 0;
     for (size_t i = 0; i < limit; ++i)
-        if (covers_input(i) && in_group(i) && exact(i)) any_exact = true;
+        if (covers_input(i) && in_group(i) && exact(i)) ++exact_count;
+    const bool any_exact = exact_count > 0;
+    // A table's code (Quick): the model chooses among the characters with exactly that code, two or more.
+    if (!options.slots && options.spells_exactly && exact_count < 2) return false;
 
     // Sentences the model composed in its own lattice (laya.continuation): when the first
     // candidate for the whole input is one (no dictionary word leads, as 眼科医院 would), it goes
@@ -1741,6 +1830,12 @@ bool LayaRerank::apply(const Config& config, const std::string& context, const s
     for (size_t i = 0; i < limit; ++i)
         if (covers_input(i) && in_group(i)) idx.push_back(i);
     if (static_cast<int>(idx.size()) < (std::max)(2, lc.min_candidates)) return false;
+    // Behind a candidate for part of the input the pick could not take the place it is for (first, or second
+    // with laya.promote_position 2): the engine's order stays, nothing starred.
+    for (size_t i = 0; i < idx[0]; ++i) {
+        const TextSelectionAction* a = text_action(result.entries[i]);
+        if (a && a->consumed_input_bytes < input.size() && !result.entries[i].candidate.pinned) return false;
+    }
 
     // A long input no dictionary word covers: its candidates are sentences the engine composed.
     // The model was trained to guess a word; alone it picks worse sentences than the composer's
@@ -1759,9 +1854,26 @@ bool LayaRerank::apply(const Config& config, const std::string& context, const s
     std::vector<bool> corrected(idx.size(), false);
     for (size_t k = 0; k < idx.size(); ++k) corrected[k] = reads_corrected(result.entries[idx[k]]);
 
+    // laya.unfinished_penalty: beside a word typed in full, one whose last syllable is not (国家 for
+    // "guoji") or typed by initials. Not the shuangpin bridge's: keys typed as initials nearly always read as
+    // two syllables in full too (哈哈哈哈, not 行行, for xiaohe "hhhh").
+    std::vector<bool> unfinished(idx.size(), false);
+    if (options.finished && lc.unfinished_penalty > 0.0) {
+        bool any_finished = false;
+        for (size_t k = 0; k < idx.size(); ++k) {
+            const Candidate& c = result.entries[idx[k]].candidate;
+            const bool finished = options.finished(c);
+            any_finished = any_finished || finished;
+            unfinished[k] = !finished && !c.learned && !c.shuangpin_bridge && !corrected[k] &&
+                            c.source == CandidateSource::kPinyin;
+        }
+        if (!any_finished) unfinished.assign(idx.size(), false);
+    }
+
     // 2. Score with the model (cached).
-    const std::string pinyin = options.slots ? pinyin_for_model(model_pinyin.empty() ? input : model_pinyin)
-                                             : std::string();
+    const bool reads_pinyin = options.slots && options.one_reading;
+    const std::string pinyin = reads_pinyin ? pinyin_for_model(model_pinyin.empty() ? input : model_pinyin)
+                                            : std::string();
     const std::string ctx = laya::utf8_tail(context, static_cast<size_t>((std::max)(0, lc.context_chars)));
     std::vector<std::string> texts;
     // Issue #62 zhuyin: a candidate off the first tone Space typed (filter_zhuyin_tones).
@@ -1772,12 +1884,14 @@ bool LayaRerank::apply(const Config& config, const std::string& context, const s
     // One kind only: its own cache entries (the default key stays as it always was).
     if (!both_kinds) key += std::string("\x1d") + (score_sentences ? "S" : "W");
     if (hant) key += "\x1dzh-Hant";  // the model reads the tag and the typed letters: another order
-    if (hant && !options.typed.text.empty()) key += "\x1d" + options.typed.text;  // zhuyin: the symbols and tones
+    // Zhuyin's symbols and tones, Quick's code.
+    if (hant && !options.typed.text.empty()) key += "\x1d" + options.typed.text;
     for (size_t k = 0; k < idx.size(); ++k) {
         texts.push_back(result.entries[idx[k]].candidate.text);
         key += '\x1f' + texts.back();
         if (fuzzy[k] > 0.0) key += '\x1c' + std::to_string(fuzzy[k]);
         if (corrected[k]) key += "\x1c~";
+        if (unfinished[k]) key += "\x1c-" + std::to_string(lc.unfinished_penalty);
         if (result.entries[idx[k]].candidate.off_space_tone) key += "\x1c^" + std::to_string(tone_penalty);
     }
     // The composer's score of each candidate (composed_reading_score); anything else (a learned or
@@ -1818,7 +1932,6 @@ bool LayaRerank::apply(const Config& config, const std::string& context, const s
         auto scored = s.cache_scores.find(key);
         if (scored != s.cache_scores.end()) order_scores = scored->second;
     }
-    if (options.scores && order_scores.size() != texts.size()) order.clear();  // ranked without them
     double model_ms = -1.0;  // the model ran (not the cache): its time, for the Profile page (issue #78)
     if (order.empty()) {
         try {
@@ -1828,25 +1941,27 @@ bool LayaRerank::apply(const Config& config, const std::string& context, const s
             // (options.slots off) go without.
             size_t slots_from = 0;
             while (slots_from + 1 < idx.size() && (fuzzy[slots_from] > 0.0 || corrected[slots_from])) ++slots_from;
+            const auto until = options.deadline.enabled ? options.deadline.expires_at
+                                                        : QueryDeadline::Clock::time_point::max();
             std::vector<float> p;
             if (hant) {
                 // Traditional (issue #62): the <zh-Hant> tag and the typed letters as text, shuangpin's as full
-                // pinyin (the model pinyin), jyutping's as typed, zhuyin's symbols (M); none for a table's code. A
-                // model without that format leaves the order.
+                // pinyin (the model pinyin), jyutping's as typed, zhuyin's symbols (M), Quick's code. A model
+                // without that format leaves the order.
                 if (!model->has_hant_choice()) return false;
-                const std::string typed = !options.slots ? std::string()
-                                          : !options.typed.text.empty()
-                                              ? options.typed.text
-                                              : letters_only(model_pinyin.empty() ? input : model_pinyin);
-                p = model->score_hant(ctx, typed, texts);
+                const std::string typed = !options.typed.text.empty() ? options.typed.text
+                                          : reads_pinyin
+                                              ? letters_only(model_pinyin.empty() ? input : model_pinyin)
+                                              : std::string();
+                p = model->score_hant(ctx, typed, texts, until);
             } else {
                 const std::vector<laya::Unit> units =
-                    options.slots ? pinyin_units(*model, result.entries[idx[slots_from]].candidate.syllables,
+                    reads_pinyin ? pinyin_units(*model, result.entries[idx[slots_from]].candidate.syllables,
                                                  model_pinyin.empty() ? input : model_pinyin)
                                   : std::vector<laya::Unit>();
-                p = model->score(ctx, texts, units);
+                p = model->score(ctx, texts, units, until);
             }
-            if (p.size() != texts.size()) return false;
+            if (p.size() != texts.size()) return false;  // stopped at options.deadline, too
             // ln P(candidate | the text before it) by the n-gram (bench sci_combo.py: added to
             // the choice logits, lam tuned on choice2 dev).
             const std::vector<double> ng =
@@ -1858,7 +1973,8 @@ bool LayaRerank::apply(const Config& config, const std::string& context, const s
                                      (sentences ? lc.sentence_score_weight * composed[i] : 0.0) +
                                      (ngram ? ngram_weight * ng[i] : 0.0);
                 mixed[i] = after_reading_penalty(score, fuzzy[i], corrected[i]) -
-                           (result.entries[idx[i]].candidate.off_space_tone ? tone_penalty : 0.0);
+                           (result.entries[idx[i]].candidate.off_space_tone ? tone_penalty : 0.0) -
+                           (unfinished[i] ? lc.unfinished_penalty : 0.0);
             }
             order.resize(p.size());
             std::iota(order.begin(), order.end(), size_t{0});
@@ -1874,10 +1990,8 @@ bool LayaRerank::apply(const Config& config, const std::string& context, const s
                 s.cache_scores.clear();
             }
             s.cache[key] = order;
-            if (options.scores) {
-                s.cache_scores[key] = mixed;
-                order_scores = std::move(mixed);
-            }
+            s.cache_scores[key] = mixed;
+            order_scores = std::move(mixed);
         } catch (const std::exception& e) {
             laya_log(L"inference failed: " + laya::utf8_to_wide(e.what()));
             return false;
@@ -1898,11 +2012,27 @@ bool LayaRerank::apply(const Config& config, const std::string& context, const s
             break;
         }
     }
+    // The word that would have been the pick but for laya.unfinished_penalty (国家): right behind the pick, on
+    // the page even when the engine's own order had it further down.
+    std::string held_back;
+    if (!unfinished[top]) {
+        const auto next = std::find_if(order.begin(), order.end(), [&](size_t k) { return unfinished[k]; });
+        if (next != order.end() && order_scores[*next] + lc.unfinished_penalty > order_scores[top]) {
+            held_back = texts[*next];
+        }
+    }
     size_t at = idx[0];
     if (top != 0) {
         at = place_word_pick(config, result.entries, idx[0], idx[top], any_exact ? options.spells_exactly : nullptr);
         std::lock_guard<std::mutex> lk(s.mu);
         ++s.stats.reordered;
+    }
+    if (!held_back.empty()) {
+        const auto behind = result.entries.begin() + static_cast<std::ptrdiff_t>(at) + 1;
+        const auto held = std::find_if(behind, result.entries.end(), [&](const CandidateEntry& entry) {
+            return entry.candidate.text == held_back && !entry.candidate.pinned;
+        });
+        if (held != result.entries.end()) std::rotate(behind, held, held + 1);
     }
     Candidate& recommended = result.entries[at].candidate;
     recommended.recommended = true;
@@ -2015,6 +2145,7 @@ bool LayaRerank::promote_model_sentence(const Config& config, const std::string&
     pick.code = from[best]->code;
     pick.input_code = from[best]->input_code;
     pick.syllables = from[best]->syllables;
+    pick.typed_ends = from[best]->typed_ends;
     if (!from[best]->set_slots.empty()) composed->set_units(*from[best], pick.text, &pick.syllables);
     pick.origin = CandidateOrigin::kComposed;
     pick.source = CandidateSource::kPinyin;

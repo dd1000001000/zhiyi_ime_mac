@@ -820,7 +820,7 @@ void test_next_words_end_at_every_switch() {
          [](World& w, std::uint32_t id) { dispatch_toggle_chinese(w.mgr(), id); }, true},
         {"menu: English", [](World& w, std::uint32_t id) { dispatch_set_chinese_mode(w.mgr(), id, false); },
          true},
-        {"language bar sync", [](World& w, std::uint32_t id) { w.mgr().sync_ascii_mode(id, true); }, true},
+        {"session manager: English", [](World& w, std::uint32_t id) { w.mgr().set_chinese_mode(id, false); }, true},
         {"Caps Lock sync", [](World& w, std::uint32_t id) { dispatch_sync_caps_lock(w.mgr(), id, true); },
          true},
         {"input mode: Wubi",

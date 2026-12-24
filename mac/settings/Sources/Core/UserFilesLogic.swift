@@ -14,7 +14,7 @@
 //            else Documents; the name <backup.file_prefix><YYYYMMDD-HHMM>.zhiyi-backup, " (2)" and
 //            so on when taken), the input method writes it into the staging area (under the fixed
 //            name StagingArea.exportSlotName), the file is moved there under the chosen name,
-//            "exported to <path>" with Show in Finder.
+//            "exported to <path>" with Show in Finder, and what is not in it (Windows 1.9.3).
 //   Import…  pick the file (NSOpenPanel, the last folder), copy it to the staging area, inspect it
 //            (version, time, size in the question), ask; then "back up first?" (Back Up First… is
 //            the export above, without the plugins, and a cancelled or failed export cancels the
@@ -173,12 +173,65 @@ enum UserFileMessages {
     /// An export the input method refused, or a file that could not be moved (its path in the text).
     static func exportFailure(_ error: Error) -> LocalText {
         switch error {
+        // ERROR_INVALID_DATA on Windows (dictionary_page.cc export_error_key).
+        case SettingsError.serverError(EILSEQ): return .key("backup.export_failed_data")
         case SettingsError.serverError, SettingsError.rejected, SettingsError.malformedReply: return .key("backup.export_failed")
         default: return .failure(ConfigModel.settingsErrorNonisolated(error))
         }
     }
 
-    /// Why a word list file was not imported (import_error_text).
+    /// What a backup or an import left out, a line for each reason (dictionary.js leftOut); nil when
+    /// that is nothing. A name is a path in the data folder ("skins\\mine"): shown with "/" here.
+    static func leftOut(_ problems: BackupProblems) -> LocalText? {
+        let reasons = [("broken", "backup.problem.broken"), ("bad_lines", "backup.problem.bad_lines"),
+                       ("in_use", "backup.problem.in_use"), ("too_large", "backup.problem.too_large"),
+                       ("no_room", "backup.problem.no_room"), ("not_written", "backup.problem.not_written")]
+        let lines: [LocalText] = reasons.compactMap { reason, key in
+            guard let names = problems[reason], !names.isEmpty else { return nil }
+            let shown = names.map { SchemeText.oneLine($0.replacingOccurrences(of: "\\", with: "/")) }
+            return .key(key, named: ["names": .byLanguage(chinese: .literal(shown.joined(separator: "、")),
+                                                          english: .literal(shown.joined(separator: ", ")))])
+        }
+        return lines.isEmpty ? nil : .lines(lines)
+    }
+
+    /// `message`, then what was left out under `key`; `message` alone when nothing was.
+    static func with(_ problems: BackupProblems, under key: String, _ message: LocalText) -> LocalText {
+        guard let lines = leftOut(problems) else { return message }
+        return .joined([message, .lines([.key(key), lines])], separator: "\n\n")
+    }
+
+    /// Why words of a file are left out, with an example of each reason, and the tables a Rime
+    /// dictionary names that were not found (left_out_text of settings/lists_view_model.cc); empty
+    /// when there is nothing to say.
+    static func leftOut(_ list: WordListInfo) -> [LocalText] {
+        func example(_ skip: WordListSkip) -> [String: LocalText] {
+            ["count": .literal(String(skip.count)), "example": .literal(SchemeText.oneLine(skip.example))]
+        }
+        var parts: [LocalText] = []
+        if !list.skips.isEmpty {
+            parts.append(SchemeText.bulleted(.key("wordlists.skips"), list.skips.map { skip in
+                .key("wordlists.skip_line", named: example(skip).merging(["reason": .key("wordlists.skip_" + skip.reason)]) { $1 })
+            }))
+        }
+        if list.unusedPinyin.count > 0 { parts.append(.key("wordlists.unused_pinyin", named: example(list.unusedPinyin))) }
+        if !list.missingTables.isEmpty {
+            parts.append(SchemeText.bulleted(.key("wordlists.missing_tables"), list.missingTables.map { .literal(SchemeText.oneLine($0)) }))
+        }
+        return parts
+    }
+
+    /// The file has no new word (word_list_nothing_new_text).
+    static func nothingNew(_ list: WordListInfo) -> LocalText {
+        if list.invalid == 0 && list.missingTables.isEmpty { return .key("wordlists.error_nothing_new") }
+        let head = LocalText.key("wordlists.error_none_usable", named: [
+            "read": .literal(String(list.read)), "existing": .literal(String(list.existing)), "invalid": .literal(String(list.invalid)),
+        ])
+        let parts = leftOut(list)
+        return parts.isEmpty ? head : .joined([head] + parts, separator: "\n\n")
+    }
+
+    /// Why a word list file was not imported (word_list_error_text).
     static func wordListImportFailure(_ error: Error) -> LocalText {
         guard let refusal = error as? WordListRefusal else {
             if case SettingsError.malformedReply = error { return .key("wordlists.error_failed") }
@@ -193,10 +246,12 @@ enum UserFileMessages {
         case WordListOps.errorStorage: return .key("wordlists.error_storage")
         case WordListOps.errorExtension: return .key("wordlists.error_extension")
         case WordListOps.errorFormat: return .key("wordlists.error_format")
-        case WordListOps.errorNoWords: return .key("wordlists.error_no_words")
+        case WordListOps.errorNoWords:
+            let parts = leftOut(refusal.list)
+            return parts.isEmpty ? .key("wordlists.error_no_words") : .joined([.key("wordlists.error_no_words")] + parts, separator: "\n\n")
         case WordListOps.errorNoPinyin: return .key("wordlists.error_no_pinyin")
         case WordListOps.errorTooLarge: return .key("wordlists.error_too_large")
-        case WordListOps.errorNothingNew: return .key("wordlists.error_nothing_new")
+        case WordListOps.errorNothingNew: return nothingNew(refusal.list)
         case Int(ENOENT): return .key("wordlists.error_open")  // ERROR_OPEN_FAILED on Windows
         default: return .key("wordlists.error_failed")
         }
@@ -282,7 +337,11 @@ final class BackupController: ObservableObject {
         case confirmImport(LocalText)
         /// Back up the current data first? (Back Up First… / Import Without Backup / Cancel)
         case backupFirst
-        case exported(path: String)
+        /// Back Up First… was done, but this computer's backup lacks something: import anyway?
+        /// (backup.backup_left_out)
+        case backupLeftOut(LocalText)
+        /// The backup is at `path`; what is not in it, by reason.
+        case exported(path: String, leftOut: BackupProblems = [:])
         case imported
         /// The imported settings show translations whose language packs are not here: go to the
         /// Learning page? (backup.packs_missing)
@@ -382,13 +441,13 @@ final class BackupController: ObservableObject {
         busy = true
         defer { busy = false }
         switch await exportFile(to: destination, withPlugins: exportsPlugins) {
-        case .done: prompt = .exported(path: destination.path)
+        case let .done(problems): prompt = .exported(path: destination.path, leftOut: problems)
         case .cancelled: prompt = nil
         case let .failed(text): prompt = .failed(text)
         }
     }
 
-    private enum Outcome { case done, cancelled, failed(LocalText) }
+    private enum Outcome { case done(BackupProblems), cancelled, failed(LocalText) }
 
     /// The export itself (Export…, and Back Up First… of an import, which never takes the plugins).
     private func exportFile(to destination: URL, withPlugins: Bool) async -> Outcome {
@@ -410,11 +469,11 @@ final class BackupController: ObservableObject {
             return .failed(UserFileMessages.exportFailure(error))
         }
         do {
-            _ = try await requester.exportBackup(path: slot.path,
-                                                 components: withPlugins ? BackupOps.portableComponents : BackupOps.withoutPlugins,
-                                                 timeout: withPlugins && largeExport ? max(timeout, BackupOps.largeTimeout) : timeout)
+            let result = try await requester.exportBackup(
+                path: slot.path, components: withPlugins ? BackupOps.portableComponents : BackupOps.withoutPlugins,
+                timeout: withPlugins && largeExport ? max(timeout, BackupOps.largeTimeout) : timeout)
             try await detachedWork { try staging.deliver(slot, to: destination) }
-            return .done
+            return .done(result.problems)
         } catch {
             staging.discard(slot)
             return error is CancellationError ? .cancelled : .failed(UserFileMessages.exportFailure(error))
@@ -470,14 +529,19 @@ final class BackupController: ObservableObject {
         await performImport()
     }
 
-    /// Back Up First…: export to `destination`, then import; a failed export cancels the import.
+    /// Back Up First…: export to `destination`, then import; a failed export cancels the import, one
+    /// that left something out asks first (Import is `importWithoutBackup`).
     func backUpFirst(to destination: URL) async {
         guard !busy, pending != nil else { return }
         busy = true
         defer { busy = false }
         switch await exportFile(to: destination, withPlugins: false) {
-        case .done:
-            await performImport()
+        case let .done(problems):
+            if let lines = UserFileMessages.leftOut(problems) {
+                prompt = .backupLeftOut(.joined([.key("backup.backup_left_out"), lines], separator: "\n\n"))
+            } else {
+                await performImport()
+            }
         case .cancelled:
             discardPending()
             prompt = nil
@@ -515,17 +579,21 @@ final class BackupController: ObservableObject {
     }
 
     /// "imported" (dictionary.js imported): items this computer had under the same name were kept;
-    /// plugins wait to be allowed here; macOS: the ones that cannot start on a Mac are named.
+    /// plugins wait to be allowed here; macOS: the ones that cannot start on a Mac are named; then
+    /// what was not imported.
     static func importedMessage(_ result: BackupImportResult, notForMac: [String]) -> LocalText {
         let done: LocalText = result.skippedCount > 0
             ? .key("backup.imported_skipped", named: ["count": .literal(String(result.skippedCount))])
             : .key("backup.imported")
-        guard result.plugins else { return done }
+        func whole(_ message: LocalText) -> LocalText {
+            UserFileMessages.with(result.problems, under: "backup.import_left_out", message)
+        }
+        guard result.plugins else { return whole(done) }
         var notes: [LocalText] = [.key("backup.plugins_reconsent")]
         if !notForMac.isEmpty {
             notes.append(.key("mac.backup.plugins_not_mac", named: ["names": .literal(notForMac.joined(separator: "、"))]))
         }
-        return .joined([done, .joined(notes, separator: " ")], separator: "\n\n")
+        return whole(.joined([done, .joined(notes, separator: " ")], separator: "\n\n"))
     }
 
     /// OK of "the backup was imported": translations need their language packs on this computer
@@ -725,7 +793,19 @@ final class WordListsController: ObservableObject {
         let staging = self.staging
         let item: StagingArea.Item
         do {
-            item = try await detachedWork { try staging.stage(copyOf: source) }
+            item = try await detachedWork {
+                let item = try staging.stage(copyOf: source)
+                do {
+                    try RimeTables.stage(namedBy: source, beside: item)  // the dictionaries it names
+                } catch {
+                    staging.discard(item)
+                    throw error
+                }
+                return item
+            }
+        } catch let refusal as WordListRefusal {
+            prompt = .failed(UserFileMessages.wordListImportFailure(refusal))
+            return
         } catch {
             prompt = .failed(.failure(ConfigModel.settingsErrorNonisolated(error)))
             return
@@ -734,7 +814,7 @@ final class WordListsController: ObservableObject {
             let list = try await requester.previewWordList(path: item.path)
             if list.added == 0 {
                 staging.discard(item)
-                prompt = .notice(.key("wordlists.error_nothing_new"))
+                prompt = .notice(UserFileMessages.nothingNew(list))
                 return
             }
             pending = item
@@ -762,11 +842,13 @@ final class WordListsController: ObservableObject {
         case "english_text": format = "wordlists.format_english_text"
         default: format = "wordlists.format_pinyin_text"
         }
-        return .key("wordlists.preview", named: [
-            "name": .literal(list.name), "format": .key(format), "read": .literal(String(list.read)),
+        let question = LocalText.key("wordlists.preview", named: [
+            "name": .literal(SchemeText.oneLine(list.name)), "format": .key(format), "read": .literal(String(list.read)),
             "added": .literal(String(list.added)), "existing": .literal(String(list.existing)),
             "invalid": .literal(String(list.invalid)), "typing": typing,
         ])
+        let parts = UserFileMessages.leftOut(list)
+        return parts.isEmpty ? question : .joined([question] + parts, separator: "\n\n")
     }
 
     /// The preview question answered yes.
@@ -865,7 +947,8 @@ final class WordListsController: ObservableObject {
 
     /// The question answered Add: a box at a time, as Add words does. What My words or the system
     /// dictionary has already is left out; a box with nothing new counts as skipped; any other
-    /// error stops it there.
+    /// error stops it there. The words are typed once the last one is in: every box says that more
+    /// follows, and the list read afterwards puts them to use.
     func confirmMyWordsImport() async {
         guard !busy, let pending = pendingMyWords else { return }
         busy = true
@@ -876,7 +959,7 @@ final class WordListsController: ObservableObject {
         var failure: Error?
         for box in pending.boxes {
             do {
-                let lines = try await requester.addWords(box)
+                let lines = try await requester.addWords(box, more: true)
                 for line in lines { if line.status == "added" { added += 1 } else { skipped += 1 } }
             } catch {
                 if (error as? WordListRefusal)?.code == WordListOps.errorNothingNew {
@@ -943,6 +1026,8 @@ final class UserFiles {
     /// The Profile page (Core/ProfileController.swift): profile_stats.json of the same data folder;
     /// the made-up year with the fake backend.
     let profile: ProfileController
+    /// The Playground page (Core/PlaygroundLogic.swift): zhiyi-mcp and the changes AI made.
+    let playground: PlaygroundController
 
     /// `phraseFolder` nil: a requester that can say where the data is (the control socket) is
     /// asked; any other (the fake backend) gets a folder of its own, never the user's.
@@ -953,7 +1038,7 @@ final class UserFiles {
          updates: UpdateController? = nil, guide: GuideController? = nil, diagnostics: DiagnosticsController? = nil,
          trials: ModelTrials = .none, skinTool: (any HelperTool)? = nil, schemeTool: (any HelperTool)? = nil,
          inputData: (@Sendable () -> InputDataAvailability)? = nil, tableTool: (any HelperTool)? = nil,
-         zhuyinLayouts: URL? = nil) {
+         zhuyinLayouts: URL? = nil, mcpProgram: String? = nil) {
         self.staging = staging
         self.guide = guide ?? GuideController()
         self.diagnostics = diagnostics ?? DiagnosticsController()
@@ -998,6 +1083,7 @@ final class UserFiles {
             await schemes.load()
             await models.refresh()
         }
+        playground = PlaygroundController(requester: requester, model: model, program: mcpProgram)
         if phraseFolder == nil && asked == nil {
             profile = ProfileController.sample()
         } else {

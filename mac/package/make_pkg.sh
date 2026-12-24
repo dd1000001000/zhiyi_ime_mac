@@ -23,8 +23,8 @@
 #                     llama-server as <bundle id>.llama-server, zhiyi-asr-worker as
 #                     <bundle id>.asr-worker, zhiyi-plugin-guard as <bundle id>.plugin-guard,
 #                     zhiyi-skin as <bundle id>.skin-tool, zhiyi-scheme as
-#                     <bundle id>.scheme-tool, zhiyi-table as <bundle id>.table-tool, ONNX
-#                     Runtime as <bundle id>.onnxruntime (with or without --resign each must carry
+#                     <bundle id>.scheme-tool, zhiyi-table as <bundle id>.table-tool,
+#                     zhiyi-mcp as <bundle id>.mcp, ONNX Runtime as <bundle id>.onnxruntime (with or without --resign each must carry
 #                     its identifier). build_app.sh already did that; this is for packaging an app
 #                     with another identity. Without it the app is packaged as it is.
 #   --installer-identity NAME
@@ -54,7 +54,9 @@
 # translator, of the voice models and of the Traditional n-gram always; ONNX Runtime's and llama.cpp's when LAYA_ORT_DIR and
 # ZHIYI_LLAMA_DIR say where theirs are, otherwise they are only required not to be empty),
 # a voice app that lacks a part of voice input, an executable that links an audio framework without
-# them, an executable that runs model plugins without Contents/Helpers/zhiyi-plugin-guard, code
+# them, an executable that runs model plugins without Contents/Helpers/zhiyi-plugin-guard, an app with
+# zhiyi-mcp whose data folder lacks what the input method answers it from or has other files than these
+# sources (mcp_checks.sh), a program made for the tests, code
 # without the hardened runtime or with other entitlements than signing.sh gives it, debug symbols
 # that are not those of the binaries, and in the release channel no SOURCE_URL, no debug symbols or an
 # app without all of the Traditional Chinese data (data_checks.sh zy_app_hant_missing; a developer
@@ -76,6 +78,8 @@ set -euo pipefail
 . "$PKG_DIR/signing.sh"
 # shellcheck source=data_checks.sh
 . "$PKG_DIR/data_checks.sh"
+# shellcheck source=mcp_checks.sh
+. "$PKG_DIR/mcp_checks.sh"
 zy_codesign=/usr/bin/codesign
 
 APP=
@@ -203,7 +207,8 @@ echo "  to     $INSTALL_DIR (on the target machine)"
 # Nested code that the search for bundles and dylibs below does not find, or would sign without its
 # identifier: the programs in Contents/Helpers (the offline translator's llama-server, the model
 # plugins' zhiyi-plugin-guard, voice input's zhiyi-asr-worker, user skins' zhiyi-skin, input
-# schemes' zhiyi-scheme and the shape-code tables' zhiyi-table: plain executables) and ONNX Runtime.
+# schemes' zhiyi-scheme, the shape-code tables' zhiyi-table and the AI apps' zhiyi-mcp: plain
+# executables) and ONNX Runtime.
 # "<path>:<identifier>:<mode>".
 APP_COPY="$PAYLOAD/$APP_NAME"
 named_code=("Contents/Frameworks/libonnxruntime.dylib:$BUNDLE_ID.onnxruntime:644"
@@ -212,6 +217,7 @@ named_code=("Contents/Frameworks/libonnxruntime.dylib:$BUNDLE_ID.onnxruntime:644
     "Contents/Helpers/zhiyi-skin:$BUNDLE_ID.skin-tool:755"
     "Contents/Helpers/zhiyi-scheme:$BUNDLE_ID.scheme-tool:755"
     "Contents/Helpers/zhiyi-table:$BUNDLE_ID.table-tool:755"
+    "Contents/Helpers/zhiyi-mcp:$BUNDLE_ID.mcp:755"
     "Contents/Helpers/zhiyi-asr-worker:$BUNDLE_ID.asr-worker:755")
 if [ "$RESIGN" = 1 ]; then
     identity=${SIGN_IDENTITY:--}
@@ -255,6 +261,13 @@ if /usr/bin/strings -a "$APP_COPY/Contents/MacOS/$PRODUCT_NAME" 2>/dev/null |
     /usr/bin/grep -F -- "../Helpers/zhiyi-plugin-guard" >/dev/null; then
     [ -e "$APP_COPY/Contents/Helpers/zhiyi-plugin-guard" ] ||
         die "the app has no Contents/Helpers/zhiyi-plugin-guard: model plugins could not run"
+fi
+# zhiyi-mcp only passes questions on: without these files the input method answers none of them.
+said=$(zy_find_test_programs "$APP_COPY") ||
+    die "the app holds a program that must not ship: $(printf '%s' "$said" | /usr/bin/tr '\n' ';')"
+if [ -e "$APP_COPY/Contents/Helpers/zhiyi-mcp" ]; then
+    said=$(zy_mcp_data_wrong "$REPO_ROOT" "$APP_COPY/Contents/Resources/$DATA_SUBDIR") ||
+        die "the data folder of the app: $(printf '%s' "$said" | /usr/bin/tr '\n' ';') (settings by AI apps need it; build the app again)"
 fi
 said=$(zy_check_signing "$APP_COPY") || die "signature: $said (build_app.sh signs it, --resign too)"
 echo "  hardened runtime: the app and every program in it"

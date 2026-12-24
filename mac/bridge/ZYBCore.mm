@@ -170,8 +170,10 @@ bool Core::start(const StartParams& params, StartFailure* failure) {
     store_.set_skin_image_check(check_skin_images);
     // skin_light / skin_dark follow the system appearance (server_app.cc: Windows' app mode). Read
     // on the writer's thread when it applies settings, and on any thread by appearance_changed.
-    store_.set_skin_light_mode(params.light_mode_for_testing ? params.light_mode_for_testing
-                                                             : SkinLoader::LightMode(system_appearance_is_light));
+    const SkinLoader::LightMode light_mode = params.light_mode_for_testing
+                                                 ? params.light_mode_for_testing
+                                                 : SkinLoader::LightMode(system_appearance_is_light);
+    store_.set_skin_light_mode(light_mode);
     if (!store_.initialize(cxxime::data_path("default.json"), cxxime::user_data_path("default.json"),
                            cxxime::data_path("themes.json"), &initial_config, &config_error,
                            &config_failure) ||
@@ -279,9 +281,8 @@ bool Core::start(const StartParams& params, StartFailure* failure) {
             // plugin now, not at the next key.
             plugins_->set_context_caps(config->context);
             if (plugins_->configure(config->plugins)) mgr_.plugins_reconfigured();
-            // The aux codes of the methods ticked now (server_app.cc 1.9.0, aux_code_wanted).
-            const AuxCodeWanted aux = aux_code_wanted(*config);
-            aux_codes_.update_config(aux.aux_code, aux.aux_code_show, aux.scheme);
+            // The aux codes of the methods ticked now, a table for each scheme (server_app.cc).
+            aux_codes_.update_config(aux_schemes_in_use(*config));
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 runtime_json_ = json;
@@ -306,6 +307,9 @@ bool Core::start(const StartParams& params, StartFailure* failure) {
     }
 
     start_plugin_admin();
+    // Set before the control server starts: McpService tells the settings program through it.
+    input_state_notification_ = params.input_state_notification;
+    start_mcp(light_mode);
 
     // The control server (ServerApp starts it after the writer, before the patch handler). With
     // runs_background_workers and a channel only; a failure is logged and the engine goes on.
@@ -321,7 +325,6 @@ bool Core::start(const StartParams& params, StartFailure* failure) {
     // tick; off the key path, on the writer's thread) and the window told by a distributed
     // notification with no payload. Only while the settings program listens (a subscriber of the
     // control server), as the Windows server asks settings_window_open.
-    input_state_notification_ = params.input_state_notification;
     input_state_hook_ = params.input_state_saved_for_testing;
     mgr_.set_input_switch_handler([this]() {
         if (!control_running() || control_.subscriber_count() == 0) return;
@@ -373,8 +376,7 @@ bool Core::start(const StartParams& params, StartFailure* failure) {
         {
             // As ServerApp starts it. The settings in force: the writer may have applied since.
             const std::shared_ptr<const cxxime::Config> current = this->config();
-            const AuxCodeWanted aux = aux_code_wanted(*current);
-            aux_codes_.start(aux.aux_code, aux.aux_code_show, aux.scheme);
+            aux_codes_.start(aux_schemes_in_use(*current));
             aux_codes_started_ = true;
         }
         maintenance_.start();
@@ -427,7 +429,10 @@ void Core::exit_sequence() {
     // First: no control request may run while the rest is taken down. stop() waits for the
     // handlers that run; they use the SessionManager and the settings writer, both running still
     // (a backup import or a mutation waits for the writer, which is stopped last).
-    exit_step("control", [&] { stop_control_server(); });
+    exit_step("control", [&] {
+        if (mcp_) mcp_->stop();  // a request that reads a plugin's folder gives up
+        stop_control_server();
+    });
     // Model plugins next: every request waiting for one ends at once, so neither voice input, the
     // translator nor a worker joined below waits for a plugin's answer. Not destroyed here.
     exit_step("plugins", [&] {
@@ -530,15 +535,18 @@ void Core::input_state_switched() {
         ensure_user_dir();
         if (!mgr_.save_input_state()) log_error("input_state save failed");
     }
-    if (!input_state_notification_.empty()) {
-        // No payload: the settings program reads input_state.json and the settings again.
-        [[NSDistributedNotificationCenter defaultCenter]
-            postNotificationName:ns_from_utf8(input_state_notification_)
-                          object:nil
-                        userInfo:nil
-              deliverImmediately:YES];
-    }
+    post_input_state_notification();
     if (input_state_hook_) input_state_hook_();
+}
+
+void Core::post_input_state_notification() {
+    if (input_state_notification_.empty()) return;
+    // No payload: the settings program reads input_state.json and the settings again.
+    [[NSDistributedNotificationCenter defaultCenter]
+        postNotificationName:ns_from_utf8(input_state_notification_)
+                      object:nil
+                    userInfo:nil
+          deliverImmediately:YES];
 }
 
 // One step of the exit sequence; a test sees its name as it begins (StartParams::exit_step_hook).

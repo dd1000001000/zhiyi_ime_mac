@@ -27,7 +27,7 @@ enum DataFolderSocket {
         return Taken(peer: peer, type: frame.type, object: object, text: frame.text)
     }
 
-    static func answer(_ taken: Taken, _ json: String, type: UInt16 = 15) async {
+    static func answer(_ taken: Taken, _ json: String, type: UInt16 = 101) async {
         await taken.peer.write(TestFrame.bytes(type: type, payload: Array(json.utf8)))
         taken.peer.close()
     }
@@ -39,7 +39,7 @@ enum DataFolderSocket {
             TestKit.fail("no \(operation) request")
             return nil
         }
-        TestKit.expectEqual(taken.type, 14, "a data folder request")
+        TestKit.expectEqual(taken.type, 100, "a data folder request")
         TestKit.expectEqual(taken.object["operation"] as? String, operation, taken.text)
         await answer(taken, json)
         return taken
@@ -271,14 +271,14 @@ func registerDataFolderTests() {
         TestKit.expectEqual(card.components(separatedBy: "directoryURL").count, 2, "and nowhere else")
     }
 
-    TestKit.test("data folder: the requests are the JSON the input method reads, as message type 14") {
+    TestKit.test("data folder: the requests are the JSON the input method reads, as message type 100") {
         guard let session = DataFolderSocket.session() else { return }
         defer { session.close() }
         let client = session.client
 
         let query = Task { try await client.query() }
         guard let q = await DataFolderSocket.take(session.server) else { return TestKit.fail("no query") }
-        TestKit.expectEqual(q.type, 14)
+        TestKit.expectEqual(q.type, 100)
         TestKit.expect(DataFolderSocket.same(q.object, ["operation": "query"]), q.text)
         await DataFolderSocket.answer(q, DataFolderSocket.query())
         _ = try? await query.value
@@ -318,7 +318,7 @@ func registerDataFolderTests() {
         let client = session.client
 
         let query = Task { try await client.query() }
-        let last = #"{"id":3,"state":"done","mode":"replace","from":"/a/ZhiyiDev/","to":"/b/ZhiyiDev/","error":"","total_bytes":5000000000,"copied_bytes":4999999999,"left":2}"#
+        let last = #"{"id":3,"state":"done","mode":"replace","from":"/a/ZhiyiDev/","to":"/b/ZhiyiDev/","error":"","total_bytes":5000000000,"copied_bytes":4999999999,"left":2,"other":["/a/ZhiyiDev/","/a/ZhiyiDev/local/"]}"#
         await DataFolderSocket.serve(session.server, "query",
             #"{"operation":"query","succeeded":true,"path":"/b/ZhiyiDev/","default_path":"/d/ZhiyiDev/","is_default":false,"movable":true,"pointed_path":"/b/ZhiyiDev/","pointer_unavailable":true,"size_bytes":4294967296,"last_move":\#(last)}"#)
         var expected = DataFolderInfo()
@@ -330,7 +330,8 @@ func registerDataFolderTests() {
         expected.pointerUnavailable = true
         expected.sizeBytes = 4_294_967_296
         expected.lastMove = DataFolderMoveStatus(id: 3, state: .done, mode: "replace", from: "/a/ZhiyiDev/", to: "/b/ZhiyiDev/",
-                                                 error: "", totalBytes: 5_000_000_000, copiedBytes: 4_999_999_999, left: 2)
+                                                 error: "", totalBytes: 5_000_000_000, copiedBytes: 4_999_999_999, left: 2,
+                                                 other: ["/a/ZhiyiDev/", "/a/ZhiyiDev/local/"])
         TestKit.expectEqual(try? await query.value, expected)
 
         let check = Task { try await client.check(folder: "/Volumes/Data/Zhiyi") }
@@ -424,8 +425,9 @@ func registerDataFolderTests() {
             ("removable_volume", ErrorMessage(key: "mac.general.data_removable")),
             ("network_volume", ErrorMessage(key: "mac.general.data_removable")),
             ("temporary_folder", ErrorMessage(key: "mac.general.data_temporary")),
-            ("target_not_folder", ErrorMessage(key: "mac.general.data_not_empty", args: ["/V/ZhiyiDev/"])),
+            ("target_not_folder", ErrorMessage(key: "mac.general.data_not_folder", args: ["/V/ZhiyiDev/"])),
             ("target_not_empty", ErrorMessage(key: "mac.general.data_not_empty", args: ["/V/ZhiyiDev/"])),
+            ("linked_data", ErrorMessage(key: "mac.general.data_linked", args: ["/V/ZhiyiDev/"])),
             ("not_writable", ErrorMessage(key: "general.data_not_writable")),
             ("no_space", ErrorMessage(key: "general.data_no_space", args: ["4"])),
             ("not_a_folder", ErrorMessage(key: "mac.error.no_such_file", args: ["/V/ZhiyiDev/"])),
@@ -498,6 +500,41 @@ func registerDataFolderTests() {
         TestKit.expect(flow.canChange, "can be changed again")
     }
 
+    TestKit.test("data folder: what is said after a move (left, and files that are not Zhiyi's)") {
+        func said(_ left: UInt64, _ other: [String]) -> [ErrorMessage] {
+            DataFolderText.finished(DataFolderMoveStatus(id: 1, state: .done, left: left, other: other))
+        }
+        let left = ErrorMessage(key: "general.data_left", args: ["2"])
+        let others = ErrorMessage(key: "general.data_other", args: ["/a/ZhiyiDev/\n/b/ZhiyiDev/"])
+        TestKit.expectEqual(said(0, []), [])
+        TestKit.expectEqual(said(2, []), [left])
+        TestKit.expectEqual(said(0, ["/a/ZhiyiDev/", "/b/ZhiyiDev/"]), [ErrorMessage(key: "general.data_moved"), others])
+        TestKit.expectEqual(said(2, ["/a/ZhiyiDev/", "/b/ZhiyiDev/"]), [left, others])
+        // The card puts an empty line between them.
+        let card = readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/DataFolderCard.swift")
+        TestKit.expect(card.contains(#"flow.notices.map { text.format($0.key, $0.args) }.joined(separator: "\n\n")"#))
+    }
+
+    TestKit.test("data folder flow: a move that left other files says where, and is no problem") {
+        guard let session = DataFolderSocket.session() else { return }
+        defer { session.close() }
+        let flow = DataFolderFlow(client: session.client, pollInterval: 0.02, pause: DataFolderSocket.pause)
+        let refresh = Task { await flow.refresh() }
+        await DataFolderSocket.serve(session.server, "query", DataFolderSocket.query())
+        await refresh.value
+        let choose = Task { await flow.choose(folder: "/Volumes/Data/Zhiyi") }
+        await DataFolderSocket.serve(session.server, "check", DataFolderSocket.check(ok: true))
+        await choose.value
+        let confirm = Task { await flow.confirm() }
+        await DataFolderSocket.serve(session.server, "move", #"{"operation":"move","succeeded":true,"accepted":true,"move_id":21,"target":"x"}"#)
+        await DataFolderSocket.serve(session.server, "query",
+                                     DataFolderSocket.query(lastMove: #"{"id":21,"state":"done","left":0,"other":["/a/ZhiyiDev/"]}"#))
+        await confirm.value
+        TestKit.expectEqual(flow.notices, [ErrorMessage(key: "general.data_moved"),
+                                           ErrorMessage(key: "general.data_other", args: ["/a/ZhiyiDev/"])])
+        TestKit.expect(!flow.noticeIsProblem)
+    }
+
     TestKit.test("data folder flow: data already there asks use or replace; old files left and failures are said") {
         guard let session = DataFolderSocket.session() else { return }
         defer { session.close() }
@@ -526,6 +563,8 @@ func registerDataFolderTests() {
             await confirm.value
             TestKit.expectEqual(flow.phase, .idle)
             TestKit.expectEqual(flow.notice, notice, mode.rawValue)
+            TestKit.expectEqual(flow.notices.count, 1, "no \"other\" in the answer: nothing more is said")
+            TestKit.expect(flow.noticeIsProblem)
         }
 
         // Cancel at the mode question and at the confirmation: nothing is sent.

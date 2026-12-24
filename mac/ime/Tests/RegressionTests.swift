@@ -57,6 +57,163 @@ func registerFixTests() {
         T.expectEqual(r.client.markedHistory.count, marks, "the marked text is not set again")
     }
 
+    // MARK: A key in the middle of a question to the application
+
+    let questions: [(String, FakeTextClient.Question)] = [
+        ("marked range", .markedRange), ("selection", .selectedRange), ("text", .text),
+        ("rectangle", .lineRect),
+    ]
+    let ownCalls: [(String, @MainActor (Rig) -> Void)] = [
+        ("refresh", { $0.session.candidatesDidChange?() }),
+        ("watch", { $0.look(1) }),
+        ("two looks", { $0.look(2) }),
+    ]
+    for (asked, question) in questions {
+        for (call, run) in ownCalls {
+            T.test("fix overtaken: a letter typed while a \(call) asks for the \(asked) goes on") {
+                let r = Rig(text: "abc", model: true)
+                r.type("nih")
+                r.client.whileAsked = (question, { [unowned r] in r.type("a") })
+                run(r)
+                r.client.whileAsked = nil
+                T.expect(r.client.insertedTexts.isEmpty, "no letters are put into the text")
+                T.expect(r.adapter.isComposing)
+                let before = r.client.markedString ?? ""
+                r.type("o")
+                T.expect(r.client.insertedTexts.isEmpty)
+                T.expect((r.client.markedString ?? "").count > before.count, "one composition")
+                T.expect(r.window.isVisible)
+            }
+            T.test("fix overtaken: Return typed while a \(call) asks for the \(asked) ends it") {
+                let r = Rig(text: "abc", model: true)
+                r.type("nih")
+                r.client.whileAsked = (question, { [unowned r] in r.key(KC.returnKey) })
+                run(r)
+                let ended = r.client.whileAsked == nil
+                r.client.whileAsked = nil
+                if !ended { r.key(KC.returnKey) }
+                T.expectEqual(r.client.insertedTexts.count, 1, "committed once")
+                T.expect(!r.adapter.isComposing && !r.client.hasMarkedText)
+                T.expect(!r.window.isVisible, "no window is left behind")
+            }
+        }
+    }
+
+    T.test("fix overtaken: a refresh that comes in the middle of a key is taken after it") {
+        let r = Rig(model: true)
+        r.type("ni")
+        r.session.forgetCalls()
+        r.client.whileAsked = (.markedRange, { [unowned r] in
+            r.session.candidatesDidChange?()
+            T.expect(!r.session.has(.refreshCandidates), "not in the middle")
+        })
+        r.type("h")
+        T.expect(r.session.has(.refreshCandidates))
+        T.expect(r.adapter.isComposing && r.client.insertedTexts.isEmpty)
+    }
+
+    T.test("fix overtaken: a letter typed while the one before is being marked") {
+        let r = Rig(text: "abc", model: true)
+        r.type("n")
+        var nested = false
+        r.client.onSetMarkedText = { [unowned r] _ in
+            if nested { return }
+            nested = true
+            r.type("h")
+        }
+        r.type("i")
+        r.client.onSetMarkedText = nil
+        r.type("a")
+        T.expect(r.client.insertedTexts.isEmpty)
+        r.key(KC.returnKey)
+        T.expectEqual(r.client.insertedTexts.count, 1)
+        T.expect(!r.window.isVisible)
+    }
+
+    T.test("fix overtaken: leaving while the text is being marked loses nothing") {
+        let r = Rig(text: "abc", model: true)
+        r.activate()
+        r.client.onSetMarkedText = { [unowned r] _ in r.adapter.systemDidChange(.spaceChanged) }
+        r.type("n")
+        r.client.onSetMarkedText = nil
+        T.expect(r.adapter.isComposing, "the marked text is still this adapter's")
+        T.expect(!r.window.isVisible, "the user is elsewhere")
+        r.commitComposition()
+        T.expect(!r.client.hasMarkedText)
+        T.expect(!r.window.isVisible)
+    }
+
+    /// Runs `act` once, in the middle of the next setMarkedText or insertText.
+    func whileMarking(_ r: Rig, _ act: @escaping @MainActor (Rig) -> Void) {
+        r.client.onSetMarkedText = { [unowned r] _ in r.client.onSetMarkedText = nil; act(r) }
+    }
+    func whileInserting(_ r: Rig, _ act: @escaping @MainActor (Rig) -> Void) {
+        r.client.onInsertText = { [unowned r] _ in r.client.onInsertText = nil; act(r) }
+    }
+    let endings: [(String, @MainActor (Rig) -> Void)] = [
+        ("deactivation", { $0.deactivate() }), ("commitComposition", { $0.commitComposition() }),
+        ("cancelComposition", { $0.cancelComposition() }), ("Backspace", { $0.key(KC.delete) }),
+    ]
+    for (name, end) in endings {
+        T.test("fix overtaken: \(name) while the first letter is being marked ends it") {
+            let r = Rig(text: "abc", model: true)
+            r.activate()
+            whileMarking(r, end)
+            r.type("n")
+            T.expect(!r.client.hasMarkedText && !r.adapter.isComposing)
+            T.expect(!r.window.isVisible)
+        }
+    }
+
+    T.test("fix overtaken: leaving while the first letter asks leaves no window") {
+        for (_, question) in questions {
+            let r = Rig(text: "abc", model: true)
+            r.activate()
+            r.world.settings.contextReadUnits = 64
+            r.client.whileAsked = (question, { [unowned r] in r.deactivate() })
+            r.type("n")
+            T.expect(!r.window.isVisible, "\(question)")
+        }
+    }
+
+    let commits: [(String, @MainActor (Rig) -> Void)] = [
+        ("Space", { $0.key(KC.space) }), ("Return", { $0.key(KC.returnKey) }),
+        ("commitComposition", { $0.commitComposition() }),
+    ]
+    for (name, commit) in commits {
+        T.test("fix overtaken: a letter typed while \(name) inserts begins the next word") {
+            let r = Rig(text: "abc", model: true)
+            r.type("ni")
+            whileInserting(r) { $0.type("h") }
+            commit(r)
+            T.expect(r.adapter.isComposing && r.window.isVisible)
+            T.expectEqual(r.client.markedString, r.session.model?.buffer)
+            T.expectEqual(r.client.insertedTexts.count, 1)
+            T.expect(r.key(KC.digit1), "a digit picks a candidate")
+            T.expect(!r.client.hasMarkedText)
+        }
+    }
+
+    T.test("fix overtaken: leaving while a commit is inserted loses nothing") {
+        let r = Rig(text: "abc", model: true)
+        r.type("ni")
+        whileInserting(r) { $0.adapter.systemDidChange(.spaceChanged) }
+        r.commitComposition()
+        T.expect(!r.adapter.isComposing && !r.client.hasMarkedText && !r.window.isVisible)
+        T.expectEqual(r.client.insertedTexts.count, 1)
+    }
+
+    T.test("fix overtaken: a language switched while the window is placed is not undone") {
+        let r = Rig(text: "abc", model: true)
+        r.type("n")
+        r.client.whileAsked = (.lineRect, { [unowned r] in
+            r.flagsChanged(KC.shift, Flags.shiftDown)
+            r.flagsChanged(KC.shift, [])
+        })
+        r.type("i")
+        T.expectEqual(r.adapter.lastImeStatus?.chineseMode, r.session.model?.ime.chineseMode)
+    }
+
     // MARK: Command and a pending tap
 
     T.test("fix tap: Shift, Command down, Command up, Shift up is not a tap") {

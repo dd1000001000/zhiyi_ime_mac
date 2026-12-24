@@ -44,7 +44,10 @@ target_compile_options(zhiyi_bridge_control_test PRIVATE -Wall -Wextra -Werror
                        -Wno-unused-lambda-capture -Wno-unused-parameter
                        -Wno-missing-field-initializers)
 # What the bridge was built with (laya_model_built, the log when the settings need the model).
-target_compile_definitions(zhiyi_bridge_control_test PRIVATE ZYB_TEST_EXPECT_LAYA=$<BOOL:${ZHIYI_LAYA}>)
+target_compile_definitions(zhiyi_bridge_control_test PRIVATE ZYB_TEST_EXPECT_LAYA=$<BOOL:${ZHIYI_LAYA}>
+                           ZHIYI_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+                           ZHIYI_MCP_PROGRAM="$<TARGET_FILE:zhiyi-mcp-for-tests>")
+add_dependencies(zhiyi_bridge_control_test zhiyi-mcp-for-tests)
 add_test(NAME zhiyi_bridge_control_test COMMAND zhiyi_bridge_control_test)
 set_tests_properties(zhiyi_bridge_control_test PROPERTIES
     FIXTURES_REQUIRED mac_core_data
@@ -75,7 +78,8 @@ set_tests_properties(zhiyi_bridge_skin_test PROPERTIES
 
 # zhiyi_bridge_data_move_test: moving the user data folder (ZYBDataMove.mm, ZYBService.mm) over the
 # real engine and the real control socket: the pointer per channel and its fallback, every refusal,
-# a move in each mode, failures that must leave the old data in use, -stop during a copy. All in a
+# a move in each mode, failures that must leave the old data in use, the user's own files in either
+# folder, -stop during a copy. All in a
 # folder of its own under TMPDIR (HOME and ZHIYI_HOME point there). Threads: run it under TSan too.
 set_source_files_properties(zhiyi_bridge_data_move_test.mm PROPERTIES
     LANGUAGE CXX
@@ -94,6 +98,15 @@ set_tests_properties(zhiyi_bridge_data_move_test PROPERTIES
     ENVIRONMENT "ZHIYI_TEST_DATA_DIR=${ZHIYI_TEST_DATA_DIR}"
     TIMEOUT 900
     SKIP_RETURN_CODE 77)
+
+# Every name the sources put in the data folder is on the list of cxxime/data_files.h: a move and
+# mac/package/uninstall.sh --purge know Zhiyi's files by it. Reads the sources only.
+find_program(ZHIYI_TEST_PYTHON python3)
+if(ZHIYI_TEST_PYTHON)
+    add_test(NAME mac_data_files_check
+        COMMAND ${ZHIYI_TEST_PYTHON} -I ${CMAKE_CURRENT_SOURCE_DIR}/data_files_check.py ${CMAKE_SOURCE_DIR})
+    set_tests_properties(mac_data_files_check PROPERTIES TIMEOUT 120)
+endif()
 
 # zhiyi_bridge_translation_test (ZHIYI_TRANSLATION): offline translations through the service, with
 # the fake llama-server of mac/core/tests/translation as Contents/Helpers/llama-server of a made-up

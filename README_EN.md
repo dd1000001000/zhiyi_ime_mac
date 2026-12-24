@@ -8,124 +8,115 @@
 [![Stars](https://img.shields.io/github/stars/dd1000001000/zhiyi_ime_mac?style=flat)](https://github.com/dd1000001000/zhiyi_ime_mac/stargazers)
 [![License](https://img.shields.io/github/license/dd1000001000/zhiyi_ime_mac)](LICENSE)
 [![Website](https://img.shields.io/badge/website-dd1000001000.github.io%2Fzhiyi__ime-blue)](https://dd1000001000.github.io/zhiyi_ime/)
+[![Models](https://img.shields.io/badge/Models-Hugging_Face-6E40C9?logo=huggingface)](https://huggingface.co/zhiyi-ime)
 
 **[⬇ Download the latest release](https://github.com/dd1000001000/zhiyi_ime_mac/releases/latest)** · The Windows version is at [dd1000001000/zhiyi_ime](https://github.com/dd1000001000/zhiyi_ime)
 
-> Lightweight · Open source · Context-aware — a Chinese/English input method for macOS that picks
-> candidates by the text before the caret
+> An open-source Chinese/English input method for macOS that picks candidates by the text before the
+> caret, running on your own Mac
 
-Zhiyi (知意) is a Chinese/English input method. This repository is its **macOS version**, for Macs with
-**macOS 14 or later and Apple silicon (arm64)**; Intel Macs are not supported. The current version is **1.9.2**
-([release notes](docs/release-notes/1.9.2.en-US.md)), matching Windows 1.9.2; 1.8.0 was the first macOS release that is not a beta.
+Zhiyi (知意) is a Chinese/English input method. This repository is its **macOS version**. It needs **macOS 14 or
+later and Apple silicon**; Intel Macs are not supported. The current version is **1.9.3**
+([release notes](docs/release-notes/1.9.3.en-US.md)), matching Windows 1.9.3.
 
-## Status
+## Installing
 
-- The first installation and setup, adding the input method without logging out, typing, next words,
-  paging, the menu bar button, downloading the translation and voice models in Settings, translation of
-  candidates and sentences, voice input with a real microphone, and typing in a browser, in Terminal, in
-  WeChat and in a password field have been tried on a Mac with Apple silicon.
-- **macOS 14, 15 and 26 have not been verified on real systems**, and uninstalling and upgrading from 1.7.4
-  beta have not been tried either. Where a page says "unverified", it has not been tried.
-- The skins, auxiliary codes, imported schemes and model plugins new in 1.8.0, and Traditional Chinese, Zhuyin,
-  Jyutping and the shape-code tables new in 1.9.0, and the import of aux-code tables and the shuangpin direct aux
-  codes new in 1.9.1, have automated tests but have not been tried one by one in an installed application.
-- The released application has **no Apple developer signature and is not notarized**; it is signed with the
-  project's own fixed self-signed certificate, and macOS blocks such a package when it was downloaded.
-  Only install a package from a source you trust, or build it yourself.
+1. Download the `.pkg` from the [GitHub releases](https://github.com/dd1000001000/zhiyi_ime_mac/releases/latest) and open it.
+2. macOS blocks it: the released application has **no Apple developer signature and is not notarized**, it is only
+   signed with the project's own fixed certificate. If you trust where it came from, click "Open Anyway" in
+   System Settings > Privacy & Security.
+3. Log out when the installer asks, and log in again.
+4. In System Settings > Keyboard > Text Input > Edit…, click "+", choose "Chinese, Simplified" and add "Zhiyi".
+   Traditional Chinese is typed in Zhiyi too; there is nothing else to add.
+
+The full steps, upgrading, the microphone permission and uninstalling are in
+[Zhiyi IME for macOS](docs/macos/README.en.md). Only install a package from a source you trust, or
+[build it yourself](docs/macos/build.md) (Chinese). **macOS 14, 15 and 26 have not been verified on real systems.**
 
 ## Features
 
-What a package holds depends on the files given to the build; a feature that was left out is greyed out
-or empty in Settings. See [Zhiyi IME for macOS](docs/macos/README.en.md).
+**Typing**
 
-- **Input styles**: full pinyin (initials and mixed input work too: `zgr` → 中国人, `wsyige` → 我是一个), Wubi,
-  shuangpin (the Microsoft, Xiaohe, Ziranma, Sogou, Smart ABC and Shoudao schemes) and English input, fuzzy pinyin,
-  English words typed straight into a pinyin sentence; words you use move up (self-learning). While typing, the
-  input style key (Control+; by default) cycles through the ticked styles of the language in use
-- **Traditional Chinese**: a native Traditional dictionary (Taiwan, Hong Kong or general glyphs) with pinyin,
-  shuangpin, [Zhuyin](docs/zhuyin.md) (six keyboards, Dachen, ETen and more), [Jyutping](docs/jyutping.md),
-  Wubi 86 (Traditional), Cangjie 5, Cangjie 3, Quick and Array 30; the data comes with the package. Tick the
-  languages you use on the "Languages & input" page of Settings, and a tapped Shift cycles through them (with only
-  Chinese and English ticked it works as before); Traditional is typed in "Zhiyi" itself, with no other input
-  source to add
-- **Shape-code tables**: import your own table (Rime `.dict.yaml`, `.cin`, fcitx, ibus-table, Yong, Jidian or plain
-  text). Each table has its own code length, selection keys, push-out and more; single characters typed in a row
-  are learned as words, and words can be added by hand ([shape-code tables](docs/shape-tables.md), Chinese)
-- **Settings per input style**: full pinyin, shuangpin, Zhuyin, Jyutping and each table have their own panel, and
-  "Copy from…" takes another style's settings; "Shift+letter" either starts English or types capital letters
-- **Typo correction and letter words**: when one key of full pinyin is wrong, the corrected reading is offered
-  among the candidates (`yinweo` → 因为), next to all the usual ones; words with Latin letters such as U盘
-  (`upan`) and B站 (`bzhan`) are typed as pinyin ([candidate order](docs/candidate-ordering.md), Chinese)
-- **Spaces around English words, the slash key**: with "auto space" on, an English word in Chinese text gets one
-  space next to Chinese characters (`我用 python 写代码`); `/` outside a composition opens the symbol menu, or can be
-  set to type a slash (`engine.slash_symbols`; [Settings guide](docs/settings-guide.md), Chinese)
-- **Auxiliary codes and scheme packs**: after the pinyin, a lead key and a few letters of the character's shape
-  (parts, Wubi or strokes) pick it out (off by default), and in shuangpin the code can follow without the lead key;
-  shuangpin and aux code schemes of your own can be imported, and aux codes also straight from a code table
-  file (`char=code`, Rime `.dict.yaml`, CSV and others) ([auxiliary codes](docs/aux-code.en.md), [scheme packs](docs/schemes.md), the latter in Chinese)
-- **Context-aware recommendation** (needs the recommendation model in the package): a small model running on
-  your computer reads the text before the caret and puts the most likely candidate first
-- **Next words**: after a word, the likely next ones are listed at the caret ([details](docs/next-words.md), Chinese)
-- **Skins**: change the colours, fonts and pictures of the candidate box, with the same skin packages as on Windows
-  ([skins](docs/skins.en.md))
-- **Model plugins (off by default)**: word choice, sentences, next words, translation and voice can
-  be served by a program you install. It receives what you type and the text before the caret and is not
-  sandboxed, so only install ones you trust ([model plugins](docs/model-plugins.en.md))
-- **Learning mode (candidate translations)**: each candidate shows what it means in another language, from
-  offline language packs; the on-device translation model is downloaded separately
-  ([details](docs/learning-mode.md), Chinese)
-- **Voice input** (needs the speech recognition program in the package; off by default): recognised on your
-  computer, models downloaded in Settings ([details](docs/voice-input.md), Chinese)
-- **Profile**: a year's typing heatmap, characters typed, streaks and how much each model helped; only numbers per
-  day, kept on your Mac, and it can be turned off on the Privacy page ([privacy notes](docs/privacy.en.md#macos))
-- **Custom phrases, U mode and V mode, custom punctuation (one table each for Simplified, Traditional and
-  English), custom word lists**:
-  [custom phrases](docs/custom-phrases.md), [U and V mode](docs/uv-mode.md),
-  [custom punctuation](docs/punctuation.md), [user dictionary](docs/user-dictionary.md) (all in Chinese)
-- **Your own switch keys** for the language cycle, input style, punctuation, full/half width and voice input
-  ([Settings guide](docs/settings-guide.md), Chinese)
-- **Backup and transfer**: export the settings, the lexicon, the learning records, and the imported schemes and
-  tables, skins and model plugins to one file and import it
-- **Downloads**: language packs and models are on both GitHub and ModelScope; when one is slow or unreachable the
-  other is used
-- **Interface languages**: Settings in Simplified Chinese, Traditional Chinese and English
-- **Privacy**: an optional user experience program, off by default, with records kept on your computer only;
-  see the [privacy notes](docs/privacy.en.md)
+- **Simplified Chinese**: full pinyin (initials and mixed input work too: `zgr` → 中国人, `wsyige` → 我是一个),
+  shuangpin (Microsoft, Xiaohe, Ziranma, Sogou, Smart ABC, Shoudao, or [a scheme of your own](docs/schemes.md)) and
+  Wubi 86. There is fuzzy pinyin, and English words can be typed straight into a pinyin sentence.
+- **Traditional Chinese**: a native Traditional dictionary with Taiwan, Hong Kong or standard character forms. Pinyin,
+  shuangpin, [Zhuyin](docs/zhuyin.md), [Jyutping](docs/jyutping.md), Wubi 86, Cangjie 5, Cangjie 3, Quick and Array 30.
+- **English**: word completion and spelling correction, or letters only.
+- **[Shape-code tables](docs/shape-tables.md)**: import your own table (Rime, `.cin`, fcitx, ibus-table, Yong, Jidian,
+  plain text). Each has its own settings, and words can be made automatically or by hand.
+- **Switching**: tapping Shift cycles through the ticked languages, Control + ; through the ticked input methods of the
+  language in use; both keys can be changed. Every input method has its own settings.
 
-How the macOS version differs from the Windows version in keys, interface and features (for example: no
-start-at-sign-in switch, voice recognition on the CPU only) is listed in
-[Zhiyi IME for macOS](docs/macos/README.en.md).
+**Candidates**
 
-## Building, installing and uninstalling
+- **Recommendations by context**: a small model on your Mac reads the text before the caret, puts the best word first
+  (or second, if you prefer) and writes whole sentences for long pinyin.
+- **[Next words](docs/next-words.md)**: after a word, the likely next ones are listed.
+- **[Order and correction](docs/candidate-ordering.md)**: words you use move up; when one key of full pinyin is wrong, the
+  corrected reading is offered too (`yinweo` → 因为); words with Latin letters are typed as pinyin (`upan` → U盘,
+  `bzhan` → B站).
+- **[Auxiliary codes](docs/aux-code.en.md)** (off by default): when many characters share a sound, a few letters for the
+  parts, Wubi code or strokes pick one out. They work inside a sentence too, and you can go back and correct a single
+  character.
+- **Locking what is right**: with the "Tab key" set to "Lock the characters so far", Tab fixes the highlighted candidate
+  without committing it, and you type on.
 
-- Requirements, what a package holds, installing, adding the input method, the Settings pages, differences
-  from Windows, microphone permission and uninstalling: [Zhiyi IME for macOS](docs/macos/README.en.md)
-  ([中文](docs/macos/README.md))
-- Building from source: [build.md](docs/macos/build.md) (Chinese)
-- Building and releasing: [release.md](docs/macos/release.md) (Chinese)
-- Licence inventory: [docs/macos/licenses.md](docs/macos/licenses.md) (Chinese)
-- The packages of the releases are on the [GitHub releases of this repository](https://github.com/dd1000001000/zhiyi_ime_mac/releases)
-  (tags `mac-v<version>`)
+**More**
+
+- **[Learning mode](docs/learning-mode.md)**: candidates show their meaning in another language; a translation model on
+  your Mac can translate whole sentences.
+- **[Voice input](docs/voice-input.md)** (off by default): recognised on your Mac, with models downloaded in Settings.
+- **[Custom phrases](docs/custom-phrases.md)**, **[word lists](docs/user-dictionary.md)**,
+  **[custom punctuation](docs/punctuation.md)**, **[U and V modes](docs/uv-mode.md)** for sums, dates, symbols and more, and
+  `/` for the symbol and emoji menu.
+- **[Skins](docs/skins.en.md)**: change the colours, fonts and pictures of the candidate box, with the same skin
+  packages as on Windows.
+- **[Model plugins](docs/model-plugins.en.md)** (none used by default): word choice, sentences, next words, translation and
+  voice can be served by a program you install. A plugin receives what you type, the text before the caret or your
+  recordings and is not sandboxed, so only install ones you trust.
+- **[Let AI change settings](docs/settings-mcp.en.md)** (off by default): an AI app that supports MCP can see and change
+  Zhiyi's settings; you choose the methods it may use.
+- **Backup**: export settings, lexicon, learning records, schemes, tables, skins and plugins to one file and import it on
+  another computer.
+- **Profile**: a typing heatmap, characters typed and streaks; only numbers per day are kept, and it can be turned off.
+- Settings in Simplified Chinese, Traditional Chinese and English. How to use each page is in the
+  [Settings guide](docs/settings-guide.md) (Chinese).
+
+The pages on schemes, Zhuyin, Jyutping, tables, next words, candidate order, learning mode, voice input, phrases, word
+lists, punctuation and U / V modes are in Chinese.
+
+## Privacy
+
+Typing, recommendations, translation and speech recognition all happen on your Mac; the input method itself uploads
+nothing you type. The settings program goes online to check for updates and download models; the automatic check can be
+turned off. The user experience program is off by default, and its records stay on your Mac. Model plugins you install
+and AI apps you connect may go online. See the [privacy notes](docs/privacy.en.md).
+
+## Documents
+
+- [Zhiyi IME for macOS](docs/macos/README.en.md): installing, keys, the Settings pages, uninstalling, where the data is, and
+  the [differences from Windows](docs/macos/README.en.md#differences-from-windows)
+- In Chinese: [building from source](docs/macos/build.md) · [building and releasing](docs/macos/release.md) ·
+  [licence inventory](docs/macos/licenses.md)
 
 ## Relation to the Windows version
 
-The Windows version of Zhiyi lives in another repository, [dd1000001000/zhiyi_ime](https://github.com/dd1000001000/zhiyi_ime),
-and is the reference. This repository carries what both versions share: the engine, the dictionary data,
-and the Windows settings program sources that the macOS parity tests read. The Windows program itself (the
-text service, the candidate window, the installer and so on) is not in this repository. The shared code keeps
-its `#ifdef _WIN32` branches.
+The Windows version is at [dd1000001000/zhiyi_ime](https://github.com/dd1000001000/zhiyi_ime) and is the reference. This
+repository carries the engine and dictionary data both versions share, and the few Windows settings program sources
+that the macOS tests compare with; the shared code keeps its `#ifdef _WIN32` branches. The Windows text service,
+candidate window and installer are not here.
 
-**Paths such as `ui/src/…` or `tsf/src/…` in comments and documents here name files of the Windows
-repository; they are not in this repository.** The same goes for Windows program files named in the shared
-feature documents under `docs/` (for example `settings/editor_*_panel.cc`).
+**Paths such as `ui/src/…`, `tsf/src/…` or `settings/editor_*_panel.cc` in comments and documents name files of the
+Windows repository.**
 
 ## Licence
 
 Zhiyi IME is licensed under [GPL-3.0-only](LICENSE); the macOS version is a modified version of the Windows
 version, and [NOTICE](NOTICE) says what was changed. The models Zhiyi trained itself, the word n-gram, the
 voice models, the llama.cpp runtime and the other third-party components each have their own licences; the
-full notices are in [NOTICE](NOTICE), [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt) and
-[docs/macos/licenses.md](docs/macos/licenses.md).
+full notices are in [NOTICE](NOTICE), [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt) and the
+[licence inventory](docs/macos/licenses.md).
 
 ## Credits
 
@@ -134,7 +125,7 @@ Chinese pinyin dictionary and English word list come from [rime-ice](https://git
 (GPL-3.0). Model inference uses [ONNX Runtime](https://github.com/microsoft/onnxruntime) (MIT) and offline
 translation uses [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT). The sources and licences of the
 models and training data behind recommendation, offline translation and voice recognition are in the notices
-listed above; the models Zhiyi trained are in [zhiyi_models](https://github.com/dd1000001000/zhiyi_models) and
+listed above; the models Zhiyi trained are on [Hugging Face](https://huggingface.co/zhiyi-ime) and in [zhiyi_models](https://github.com/dd1000001000/zhiyi_models) and
 the language-pack word lists of learning mode in [zhiyi-glossary](https://github.com/dd1000001000/zhiyi-glossary).
 The Traditional Chinese data comes from [OpenCC](https://github.com/BYVoid/OpenCC),
 [rime-luna-pinyin](https://github.com/rime/rime-luna-pinyin), [libchewing-data](https://github.com/chewing/libchewing-data),

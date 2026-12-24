@@ -68,7 +68,7 @@ enum SettingsSearch {
         SearchEntry(page: page, anchor: anchor, title: title, desc: desc, options: options, path: path, keywords: keywords)
     }
 
-    private static let schemeButtons = ["scheme.import", "scheme.manage"]
+    private static let schemeButtons = ["scheme.import", "input.scheme_all"]
 
     /// The rows of the pages (upstream's lists, for the rows the macOS pages have).
     static let rows: [SearchEntry] = [
@@ -112,11 +112,18 @@ enum SettingsSearch {
         // Issue #93 (Windows 1.9.1): shuangpin's direct aux codes and the gather key.
         row(.input, "aux-direct", "input.aux_direct", desc: "input.aux_direct_hint", path: "methods.zh_hans.shuangpin.aux_direct",
             "辅助码 直接辅助码 双拼 万象 direct aux code shuangpin"),
+        // Issue #96 (Windows 1.9.3): inside a sentence too.
+        row(.input, "aux-direct-sentence", "input.aux_direct_sentence", desc: "input.aux_direct_sentence_hint",
+            path: "methods.zh_hans.shuangpin.aux_direct_sentence",
+            "辅助码 直接辅助码 句中 句子 整句 双拼 万象 direct aux code sentence shuangpin"),
         row(.input, "aux-gather", "input.aux_gather_key", desc: "input.aux_gather_key_hint",
-            options: ["advanced.aux_code_key_backtick", "advanced.aux_code_key_slash"], path: "methods.zh_hans.shuangpin.aux_gather_key",
-            "辅助码 聚拢键 斜杠 反引号 双拼 gather key aux code"),
+            options: ["advanced.aux_code_key_backtick", "advanced.aux_code_key_slash", "advanced.aux_code_key_comma"],
+            path: "methods.zh_hans.shuangpin.aux_gather_key", "辅助码 聚拢键 斜杠 反引号 逗号 双拼 gather key aux code"),
         row(.input, "aux-user", "advanced.aux_code_user", options: ["advanced.aux_code_user_open"],
             "辅助码 我的码表 码表 aux_user.tsv auxiliary code"),
+        row(.input, "tab-key", "input.tab_key", desc: "input.tab_key_hint",
+            options: ["input.tab_key_cycle", "input.tab_key_lock"], path: "methods.zh_hans.full.tab_key",
+            "tab 锁定 鎖定 切换候选 切換候選 lock cycle candidates"),
         row(.input, "shift-letter", "input.shift_letter", desc: "input.shift_letter_hint",
             options: ["input.shift_letter_english", "input.shift_letter_capital"], path: "methods.zh_hans.full.shift_letter",
             "shift 大写 大写字母 英文 capital letter uppercase"),
@@ -194,6 +201,9 @@ enum SettingsSearch {
         row(.input, "jp-initials", "jyutping.initials_only", desc: "jyutping.initials_only_hint",
             path: "methods.zh_hant.jyutping.initials_only",
             "粤拼 粵拼 粤语 粵語 广东话 廣東話 声母 聲母 简拼 簡拼 jyutping cantonese initials"),
+        row(.input, "jp-tab-key", "input.tab_key", desc: "input.tab_key_hint",
+            options: ["input.tab_key_cycle", "input.tab_key_lock"], path: "methods.zh_hant.jyutping.tab_key",
+            "粤拼 粵拼 粤语 粵語 jyutping cantonese tab 锁定 鎖定 切换候选 切換候選 lock cycle candidates"),
         row(.input, "jp-lazy", "jyutping.lazy", desc: "jyutping.lazy_hint", path: "methods.zh_hant.jyutping.lazy",
             "粤拼 粵拼 粤语 粵語 懒音 懶音 容错 容錯 模糊 jyutping cantonese lazy fuzzy"),
         row(.input, "jp-pairs", "jyutping.pairs", options: JyutpingMethodSettings.allLazyPairs.map { "jyutping.pair_" + $0 },
@@ -235,7 +245,7 @@ enum SettingsSearch {
             "皮肤 外观 主题 配色 候选框颜色 skin theme color"),
         row(.skin, "skin-follow", "skin.follow", desc: "skin.follow_hint",
             "浅色 深色 暗色 夜间 跟随系统 外观 自动切换 候选框颜色 dark light mode appearance follow system"),
-        row(.skin, "font-size", "general.font_size", options: ["general.small", "general.medium", "general.large"],
+        row(.skin, "font-size", "general.font_size", options: FontSizeChoice.allCases.map(\.titleKey),
             path: "style.font_point", "字号 字体大小 文字大小 font size"),
         row(.skin, "layout", "general.layout", desc: "general.layout_hint",
             options: ["general.vertical", "general.horizontal"], path: "style.layout",
@@ -269,7 +279,7 @@ enum SettingsSearch {
         row(.dictionary, "backup", "backup.card", desc: "backup.hint", options: ["backup.export", "backup.import"],
             "备份 导出 导入 迁移 换电脑 重装 backup restore export import"),
 
-        row(.wordlists, "wordlists-list", "wordlists.card", desc: "wordlists.hint",
+        row(.wordlists, "wordlists-list", "wordlists.card_imported", desc: "wordlists.hint",
             options: ["wordlists.import", "wordlists.view", "wordlists.remove", "wordlists.format_scel",
                       "wordlists.format_rime", "wordlists.format_pinyin_text", "wordlists.format_english_text"],
             "导入词库 细胞词库 词表 词库 scel rime dict.yaml import dictionary word lists"),
@@ -303,7 +313,7 @@ enum SettingsSearch {
             "学习模式 翻译 外语 释义 预览 translation learning mode preview"),
         row(.learning, "english-target", "learning.english", path: "learning.english_target",
             "学习模式 翻译 释义 translation"),
-        row(.learning, "digits-translation", "learning.digits_translation", desc: "learning.keys_hint",
+        row(.learning, "digits-translation", "learning.digits_translation", desc: "learning.digits_translation_hint",
             path: "learning.digits_type_translation", "数字键 翻译 上屏 control"),
         row(.learning, "translator-switch", "learning.translator_switch", desc: "learning.translator_switch_desc",
             path: "learning.translator", "翻译 翻译模型 开关 打开 关闭 释义 translator translation on off"),
@@ -340,6 +350,16 @@ enum SettingsSearch {
         row(.advanced, "v-mode", "advanced.v_mode", desc: "advanced.v_mode_hint", path: "advanced.v_mode",
             "V模式 数字 日期 计算器 大写金额 calculator"),
 
+        // The Playground page (playground.js search, Windows 1.9.3).
+        row(.playground, "mcp-enable", "playground.mcp.title", desc: "playground.mcp.desc", path: "playground.mcp.enable",
+            "人工智能 助手 智能体 代理 大模型 实验 agent assistant claude chatgpt experiment"),
+        row(.playground, "mcp-server", "playground.mcp.server", desc: "playground.mcp.server_desc",
+            options: ["playground.mcp.copy_command", "playground.mcp.copy_json"],
+            "连接 路径 命令 配置 stdio zhiyi-mcp connect path command config"),
+        row(.playground, "mcp-methods", "playground.mcp.tab_methods", desc: "playground.mcp.reconnect",
+            options: ConfigSchema.mcpMethods.map(\.titleKey), "权限 工具 MCP AI permission tools"),
+        row(.playground, "mcp-changes", "playground.mcp.tab_changes", "AI 改过什么 记录 历史 MCP history log"),
+
         // The Profile page (profile.js search).
         row(.profile, "profile-totals", "profile.typed",
             options: ["profile.peak", "profile.helped", "profile.longest", "profile.current", "profile.range"],
@@ -347,9 +367,10 @@ enum SettingsSearch {
         row(.profile, "profile-activity", "profile.activity",
             options: ["profile.view_daily", "profile.view_weekly", "profile.view_total"], "热力图 活动 heatmap"),
         row(.profile, "profile-models", "profile.rate_top",
-            options: ["profile.scene_word", "profile.scene_sentence", "profile.scene_next", "profile.scene_translate",
-                      "profile.scene_voice", "profile.bars_helped"], "模型 选对率 帮到 速度 model accuracy speed"),
-        row(.profile, "profile-plugins", "profile.plugins", "插件 外掛 plugin"),
+            options: ["profile.scene_word", "profile.scene_sentence", "profile.scene_next",
+                      "profile.bars_helped"], "模型 选对率 帮到 速度 model accuracy speed"),
+        row(.profile, "profile-plugins", "profile.others",
+            options: ["profile.scene_translate", "profile.scene_voice"], "插件 外掛 plugin"),
         row(.profile, "profile-insights", "profile.insights",
             options: ["profile.top_method", "profile.languages", "profile.next_rate", "profile.sentence_rate",
                       "profile.voice_typed", "profile.best_day"], "洞察 占比 insights"),
@@ -360,6 +381,9 @@ enum SettingsSearch {
             "收集 输入 记录 隐私"),
         row(.privacy, "profile-stats", "profile.enabled", desc: "privacy.profile_what", options: ["privacy.clear_profile"],
             path: "profile.enabled", "个人主页 统计 打字数 清除 profile"),
+        // The diagnostic log's switch (Windows 1.9.3).
+        row(.privacy, "diagnostic-log", "privacy.trace", desc: "privacy.trace_what", path: "diagnostics.trace_mode",
+            "诊断 日志 调试 排查 问题 diagnostic trace debug log"),
         row(.privacy, "records", "privacy.card_records", desc: "privacy.local",
             options: ["privacy.open_logs", "privacy.delete_logs", "privacy.doc_link"], "日志 记录 删除 log"),
 

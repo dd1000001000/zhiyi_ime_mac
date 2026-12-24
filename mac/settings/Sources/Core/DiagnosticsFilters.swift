@@ -48,6 +48,9 @@ enum DiagnosticsFilters {
         "the Traditional pinyin dictionary cannot be opened",
         "the jyutping dictionary cannot be opened",
         "the jyutping spellings cannot be loaded",
+        // The changes AI made (server/src/mcp_service.cc, Windows 1.9.3).
+        "cannot read the package's settings",
+        "ai_changes.json cannot be read; the record starts again",
     ]
 
     /// A system's error text ("Permission denied (13)").
@@ -68,6 +71,9 @@ enum DiagnosticsFilters {
         // The path (the user's folder, maybe one of their choosing) is left out but for the file's name.
         if let parts = fullMatch(#"cannot write (.*): ("# + errorText + ")", message) {
             return "cannot write " + lastName(parts[1]) + ": " + parts[2]
+        }
+        if let parts = fullMatch("the changes made by hand in (.*) cannot be read as settings", message) {
+            return "the changes made by hand in " + lastName(parts[1]) + " cannot be read as settings"
         }
         for start in ["cannot read the package settings ", "cannot read the themes "] where message.hasPrefix(start) {
             return start + lastName(String(message.dropFirst(start.count)))
@@ -90,6 +96,11 @@ enum DiagnosticsFilters {
         if let parts = fullMatch("(dictionary files for " + schemeName + " are missing or damaged: )(.{0,400})", message) {
             return parts[1] + redactor.redact(parts[2])
         }
+        // The service of the Playground page (mcp_service.cc): only its own files' names and a count.
+        // What it logs of a failed call of an AI app is not one of these, and stays out.
+        if message.hasPrefix("settings_catalog.json: ") { return "settings_catalog.json: (details left out)" }
+        if fullMatch("ai_changes\\.json: [0-9]{1,6} changes cannot be read", message) != nil { return message }
+        if fullMatch("ai_changes\\.json cannot be written: " + errorText, message) != nil { return message }
         return messageLeftOut
     }
 

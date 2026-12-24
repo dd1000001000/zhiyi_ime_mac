@@ -1229,6 +1229,11 @@ std::string phrase_texts(const std::string& snapshot) {
     return out;
 }
 
+std::string phrases_now() {
+    cxxime::UserBackupProblems problems;
+    return snapshot_custom_phrases(&problems);
+}
+
 void test_phrase_file_as_the_user_leaves_it() {
     World world;
     const std::string dir = world.user_dir() + "/phrases";
@@ -1236,7 +1241,7 @@ void test_phrase_file_as_the_user_leaves_it() {
     const std::string path = custom_phrases_path();
     CHECK(path == dir + "/phrases.ini");
 
-    CHECK(snapshot_custom_phrases().empty());  // no file: no phrase
+    CHECK(phrases_now().empty());  // no file: no phrase
 
     // Each encoding gives the same phrases: what snapshot_custom_phrases reads back is UTF-8.
     const std::string expected = [] {
@@ -1258,7 +1263,7 @@ void test_phrase_file_as_the_user_leaves_it() {
     };
     for (const Variant& variant : variants) {
         CHECK(write_file(path, variant.bytes));
-        const std::string snapshot = snapshot_custom_phrases();
+        const std::string snapshot = phrases_now();
         if (phrase_texts(snapshot) != expected) {
             std::printf("  %s: got [%s], expected [%s]\n", variant.name, phrase_texts(snapshot).c_str(),
                         expected.c_str());
@@ -1271,7 +1276,7 @@ void test_phrase_file_as_the_user_leaves_it() {
     {
         const std::string gbk = "wxy,2=\xCE\xD2\xCA\xC7\xB2\xE2\xCA\xD4\n";  // 我是测试
         CHECK(write_file(path, gbk));
-        const std::string snapshot = snapshot_custom_phrases();
+        const std::string snapshot = phrases_now();
         CHECK(valid_utf8(snapshot));
         CHECK(phrase_texts(snapshot) == "wxy,2=\xE6\x88\x91\xE6\x98\xAF\xE6\xB5\x8B\xE8\xAF\x95;");
     }
@@ -1280,11 +1285,11 @@ void test_phrase_file_as_the_user_leaves_it() {
          {std::string("\xFF\xFE\x00\xD8", 4), std::string("[a]\n1=\xE8\xAF\n"), std::string("\x80\x80\x80"),
           std::string("\xFE\xFF\xD8\x00\xD8\x00", 6)}) {
         CHECK(write_file(path, bytes));
-        CHECK(valid_utf8(snapshot_custom_phrases()));
+        CHECK(valid_utf8(phrases_now()));
         load_custom_phrases();
     }
     CHECK(write_file(path, ""));
-    CHECK(snapshot_custom_phrases().empty());
+    CHECK(phrases_now().empty());
     load_custom_phrases();
 }
 

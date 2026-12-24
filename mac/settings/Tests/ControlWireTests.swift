@@ -18,9 +18,12 @@ func registerControlWireTests() {
         TestKit.expectEqual(ControlWire.maxPayload, 65536)
         let frame = ControlFrame(.patchUserConfig, payload: Array("{}".utf8)).encoded()!
         TestKit.expectEqual(frame, TestFrame.bytes(type: 4, payload: Array("{}".utf8)), "the test's own encoder agrees")
-        for type in ControlMessageType.allCases {
-            TestKit.expectEqual(Int(type.rawValue), ControlMessageType.allCases.firstIndex(of: type)! + 1, "message types are 1...13 in order")
-        }
+        // Windows 1.9.3 added kMcpRequest and kMcpResult (14, 15); 100 to 103 are macOS only.
+        TestKit.expectEqual(ControlMessageType.allCases.map { Int($0.rawValue) }, Array(1...15) + Array(100...103),
+                            "message types are 1...15 and 100...103, in order")
+        TestKit.expectEqual([ControlMessageType.mcpRequest, .mcpResult].map(\.rawValue), [14, 15])
+        TestKit.expectEqual(ControlRequestKind.mcp.requestType, .mcpRequest)
+        TestKit.expectEqual(ControlRequestKind.mcp.responseType, .mcpResult)
     }
 
     TestKit.test("wire: the reader checks magic, version and size before anything else") {

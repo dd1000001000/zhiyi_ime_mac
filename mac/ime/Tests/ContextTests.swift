@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
 // Reading the text before the caret (README "Composition model" rule 8):
-// off by default (on with laya.rank, laya.compose or laya.next_words), at most 256 UTF-16 units, cut on a character boundary, a
+// no text by default (contextReadUnits 0: only the box is reported), else at most that many UTF-16 units, cut on a character boundary, a
 // fallback when the text cannot be read, never in a terminal and never in secure input; as the
 // Windows text service, only before a key that may start text input and only in Chinese mode or
 // English with word completion (tsf/src/text_service_key.cpp `_ProcessKeyEvent`).
@@ -32,16 +32,16 @@ func registerContextTests() {
     func rig(text: String, caret: Int? = nil, enabled: Bool = true) -> Rig {
         let r = Rig(text: text)
         r.client.setText(text, caret: caret)
-        r.world.settings.readsContext = enabled
+        r.world.settings.contextReadUnits = enabled ? ContextReader.maximumUnits : 0
         return r
     }
 
-    T.test("context: off by default nothing is read and nothing is sent") {
+    T.test("context: by default nothing is read, and the box is still reported") {
         let r = rig(text: "你好世界", enabled: false)
         r.answerKeyDowns([Out.composing("n", candidates: ["你"])])
         r.key(KC.n)
         T.expect(r.client.textRequests.isEmpty)
-        T.expect(contexts(r).isEmpty)
+        T.expectEqual(contexts(r), [Context(text: "", textRead: true, newInputBox: false)])
     }
 
     T.test("context: the text before the caret is sent when a composition starts, before the key") {
@@ -360,6 +360,110 @@ func registerContextTests() {
         r.key(KC.n)
         T.expectEqual(privateReports(r), [true, false])
         T.expect(contexts(r).isEmpty)
+    }
+
+    /// Everything that reads or uses text is off, in the language `status` says.
+    func plainRig(_ status: ImeStatus = ImeStatus()) -> Rig {
+        let r = rig(text: "secret", enabled: false)
+        r.initialStatus = status
+        r.ensureSession()
+        return r
+    }
+    func english() -> ImeStatus {
+        var status = ImeStatus()
+        status.chineseMode = false
+        status.englishWords = false
+        return status
+    }
+
+    T.test("private: reported with everything off, by a key in every language, a modifier and the menus") {
+        let ways: [(String, ImeStatus, (Rig) -> Void)] = [
+            ("Chinese", ImeStatus(), { $0.key(KC.n) }),
+            ("direct English", english(), { $0.key(KC.n) }),
+            ("a key that types nothing", english(), { $0.key(KC.left) }),
+            ("modifier", ImeStatus(), { $0.flagsChanged(KC.shift, Flags.shiftDown) }),
+            ("menu", ImeStatus(), { $0.adapter.performMenuCommand(.fullShape, client: $0.client) }),
+            ("menu bar", ImeStatus(), { $0.adapter.performMenuBarCommand(.fullShape) }),
+            ("menu bar click", ImeStatus(), { $0.adapter.toggleChineseFromMenuBar() }),
+        ]
+        for (name, status, act) in ways {
+            let r = plainRig(status)
+            r.client.isSecureInputActive = true
+            act(r)
+            act(r)
+            T.expectEqual(privateReports(r), [true], name)
+            r.client.isSecureInputActive = false
+            act(r)
+            T.expectEqual(privateReports(r), [true, false], "\(name): left")
+            T.expectEqual(r.client.totalTextReads, 0, name)
+        }
+    }
+
+    T.test("private: a session made in a password field hears of it before anything else is asked") {
+        let r = rig(text: "x", enabled: false)
+        r.client.isSecureInputActive = true
+        r.adapter.performMenuCommand(.fullShape, client: r.client)
+        T.expectEqual(r.sessions.count, 1)
+        let calls = r.session.calls
+        let told = calls.firstIndex(of: .setPrivateInput(true))
+        let asked = calls.firstIndex(of: .status)
+        T.expect(told != nil && asked != nil && told! < asked!, "\(calls)")
+    }
+
+    T.test("private: a menu command puts nothing of a composition into a password field") {
+        let r = plainRig()
+        r.startComposition("ni")
+        r.client.isSecureInputActive = true
+        r.adapter.performMenuCommand(.wubi, client: r.client)
+        T.expectEqual(r.session.count(of: .commitComposition), 0)
+        T.expectEqual(r.client.insertedTexts, [])
+        T.expect(!r.adapter.isComposing && !r.client.hasMarkedText)
+    }
+
+    // MARK: what the diagnostic log may say (EngineKey.typedMayBeLogged)
+
+    T.test("log: the keys of an ordinary box may be logged; a key made without asking may not") {
+        T.expect(!EngineKey(virtualKey: 0x4E).typedMayBeLogged, "the default")
+        for status in [ImeStatus(), english()] {
+            let r = plainRig(status)
+            r.key(KC.n)
+            let keys = r.session.realKeys
+            T.expect(!keys.isEmpty && keys.allSatisfy { $0.typedMayBeLogged }, "\(keys)")
+        }
+    }
+
+    T.test("log: no key after a box is left until the next one is asked, and none that was not typed") {
+        let r = plainRig()
+        r.key(KC.n)
+        r.adapter.deactivate(client: r.client)
+        r.flagsChanged(KC.shift, Flags.shiftDown)
+        T.expect(r.session.realKeys.last?.typedMayBeLogged == true, "asked again")
+        r.key(KC.a, Flags.commandDown)  // cancels the tap with a key of the adapter's own
+        r.key(KC.n)
+        let own = r.session.keys.filter { $0.virtualKey == VK.noKey }
+        T.expect(!own.isEmpty && own.allSatisfy { !$0.typedMayBeLogged }, "\(own)")
+    }
+
+    T.test("log: a password field sends no key, and the word after it may be logged again") {
+        let r = plainRig()
+        r.answerKeyDowns([Out.composing("n", candidates: ["你"])])
+        r.key(KC.n)
+        r.client.isSecureInputActive = true
+        let before = r.session.realKeys.count
+        r.key(KC.i)
+        T.expectEqual(r.session.realKeys.count, before)
+        r.client.isSecureInputActive = false
+        r.key(KC.n)
+        T.expect(r.session.realKeys.last?.typedMayBeLogged == true)
+    }
+
+    T.test("log: the geometry log writes nothing, and makes no message, in secure input") {
+        var made = 0
+        func message() -> String { made += 1; return "caret" }
+        Log.geometry(message(), isPrivate: { true })
+        T.expectEqual(made, 0)
+        Log.geometry(message(), isPrivate: { false })
+        T.expectEqual(made, 1)
     }
 
     T.test("context: a password field is reported at the focus, and the focus elsewhere lifts it, before any key") {

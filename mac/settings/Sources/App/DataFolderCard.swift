@@ -37,7 +37,7 @@ struct DataFolderCard: View {
     }
 
     var body: some View {
-        Section(text.tr("general.card_data")) {
+        Section(text.tr("input.group_data")) {
             LabeledContent(text.tr("general.data_location")) {
                 Text(shownPath)
                     .textSelection(.enabled)
@@ -48,9 +48,10 @@ struct DataFolderCard: View {
             HintText(hint)
             // Above the buttons: the card ends a page that scrolls, so a text added under them
             // would appear below what the window shows.
-            if let notice = flow.notice {
-                Text(text.format(notice.key, notice.args))
-                    .foregroundStyle(.red)
+            if !flow.notices.isEmpty {
+                Text(flow.notices.map { text.format($0.key, $0.args) }.joined(separator: "\n\n"))
+                    .foregroundStyle(flow.noticeIsProblem ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+                    .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
             // Not while a language pack or a model is being written into the folder (a check for
@@ -120,7 +121,7 @@ struct DataFolderCard: View {
             let question = DataFolderText.confirmation(check, current: flow.info?.path ?? "", mode: mode)
             return DataFolderPrompt(text.format(question.key, question.args))
         case let .chooseMode(check):
-            return DataFolderPrompt(text.format("general.data_existing", [check.target]))
+            return DataFolderPrompt(text.format("mac.general.data_existing", [check.target]))
         default:
             return DataFolderPrompt("")
         }

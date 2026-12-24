@@ -241,7 +241,7 @@ void normalize_aux_code_values(std::string& scheme, std::string& key, std::strin
 }
 
 void normalize_aux_gather_key(const std::string& key, std::string& gather) {
-    if (gather != "`" && gather != "/") gather = Config::AdvancedConfig{}.aux_gather_key;
+    if (gather != "`" && gather != "/" && gather != ",") gather = Config::AdvancedConfig{}.aux_gather_key;
     if (gather == key) gather = key == "/" ? "`" : "/";
 }
 
@@ -540,6 +540,8 @@ static void apply_config_json(Config& config, nlohmann::json& j) {
         load_string(l, "onnx", config.laya.onnx);
         load_int(l, "min_candidates", config.laya.min_candidates);
         load_bool(l, "exact_pinyin_first", config.laya.exact_pinyin_first);
+        load_double(l, "unfinished_penalty", config.laya.unfinished_penalty);
+        config.laya.unfinished_penalty = std::clamp(config.laya.unfinished_penalty, 0.0, 100.0);
         load_int(l, "max_candidates", config.laya.max_candidates);
         load_double(l, "rank_prior_weight", config.laya.rank_prior_weight);
         load_double(l, "english_rank_prior_weight", config.laya.english_rank_prior_weight);
@@ -616,6 +618,7 @@ static void apply_config_json(Config& config, nlohmann::json& j) {
         config.laya.compose_beam = std::clamp(config.laya.compose_beam, 1, 64);
         load_int(l, "compose_sentences", config.laya.compose_sentences);
         config.laya.compose_sentences = std::clamp(config.laya.compose_sentences, 1, 64);
+        load_bool(l, "compose_in_aux", config.laya.compose_in_aux);
         // The same for the rank prior: 0.4 was the default until schema 1.1, which turned it off.
         // Applied once: a file saved since then (schema 1.1 or later) keeps what it says.
         const Config::LayaConfig laya_defaults;
@@ -664,14 +667,22 @@ static void apply_config_json(Config& config, nlohmann::json& j) {
         load_int(adv, "aux_direct_slots", config.advanced.aux_direct_slots);
         load_int(adv, "aux_direct_budget_ms", config.advanced.aux_direct_budget_ms);
         load_int(adv, "aux_direct_max_keys", config.advanced.aux_direct_max_keys);
+        load_bool(adv, "aux_direct_sentence", config.advanced.aux_direct_sentence);
+        load_int(adv, "aux_sentence_max_keys", config.advanced.aux_sentence_max_keys);
+        load_int(adv, "aux_sentence_two_max_keys", config.advanced.aux_sentence_two_max_keys);
         load_bool(adv, "later_page_segments", config.advanced.later_page_segments);
         load_bool(adv, "source2_ime_fix", config.advanced.source2_ime_fix);
+        load_int(adv, "server_reply_timeout_ms", config.advanced.server_reply_timeout_ms);
+        config.advanced.server_reply_timeout_ms =
+            std::clamp(config.advanced.server_reply_timeout_ms, 200, 10000);
         normalize_aux_code_values(config.advanced.aux_code_scheme, config.advanced.aux_code_key,
                                   config.advanced.aux_code_match);
         normalize_aux_gather_key(config.advanced.aux_code_key, config.advanced.aux_gather_key);
         config.advanced.aux_direct_slots = std::clamp(config.advanced.aux_direct_slots, 0, 3);
         config.advanced.aux_direct_budget_ms = std::clamp(config.advanced.aux_direct_budget_ms, 0, 100);
         config.advanced.aux_direct_max_keys = (std::max)(config.advanced.aux_direct_max_keys, 0);
+        config.advanced.aux_sentence_max_keys = std::clamp(config.advanced.aux_sentence_max_keys, 3, 64);
+        config.advanced.aux_sentence_two_max_keys = std::clamp(config.advanced.aux_sentence_two_max_keys, 0, 64);
     }
 
     if (j.contains("punctuation") && j["punctuation"].is_object()) {
@@ -850,6 +861,28 @@ static void apply_config_json(Config& config, nlohmann::json& j) {
                 config.profile.latency_bounds_ms = std::move(bounds);
             }
         }
+    }
+    if (j.contains("playground") && j["playground"].is_object() && j["playground"].contains("mcp") &&
+        j["playground"]["mcp"].is_object()) {
+        auto& m = j["playground"]["mcp"];
+        load_bool(m, "enable", config.mcp.enable);
+        if (m.contains("methods") && m["methods"].is_object()) {
+            for (const auto& [name, on] : m["methods"].items()) {
+                if (on.is_boolean()) config.mcp.methods[name] = on.template get<bool>();
+            }
+        }
+        const auto load_limit = [&m](const char* key, int max, int& value) {
+            load_int(m, key, value);
+            value = std::clamp(value, 1, max);
+        };
+        load_limit("history_count", 1000, config.mcp.history_count);
+        load_limit("history_shown", 100, config.mcp.history_shown);
+        load_limit("changes_per_reply", 100, config.mcp.changes_per_reply);
+        load_limit("settings_per_reply", 200, config.mcp.settings_per_reply);
+        load_limit("changes_per_call", 100, config.mcp.changes_per_call);
+        load_limit("calls_per_minute", 1000, config.mcp.calls_per_minute);
+        load_limit("writes_per_minute", 1000, config.mcp.writes_per_minute);
+        load_limit("name_max_chars", 200, config.mcp.name_max_chars);
     }
     if (j.contains("update") && j["update"].is_object()) {
         load_bool(j["update"], "notify", config.update_notify);
@@ -1190,6 +1223,7 @@ static nlohmann::json build_config_json(const Config& config, bool include_diagn
     j["laya"]["onnx"] = config.laya.onnx;
     j["laya"]["min_candidates"] = config.laya.min_candidates;
     j["laya"]["exact_pinyin_first"] = config.laya.exact_pinyin_first;
+    j["laya"]["unfinished_penalty"] = config.laya.unfinished_penalty;
     j["laya"]["max_candidates"] = config.laya.max_candidates;
     j["laya"]["rank_prior_weight"] = config.laya.rank_prior_weight;
     j["laya"]["english_rank_prior_weight"] = config.laya.english_rank_prior_weight;
@@ -1230,6 +1264,7 @@ static nlohmann::json build_config_json(const Config& config, bool include_diagn
     j["laya"]["compose_lm_weight_hant"] = config.laya.compose_lm_weight_hant;
     j["laya"]["compose_beam"] = config.laya.compose_beam;
     j["laya"]["compose_sentences"] = config.laya.compose_sentences;
+    j["laya"]["compose_in_aux"] = config.laya.compose_in_aux;
     j["laya"]["english_freq_weight"] = config.laya.english_freq_weight;
     j["laya"]["english_correction_weight"] = config.laya.english_correction_weight;
 
@@ -1250,8 +1285,12 @@ static nlohmann::json build_config_json(const Config& config, bool include_diagn
     j["advanced"]["aux_direct_slots"] = config.advanced.aux_direct_slots;
     j["advanced"]["aux_direct_budget_ms"] = config.advanced.aux_direct_budget_ms;
     j["advanced"]["aux_direct_max_keys"] = config.advanced.aux_direct_max_keys;
+    j["advanced"]["aux_direct_sentence"] = config.advanced.aux_direct_sentence;
+    j["advanced"]["aux_sentence_max_keys"] = config.advanced.aux_sentence_max_keys;
+    j["advanced"]["aux_sentence_two_max_keys"] = config.advanced.aux_sentence_two_max_keys;
     j["advanced"]["later_page_segments"] = config.advanced.later_page_segments;
     j["advanced"]["source2_ime_fix"] = config.advanced.source2_ime_fix;
+    j["advanced"]["server_reply_timeout_ms"] = config.advanced.server_reply_timeout_ms;
 
     j["punctuation"]["keys"] = punctuation_keys_json(config.punctuation);
     j["punctuation"]["zh_hant"]["keys"] = punctuation_keys_json(config.punctuation_hant);
@@ -1359,6 +1398,17 @@ static nlohmann::json build_config_json(const Config& config, bool include_diagn
     j["profile"]["keep_days"] = config.profile.keep_days;
     j["profile"]["flush_seconds"] = config.profile.flush_seconds;
     j["profile"]["latency_bounds_ms"] = config.profile.latency_bounds_ms;
+    auto& mcp = j["playground"]["mcp"];
+    mcp["enable"] = config.mcp.enable;
+    mcp["methods"] = nlohmann::json(config.mcp.methods);
+    mcp["history_count"] = config.mcp.history_count;
+    mcp["history_shown"] = config.mcp.history_shown;
+    mcp["changes_per_reply"] = config.mcp.changes_per_reply;
+    mcp["settings_per_reply"] = config.mcp.settings_per_reply;
+    mcp["changes_per_call"] = config.mcp.changes_per_call;
+    mcp["calls_per_minute"] = config.mcp.calls_per_minute;
+    mcp["writes_per_minute"] = config.mcp.writes_per_minute;
+    mcp["name_max_chars"] = config.mcp.name_max_chars;
     j["update"]["notify"] = config.update_notify;
     j["startup"]["autostart"] = config.autostart;
     j["learning"]["chinese_target"] = config.chinese_gloss_target;

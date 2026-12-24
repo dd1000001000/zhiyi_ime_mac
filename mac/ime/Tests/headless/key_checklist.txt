@@ -416,3 +416,33 @@ nihao{space}wo{space}
 @config {"engine":{"auto_space":false}}
 nihao{space}iphone{space}
 @config
+
+# (Windows 1.9.3) The reading lo of 咯: a syllable of its own in full pinyin. In shuangpin its keys are those
+# of luo, whose characters stay in front; every built-in scheme types both
+lo
+lo{space}
+lailo{space}
+lailuo{space}
+zoulo{space}
+zhidaolo{space}
+luo{space}
+l{space}
+@config {"engine":{"shuangpin_scheme":"microsoft_shuangpin"}}
+{menu:shuangpin}lo{space}
+{menu:shuangpin}lllo{space}
+@config {"engine":{"shuangpin_scheme":"xiaohe_shuangpin"}}
+{menu:shuangpin}lo{space}
+{menu:shuangpin}ldlo{space}
+@config {"engine":{"shuangpin_scheme":"ziranma_shuangpin"}}
+{menu:shuangpin}lo{space}
+{menu:shuangpin}lllo{space}
+@config {"engine":{"shuangpin_scheme":"sogou_shuangpin"}}
+{menu:shuangpin}lo{space}
+{menu:shuangpin}lllo{space}
+@config {"engine":{"shuangpin_scheme":"abc_shuangpin"}}
+{menu:shuangpin}lo{space}
+{menu:shuangpin}lllo{space}
+@config {"engine":{"shuangpin_scheme":"shoudao_shuangpin"}}
+{menu:shuangpin}lo{space}
+{menu:shuangpin}lllo{space}
+@config

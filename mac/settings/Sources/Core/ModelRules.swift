@@ -16,7 +16,8 @@ enum ModelRole: String, CaseIterable, Sendable {
     /// context.<role>; nil for voice, which reads no text.
     var contextKey: ConfigKey? { self == .voice ? nil : ConfigKey("context." + rawValue) }
     var titleKey: String { "models." + rawValue }
-    var hintKey: String { "models.\(rawValue)_hint" }
+    /// What the row decides; the translation and voice rows say which model is chosen for what.
+    var hintKey: String { hasBuiltinModels ? "models.\(rawValue)_choice_hint" : "models.\(rawValue)_hint" }
     var fallbackKey: String { "models.fallback_" + rawValue }
     /// The translation and voice rows: their built-in choices are models to download, and each has a
     /// switch on its own page (`feature`).

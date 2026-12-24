@@ -63,6 +63,8 @@
 # nothing of rime-cantonese's ODbL place-name files, what the Traditional data needs) on small trees,
 # with mutants; and that the full build asks for the Traditional data's sources before CMake runs
 # (stopping for the release channel, going on without it for a dev build), with a stand-in cmake.
+# And what an AI app needs to change settings (mcp_checks.sh): the files of the data folder, zhiyi-mcp's
+# signature in fake apps and packages, and that no program of the tests ships, with mutants.
 
 set -uo pipefail
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
@@ -83,10 +85,11 @@ pkg="$scratch/mac/package"
 # The files of the repository that the licences of an app come from (license_files.sh), and VERSION
 # (the full build reads it first): the copy of the scripts takes $scratch for the repository.
 src_root=$(cd "$here/../.." && pwd)
+# data_files.h: uninstall.sh --purge reads the names of Zhiyi's files from it.
 # scripts/ and data/tools/: what the full build reads to know whether the Traditional data can be made.
 for f in VERSION LICENSE NOTICE THIRD_PARTY_NOTICES.txt data/licenses third_party/nlohmann/LICENSE third_party/nlohmann/json.hpp \
     third_party/darts-clone/LICENSE third_party/miniz/LICENSE third_party/sqlite3/PUBLIC-DOMAIN.md cmake/ZhiyiMacos.cmake \
-    scripts data/tools; do
+    scripts data/tools shared/include/cxxime/data_files.h; do
     /bin/mkdir -p "$scratch/$(/usr/bin/dirname "$f")"
     /usr/bin/ditto "$src_root/$f" "$scratch/$f"
 done
@@ -269,6 +272,26 @@ else
     bad "order of steps (replace=$replace_line root=$root_line stop=$stop_line user=$user_line)"
 fi
 expect "dry run installed nothing in the scratch root" test -z "$(/bin/ls -A "$scratch/root")"
+
+# Under sudo with --build: every optional variable build_app.sh reads reaches it (sudo drops the
+# environment). A made-up id says root; --dry-run only prints the build command.
+expect_passed() (
+    id() { if [ "$1" = -u ] && [ $# -eq 1 ]; then echo 0; else command id "$@"; fi; }
+    export -f id
+    for variable in $optional; do export "$variable=given"; done
+    export ZHIYI_CHANNEL=dev SUDO_USER="$user" ZHIYI_APP_DIR="$scratch/app1"
+    "$1" --build --dry-run >"$scratch/dry-build.txt" 2>&1 || exit 1
+    line=$(/usr/bin/grep -F "/build_app.sh" "$scratch/dry-build.txt" | /usr/bin/grep -F "/usr/bin/env" | /usr/bin/head -1)
+    [ -n "$line" ] || exit 1
+    for variable in $optional ZHIYI_CHANNEL DEVELOPER_DIR; do
+        case $line in *" $variable="*) ;; *) echo "not passed on: $variable" >&2; exit 1 ;; esac
+    done
+)
+# Not the ones of the checks themselves (stand-in product data, the compiler's strictness, menu tests).
+optional=$(/usr/bin/grep -ohE '\$\{(ZHIYI_[A-Z_]+|LAYA_[A-Z_]+|SIGN_IDENTITY|PYTHON|REBUILD_DATA|SKIP_SELFTEST):-' "$pkg/build_app.sh" |
+    /usr/bin/tr -d '${:-' | /usr/bin/sort -u | /usr/bin/grep -v -x -e ZHIYI_PRODUCT_ENV_SH -e ZHIYI_OVERLAY -e ZHIYI_SWIFT_WERROR)
+expect "dev_install.sh --build under sudo passes on $(echo $optional | /usr/bin/wc -w | /usr/bin/tr -d ' ') variables, the channel and DEVELOPER_DIR" \
+    env DEVELOPER_DIR=/given bash -c "$(declare -f expect_passed); optional='$optional' user='$user' scratch='$scratch'; expect_passed '$pkg/dev_install.sh'"
 
 echo "== dev_install.sh: refusals"
 expect_fail "needs root without --dry-run and DESTDIR" dev_install --app "$scratch/app1/$name.app"
@@ -503,22 +526,63 @@ expect "... and a link or a file of that name, and what the link points to, with
     test -L "$beside/.zhiyi-$name.old.LINKED" -a -f "$beside/.zhiyi-$name.old.AFILE1" -a -f "$scratch/root/their folder/file" -a "$(/usr/bin/grep -c -F 'is not a folder the installer made here' "$scratch/u4.txt")" = 2
 /bin/rm -rf "${others[@]}" "$beside/.zhiyi-$name.old.LINKED" "$beside/.zhiyi-$name.old.AFILE1"
 
-echo "== uninstall.sh --purge: the translator and voice input data, also in a folder the data was moved to"
-# The downloads of the translator and of voice input are in <data folder>/translator,
-# <data folder>/local/voice and <data folder>/local/voice-qwen3-asr. The input method keeps the path
-# of a moved data folder in its own preference domain (mac/bridge/ZYBDataMove.mm); the key and the
-# names are checked against the sources, then the purge is run on a staging root.
+echo "== uninstall.sh --purge: only what is Zhiyi's, in the data folder and in a folder the data was moved to"
+# What is Zhiyi's in a data folder is the list of shared/include/cxxime/data_files.h (a check of the
+# sources, mac/bridge/tests/data_files_check.py, keeps it whole). The input method keeps the path of a
+# moved data folder in its own preference domain (mac/bridge/ZYBDataMove.mm); the key is checked
+# against the source, then the purge is run on a staging root.
 expect "the pointer of a moved data folder is the key the bridge writes (UserDataFolder.<name>)" \
     /usr/bin/grep -q 'return "UserDataFolder." + name;' "$here/../bridge/ZYBDataMove.mm"
-expect "the translator downloads into <data>/translator" /usr/bin/grep -q 'kTranslatorDir\[\] = "translator";' "$here/../../shared/include/cxxime/translator_files.h"
-expect "voice input downloads into <data>/local/voice and <data>/local/voice-qwen3-asr" \
-    test "$(/usr/bin/grep -c -E 'k(Qwen)?VoiceDir\[\] = "(voice|voice-qwen3-asr)";' "$here/../../engine/include/cxxime/voice_files.h")" = 2 -a -n "$(/usr/bin/grep -F 'appendingPathComponent("local"' "$here/../settings/Sources/Core/PackStore.swift")"
-parts_of() { printf '%s\n' "$1/translator/model.gguf" "$1/local/voice/model.int8.onnx" "$1/local/voice-qwen3-asr/tokens.json"; }
-others_of() { printf '%s\n' "$1/default.json" "$1/local/other.db" "$1/local/voice-notes/keep" "$1/translator.json"; }
-fill_data() { # data folder
-    local f
-    { parts_of "$1"; others_of "$1"; } | while IFS= read -r f; do /bin/mkdir -p "$(/usr/bin/dirname "$f")"; : >"$f"; done
+data_files_h="$here/../../shared/include/cxxime/data_files.h"
+# The functions of uninstall.sh that tell whose a name is, alone (nothing of the script's own steps).
+/usr/bin/sed -n '/^OWN_FOLDERS=/,/^KEPT=/p' "$pkg/uninstall.sh" >"$scratch/own.sh"
+own_shell() { # the commands to run after the functions are there
+    bash -c 'die() { echo "$1" >&2; exit 1; }; DATA_FILES_H=$1; . "$2"; read_data_names; eval "$3"' _ "$data_files_h" "$scratch/own.sh" "$1"
 }
+/bin/cat >"$scratch/own.cc" <<'EOF_OWN'
+#include <cstdio>
+#include <iterator>
+#include <cxxime/data_files.h>
+static void show(const char* list, const wchar_t* const* names, std::size_t count) {
+    for (std::size_t i = 0; i < count; ++i) std::printf("%s %ls\n", list, names[i]);
+}
+int main(int argc, char** argv) {
+    if (argc == 1) {
+        show("folder", cxxime::kDataFolders, std::size(cxxime::kDataFolders));
+        show("file", cxxime::kDataFiles, std::size(cxxime::kDataFiles));
+        show("exact", cxxime::kMacDataFiles, std::size(cxxime::kMacDataFiles));
+        show("numbered", cxxime::kMacNumberedDataFiles, std::size(cxxime::kMacNumberedDataFiles));
+    }
+    for (int i = 1; i < argc; ++i) {
+        std::printf("%s %d %d\n", argv[i], cxxime::is_data_entry(argv[i], true), cxxime::is_data_entry(argv[i], false));
+    }
+}
+EOF_OWN
+expect "data_files.h compiles by itself on macOS" /usr/bin/xcrun --sdk macosx c++ -std=c++17 -Wall -Wextra -Werror \
+    -I "$here/../../shared/include" -o "$scratch/own" "$scratch/own.cc"
+own_shell 'printf "folder %s\n" "${OWN_FOLDERS[@]}"; printf "file %s\n" "${OWN_FILES[@]}"; printf "exact %s\n" "${OWN_EXACT[@]}"; printf "numbered %s\n" "${OWN_NUMBERED[@]}"' >"$scratch/own.script"
+"$scratch/own" >"$scratch/own.header"
+expect "uninstall.sh reads the names of data_files.h that the compiler sees ($(/usr/bin/grep -c . "$scratch/own.header"))" \
+    test -s "$scratch/own.header" -a -z "$(/usr/bin/diff "$scratch/own.header" "$scratch/own.script" 2>&1)"
+probes=(skins SKINS Voice local notes.txt default.json Default.JSON default.json.bak default.json.tmp default.json.TMP
+    default.json.tmp77 user_wubi.tsv.tmp.12.3 user_wubi.tsv.tmp.old user_wubi.tsv.tmp-1 skin_loading skin_loading2
+    .zhiyi-incomplete .zhiyi-incomplete.tmp .zhiyi-write-test .zhiyi-write-test- .zhiyi-write-test-12
+    .zhiyi-write-test-1a .DS_Store ._skins 'default*json' '*' skinſ 'sKins' "知意")
+"$scratch/own" "${probes[@]}" >"$scratch/probe.header"
+own_shell "probes=($(printf '%q ' "${probes[@]}")); "'LC_ALL=C; shopt -s nocasematch
+    for p in "${probes[@]}"; do is_own_folder "$p" && a=1 || a=0; is_own_file "$p" && b=1 || b=0; echo "$p $a $b"; done' >"$scratch/probe.script"
+expect "uninstall.sh takes the same names for Zhiyi's as is_data_entry does (${#probes[@]} names)" \
+    test "$(/usr/bin/grep -c . "$scratch/probe.script")" -eq "${#probes[@]}" -a -z "$(/usr/bin/diff "$scratch/probe.header" "$scratch/probe.script" 2>&1)"
+
+own_of() { printf '%s\n' "$1/default.json" "$1/User_Pinyin.tsv" "$1/user_pinyin.tsv.tmp.12.3" "$1/.zhiyi-write-test-77" "$1/skins/blue/skin.json" \
+    "$1/plugins/.incoming/a.zip" "$1/translator/model.gguf" "$1/local/voice/model.int8.onnx" "$1/local/voice-qwen3-asr/tokens.json" "$1/local/plugin_consent.json"; }
+users_of() { printf '%s\n' "$1/notes.txt" "$1/default.json.bak" "$1/.hidden" "$1/..odd" "$1/照片 1/a b.jpg" "$1/translator.json" "$1/backup-state.json/deep" \
+    "$1/local/other.db" "$1/local/voice-notes/keep" "$1/local/local/voice/keep"; }
+fill() { # function that prints paths, data folder
+    local f
+    "$1" "$2" | while IFS= read -r f; do /bin/mkdir -p "$(/usr/bin/dirname "$f")"; : >"$f"; done
+}
+fill_data() { fill own_of "$1"; fill users_of "$1"; }
 all_of() { local f; while IFS= read -r f; do [ -e "$f" ] || return 1; done < <("$@"); }
 none_of() { local f; while IFS= read -r f; do [ ! -e "$f" ] || return 1; done < <("$@"); }
 set_pointer() { # value
@@ -530,45 +594,83 @@ set_pointer() { # value
 purge_moved() { # script, output file
     DESTDIR="$scratch/root" "$pkg/$1" --purge --yes >"$2" 2>&1
 }
+# clear FOLDER...: removes folders this check made; only inside its scratch folder.
+scratch_p=$(cd "$scratch" && pwd -P)
+clear() {
+    local d
+    for d in "$@"; do
+        case $d in
+            "${scratch:?}"/?* | "${scratch_p:?}"/?*) /bin/rm -rf -- "${d:?}" ;;
+            *) echo "not in the scratch folder: $d" >&2; exit 1 ;;
+        esac
+    done
+}
 # The chosen folder has a name with characters that are not ASCII, and a space.
 chosen="$root_p/Users/$user/Documents/数据 folder"
+moved="$chosen/$support"
 default_data="$home_in_root/Application Support/$support"
-fill_data "$default_data"; fill_data "$chosen/$support"
-set_pointer "$chosen/$support/"
+clear "$default_data"
+fill_data "$default_data"; fill_data "$moved"
+set_pointer "$moved/"
 DESTDIR="$scratch/root" uninstall --purge --dry-run >"$scratch/mv0.txt" 2>&1
-expect "moved data, dry run: the banner lists the three folders that would be deleted" \
-    test "$(/usr/bin/grep -c -F "                 $chosen/$support/" "$scratch/mv0.txt")" = 3
-expect "moved data, dry run: nothing is deleted" all_of parts_of "$chosen/$support"
+expect "moved data, dry run: the banner names both data folders, and that only Zhiyi's own goes" \
+    test "$(/usr/bin/grep -c -F "only what is Zhiyi's in it)" "$scratch/mv0.txt")" = 2 -a -n "$(/usr/bin/grep -F "                 $moved (" "$scratch/mv0.txt")"
+expect "moved data, dry run: the banner lists what stays, in both (7 entries, and 3 in local)" \
+    test "$(/usr/bin/grep -c "(kept, not Zhiyi's" "$scratch/mv0.txt")" = 20
+expect "moved data, dry run: nothing is deleted" all_of own_of "$moved"
+expect "... in the default folder either" all_of own_of "$default_data"
 DESTDIR="$scratch/root" uninstall >/dev/null 2>&1
-expect "moved data: without --purge it is all kept" all_of parts_of "$chosen/$support"
+expect "moved data: without --purge it is all kept" all_of own_of "$moved"
 purge_moved uninstall.sh "$scratch/mv1.txt"
 expect "moved data: purge exits 0" test $? -eq 0
-expect "moved data: the translator and voice input downloads there are deleted" none_of parts_of "$chosen/$support"
-expect "moved data: everything else in the moved folder is kept" all_of others_of "$chosen/$support"
-expect "moved data: and the script says so, naming the folder" /usr/bin/grep -q -F "kept: the rest of $chosen/$support" "$scratch/mv1.txt"
-expect "default data folder: deleted with everything in it (translator and voice input data included)" test ! -e "$default_data"
-# The mutant: no part of a moved folder is deleted.
-make_mutant uninstall.sh uninstall.noparts.sh -e 's#^MOVED_PARTS=(.*)$#MOVED_PARTS=(none)#'
-fill_data "$chosen/$support"; set_pointer "$chosen/$support/"
-purge_moved uninstall.noparts.sh "$scratch/mv2.txt"
-expect "mutant: without the list of parts the downloads survive, so the check above can fail" all_of parts_of "$chosen/$support"
-/bin/rm -f "$pkg/uninstall.noparts.sh"
+for d in "$moved" "$default_data"; do
+    where=moved; [ "$d" != "$default_data" ] || where=default
+    expect "the $where data folder: all of Zhiyi's is deleted" none_of own_of "$d"
+    expect "the $where data folder: the user's own files stay, in local/ too" all_of users_of "$d"
+    expect "the $where data folder: nothing else is left" test "$(/usr/bin/find "$d" -type f | /usr/bin/grep -c .)" -eq "$(users_of "$d" | /usr/bin/grep -c .)"
+    expect "the $where data folder: the script names what stays" \
+        test -n "$(/usr/bin/grep -x -F "      $d/notes.txt" "$scratch/mv1.txt")" -a -n "$(/usr/bin/grep -x -F "      $d/local/voice-notes" "$scratch/mv1.txt")"
+done
+# Only Zhiyi's, and Finder's files: the folders go.
+clear "$moved" "$default_data"
+fill own_of "$moved"; fill own_of "$default_data"
+: >"$moved/.DS_Store"; : >"$moved/._default.json"; : >"$moved/local/.DS_Store"
+set_pointer "$moved/"
+purge_moved uninstall.sh "$scratch/mv2.txt"
+expect "with nothing of the user's both data folders go (Finder's .DS_Store and ._ files do not count), the chosen folder stays" \
+    test ! -e "$moved" -a ! -e "$default_data" -a -d "$chosen" -a -z "$(/usr/bin/grep 'These stay' "$scratch/mv2.txt")"
+# The mutant: every name counts as Zhiyi's.
+make_mutant uninstall.sh uninstall.all.sh -e 's#^is_own_file() {$#is_own_file() { return 0#'
+fill_data "$moved"; set_pointer "$moved/"
+purge_moved uninstall.all.sh "$scratch/mv2a.txt"
+expect "mutant: without the list the user's files go, so the check above can fail" test ! -e "$moved/notes.txt"
+/bin/rm -f "$pkg/uninstall.all.sh"
+clear "$moved" "$default_data"
+# Without the list, or with one that cannot be read, nothing is changed.
+/bin/mv "$scratch/shared/include/cxxime/data_files.h" "$scratch/data_files.h.away"
+fill_data "$moved"; set_pointer "$moved/"
+expect_fail "--purge without data_files.h is refused" purge_moved uninstall.sh "$scratch/mv2b.txt"
+expect "... and changed nothing" all_of own_of "$moved"
+/usr/bin/sed 's/kDataFiles\[\]/kOtherFiles[]/' "$scratch/data_files.h.away" >"$scratch/shared/include/cxxime/data_files.h"
+expect_fail "--purge with a data_files.h whose lists cannot be read is refused" purge_moved uninstall.sh "$scratch/mv2c.txt"
+expect "... and changed nothing" all_of own_of "$moved"
+/bin/mv -f "$scratch/data_files.h.away" "$scratch/shared/include/cxxime/data_files.h"
 # What must not be touched.
 refused_pointer() { # description, pointer value, folder whose files must stay, reason
     fill_data "$3"; set_pointer "$2"
     purge_moved uninstall.sh "$scratch/mv3.txt"
     local status=$?
-    if [ "$status" -eq 0 ] && all_of parts_of "$3" && /usr/bin/grep -q -F "$4" "$scratch/mv3.txt"; then
+    if [ "$status" -eq 0 ] && all_of own_of "$3" && /usr/bin/grep -q -F "$4" "$scratch/mv3.txt"; then
         ok "$1"
     else
         bad "$1 (status $status)"
     fi
 }
 refused_pointer "a pointer to a folder of another name is left alone, with the reason" "$chosen/Documents/" "$chosen/Documents" "its name is not $support"
-refused_pointer "a pointer with .. is left alone" "$chosen/x/../$support/" "$chosen/$support" "not a plain path"
+refused_pointer "a pointer with .. is left alone" "$chosen/x/../$support/" "$moved" "not a plain path"
 /bin/ln -sfn "$chosen" "$root_p/Users/$user/linked"
-refused_pointer "a pointer through a symbolic link is left alone" "$root_p/Users/$user/linked/$support/" "$chosen/$support" "through a symbolic link"
-outside="$(cd "$scratch" && pwd -P)/outside" # a plain path: TMPDIR may end in / or be reached through a link
+refused_pointer "a pointer through a symbolic link is left alone" "$root_p/Users/$user/linked/$support/" "$moved" "through a symbolic link"
+outside="$scratch_p/outside" # a plain path: TMPDIR may end in / or be reached through a link
 refused_pointer "under DESTDIR a pointer outside it is left alone" "$outside/$support/" "$outside/$support" "outside DESTDIR"
 set_pointer "$chosen/gone/$support/"
 purge_moved uninstall.sh "$scratch/mv4.txt"
@@ -578,15 +680,31 @@ fill_data "$chosen/Documents"; set_pointer "$chosen/Documents/"
 purge_moved uninstall.anyname.sh "$scratch/mv5.txt"
 expect "mutant: without the name check the folder of another name loses its translator data, so the check above can fail" test ! -e "$chosen/Documents/translator"
 /bin/rm -f "$pkg/uninstall.anyname.sh"
-# "local" being a link to somewhere else: what it points at is not deleted.
-/bin/rm -rf "$chosen/$support"; fill_data "$chosen/$support"
+# Links: one under a name of the list goes as a link, "local" and the user's own links stay; what they
+# point at is never deleted.
+clear "$moved"; fill own_of "$moved"
 /bin/mkdir -p "$scratch/elsewhere/voice"; : >"$scratch/elsewhere/voice/keep"
-/bin/rm -rf "$chosen/$support/local"; /bin/ln -s "$scratch/elsewhere" "$chosen/$support/local"
-set_pointer "$chosen/$support/"
+clear "$moved/local" "$moved/plugins"
+for l in local plugins my-link skins/linked; do /bin/ln -s "$scratch/elsewhere" "$moved/$l"; done
+set_pointer "$moved/"
 purge_moved uninstall.sh "$scratch/mv6.txt"
-expect "moved data with a linked 'local': what the link points at is kept, the translator data goes" \
-    test -f "$scratch/elsewhere/voice/keep" -a ! -e "$chosen/$support/translator"
-/bin/rm -rf "$chosen" "$root_p/Users/$user/linked"
+expect "links in a moved folder: what they point at is kept, Zhiyi's go, 'local' and the user's stay and are named" \
+    test -f "$scratch/elsewhere/voice/keep" -a ! -e "$moved/translator" -a ! -L "$moved/plugins" -a ! -e "$moved/skins" \
+    -a -L "$moved/local" -a -L "$moved/my-link" -a -n "$(/usr/bin/grep -x -F "      $moved/local" "$scratch/mv6.txt")"
+clear "$moved" "$default_data"
+fill own_of "$moved"; /bin/ln -s "$moved" "$default_data"
+/bin/rm -f "$home_in_root/Preferences/$bundle.plist"
+purge_moved uninstall.sh "$scratch/mv7.txt"
+expect "a data folder that is itself a link: nothing behind it is deleted, and it is named" \
+    test $? -eq 0 -a -L "$default_data" -a -e "$moved/default.json" -a -n "$(/usr/bin/grep -x -F "      $default_data" "$scratch/mv7.txt")"
+/bin/rm -f "$default_data"
+# What cannot be deleted is said, and the script goes on.
+fill own_of "$default_data"; /bin/chmod 555 "$default_data/skins/blue"
+purge_moved uninstall.sh "$scratch/mv8.txt"
+expect "what cannot be deleted is named, and the rest goes" \
+    test $? -eq 0 -a -e "$default_data/skins/blue/skin.json" -a ! -e "$default_data/default.json" -a -n "$(/usr/bin/grep -x -F "      $default_data/skins" "$scratch/mv8.txt")"
+/bin/chmod 755 "$default_data/skins/blue"
+clear "$chosen" "$default_data" "$root_p/Users/$user/linked"
 expect "a real-system dry run does not read the preference of a moved folder" \
     test -n "$("$pkg/uninstall.sh" --dry-run --purge 2>&1 | /usr/bin/grep 'does not read whether the data was moved')"
 
@@ -1067,6 +1185,23 @@ expect "zhiyi-table is built, shipped in Contents/Helpers and signed by build_ap
     grep -q -x -F "[ -f \"\$app/\$TABLE_REL\" ] || die \"the app has no \$TABLE_REL\"" "$1" &&
     [ "$(grep -c -x -F "    verify_table_tool" "$1")" = 3 ] &&
     grep -q -x -F "    \"Contents/Helpers/zhiyi-table:\$BUNDLE_ID.table-tool:755\"" "$2"' _ "$pkg/build_app.sh" "$pkg/make_pkg.sh" "$scratch/cmake/ZhiyiMacos.cmake"
+# zhiyi-mcp (tools/zhiyi_mcp), which AI apps start: the same.
+expect "zhiyi-mcp is built, shipped in Contents/Helpers and signed by build_app.sh and make_pkg.sh" bash -c '
+    grep -q -x -F "include(cmake/ZhiyiMcp.cmake)" "$3" &&
+    grep -q -F "cmake_targets=(" "$1" && grep -F "cmake_targets=(" "$1" | grep -q -F " zhiyi-mcp " &&
+    grep -q -x -F "MCP_REL=Contents/Helpers/zhiyi-mcp" "$1" && grep -q -x -F "MCP_ID=\"\$BUNDLE_ID.mcp\"" "$1" &&
+    grep -q -x -F "chmod 755 \"\$app/\$MCP_REL\"" "$1" &&
+    grep -q -x -F "        zy_sign \"\$identity\" \"\$MCP_ID\" \"\$app/\$MCP_REL\"" "$1" &&
+    grep -q -x -F "[ -f \"\$app/\$MCP_REL\" ] || die \"the app has no \$MCP_REL\"" "$1" &&
+    [ "$(grep -c -x -F "    verify_mcp_program" "$1")" = 3 ] && [ "$(grep -c -x -F "verify_mcp_program" "$1")" = 1 ] &&
+    grep -q -x -F "    \"Contents/Helpers/zhiyi-mcp:\$BUNDLE_ID.mcp:755\"" "$2"' _ "$pkg/build_app.sh" "$pkg/make_pkg.sh" "$scratch/cmake/ZhiyiMacos.cmake"
+expect "no script of the package names the tests' zhiyi-mcp-for-tests as something to build or copy" bash -c '
+    ! grep -v "^ *#" "$1/build_app.sh" "$1/make_pkg.sh" "$1/dev_install.sh" | grep -q -F for-tests' _ "$pkg"
+expect "build_app.sh copies what McpService reads, and checks it and the programs of the app" bash -c '
+    grep -q -x -F "cp \"\$root/data/settings_catalog.json\" \"\$data_out/settings_catalog.json\"" "$1" &&
+    grep -q -x -F "for file in \"\$root\"/data/ui.*.json \"\$root\"/mac/settings/Resources/ui.mac.*.json; do cp \"\$file\" \"\$data_out/\"; done" "$1" &&
+    grep -q -F "said=\$(zy_mcp_data_wrong \"\$root\" \"\$data_out\") || die " "$1" &&
+    grep -q -F "said=\$(zy_find_test_programs \"\$app\") || die " "$1"' _ "$pkg/build_app.sh"
 never_enabled() {
     local f
     for f in "$pkg"/*.sh "$pkg"/*.c "$pkg/pkg/preinstall" "$pkg/pkg/postinstall"; do
@@ -2146,7 +2281,7 @@ expect "mutant (the SDK not in the stamp): another SDK build is 'up to date', so
 # programs (with or without the engine's dlopen name "@rpath/libonnxruntime.dylib", the rpath, a
 # link to the dylib); ONNX Runtime is a fake dylib that exports OrtGetApiBase; the model files are
 # a few bytes. Nothing here loads a model: what the real model and dylib do is shown by the full
-# build (README, "The Laya model").
+# build (README, "Laya 模型（可选）").
 echo "== build_app.sh --embed-laya: the Laya model in the app (fake files)"
 lf="$scratch/laya-fake"
 /bin/mkdir -p "$lf"
@@ -3064,7 +3199,7 @@ expect "mutant (the holders inside json.hpp not quoted): the licence check above
 # AVFAudio, a small program as zhiyi-asr-worker (it answers --selftest), the fake runtime of section
 # 8, the microphone texts and the notice of the models, put in as the full build puts them. The
 # signing modes and make_pkg.sh run on them for real. What the full build does itself (CMake with
-# ZHIYI_VOICE, the voice bar's Swift files) needs a real build (README, "Voice input"); only its
+# ZHIYI_VOICE, the voice bar's Swift files) needs a real build (README, "语音输入（可选）"); only its
 # refusals are checked here. Nothing here opens a microphone or runs the input method.
 echo "== voice input in the app (fake files): --embed-laya, make_pkg.sh"
 vf="$scratch/voice-fake"
@@ -3467,6 +3602,99 @@ expect "make_pkg.sh refuses an app that runs plugins and lacks the guard, no pac
 make_mutant make_pkg.sh make_pkg.noguard.sh -e 's#^        die "the app has no Contents/Helpers/zhiyi-plugin-guard.*$#        true#'
 tr_pkg make_pkg.noguard.sh "$st/pgno" "$scratch/pgpk6"
 expect "mutant (the guard not asked for): it is packaged, so the refusal above can fail" test "$pkg_status" -eq 0
+
+# zhiyi-mcp and what the input method answers it from (mcp_checks.sh). First the two checks alone, on
+# the files of the repository, then in apps.
+echo "== settings by AI apps: zhiyi-mcp and its data"
+mcp_rel=Contents/Helpers/zhiyi-mcp
+mcp_id="$bundle.mcp"
+mc="$scratch/mcpdata"
+mcp_check() { bash -c '. "$1"; shift; "$@"' _ "$pkg/${mc_script:-mcp_checks.sh}" "$@"; }
+mcp_data() { # data folder: the files, as build_app.sh copies them (default.json: any)
+    /bin/mkdir -p "$1"
+    /bin/cp "$src_root/data/settings_catalog.json" "$src_root/data/themes.json" "$src_root/data/punctuation.json" \
+        "$src_root/data/default.json" "$src_root"/data/ui.*.json "$src_root"/mac/settings/Resources/ui.mac.*.json "$1/"
+}
+mcp_data "$mc/data"
+expect "the files McpService reads: a data folder with all of them passes" mcp_check zy_mcp_data_wrong "$src_root" "$mc/data"
+for f in settings_catalog.json default.json themes.json punctuation.json ui.zh-CN.json ui.zh-TW.json ui.en-US.json \
+    ui.mac.zh-CN.json ui.mac.zh-TW.json ui.mac.en-US.json; do
+    /bin/mv "$mc/data/$f" "$mc/away"
+    said=$(mcp_check zy_mcp_data_wrong "$src_root" "$mc/data")
+    expect "... without $f: refused, naming it" test $? -ne 0 -a "$said" = "$f is missing"
+    /bin/mv "$mc/away" "$mc/data/$f"
+done
+printf ' ' >>"$mc/data/settings_catalog.json"
+said=$(mcp_check zy_mcp_data_wrong "$src_root" "$mc/data")
+expect "... with another settings_catalog.json than the sources': refused" test $? -ne 0 -a "$said" = "settings_catalog.json is not the one of the sources"
+mcp_data "$mc/data"
+printf '{}\n' >"$mc/data/ui.fr-FR.json"
+said=$(mcp_check zy_mcp_data_wrong "$src_root" "$mc/data")
+expect "... with the texts of a language the sources do not have: refused" test $? -ne 0 -a "$said" = "ui.fr-FR.json is not a text file of the sources"
+/bin/rm -f "$mc/data/ui.fr-FR.json"
+make_mutant mcp_checks.sh mcp_checks.nodata.sh -e 's#^ZY_MCP_DATA="settings_catalog.json #ZY_MCP_DATA="#'
+/bin/mv "$mc/data/settings_catalog.json" "$mc/away"
+mc_script=mcp_checks.nodata.sh expect "mutant (the catalog not in the list): a folder without it passes, so the checks above can fail" mcp_check zy_mcp_data_wrong "$src_root" "$mc/data"
+/bin/mv "$mc/away" "$mc/data/settings_catalog.json"
+# Stand-ins: the program, and the program of the tests, which knows --socket.
+printf '#include <string.h>\nint main(int c, char **v) { return c > 2 && strcmp(v[1], "--socket") == 0 ? 3 : 0; }\n' >"$pg/mcptest.c"
+/usr/bin/cc -O0 -fno-builtin -arch arm64 -mmacosx-version-min="$(get MIN_MACOS)" "$pg/mcptest.c" -o "$pg/mcptest" 2>>"$pg/cc.txt"
+expect "control: the stand-in for the tests' program is built" test -x "$pg/mcptest"
+mcp_with() { # app, program: put in and the data with it, sealed by the caller
+    host_and_guard "$1"
+    /bin/cp "$2" "$1/$mcp_rel"; /bin/chmod 755 "$1/$mcp_rel"
+    mcp_data "$1/Contents/Resources/$data_subdir"
+    seal "$1"
+}
+mcp_app() { mcp_with "$1" "$pg/guard"; }
+mcp_test_option() { mcp_with "$1" "$pg/mcptest"; }
+mcp_test_name() { mcp_with "$1" "$pg/guard"; /bin/cp "$pg/guard" "$1/$mcp_rel-for-tests"; seal "$1"; }
+nest_prep=mcp_app nest build_app.sh "$st/mc1"
+expect "an app with zhiyi-mcp: signed as $mcp_id, hardened, no entitlements" test "$nest_status" -eq 0 -a "$(sig_id "$nest_app/$mcp_rel")" = "$mcp_id" -a "$(hardened "$nest_app/$mcp_rel" && echo yes)" = yes -a -z "$(entitled "$nest_app/$mcp_rel")"
+make_mutant build_app.sh build_app.nomcpsign.sh -e 's#^        zy_sign "\$identity" "\$MCP_ID" "\$app/\$MCP_REL"$#        :#'
+nest_prep=mcp_app nest build_app.nomcpsign.sh "$st/mc2"
+expect "mutant (zhiyi-mcp not signed): refused" test "$nest_status" -ne 0
+nest_prep=mcp_test_option nest build_app.sh "$st/mc3"
+expect "a zhiyi-mcp with the tests' option --socket: build_app.sh refuses the app" test "$nest_status" -ne 0 -a -n "$(/usr/bin/grep -F "$mcp_rel (has the tests' option --socket)" "$st/mc3.txt")"
+nest_prep=mcp_test_name nest build_app.sh "$st/mc4"
+expect "an app with zhiyi-mcp-for-tests: build_app.sh refuses it" test "$nest_status" -ne 0 -a -n "$(/usr/bin/grep -F "$mcp_rel-for-tests (made for the tests)" "$st/mc4.txt")"
+make_mutant build_app.sh build_app.testprograms.sh -e 's#^    said=\$(zy_find_test_programs "\$app") || die .*$#    :#'
+nest_prep=mcp_test_option nest build_app.testprograms.sh "$st/mc5"
+expect "mutant (the tests' programs not looked for): it passes, so the refusals above can fail" test "$nest_status" -eq 0
+nest_prep=
+# make_pkg.sh takes the scratch folder for the repository: it needs the sources of those files.
+/bin/cp "$src_root/data/settings_catalog.json" "$src_root/data/themes.json" "$scratch/data/"
+tr_pkg make_pkg.sh "$st/mc1" "$scratch/mcpk1"
+expect "make_pkg.sh packages it: zhiyi-mcp in the package is $mcp_id, mode 755" test "$pkg_status" -eq 0 -a "$(sig_id "$pkgd_app/$mcp_rel")" = "$mcp_id" -a "$(/usr/bin/stat -f %Lp "$pkgd_app/$mcp_rel")" = 755
+mcp_variant() { # folder, command on the app...: a copy of mc1, changed and sealed again
+    local folder=$1
+    shift
+    /usr/bin/ditto "$st/mc1" "$folder"
+    "$@" "$folder/$name.app"
+    seal "$folder/$name.app"
+}
+no_catalog() { /bin/rm -f "$1/Contents/Resources/$data_subdir/settings_catalog.json"; }
+no_mac_texts() { /bin/rm -f "$1/Contents/Resources/$data_subdir/ui.mac.zh-TW.json"; }
+other_id() { sign_as zy.check.other "$1/$mcp_rel"; }
+for_tests() { /bin/cp "$1/$mcp_rel" "$1/$mcp_rel-for-tests"; }
+refused_pkg() { # app folder, out folder, message
+    tr_pkg make_pkg.sh "$1" "$2"
+    [ "$pkg_status" -ne 0 ] && /usr/bin/grep -q -F -- "$3" "$2.txt" && [ ! -e "$2/$name-v3.0.0.pkg" ]
+}
+mcp_variant "$st/mcnc" no_catalog
+expect "make_pkg.sh refuses it without settings_catalog.json, no package" refused_pkg "$st/mcnc" "$scratch/mcpk2" "settings_catalog.json is missing"
+mcp_variant "$st/mcnt" no_mac_texts
+expect "... without ui.mac.zh-TW.json" refused_pkg "$st/mcnt" "$scratch/mcpk3" "ui.mac.zh-TW.json is missing"
+mcp_variant "$st/mcid" other_id
+expect "... with zhiyi-mcp under another identifier" refused_pkg "$st/mcid" "$scratch/mcpk4" "zhiyi-mcp is not signed with the identifier $mcp_id"
+mcp_variant "$st/mcft" for_tests
+expect "... with zhiyi-mcp-for-tests in it" refused_pkg "$st/mcft" "$scratch/mcpk5" "$mcp_rel-for-tests (made for the tests)"
+tr_pkg make_pkg.sh "$st/mcid" "$scratch/mcpk6" --resign
+expect "make_pkg.sh --resign signs zhiyi-mcp as $mcp_id, whatever it was before" test "$pkg_status" -eq 0 -a "$(sig_id "$pkgd_app/$mcp_rel")" = "$mcp_id"
+make_mutant make_pkg.sh make_pkg.nomcpdata.sh -e 's#^if \[ -e "\$APP_COPY/Contents/Helpers/zhiyi-mcp" \]; then$#if false; then#'
+tr_pkg make_pkg.nomcpdata.sh "$st/mcnc" "$scratch/mcpk7"
+expect "mutant (the data not looked at): it is packaged, so the refusals above can fail" test "$pkg_status" -eq 0
+/bin/rm -rf "$mc" "$pkg"/mcp_checks.*.sh
 # The entitlements of a voice app: the microphone and ONNX Runtime for the input method, ONNX
 # Runtime for the worker, none for the rest.
 vembed build_app.sh "$st/pgv"
@@ -3595,16 +3823,18 @@ sorted() { printf '%s\n' "$@" | /usr/bin/sort -u; }
 # The processes around the app at APP (whose input method executable is Contents/MacOS/IME):
 #   its own   t_ime, t_set (settings), t_srv (llama-server), t_wrk (the voice worker, started the way
 #             the input method starts it: Contents/MacOS/../Helpers/...), t_lnk (the input method's
-#             program started through a symbolic link to the app)
-#   others    d_ime d_set d_srv d_wrk (the same names in another folder), d_old (in "APP.old"),
+#             program started through a symbolic link to the app), t_mcp (zhiyi-mcp, as an AI app
+#             starts it)
+#   others    d_ime d_set d_srv d_wrk d_mcp (the same names in another folder), d_old (in "APP.old"),
 #             r_pid (has a program of APP open), m_pid (has it mapped)
-own_roles="t_ime t_set t_srv t_wrk t_lnk"
-other_roles="d_ime d_set d_srv d_wrk d_old r_pid m_pid"
+own_roles="t_ime t_set t_srv t_wrk t_mcp t_lnk"
+other_roles="d_ime d_set d_srv d_wrk d_mcp d_old r_pid m_pid"
 slow_ime=0
 start_around() { # app, ime name
     local app=$1 ime=$2 decoy="$scratch/decoy/${1##*/}" link="$scratch/linked-${1##*/}"
     if [ "$slow_ime" = 1 ]; then put "$app/Contents/MacOS/$ime" "$scratch/slow"; else put "$app/Contents/MacOS/$ime"; fi
     put "$app/$settings_rel"; put "$app/Contents/Helpers/llama-server"; put "$app/Contents/Helpers/zhiyi-asr-worker"
+    put "$app/Contents/Helpers/zhiyi-mcp"; put "$decoy/Contents/Helpers/zhiyi-mcp"
     put "$decoy/Contents/MacOS/$ime"; put "$decoy/$settings_rel"; put "$decoy/Contents/Helpers/llama-server"
     put "$decoy/Contents/Helpers/zhiyi-asr-worker"; put "$app.old/Contents/MacOS/$ime"
     /bin/rm -f "$link"; /bin/ln -s "$app" "$link"
@@ -3612,11 +3842,13 @@ start_around() { # app, ime name
     t_set=$(start_as "$app/$settings_rel")
     t_srv=$(start_as "$app/Contents/Helpers/llama-server")
     t_wrk=$(start_as "$app/Contents/MacOS/../Helpers/zhiyi-asr-worker")
+    t_mcp=$(start_as "$app/Contents/Helpers/zhiyi-mcp")
     t_lnk=$(start_as "$link/Contents/MacOS/$ime")
     d_ime=$(start_as "$decoy/Contents/MacOS/$ime")
     d_set=$(start_as "$decoy/$settings_rel")
     d_srv=$(start_as "$decoy/Contents/Helpers/llama-server")
     d_wrk=$(start_as "$decoy/Contents/Helpers/zhiyi-asr-worker")
+    d_mcp=$(start_as "$decoy/Contents/Helpers/zhiyi-mcp")
     d_old=$(start_as "$app.old/Contents/MacOS/$ime")
     r_pid=$(hold_open "$app/Contents/MacOS/$ime"); opened "$r_pid" "$app/Contents/MacOS/$ime"
     m_pid=$(start_as "$scratch/mapper" "$app/Contents/MacOS/$ime"); opened "$m_pid" "$app/Contents/MacOS/$ime"
@@ -3627,6 +3859,7 @@ pids_of() { local role; for role in "$@"; do printf '%s\n' "${!role}"; done; }
 replace_app() {
     /bin/mv "$1" "$1.gone"; /bin/rm -rf "$1.gone"
     put "$1/Contents/MacOS/$2"; put "$1/$settings_rel"; put "$1/Contents/Helpers/llama-server"; put "$1/Contents/Helpers/zhiyi-asr-worker"
+    put "$1/Contents/Helpers/zhiyi-mcp"
 }
 # End what is left of them, each by its pid.
 end_around() {
@@ -3652,17 +3885,17 @@ lookup_case() { # app_processes file, app, [replaced|deleted]
     lookup_of "$pkg/$1" "$2" >"$scratch/named.txt" 2>/dev/null
     l_named=$(named_in "$scratch/named.txt")
     l_own=$(sorted $(pids_of $own_roles))
-    l_started=$(sorted $(pids_of t_ime t_set t_srv t_wrk)) # those started by a path inside the app
+    l_started=$(sorted $(pids_of t_ime t_set t_srv t_wrk t_mcp)) # those started by a path inside the app
     l_set=$t_set l_lnk=$t_lnk l_wrk=$t_wrk l_map=$m_pid l_old=$d_old l_reader=$r_pid
     end_around
 }
 has() { printf '%s\n' "$l_named" | /usr/bin/grep -q -x "$1"; }
 lookup_case app_processes.sh "$sapp"
-expect "the lookup names exactly the five processes of the app: not the same names elsewhere, not 'APP.old', not the reader, not the mapper" test "$l_named" = "$l_own"
+expect "the lookup names exactly the six processes of the app: not the same names elsewhere, not 'APP.old', not the reader, not the mapper" test "$l_named" = "$l_own"
 lookup_case app_processes.sh "$sapp/Contents/Helpers/ZhiyiSettings.app"
 expect "the lookup of the nested settings program names it alone" test "$l_named" = "$l_set"
 lookup_case app_processes.sh "$sapp" replaced
-expect "after the app was replaced the four started by a path inside it are still named, and nothing else" test "$l_named" = "$l_started"
+expect "after the app was replaced the five started by a path inside it are still named, and nothing else" test "$l_named" = "$l_started"
 lookup_case app_processes.sh "$sapp" deleted
 expect "after the app was deleted they are named as well" test "$l_named" = "$l_started"
 make_mutant app_processes.sh app_processes.noconfirm.sh -e 's#^                    "\$physical/Contents/"\*) echo "\$pid" ;;$#                    *) echo "$pid" ;;#'
@@ -3781,14 +4014,14 @@ expect "the guard: a lookup that names only the stand-ins to be ended lets the r
 
 # 9b. stop_app_processes, as dev_install.sh and uninstall.sh call it.
 around_case "$sapp" "$name" "$own_roles" guard_real stop_fn app_processes.sh "$sapp"
-expect "stop_app_processes: the input method, the settings program, llama-server and the voice worker of the app end" test "$ended" = yes
+expect "stop_app_processes: the input method, the settings program, llama-server, the voice worker and zhiyi-mcp of the app end" test "$ended" = yes
 expect "stop_app_processes: and had ended when it returned" test "$ended_now" = yes -a -n "$(/usr/bin/grep "every process of $sapp has ended" "$scratch/stop.txt")"
 expect "stop_app_processes: the same names in other folders, the reader and the mapper still run" test "$spared" = yes
 guard_set() { logged_stop app_processes.sh "$sapp/Contents/Helpers/ZhiyiSettings.app"; }
 around_case "$sapp" "$name" t_set guard_set stop_fn app_processes.sh "$sapp/Contents/Helpers/ZhiyiSettings.app"
 expect "stop_app_processes of the nested settings program (dev_install.sh, before the swap): it alone ends" test "$ended" = yes -a "$spared" = yes
 around_before=replace_app
-around_case "$sapp" "$name" "t_ime t_set t_srv t_wrk" guard_real stop_fn app_processes.sh "$sapp"
+around_case "$sapp" "$name" "t_ime t_set t_srv t_wrk t_mcp" guard_real stop_fn app_processes.sh "$sapp"
 expect "stop_app_processes after the app was replaced (dev_install.sh, after the swap): the old processes end, nothing else" test "$ended" = yes -a "$spared" = yes
 around_before=
 /usr/bin/sed 's/-ge 20 ]/-ge 1 ]/' "$pkg/app_processes.nokill.sh" >"$pkg/app_processes.nokillshort.sh"
@@ -3883,7 +4116,7 @@ expect "postinstall (test hook): every process of the installed app ends, nothin
 /bin/rm -rf "$hk"; /bin/mkdir -p "$hk"; make_stub "$hk_install"
 replace_hk_app() { replace_app "$@"; make_stub "$hk_install"; } # the new app has its program again
 around_before=replace_hk_app
-around_case "$hk_app" zyime "t_ime t_set t_srv t_wrk" guard_post post_run "$scratch/post-hk.sh"
+around_case "$hk_app" zyime "t_ime t_set t_srv t_wrk t_mcp" guard_post post_run "$scratch/post-hk.sh"
 expect "postinstall: processes of the replaced app (their files are gone) are ended too" test "$ended" = yes -a "$spared" = yes
 around_before=
 /bin/rm -f "$hk/.zhiyi-pkg-test-root" "$pkg"/app_processes.*.sh "$pkg"/app_processes.*.logger "$pkg"/app_processes.sh.logger

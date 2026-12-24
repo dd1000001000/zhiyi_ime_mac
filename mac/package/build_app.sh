@@ -44,8 +44,8 @@
 #    voice bar (mac/voice/overlay) and links AVFoundation and AVFAudio, the recognizer process goes
 #    to Contents/Helpers/zhiyi-asr-worker (mode 755; the input method starts it from there), ONNX
 #    Runtime to Contents/Frameworks as in 3b (the app and the worker open it by its rpath),
-#    NSMicrophoneUsageDescription to Info.plist and to the English and Simplified Chinese
-#    InfoPlist.strings, and the notice about the downloaded models (voice/) to the licences. No model
+#    NSMicrophoneUsageDescription to Info.plist and to the InfoPlist.strings of English,
+#    Simplified and Traditional Chinese, and the notice about the downloaded models (voice/) to the licences. No model
 #    is in the app: the settings program downloads them. Without ZHIYI_VOICE=1: none of it, and no
 #    microphone text. Checked both ways (verify_voice).
 # 3e. zhiyi-plugin-guard (mac/plugin_guard), the process between the input method and a model plugin,
@@ -58,6 +58,11 @@
 #    program imports, checks, exports and removes input-scheme packs through it.
 # 3h. zhiyi-table (tools/zhiyi_table) goes to Contents/Helpers/zhiyi-table (mode 755): the settings
 #    program previews, imports, exports and removes the shape-code tables' files through it.
+# 3i. zhiyi-mcp (tools/zhiyi_mcp), the program an AI app starts to see and change settings
+#    (docs/settings-mcp.md), goes to Contents/Helpers/zhiyi-mcp (mode 755). What the input method reads
+#    to answer it is in the data folder: settings_catalog.json, themes.json, punctuation.json and the
+#    interface's texts, ui.<language>.json with the Mac's own ui.mac.<language>.json (mcp_checks.sh).
+#    The tests' zhiyi-mcp-for-tests never goes into an app.
 # 4. The settings program (mac/settings) is built by mac/settings/build_settings.sh --build-only
 #    and placed inside the bundle as
 #    Contents/Helpers/ZhiyiSettings.app, with its own bundle identifier (<BUNDLE_ID>.settings) and
@@ -74,8 +79,8 @@
 # 5. Extended attributes are cleared (xattr -cr: codesign refuses Finder information), then all
 #    is signed inside out: ONNX Runtime's dylib, llama-server (identifier <BUNDLE_ID>.llama-server),
 #    zhiyi-asr-worker (<BUNDLE_ID>.asr-worker), zhiyi-plugin-guard (<BUNDLE_ID>.plugin-guard) and
-#    zhiyi-skin (<BUNDLE_ID>.skin-tool), zhiyi-scheme (<BUNDLE_ID>.scheme-tool) and zhiyi-table
-#    (<BUNDLE_ID>.table-tool) when there, the
+#    zhiyi-skin (<BUNDLE_ID>.skin-tool), zhiyi-scheme (<BUNDLE_ID>.scheme-tool), zhiyi-table
+#    (<BUNDLE_ID>.table-tool) and zhiyi-mcp (<BUNDLE_ID>.mcp) when there, the
 #    nested app, then the app (ad-hoc unless SIGN_IDENTITY
 #    names a certificate; every signature in the app is made with it), all of them with the
 #    hardened runtime and each with only the entitlements it needs (signing.sh), verified (codesign
@@ -188,6 +193,9 @@ step() { echo; echo "== $*"; }
 # The checks of the data folder the shared verifier does not make, and what the Traditional data needs.
 # shellcheck source=data_checks.sh
 . "$here/data_checks.sh"
+# What zhiyi-mcp needs in the data folder, and that no program of the tests is in the app.
+# shellcheck source=mcp_checks.sh
+. "$here/mcp_checks.sh"
 # The hardened runtime and the entitlements of every signature.
 # shellcheck source=signing.sh
 . "$here/signing.sh"
@@ -390,6 +398,9 @@ SCHEME_ID="$BUNDLE_ID.scheme-tool"
 # The shape-code tables' files: the same, for them.
 TABLE_REL=Contents/Helpers/zhiyi-table
 TABLE_ID="$BUNDLE_ID.table-tool"
+# Settings changed by an AI app: the program that app starts (the Playground page shows this path).
+MCP_REL=Contents/Helpers/zhiyi-mcp
+MCP_ID="$BUNDLE_ID.mcp"
 VOICE_NOTICES="voice-models-NOTICE.txt"  # from mac/package/voice/
 # The text macOS shows when the input method asks for the microphone.
 MIC_EN="$DISPLAY_NAME_EN uses the microphone for voice input. Speech is recognized on this Mac; recordings are not saved or uploaded."
@@ -1009,6 +1020,9 @@ sign_app() {
     if [ -e "$app/$TABLE_REL" ]; then
         zy_sign "$identity" "$TABLE_ID" "$app/$TABLE_REL"
     fi
+    if [ -e "$app/$MCP_REL" ]; then
+        zy_sign "$identity" "$MCP_ID" "$app/$MCP_REL"
+    fi
     if [ -e "$nested" ]; then
         zy_sign "$identity" "$SETTINGS_ID" "$nested"
     fi
@@ -1079,6 +1093,20 @@ verify_table_tool() {
         die "$TABLE_REL is not signed with the identifier $TABLE_ID"
     check_binary "$tool"
     echo "tables: $TABLE_REL, $TABLE_ID, signed"
+}
+
+# zhiyi-mcp, in an app that has one (the full build requires it); no program of the tests in any app.
+verify_mcp_program() {
+    local program="$app/$MCP_REL" said
+    said=$(zy_find_test_programs "$app") || die "the app holds a program that must not ship: $(printf '%s' "$said" | tr '\n' ';')"
+    if [ ! -e "$program" ] && [ ! -L "$program" ]; then return 0; fi
+    [ -f "$program" ] && [ ! -L "$program" ] || die "$MCP_REL is not a plain file"
+    [ "$(stat -f %Lp "$program")" = 755 ] || die "$MCP_REL is not mode 755"
+    codesign --verify --strict "$program" || die "the signature of $MCP_REL does not verify"
+    [ "$(codesign -dv "$program" 2>&1 | sed -n 's/^Identifier=//p')" = "$MCP_ID" ] ||
+        die "$MCP_REL is not signed with the identifier $MCP_ID"
+    check_binary "$program"
+    echo "settings by AI apps: $MCP_REL, $MCP_ID, signed"
 }
 
 # ---- verify an executable: arm64, MIN_MACOS, system libraries only, no path of this machine --------
@@ -1215,7 +1243,7 @@ verify_settings_app() {
 # A dSYM with the same UUID for every native binary of the app, and line information in those of the
 # programs compiled here (the debug flags reached the compilers).
 verify_dsyms() {
-    local said pair names="$PRODUCT_NAME:.swift $PRODUCT_NAME:.cc $SETTINGS_NAME:.swift $(basename "$GUARD_REL"):.c $(basename "$SKIN_REL"):.cc $(basename "$SCHEME_REL"):.cc $(basename "$TABLE_REL"):.cc"
+    local said pair names="$PRODUCT_NAME:.swift $PRODUCT_NAME:.cc $SETTINGS_NAME:.swift $(basename "$GUARD_REL"):.c $(basename "$SKIN_REL"):.cc $(basename "$SCHEME_REL"):.cc $(basename "$TABLE_REL"):.cc $(basename "$MCP_REL"):.cc"
     said=$(zy_check_dsyms "$app" "$dsym_dir") || die "debug symbols: $said"
     if [ "$voice" = 1 ]; then names="$names $(basename "$WORKER_REL"):.cc"; fi
     for pair in $names; do
@@ -1240,6 +1268,7 @@ if [ "$mode" = nest ]; then
     verify_skin_tool
     verify_scheme_tool
     verify_table_tool
+    verify_mcp_program
     verify_signing
     echo
     echo "nested the settings program into $app"
@@ -1260,6 +1289,7 @@ if [ "$mode" = laya ]; then
     verify_skin_tool
     verify_scheme_tool
     verify_table_tool
+    verify_mcp_program
     verify_signing
     echo
     echo "$([ "$laya_embed" = 1 ] && echo "embedded the Laya model into" || echo "no Laya model in") $app"
@@ -1279,6 +1309,7 @@ if [ "$mode" = translation ]; then
     verify_skin_tool
     verify_scheme_tool
     verify_table_tool
+    verify_mcp_program
     verify_signing
     echo
     echo "$([ "$translation_embed" = 1 ] && echo "embedded offline translation into" || echo "no offline translation in") $app"
@@ -1326,7 +1357,7 @@ else
     laya_link=()
 fi
 if [ "$translation_embed" = 1 ]; then translation_cmake=-DZHIYI_TRANSLATION=ON; else translation_cmake=-DZHIYI_TRANSLATION=OFF; fi
-cmake_targets=(zhiyi-bridge-bundle topn_builder cxxime-scheme-tool aux-code-data zhiyi-plugin-guard zhiyi-skin zhiyi-table)
+cmake_targets=(zhiyi-bridge-bundle topn_builder cxxime-scheme-tool aux-code-data zhiyi-plugin-guard zhiyi-mcp zhiyi-skin zhiyi-table)
 if [ "$voice" = 1 ]; then
     voice_cmake=-DZHIYI_VOICE=ON
     cmake_targets+=(zhiyi-asr-worker)
@@ -1349,6 +1380,8 @@ scheme_tool="$build/tools/zhiyi_scheme/zhiyi-scheme"
 [ -x "$scheme_tool" ] || die "zhiyi-scheme was not built: $scheme_tool"
 table_tool="$build/tools/zhiyi_table/zhiyi-table"
 [ -x "$table_tool" ] || die "zhiyi-table was not built: $table_tool"
+mcp_program="$build/zhiyi-mcp"
+[ -x "$mcp_program" ] || die "zhiyi-mcp was not built: $mcp_program"
 
 # ---- 2. the Swift app ---------------------------------------------------------------------
 step "Swift app (swiftc)"
@@ -1479,7 +1512,10 @@ done
 rm -rf "$data_out/opencc"
 mkdir -p "$data_out/opencc"
 for name in $ZY_OPENCC_TABLES; do cp "$root/data/opencc/$name" "$data_out/opencc/$name"; done
-for file in "$root"/data/ui.*.json; do cp "$file" "$data_out/"; done
+# The settings an AI app may see and change, and the interface's texts they are told in: the shared
+# ones and the Mac's own over them, side by side (server/src/mcp_service.cc).
+cp "$root/data/settings_catalog.json" "$data_out/settings_catalog.json"
+for file in "$root"/data/ui.*.json "$root"/mac/settings/Resources/ui.mac.*.json; do cp "$file" "$data_out/"; done
 # The skin format and the templates zhiyi-skin new copies (data/skins). The notes for agents in the
 # templates are those for macOS (mac/package/skins): the shared ones are written around Windows.
 (cd "$root/data" && tar -cf - --exclude .DS_Store skins) | (cd "$data_out" && tar -xf -)
@@ -1592,6 +1628,14 @@ dsym_from "$table_tool" "$(basename "$TABLE_REL")"
 strip_debug_map "$app/$TABLE_REL"
 echo "embedded   $TABLE_REL  $(stat -f %z "$app/$TABLE_REL") bytes (before signing)"
 
+# ---- 3i. the program AI apps start --------------------------------------------------------------------
+step "settings by AI apps"
+cp "$mcp_program" "$app/$MCP_REL"
+chmod 755 "$app/$MCP_REL"
+dsym_from "$mcp_program" "$(basename "$MCP_REL")"
+strip_debug_map "$app/$MCP_REL"
+echo "embedded   $MCP_REL  $(stat -f %z "$app/$MCP_REL") bytes (before signing)"
+
 # ---- 4. the settings program ------------------------------------------------------------------
 step "settings program (build_settings.sh --build-only)"
 build_settings_app
@@ -1600,7 +1644,7 @@ build_settings_app
 step "sign"
 # The nested code: ONNX Runtime's dylib (with the model or voice input), llama-server (with
 # translation), zhiyi-asr-worker (with voice input), zhiyi-plugin-guard, zhiyi-skin, zhiyi-scheme,
-# zhiyi-table and the settings program; then the app.
+# zhiyi-table, zhiyi-mcp and the settings program; then the app.
 sign_app
 prebuilt_dsyms
 
@@ -1624,6 +1668,8 @@ verify_skin_tool
 verify_scheme_tool
 [ -f "$app/$TABLE_REL" ] || die "the app has no $TABLE_REL"
 verify_table_tool
+[ -f "$app/$MCP_REL" ] || die "the app has no $MCP_REL"
+verify_mcp_program
 verify_signing
 said=$(zy_check_licenses "$root" "$contents/Resources/licenses") || die "licences: $said"
 echo "licences: LICENSE, NOTICE, THIRD_PARTY_NOTICES.txt, data/licenses and those of third_party are in Resources/licenses"
@@ -1692,6 +1738,8 @@ done
 [ "$(LC_ALL=C ls "$data_out/opencc" | tr '\n' ' ')" = "$(printf '%s\n' $ZY_OPENCC_TABLES | LC_ALL=C sort | tr '\n' ' ')" ] ||
     die "the data folder's opencc/ holds other files than $ZY_OPENCC_TABLES"
 said=$(zy_check_default_config "$python" "$data_out/default.json" 2>&1) || die "the app's $said"
+# What the input method answers zhiyi-mcp and the Playground page from.
+said=$(zy_mcp_data_wrong "$root" "$data_out") || die "the data folder: $(printf '%s' "$said" | tr '\n' ';') (settings by AI apps need it)"
 # Nothing of rime-cantonese's place-name files (ODbL), anywhere in the app.
 said=$(zy_find_odbl_maps "$python" "$app") || die "the app holds rime-cantonese's place-name files (ODbL) or names them: $(printf '%s' "$said" | tr '\n' ';')"
 if [ "$with_hant" = 1 ]; then
@@ -1743,6 +1791,24 @@ if [ "${SKIP_SELFTEST:-0}" != 1 ]; then
     case $said in *'"ok":true'*) ;; *) die "$TABLE_REL info zh_hans wubi did not answer ok: $said" ;; esac
     case $said in *'"missing":false'*) ;; *) die "$TABLE_REL info finds no built-in Wubi table: $said" ;; esac
     echo "$TABLE_REL: info"
+    # And zhiyi-mcp, in a made-up application whose control channel nobody serves: the real one of this
+    # channel may be running (its socket does not follow HOME), and a build does not talk to it.
+    mcp_check="$scratch/McpCheck.app/Contents"
+    mkdir -p "$mcp_check/Helpers"
+    cp "$app/$MCP_REL" "$mcp_check/Helpers/zhiyi-mcp"
+    plutil -create xml1 "$mcp_check/Info.plist"
+    plutil -insert ZhiyiControlChannel -string "build-check-$$" "$mcp_check/Info.plist"
+    said=$(printf '%s\n' \
+        '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"build check","version":"1"}}}' \
+        '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+        '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+        '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"list_settings","arguments":{}}}' |
+        env -i PATH=/usr/bin:/bin HOME="$scratch" TMPDIR="$scratch" ZHIYI_HOME="$scratch" \
+            "$mcp_check/Helpers/zhiyi-mcp") || die "$MCP_REL failed: $said"
+    case $said in *'"protocolVersion":"2025-11-25"'*) ;; *) die "$MCP_REL did not answer initialize: $said" ;; esac
+    case $said in *'"tools":[]'*) ;; *) die "$MCP_REL did not answer tools/list: $said" ;; esac
+    case $said in *not_running*) ;; *) die "$MCP_REL does not say that the input method is not running: $said" ;; esac
+    echo "$MCP_REL: initialize, tools/list, not_running without an input method"
 fi
 
 echo

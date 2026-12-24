@@ -19,6 +19,7 @@
 #include <cxxime/query_budget.h>
 
 #include "pinyin_translator_internal.h"
+#include "slot_aux.h"
 
 namespace cxxime {
 
@@ -120,6 +121,11 @@ bool bridge_map_back(const PinyinTranslator::ShuangpinBridgeReading& reading, Ca
     if (entry.candidate.code.empty() || entry.candidate.code == typed) entry.candidate.code = canonical;
     entry.candidate.input_code = typed;
     entry.candidate.shuangpin_bridge = true;
+    for (std::uint16_t& end : entry.candidate.typed_ends) {
+        const auto read = std::find_if(reading.tokens.begin(), reading.tokens.end(),
+                                       [&](const auto& t) { return t.fp_end == end; });
+        if (read != reading.tokens.end()) end = static_cast<std::uint16_t>(read->sp_end);
+    }
     action->consumed_input_bytes = token->sp_end;
     action->preedit_boundaries.clear();
     for (auto& variant : action->variants) {
@@ -127,6 +133,20 @@ bool bridge_map_back(const PinyinTranslator::ShuangpinBridgeReading& reading, Ca
         if (variant.code.empty() || variant.code == typed) variant.code = canonical;
     }
     return true;
+}
+
+// Issue #96: the aux codes inside the keys at the ends of the reading's letters; false when one is at no
+// token's end (inside a pair).
+bool bridge_slots(const PinyinTranslator::ShuangpinBridgeReading& reading, const SlotAuxConstraint& slots,
+                  SlotAuxConstraint* letters) {
+    *letters = slots;
+    return std::all_of(letters->marks.begin(), letters->marks.end(), [&](SlotAux& mark) {
+        const auto token = std::find_if(reading.tokens.begin(), reading.tokens.end(),
+                                        [&](const auto& t) { return t.sp_end == mark.at; });
+        if (token == reading.tokens.end()) return false;
+        mark.at = token->fp_end;
+        return true;
+    });
 }
 
 }  // namespace
@@ -337,7 +357,34 @@ bool PinyinTranslator::shuangpin_bridge_spells(const ShuangpinBridgeReading& rea
     return begin == syllables.size() + 1;  // no syllable left over
 }
 
-bool PinyinTranslator::bridge_translate(const TranslationRequest& request, TranslationResult& result) {
+std::vector<uint16_t> PinyinTranslator::character_ends(const std::string& input, const TextSelectionAction& action,
+                                                       const Candidate& candidate,
+                                                       const SlotAuxConstraint& slots) const {
+    const std::size_t consumed = action.consumed_input_bytes;
+    if (!candidate.typed_ends.empty() || !pinyin_resources_ || consumed > input.size()) return candidate.typed_ends;
+    if (candidate.shuangpin_bridge) {
+        for (const ShuangpinBridgeReading& reading : shuangpin_bridge_readings(input)) {
+            std::vector<uint16_t> ends;
+            for (const ShuangpinBridgeToken& token : reading.tokens) {
+                if (token.sp_end <= consumed) ends.push_back(static_cast<uint16_t>(token.sp_end));
+            }
+            if (!ends.empty() && ends.back() == consumed &&
+                shuangpin_bridge_spells(reading, ends.size(), candidate.syllables)) {
+                return ends;
+            }
+        }
+        return {};
+    }
+    // Keys read as others (issue #64) are as many: the syllables are those of the letters meant.
+    const bool corrected = !action.corrected_keys.empty() && candidate.input_code.size() == consumed;
+    const std::string letters = corrected ? candidate.input_code : input.substr(0, consumed);
+    Candidate aligned = candidate;
+    SlotAuxFilter(slots.codes_only(), letters, pinyin_resources_->syllable_graph(letters, pinyin_query_policy_)).align(aligned);
+    return aligned.typed_ends;
+}
+
+bool PinyinTranslator::bridge_translate(const TranslationRequest& request, bool slots_error,
+                                        TranslationResult& result) {
     int min_singles = -1;
     const std::vector<ShuangpinBridgeReading> readings = shuangpin_bridge_readings(request.input, &min_singles);
     if (readings.empty()) return false;
@@ -353,9 +400,12 @@ bool PinyinTranslator::bridge_translate(const TranslationRequest& request, Trans
     // whole-input ones of each, the parts of the first.
     std::vector<std::vector<CandidateEntry>> wholes(readings.size());
     std::vector<CandidateEntry> parts;
+    // Issue #96: whether no reading, the scheme's or the bridge's, has a character for some code inside the keys.
+    bool code_error = slots_error;
     for (std::size_t r = 0; r < readings.size(); ++r) {
         const ShuangpinBridgeReading& reading = readings[r];
         TranslationRequest fp_request;
+        if (!bridge_slots(reading, request.slots, &fp_request.slots)) continue;
         fp_request.scheme = request.scheme;
         fp_request.input = reading.full;
         fp_request.page_size = paging ? request.page_size : keys_pair ? kBridgeFetchPaired : kBridgeFetch;
@@ -367,6 +417,7 @@ bool PinyinTranslator::bridge_translate(const TranslationRequest& request, Trans
         for (const ShuangpinBridgeToken& token : reading.tokens) bridge_->required_bounds_.push_back(token.fp_end);
         TranslationResult fr = bridge_->translate(fp_request);
         bridge_->required_bounds_.clear();
+        code_error = code_error && fr.aux_error;
         more = more || (!paging && candidate_extent_may_continue(fr.extent, static_cast<int>(fr.entries.size())));
         for (CandidateEntry& entry : fr.entries) {
             if (!bridge_map_back(reading, entry)) continue;
@@ -438,6 +489,7 @@ bool PinyinTranslator::bridge_translate(const TranslationRequest& request, Trans
         result.status = TranslationStatus::kStableDegraded;
     }
     result.segment_pages = sp.segment_pages;
+    result.aux_error = code_error;
     result.page_size = request.page_size;
     if (paging) {
         // Cut to request.paging whole-input entries (the parts all stay), as translate_paging does.

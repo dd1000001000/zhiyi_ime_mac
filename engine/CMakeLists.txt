@@ -17,6 +17,7 @@ add_library(cxxime-engine STATIC
     src/mapped_file.cc
     src/dict_wubi_query.cc
     src/extension_lexicon.cc
+    src/import_text.cc
     src/word_list_read.cc
     src/word_list_resolve.cc
     src/table_source.cc
@@ -41,6 +42,8 @@ add_library(cxxime-engine STATIC
     src/reading_match.cc
     src/pinyin_composer.cc
     src/pinyin_path_filter.cc
+    src/slot_aux.cc
+    src/direct_aux.cc
     src/pinyin_partial_candidates.cc
     src/pinyin_translator.cc
     src/pinyin_aux.cc

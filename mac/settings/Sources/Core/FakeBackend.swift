@@ -20,6 +20,7 @@ actor FakeBackend: SettingsBackend {
     private var actionFailure: SettingsError?
     private var loadFailure: SettingsError?
     private var normalizer: (@Sendable (JSONValue) -> JSONValue)?
+    private var handEdit: JSONValue?  // in the file, not in force yet: the next save reads it
     private var holding = false
     private var heldRequests: [CheckedContinuation<Void, Never>] = []
     private var receivedWaiters: [(count: Int, continuation: CheckedContinuation<Void, Never>)] = []
@@ -30,6 +31,7 @@ actor FakeBackend: SettingsBackend {
     private var requestFailures: [SettingsError] = []
     private var scriptedAnswers: [(kind: ControlRequestKind, answer: JSONValue)] = []
     private var holdingRequests = false
+    private var backupProblems: BackupProblems = [:]
     var wordListStore: [WordListInfo] = []
     /// My words, oldest first (FakeMyWords.swift).
     var myWordStore: [MyWord] = []
@@ -61,6 +63,8 @@ actor FakeBackend: SettingsBackend {
         if !failures.isEmpty {
             throw failures.removeFirst()
         }
+        if let edit = handEdit { config = MergePatch.apply(edit, to: config) }
+        handEdit = nil
         var merged = MergePatch.apply(patch, to: config)
         if let normalizer { merged = normalizer(merged) }
         config = merged
@@ -83,6 +87,8 @@ actor FakeBackend: SettingsBackend {
     // MARK: Scripting (tests and the app's `--fake-failures`)
 
     func setInfo(_ info: BackendInfo) { infoValue = info }
+    /// A change of default.json by hand while the input method runs.
+    func editFile(_ patch: JSONValue) { handEdit = patch }
     func setNormalizer(_ normalizer: (@Sendable (JSONValue) -> JSONValue)?) { self.normalizer = normalizer }
     func failNextPatches(_ errors: [SettingsError]) { failures = errors }
     func failNextAction(_ error: SettingsError?) { actionFailure = error }
@@ -153,13 +159,40 @@ extension FakeBackend: ControlRequester {
         case .wordList: return wordListAnswer(operation, request: value)
         case .lexicon: return .object(["operation": .string(operation), "succeeded": .bool(true), "error_code": .int(0)])
         case .plugin: return pluginAnswer(value)
+        case .mcp: return mcpAnswer(operation, request: value)
         }
+    }
+
+    /// The changes AI made (web_api_playground.cc sample_history): seven made-up ones.
+    private func mcpAnswer(_ operation: String, request: JSONValue) -> JSONValue {
+        guard operation == "history" else { return .object([:]) }
+        let count = 7
+        let skip = min(request.value(at: ["skip"])?.intValue ?? 0, count)
+        let end = min(count, skip + (request.value(at: ["limit"])?.intValue ?? 5))
+        let english = config.value(at: ["ui", "language"])?.stringValue == "en-US"
+        let words = english ? ["Layout:", "Horizontal", "Vertical"] : ["排列:", "横排", "竖排"]
+        let changes = (skip..<end).map { index -> JSONValue in
+            let vertical = index % 2 != 0
+            return .object([
+                "time": .string("2026-12-22 14:0\(count - index):31"), "client": .string("claude-ai"),
+                "method": .string("change_appearance"),
+                "items": .array([.object([
+                    "page": .string("skin"), "name": .string("style.layout"), "title": .string(words[0]),
+                    "old": .string(vertical ? "horizontal" : "vertical"), "new": .string(vertical ? "vertical" : "horizontal"),
+                    "old_text": .string(words[vertical ? 1 : 2]), "new_text": .string(words[vertical ? 2 : 1]),
+                ])]),
+            ])
+        }
+        return .object(["changes": .array(changes), "more": .int(count - end),
+                        "last_connection": .object(["time": .string("2026-12-22 14:01:05"), "client": .string("claude-ai")])])
     }
 
     // MARK: Scripting
 
     /// The next request of `kind` is answered `answer` (whatever it asks).
     func scriptAnswer(_ kind: ControlRequestKind, _ answer: JSONValue) { scriptedAnswers.append((kind, answer)) }
+    /// Every export and import from now on says that it left these out.
+    func setBackupProblems(_ problems: BackupProblems) { backupProblems = problems }
     /// The next requests throw these, in order.
     func failNextRequests(_ errors: [SettingsError]) { requestFailures = errors }
     /// From now on a request waits (after it was recorded) until `releaseRequests()` or its task is
@@ -184,6 +217,9 @@ extension FakeBackend: ControlRequester {
         func done(_ summary: JSONValue, _ extra: [String: JSONValue] = [:]) -> JSONValue {
             var object: [String: JSONValue] = ["operation": .string(operation), "succeeded": .bool(true), "error_code": .int(0),
                                                "summary": summary]
+            if operation != "inspect", !backupProblems.isEmpty {
+                object["problems"] = .object(backupProblems.mapValues { .array($0.map(JSONValue.string)) })
+            }
             for (key, value) in extra { object[key] = value }
             return .object(object)
         }
@@ -290,7 +326,12 @@ extension WordListInfo {
             "imported_at": .string(importedAt), "enabled": .bool(enabled), "read": .int(read), "added": .int(added),
             "existing": .int(existing), "invalid": .int(invalid), "pinyin": .int(pinyin), "wubi": .int(wubi), "guessed": .int(guessed),
         ]
-        if withFileName { object["file_name"] = .string(fileName) }
+        if withFileName {
+            object["file_name"] = .string(fileName)
+            object["skips"] = .array(skips.map { .array([.string($0.reason), .int($0.count), .string($0.example)]) })
+            object["missing_tables"] = .array(missingTables.map(JSONValue.string))
+            if unusedPinyin.count > 0 { object["unused_pinyin"] = .array([.int(unusedPinyin.count), .string(unusedPinyin.example)]) }
+        }
         return .object(object)
     }
 }

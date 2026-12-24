@@ -48,7 +48,8 @@ build-mac/release/platform/cli/zhiyi-cli --data-dir "$OUT" --schema xiaohe \
 ```
 
 `--schema`: `full` (default), `initials`, `wubi`, `english`, or a shuangpin scheme: `microsoft`,
-`xiaohe`, `ziranma`, `sogou`, `abc` (also written `xiaohe_shuangpin` and so on). `--cases`: a file;
+`xiaohe`, `ziranma`, `sogou`, `abc`, `shoudao` (also written `xiaohe_shuangpin` and so on). Zhuyin, jyutping and the shape
+tables other than Wubi have no schema here; the tests in `mac/core/tests` cover them. `--cases`: a file;
 without it the cases come from standard input.
 
 Each line of input is one case; empty lines and lines starting with `#` are skipped. Printable
@@ -102,7 +103,7 @@ How the output differs from that of the engine mode ("all": with every capabilit
 
 | Field | Where | Why |
 |---|---|---|
-| `passed` | all | The engine mode lists the keys the engine did not take. The session mode lists the keys the application would get back, by the Windows server and text service rule (`tsf/src/text_service_response.cpp`). A letter's key-up while composing, `{ctrl+1}` and `{alt+a}` with a composition open: the engine did not take them, the rule eats them, so they are not passed. `{esc}` with nothing composing: passed to the application (the engine mode does not list it). `{shift+space}` and `{ctrl+.}`: the engine mode applies them as the Windows text service does before it asks the engine (its preserved keys); `PROCESS_KEY` alone leaves them to the application, so they are passed. The engine has switched all the same, and the input method eats the key by the result. |
+| `passed` | all | The engine mode lists the keys the engine did not take. The session mode lists the keys the application would get back, by the same rule as on Windows (`mac/core/process_key_dispatch.h`). A letter's key-up while composing, `{ctrl+1}` and `{alt+a}` with a composition open: the engine did not take them, the rule eats them, so they are not passed. `{esc}` with nothing composing: passed to the application (the engine mode does not list it). `{shift+space}` and `{ctrl+.}`: the engine mode applies them as the Windows text service does before it asks the engine (its preserved keys); `PROCESS_KEY` alone leaves them to the application, so they are passed. The engine has switched all the same, and the input method eats the key by the result. |
 | `preedit` | `none` | Without `segmented-preedit` the preedit is the logical one, without the `'` between syllables (`nihao`, not `ni'hao`), as the Windows text service gets it. |
 | `candidates`, `more`, `highlighted`, `page`, `page_offset`, `committed`, `composing` | `macos` | With `segmented-selection` the page also holds candidates that select only the first part of the composition (`你` for `nihao`), so `more` is true and the page size differs; `jttqhh{space}` in `initials` picks the first part and goes on composing where the engine mode commits the letters. |
 | `{ctrl+;}{reload}hel` | all | (On a build that is not for Apple platforms the style key is Ctrl+Space: `{ctrl+space}{reload}hel`.) The engine mode keeps Chinese/English and input style across `{reload}`, because the CLI holds them. The session mode starts a new `SessionManager` at `{reload}`, which starts Chinese. |
@@ -128,7 +129,13 @@ ZHIYI_HOME="$(mktemp -d)" TMPDIR="$ZHIYI_HOME" ctest --test-dir build-mac/releas
   typing; next words through the refresh notifier. It writes only under `$TMPDIR` and `ZHIYI_HOME`;
   set both to an empty directory, or it uses the temporary directory of the machine.
 
+The other tests are described in [`mac/core/tests/README.md`](../mac/core/tests/README.md). The
+same builds and tests as in CI: `mac/release/ci_tests.sh`.
+
 ## Sanitizer builds of the same tests
+
+`scripts/mac_sanitize.sh [asan] [tsan]` makes both builds outside the source tree, runs the tests
+and reports the findings (`--work DIR`, `--regex RE`, `--jobs N`). By hand:
 
 ```sh
 SAN="-fsanitize=address,undefined"   # or SAN="-fsanitize=thread" and build-mac/tsan
@@ -222,11 +229,10 @@ it (`platform/include/zhiyi/paths.h`).
 - Caps Lock: the Windows text service eats `VK_CAPITAL` (down and up) itself and sets its Caps
   Lock bit from the system; `dispatch_process_key` applies the eating, and the adapter passes the
   lock state in the modifiers (see `process_key_dispatch.h`).
-- The settings file of a user who had none of the settings written: Windows adds
-  `engine.fuzzy_groups` = `["en_eng", "in_ing"]` on its first start when any other user file
-  exists (`ConfigStore::initialize`, meant for users of a version before 1.5.16; it also
-  happens to a new installation after its first run). macOS does not; a folder copied from
-  Windows to a Mac keeps what Windows wrote, a new one has no fuzzy pairs.
+- Fuzzy pairs of a user whose settings do not say: Windows writes `engine.fuzzy_groups` on its first
+  start, empty for a new user and `["en_eng", "in_ing"]` for a user of a version before 1.5.16 who
+  never chose. macOS writes nothing, and no pair is on. A folder copied from Windows keeps what
+  Windows wrote.
 - `gbXXXX` codes of V mode are decoded by the platform's own GB18030 decoder here and by the
   Windows code page 54936 there; the results for the few code points where the two standard
   editions differ (for example the euro sign for `gb80` and `gba2e3`, `gba6d9` for U+FE10) were

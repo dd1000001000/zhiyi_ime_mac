@@ -944,7 +944,7 @@ shi2{cmd+a}shi
 # 18j. Issue #93 (1.9.1): shuangpin's direct aux codes (methods.<lang>.shuangpin.aux_direct with aux_code, off by
 # default). Every key of a composition goes to the engine, the gather key too (README "Key model"). The gather key
 # ('/' by default, advanced.aux_gather_key) after an even number of keys makes the last two letters the aux code:
-# vfjz/ has 镇 first and the suffix jz/ at the end of the marked text; letters after it are eaten; Backspace gives the
+# vfjz/ has 镇 first and the suffix jz/ at the end of the marked text; letters after it are the next syllable (1.9.3); Backspace gives the
 # letters back, Esc clears the whole input (as on Windows), Space commits. Shift+/ is ? and no gather key. An odd
 # number of keys puts the readings of the direct aux code second and third (vfj: 镇 针 after 震惊). Two keys are too
 # few to gather (vf/ commits and types /), and with nothing composed / is the symbol menu as before.
@@ -983,3 +983,113 @@ womenquchifan
 zhegewentiwomenmingtianzaitl
 hangbandeyuny
 nihaoma
+
+# 18l. Windows 1.9.3 (docs/aux-code.md): aux codes inside the input. A full code after a character, then the next
+# syllables (zhen`jzzi: 镇子); a code no character has marks the text from it on (no candidate highlighted, Space and a
+# digit commit nothing); Enter commits what was typed.
+@config {"advanced":{"aux_code":true},"methods":{"zh_hans":{"full":{"aux_code":true}}}}
+{idle:1000}zhen`jz
+{idle:1000}zhen`jzzi
+{idle:1000}zhen`jzzi{space}
+{idle:1000}zhen`jzzi{enter}
+{idle:1000}zhen`jzzi{esc}
+{idle:1000}zhen`uuzi
+{idle:1000}zhen`uuzi{space}
+{idle:1000}zhen`uuzi1
+{idle:1000}zhen`uuzi{left}{left}
+{idle:1000}zhen`uuzi{bs}{bs}{bs}{bs}{bs}
+# 18l. One character is corrected: the cursor behind it, the lead key, its code; the full code brings the cursor back
+# to the end. Option+Left / Option+Right (the engine's Ctrl+arrow, also typed as such) go by characters (the letter a shows where the cursor is).
+# The table of the codes loads in the background: the cases that need it wait for it.
+nihaoshijie{alt+left}a
+nihaoshijie{option+left}{roption+left}a
+nihaoshijie{alt+left}{alt+left}{alt+right}a
+nihaoshijie{ctrl+left}a
+nihaoshijie{home}{alt+right}a
+nihaoshijie{alt+left*3}a
+nihaoshijie{alt+shift+left}a
+{idle:1000}nihaoshijie{home}`
+{idle:1000}zhenzi{home}{alt+right}`
+{idle:1000}zhenzi{home}{alt+right}`j
+{idle:1000}zhenzi{home}{alt+right}`jz
+{idle:1000}zhenzi{home}{alt+right}`jz{space}
+{idle:1000}zhenzi{alt+left}`jz{bs}{bs}{bs}
+{alt+left}
+{menu:wubi}tg{alt+left}
+{menu:english}ab{alt+left}
+# 18l. The comma as shuangpin's gather key: it gathers after an even number of keys, else it is punctuation.
+@config {"advanced":{"aux_code":true,"aux_direct":true},"methods":{"zh_hans":{"shuangpin":{"aux_code":true,"aux_direct":true,"aux_gather_key":","}}}}
+{menu:shuangpin}{idle:1000}vfjz,
+{menu:shuangpin}{idle:1000}vfjz,zi
+{menu:shuangpin}{idle:1000}vfjz,,
+{menu:shuangpin}{idle:1000}vf,
+{menu:shuangpin}{idle:1000}vfjz/
+@config
+
+# 18m. tab_key "lock" (Windows 1.9.3): Tab locks the highlighted candidate; text that is
+# locked only keeps its marked text and has no window; Tab again lets one character go; Space or a digit commits.
+@config {"methods":{"zh_hans":{"full":{"tab_key":"lock"}}}}
+women{tab}
+nihao{tab}{space}
+nihao{tab}5
+nihao{tab}{enter}
+nihao{tab}{esc}
+nihao{tab}{bs}
+nihao{tab}{left}
+nihao{tab}{home}
+nihao{tab}{del}
+nihao{tab}{down}
+nihao{tab}{pgdn}
+nihao{tab}{alt+left}
+nihao{tab},
+nihao{tab}shijie
+nihao{tab}shijie{tab}
+nihao{tab}shijie{tab}{tab}
+nihao{tab}shijie{tab}{space}
+nihao{tab}shijie{left}{left}
+nihao{tab}shi{enter}
+nihao{tab}i
+nihao{tab}i{space}
+nihao{shift+tab}
+nihao{tab}{blur}
+{tab}
+# 18m. The same in the preview preedit.
+@config {"style":{"preedit_type":"preview"},"methods":{"zh_hans":{"full":{"tab_key":"lock"}}}}
+women{tab}
+nihao{tab}shijie
+nihao{tab}i
+# 18m. "cycle", the default: Tab and Shift+Tab move the highlight.
+@config
+women{tab}
+nihao{tab}{tab}{shift+tab}
+
+# 18n. Without candidates Space keeps what was typed, the other keys edit it as ever, and the window shows it.
+i
+i{space}
+i{space}{enter}
+i{left}{space}
+i{home}{space}a
+i{home}{del}
+i{bs}
+i{tab}
+i{down}
+i{space}{esc}
+i{space}{blur}
+
+# 18o. Phrases of several lines, and a code that ends in the gather key.
+@file phrases/phrases.ini key_checklist_m3.lines.ini
+duohang
+duohang{space}
+jmzz
+jmzz/
+jmzz/{bs}
+jmzz/{space}
+# 18o. Locked with Tab, and in the preview preedit: spaces in the marked text, line breaks in the commit.
+@config {"methods":{"zh_hans":{"full":{"tab_key":"lock"}}}}
+duohang{tab}
+duohang{tab}{space}
+@config {"style":{"preedit_type":"preview"}}
+duohang
+duohang{space}
+@config
+@file

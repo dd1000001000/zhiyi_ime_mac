@@ -204,6 +204,7 @@ func calculateHorizontalLayout(items: [CandidateItem], fontName: String, fontSiz
                                letterLabels: Bool = false, typeScale: TypeScale = TypeScale(),
                                minGlossLines: Int = 0, expandButtonWidth: CGFloat = 0,
                                measurer base: TextMeasuring) -> CandidateLayoutResult {
+    let items = items.map(\.onOneLine)
     let m = RoundedMeasurer(base: base)
     let font = FontSpec(name: fontName, typographicPoints: fontSize)
     // The row height follows the candidate font: the smaller texts sit on its baseline.
@@ -356,6 +357,7 @@ func calculateVerticalLayout(items: [CandidateItem], fontName: String, fontSize:
                              config cfg: LayoutConfig, letterLabels: Bool = false,
                              typeScale: TypeScale = TypeScale(),
                              measurer base: TextMeasuring) -> CandidateLayoutResult {
+    let items = items.map(\.onOneLine)
     let m = RoundedMeasurer(base: base)
     let font = FontSpec(name: fontName, typographicPoints: fontSize)
     let labelFont = TypeScale.font(name: fontName, points: fontSize, scale: typeScale.label)

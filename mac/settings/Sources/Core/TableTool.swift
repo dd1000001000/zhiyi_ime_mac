@@ -14,6 +14,8 @@ import Foundation
 struct TableToolError: Error, Equatable, Sendable {
     var code: String
     var detail = ""
+    /// A refused file: its bad lines, when they are the reason (or, importing again, what it had).
+    var skipped = TableSkipped()
 
     static let noAnswer = TableToolError(code: "no_answer")
 
@@ -33,6 +35,55 @@ struct TableToolError: Error, Equatable, Sendable {
     }
 }
 
+/// What was left out of a table file (skipped_json of the helper).
+struct TableSkipped: Equatable, Sendable {
+    struct Line: Equatable, Sendable {
+        var file: String
+        var line: Int
+        var reason: String
+    }
+    /// How many lines it is about (of the schema's own settings: 1).
+    struct Warning: Equatable, Sendable {
+        var code: String
+        var count: Int
+    }
+    /// The lines that could not be read: how many, and the first few.
+    var badCount = 0
+    var badLines: [Line] = []
+    var unreadableLines = 0
+    var warnings: [Warning] = []
+
+    init() {}
+
+    init(json: JSONValue?) {
+        badCount = json?.value(at: ["badLines", "count"])?.intValue ?? 0
+        badLines = (json?.value(at: ["badLines", "first"])?.arrayValue ?? []).map {
+            Line(file: $0.value(at: ["file"])?.stringValue ?? "", line: $0.value(at: ["line"])?.intValue ?? 0,
+                 reason: $0.value(at: ["reason"])?.stringValue ?? "")
+        }
+        unreadableLines = json?.value(at: ["unreadableLines"])?.intValue ?? 0
+        warnings = (json?.value(at: ["warnings"])?.arrayValue ?? []).compactMap {
+            guard let code = $0.value(at: ["code"])?.stringValue, !code.isEmpty else { return nil }
+            return Warning(code: code, count: $0.value(at: ["count"])?.intValue ?? 0)
+        }
+    }
+
+    /// One text for each (input_tables.js skippedTexts). `refused`: the file was not taken.
+    func texts(refused: Bool) -> [LocalText] {
+        var texts: [LocalText] = []
+        if badCount > 0 {
+            let lines = badLines.enumerated().flatMap { index, bad -> [LocalText] in
+                let line = LocalText.filled("tables.pv_bad_line", [.literal(String(bad.line)), .key("tables.bad_" + bad.reason)])
+                return index == 0 ? [line] : [.key("tables.list_sep"), line]
+            }
+            texts.append(.filled(refused ? "tables.pv_bad_refused" : "tables.pv_bad",
+                                 [.literal(String(badCount)), .joined(lines, separator: "")]))
+        }
+        if unreadableLines > 0 { texts.append(.filled("tables.pv_unreadable", [.literal(String(unreadableLines))])) }
+        return texts + warnings.map { .filled("tables.warn_" + $0.code, [.literal(String($0.count))]) }
+    }
+}
+
 /// What the import preview shows of a picked file (preview_json of the helper).
 struct TablePreview: Equatable, Sendable {
     var format = ""
@@ -47,25 +98,12 @@ struct TablePreview: Equatable, Sendable {
     var extraSelect: [String] = []
     var hasRule = false
     var headLines: [String] = []
-    /// The lines that were skipped: how many, and the first few (line number, reason).
-    var badCount = 0
-    var badLines: [(file: String, line: Int, reason: String)] = []
-    var unreadableLines = 0
-    var warnings: [String] = []
+    var skipped = TableSkipped()
     /// The script the words look like ("zh_hans", "zh_hant" or ""), and how much of them.
     var scriptLanguage = ""
     var scriptPercent = 0
     /// The files' fingerprint: an import refuses a file that changed after the preview.
     var sha256 = ""
-
-    static func == (a: TablePreview, b: TablePreview) -> Bool {
-        a.format == b.format && a.encoding == b.encoding && a.name == b.name && a.alphabet == b.alphabet
-            && a.maxCodeLen == b.maxCodeLen && a.entries == b.entries && a.selkey == b.selkey && a.extraSelect == b.extraSelect
-            && a.hasRule == b.hasRule && a.headLines == b.headLines && a.badCount == b.badCount
-            && a.badLines.map { "\($0.file):\($0.line):\($0.reason)" } == b.badLines.map { "\($0.file):\($0.line):\($0.reason)" }
-            && a.unreadableLines == b.unreadableLines && a.warnings == b.warnings && a.scriptLanguage == b.scriptLanguage
-            && a.scriptPercent == b.scriptPercent && a.sha256 == b.sha256
-    }
 
     init() {}
 
@@ -87,13 +125,7 @@ struct TablePreview: Equatable, Sendable {
         }
         hasRule = json.value(at: ["hasRule"])?.boolValue ?? false
         headLines = json.value(at: ["headLines"])?.arrayValue?.compactMap(\.stringValue) ?? []
-        badCount = int(["badLines", "count"])
-        badLines = (json.value(at: ["badLines", "first"])?.arrayValue ?? []).map {
-            ($0.value(at: ["file"])?.stringValue ?? "", $0.value(at: ["line"])?.intValue ?? 0,
-             $0.value(at: ["reason"])?.stringValue ?? "")
-        }
-        unreadableLines = int(["unreadableLines"])
-        warnings = json.value(at: ["warnings"])?.arrayValue?.compactMap(\.stringValue) ?? []
+        skipped = TableSkipped(json: json)
         scriptLanguage = json.value(at: ["scriptGuess", "lang"])?.stringValue ?? ""
         scriptPercent = int(["scriptGuess", "percent"])
         self.sha256 = sha256
@@ -171,7 +203,8 @@ struct TableTool: Sendable {
         guard let code = json?.value(at: ["error"])?.stringValue, !code.isEmpty else {
             return .failure(TableToolError(code: "no_answer", detail: answer.message))
         }
-        return .failure(TableToolError(code: code, detail: json?.value(at: ["detail"])?.stringValue ?? ""))
+        return .failure(TableToolError(code: code, detail: json?.value(at: ["detail"])?.stringValue ?? "",
+                                       skipped: TableSkipped(json: json?.value(at: ["skipped"]))))
     }
 
     private func value(_ arguments: [String]) async throws -> JSONValue {
@@ -186,7 +219,8 @@ struct TableTool: Sendable {
         let json = try await value(["preview", file.path])
         guard let preview = json.value(at: ["preview"]) else { throw TableToolError.noAnswer }
         if let code = preview.value(at: ["error", "code"])?.stringValue {
-            throw TableToolError(code: code, detail: preview.value(at: ["error", "detail"])?.stringValue ?? "")
+            throw TableToolError(code: code, detail: preview.value(at: ["error", "detail"])?.stringValue ?? "",
+                                 skipped: TableSkipped(json: preview))
         }
         return TablePreview(json: preview, sha256: json.value(at: ["sha256"])?.stringValue ?? "")
     }
@@ -198,6 +232,9 @@ struct TableTool: Sendable {
         var entry: JSONValue
         var options: TableMethodOptions
         var entries: Int
+        // Imported again only: the longest code the old file gave (0: not known), and what was left out.
+        var oldMaxCodeLen = 0
+        var skipped = TableSkipped()
     }
 
     private static func imported(_ json: JSONValue) throws -> Imported {
@@ -211,7 +248,9 @@ struct TableTool: Sendable {
             "schema": string("schema"), "entries": .int(table.value(at: ["entries"])?.intValue ?? 0), "sha256": string("sha256"),
         ]
         return Imported(id: id, name: table.value(at: ["name"])?.stringValue ?? id, entry: .object(entry),
-                        options: Self.options(options), entries: table.value(at: ["entries"])?.intValue ?? 0)
+                        options: Self.options(options), entries: table.value(at: ["entries"])?.intValue ?? 0,
+                        oldMaxCodeLen: json.value(at: ["oldMaxCodeLen"])?.intValue ?? 0,
+                        skipped: TableSkipped(json: json.value(at: ["skipped"])))
     }
 
     /// Copies and compiles a picked file into the user data folder. `taken`: the ids in use.
@@ -283,7 +322,7 @@ struct TableTool: Sendable {
     }
 
     /// Copies an imported table's source (and the files that came with it) to `out`: how many of
-    /// those were not written because a file of that name is there.
+    /// those were not written (a file of that name is there, or writing failed).
     func exportOriginal(file: String, to out: URL) async throws -> Int {
         try await value(["export-original", file, out.path]).value(at: ["skipped"])?.intValue ?? 0
     }

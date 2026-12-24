@@ -20,6 +20,14 @@ extension ConfigModel {
                 })
     }
 
+    /// The diagnostic log's switch over its mode (TraceMode).
+    func traceBinding(_ key: String) -> Binding<Bool> {
+        Binding(get: { MainActor.assumeIsolated { TraceMode.isOn(self.string(key)) } },
+                set: { isOn in MainActor.assumeIsolated {
+                    _ = self.request(key, .string(TraceMode.after(turning: isOn, from: self.string(key))))
+                } })
+    }
+
     func choiceBinding(_ key: String) -> Binding<String> {
         Binding(get: { MainActor.assumeIsolated { self.string(key) } },
                 set: { newValue in _ = MainActor.assumeIsolated { self.request(key, .string(newValue)) } })

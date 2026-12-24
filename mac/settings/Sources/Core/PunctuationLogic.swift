@@ -95,7 +95,7 @@ final class PunctuationController: ObservableObject {
     /// "All as default" or "{count} keys changed", for the document the window shows.
     static func status(of document: JSONValue, language: InputLanguage = .hans) -> LocalText {
         let count = PunctList.read(list(of: document, language)).count
-        return count == 0 ? .key("punct.all_default") : .key("punct.changed", named: ["count": .literal(String(count))])
+        return count == 0 ? .key("mac.punct.all_default") : .key("mac.punct.changed", named: ["count": .literal(String(count))])
     }
 
     /// The package's table, read once (nil when it cannot be read).

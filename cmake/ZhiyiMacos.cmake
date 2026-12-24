@@ -229,6 +229,9 @@ if(ZHIYI_VOICE)
     add_subdirectory(mac/voice)
 endif()
 
+# Settings changed by an AI app: McpService (in the input method) and the program zhiyi-mcp.
+include(cmake/ZhiyiMcp.cmake)
+
 # The command line front end (zhiyi-cli). After mac/core: its --session mode is built when
 # cxxime-mac-core exists.
 if(EXISTS "${CMAKE_SOURCE_DIR}/platform/cli/CMakeLists.txt")

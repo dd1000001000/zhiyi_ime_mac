@@ -80,6 +80,26 @@ keyDown key=51 flags=0x00000100 [] repeat
 keyUp key=51 flags=0x00000100 []'
 expect '{left}' 'keyDown key=123 flags=0x00a00100 [numericPad function]
 keyUp key=123 flags=0x00a00100 [numericPad function]'
+option_left='flagsChanged key=58 flags=0x00080120 [option lalt]
+keyDown key=123 flags=0x00a80120 [option numericPad function lalt]
+keyUp key=123 flags=0x00a80120 [option numericPad function lalt]
+flagsChanged key=58 flags=0x00000100 []'
+expect '{option+left}' "$option_left"
+expect '{alt+left}' "$option_left"
+expect '{roption+right}' 'flagsChanged key=61 flags=0x00080140 [option ralt]
+keyDown key=124 flags=0x00a80140 [option numericPad function ralt]
+keyUp key=124 flags=0x00a80140 [option numericPad function ralt]
+flagsChanged key=61 flags=0x00000100 []'
+expect '{tab}`,' 'keyDown key=48 flags=0x00000100 []
+keyUp key=48 flags=0x00000100 []
+keyDown key=50 flags=0x00000100 []
+keyUp key=50 flags=0x00000100 []
+keyDown key=43 flags=0x00000100 []
+keyUp key=43 flags=0x00000100 []'
+expect '{shift+tab}' 'flagsChanged key=56 flags=0x00020102 [shift lshift]
+keyDown key=48 flags=0x00020102 [shift lshift]
+keyUp key=48 flags=0x00020102 [shift lshift]
+flagsChanged key=56 flags=0x00000100 []'
 expect '{f1}' 'keyDown key=122 flags=0x00800100 [function]
 keyUp key=122 flags=0x00800100 [function]'
 expect '{cmd+rshift+x}' 'flagsChanged key=55 flags=0x00100108 [command lcmd]
@@ -111,6 +131,7 @@ refuse "a hold never released" "$tool" --dry-run '{hold:shift}a'
 refuse "a release without a hold" "$tool" --dry-run '{release:ctrl}'
 refuse "a held modifier in a combination" "$tool" --dry-run '{hold:shift}{shift+a}{release:shift}'
 refuse "a modifier twice in a combination" "$tool" --dry-run '{shift+shift+a}'
+refuse "Option twice by two names" "$tool" --dry-run '{alt+option+left}'
 refuse "*N on a modifier" "$tool" --dry-run '{shift*3}'
 refuse "*N on idle" "$tool" --dry-run '{idle:5*2}'
 refuse "--delay abc" "$tool" --dry-run --delay abc a

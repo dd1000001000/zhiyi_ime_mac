@@ -3,10 +3,13 @@
 // phrase-oracle <inputs> <outputs>: what engine/src/custom_phrases.cc, as it is, makes of each
 // input, for Tests/PhraseOracleTests.swift to compare the Swift port with.
 // Both files are records of a 32-bit little-endian length and that many bytes. For each input the
-// outputs are: the decoded text, the Sogou reading, the Rime reading, serialize() of the Sogou
-// reading, serialize_rime() of it and the count it left out.
+// outputs are: the decoded text (decode_import_text, engine/src/import_text.cc), the reading as the
+// user's own file, the reading as another program's file, the Rime reading (each with the four counts
+// of what it skipped), serialize() of the first reading, serialize_rime() of it and the count it left
+// out. An input that begins with "decode-only:" gives the decoded text of the rest and nothing else.
 
 #include <cxxime/custom_phrases.h>
+#include <cxxime/import_text.h>
 
 #include <cstdint>
 #include <cstdio>
@@ -33,7 +36,10 @@ void write_record(std::FILE* out, const std::string& bytes) {
     std::fwrite(bytes.data(), 1, bytes.size(), out);
 }
 
-void write_phrases(std::FILE* out, const std::vector<cxxime::CustomPhrase>& phrases) {
+void write_phrases(std::FILE* out, const std::vector<cxxime::CustomPhrase>& phrases, const cxxime::PhraseSkips& skips) {
+    for (const std::size_t count : {skips.bad_row, skips.bad_code, skips.bad_text, skips.over_limit}) {
+        write_number(out, static_cast<std::uint32_t>(count));
+    }
     write_number(out, static_cast<std::uint32_t>(phrases.size()));
     for (const auto& phrase : phrases) {
         write_record(out, phrase.code);
@@ -50,11 +56,20 @@ int main(int argc, char** argv) {
     std::FILE* out = std::fopen(argv[2], "wb");
     if (!in || !out) return 2;
     std::string bytes;
+    const std::string decode_only = "decode-only:";
     while (read_record(in, &bytes)) {
-        write_record(out, cxxime::decode_phrase_file(bytes));
-        const auto phrases = cxxime::parse_custom_phrases(bytes);
-        write_phrases(out, phrases);
-        write_phrases(out, cxxime::parse_rime_custom_phrases(bytes));
+        if (bytes.compare(0, decode_only.size(), decode_only) == 0) {
+            write_record(out, cxxime::decode_import_text(bytes.substr(decode_only.size())));
+            continue;
+        }
+        write_record(out, cxxime::decode_import_text(bytes));
+        cxxime::PhraseSkips skips;
+        const auto phrases = cxxime::parse_custom_phrases(bytes, &skips);
+        write_phrases(out, phrases, skips);
+        const auto imported = cxxime::parse_custom_phrases(bytes, &skips, true);
+        write_phrases(out, imported, skips);
+        const auto rime = cxxime::parse_rime_custom_phrases(bytes, &skips);
+        write_phrases(out, rime, skips);
         write_record(out, cxxime::serialize_custom_phrases(phrases));
         std::size_t skipped = 0;
         write_record(out, cxxime::serialize_rime_custom_phrases(phrases, &skipped));

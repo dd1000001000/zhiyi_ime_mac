@@ -249,7 +249,6 @@ final class ServiceHost {
     func appSettings(runtimeJSON: String) -> AppSettings {
         var settings = AppSettings(runtimeJSON: runtimeJSON, uiLanguageIsChinese: uiLanguageIsChinese)
         if isRunning {
-            settings.adapter.readsContext = service.contextWanted
             settings.adapter.contextReadUnits = service.contextReadUnits
             settings.adapter.voicePluginChosen = service.voicePluginChosen
             settings.adapter.showsNextWords = service.nextWordsWanted

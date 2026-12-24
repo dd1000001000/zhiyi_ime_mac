@@ -8,7 +8,7 @@
 import Foundation
 
 enum SettingsPage: String, CaseIterable, Sendable {
-    case input, general, skin, keys, dictionary, wordlists, phrases, voice, learning, models, advanced, profile, privacy, update, guide, about
+    case input, general, skin, keys, dictionary, wordlists, phrases, voice, learning, models, advanced, playground, profile, privacy, update, guide, about
 }
 
 struct PageInfo: Sendable {
@@ -56,6 +56,9 @@ enum PageRegistry {
                  configKeys: ConfigSchema.modelsSpecs.map(\.key), isShown: true),
         PageInfo(page: .advanced, titleKey: "nav.advanced", symbol: "slider.horizontal.3",
                  configKeys: ConfigSchema.advancedSpecs.map(\.key), isShown: true),
+        // Things being tried out (Windows 1.9.3): an AI app seeing and changing settings (MCP).
+        PageInfo(page: .playground, titleKey: "nav.playground", symbol: "flask",
+                 configKeys: ConfigSchema.playgroundSpecs.map(\.key), isShown: true),
         // Issue #78: what the input method counted per day (Core/ProfileLogic.swift). Its switch,
         // profile.enabled, is on the Privacy page.
         PageInfo(page: .profile, titleKey: "nav.profile", symbol: "person.crop.circle", configKeys: [], isShown: true),

@@ -61,6 +61,10 @@ struct BackupSection: View {
             Button(text.tr("mac.backup.import_without_button")) { answer { await backup.importWithoutBackup() } }
             Button(text.tr("button.cancel"), role: .cancel) { backup.cancelImport() }
         }, message: { Text(prompt.message) })
+        .alert(prompt.title, isPresented: shows(.backupLeftOut), actions: {
+            Button(text.tr("backup.import_do")) { answer { await backup.importWithoutBackup() } }
+            Button(text.tr("button.cancel"), role: .cancel) { backup.cancelImport() }
+        }, message: { Text(prompt.message) })
         .alert(prompt.title, isPresented: shows(.exported), actions: {
             Button(text.tr("mac.backup.show_in_finder")) { showExported() }
             Button(text.tr("button.ok"), role: .cancel) { backup.prompt = nil }
@@ -77,13 +81,14 @@ struct BackupSection: View {
         }, message: { Text(prompt.message) })
     }
 
-    private enum Kind { case askPlugins, confirmImport, backupFirst, exported, imported, packsMissing, failed }
+    private enum Kind { case askPlugins, confirmImport, backupFirst, backupLeftOut, exported, imported, packsMissing, failed }
 
     private func kind(of prompt: BackupController.Prompt) -> Kind {
         switch prompt {
         case .askPlugins: return .askPlugins
         case .confirmImport: return .confirmImport
         case .backupFirst: return .backupFirst
+        case .backupLeftOut: return .backupLeftOut
         case .exported: return .exported
         case .imported: return .imported
         case .packsMissing: return .packsMissing
@@ -110,8 +115,11 @@ struct BackupSection: View {
         switch backup.prompt {
         case let .askPlugins(size)?: return PromptText(text.format("backup.plugins_size", named: ["size": size]))
         case let .confirmImport(question)?: return PromptText(question.resolve(text.strings))
-        case .backupFirst?: return PromptText(text.tr("backup.backup_first"))
-        case let .exported(path)?: return PromptText(text.format("backup.exported", named: ["path": path]))
+        case .backupFirst?: return PromptText(text.tr("mac.backup.backup_first"))
+        case let .backupLeftOut(question)?: return PromptText(question.resolve(text.strings))
+        case let .exported(path, problems)?:
+            return PromptText(UserFileMessages.with(problems, under: "backup.export_left_out",
+                                                    .key("backup.exported", named: ["path": .literal(path)])).resolve(text.strings))
         case .imported?: return PromptText(backup.importedMessage.resolve(text.strings))
         case let .packsMissing(question)?: return PromptText(question.resolve(text.strings))
         case let .failed(reason)?: return PromptText(reason.resolve(text.strings))
@@ -190,7 +198,7 @@ struct BackupSection: View {
     }
 
     private func showExported() {
-        if case let .exported(path)? = backup.prompt {
+        if case let .exported(path, _)? = backup.prompt {
             NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
         }
         backup.prompt = nil

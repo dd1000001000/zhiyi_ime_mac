@@ -244,7 +244,8 @@ std::unique_ptr<SpanScorer> LayaRerank::span_scorer(const Config& config,
 }
 
 bool LayaRerank::prepare_sentences(const Config&, const std::string&, const std::string&,
-                                   const TranslationResult&, SpanScorer&, const FuzzyPinyin*) {
+                                   const TranslationResult&, SpanScorer&, const FuzzyPinyin*,
+                                   const AuxConstraint*, const SlotAuxConstraint*) {
     return false;
 }
 

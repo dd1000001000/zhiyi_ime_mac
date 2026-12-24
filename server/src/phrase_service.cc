@@ -9,6 +9,8 @@
 #include <vector>
 
 #ifndef _WIN32
+#include <cerrno>
+
 #include <zhiyi/file.h>
 #endif
 
@@ -56,13 +58,12 @@ bool write_file(const std::string& path, const std::string& contents) {
     CreateDirectoryW(widen(directory()).c_str(), nullptr);
     const std::wstring target = widen(path);
     const std::wstring temporary = target + L".tmp";
-    {
-        std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
-        if (!out) return false;
-        out << "\xEF\xBB\xBF" << contents;
-        if (!out) return false;
-    }
-    return MoveFileExW(temporary.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+    std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+    out << "\xEF\xBB\xBF" << contents;
+    out.close();
+    if (out && MoveFileExW(temporary.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING)) return true;
+    DeleteFileW(temporary.c_str());
+    return false;
 }
 #else
 // The paths are UTF-8; user_data_path() joins with '/', so there is no separator of our own in
@@ -152,33 +153,60 @@ void PhraseService::start() {
 void PhraseService::stop() { monitor_.stop(); }
 #endif
 
-std::string snapshot_custom_phrases() {
+namespace {
+
+constexpr char kBackupPhrasesName[] = "phrases.ini";
+
+// The phrases of this computer; false when the file is there and cannot be read.
+bool read_phrases(std::vector<cxxime::CustomPhrase>* phrases) {
     std::string contents;
-    if (!read_file(custom_phrases_path(), &contents)) return {};
-    const auto phrases = cxxime::parse_custom_phrases(contents);
+#ifdef _WIN32
+    if (read_file(custom_phrases_path(), &contents)) {
+        *phrases = cxxime::parse_custom_phrases(contents);
+        return true;
+    }
+    return GetFileAttributesW(widen(custom_phrases_path()).c_str()) == INVALID_FILE_ATTRIBUTES;
+#else
+    int error = 0;
+    if (zhiyi::platform::read_file(custom_phrases_path(), kMaxFileBytes, &contents, &error)) {
+        *phrases = cxxime::parse_custom_phrases(contents);
+        return true;
+    }
+    return error == ENOENT || error == ENOTDIR;
+#endif
+}
+
+}  // namespace
+
+std::string snapshot_custom_phrases(cxxime::UserBackupProblems* problems) {
+    std::vector<cxxime::CustomPhrase> phrases;
+    if (!read_phrases(&phrases)) (*problems)[cxxime::kBackupBroken].push_back(kBackupPhrasesName);
     return phrases.empty() ? std::string() : cxxime::serialize_custom_phrases(phrases);
 }
 
-bool validate_custom_phrases_backup(const std::string& contents) {
-    return contents.size() <= kMaxFileBytes && !cxxime::parse_custom_phrases(contents).empty();
-}
-
-bool merge_custom_phrases_backup(const std::string& contents, std::size_t* imported) {
-    std::string current;
-    std::vector<cxxime::CustomPhrase> phrases;
-    if (read_file(custom_phrases_path(), &current)) phrases = cxxime::parse_custom_phrases(current);
-    std::size_t added = 0;
-    for (cxxime::CustomPhrase& phrase : cxxime::parse_custom_phrases(contents)) {
-        const bool known = std::any_of(phrases.begin(), phrases.end(), [&](const cxxime::CustomPhrase& p) {
-            return p.code == phrase.code && p.text == phrase.text;
-        });
-        if (known || phrases.size() >= cxxime::kMaxCustomPhrases) continue;
-        phrases.push_back(std::move(phrase));
-        ++added;
+void merge_custom_phrases_backup(const std::string& contents, std::size_t* imported,
+                                 cxxime::UserBackupProblems* problems) {
+    const std::vector<cxxime::CustomPhrase> theirs = cxxime::parse_custom_phrases(contents);
+    if (theirs.empty()) {
+        (*problems)[cxxime::kBackupBroken].push_back(kBackupPhrasesName);
+        return;
     }
-    if (imported) *imported = added;
-    if (added == 0) return true;
-    if (!write_file(custom_phrases_path(), cxxime::serialize_custom_phrases(phrases))) return false;
+    std::vector<cxxime::CustomPhrase> phrases;
+    if (!read_phrases(&phrases)) {  // merged into nothing, this computer's would be lost
+        (*problems)[cxxime::kBackupNotWritten].push_back(kBackupPhrasesName);
+        return;
+    }
+    std::size_t no_room = 0;
+    const std::size_t added = cxxime::merge_custom_phrases(phrases, theirs, &no_room);
+    if (no_room != 0) {
+        (*problems)[cxxime::kBackupNoRoom].push_back(std::string(kBackupPhrasesName) + " (" +
+                                                     std::to_string(no_room) + ")");
+    }
+    if (added == 0) return;
+    if (!write_file(custom_phrases_path(), cxxime::serialize_custom_phrases(phrases))) {
+        (*problems)[cxxime::kBackupNotWritten].push_back(kBackupPhrasesName);
+        return;
+    }
+    *imported += added;
     load_custom_phrases();
-    return true;
 }

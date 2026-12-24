@@ -11,6 +11,8 @@
 namespace cxxime {
 
 enum class UserBackupComponent : std::uint32_t {
+    // With what the server keeps beside the settings: input_state.json, profile_stats.json and
+    // ai_changes.json.
     kSettings = 1u << 0,
     kUserLexicon = 1u << 1,
     kCandidateOrder = 1u << 2,
@@ -18,7 +20,7 @@ enum class UserBackupComponent : std::uint32_t {
     kDisabledSystemLexicon = 1u << 4,
     kDeviceSettings = 1u << 5,
     // The imported word lists (server/src/word_list_service.cc), one entry for all of them;
-    // left out of a backup when there is none, so older versions still read it.
+    // left out of a backup when there is none.
     kWordLists = 1u << 6,
     // The custom phrases (server/src/phrase_service.cc, phrases/phrases.ini); left out of a
     // backup when there is none, as the word lists.
@@ -72,7 +74,14 @@ struct UserBackupEntry {
     std::string contents;
     std::wstring file;
     std::uint64_t size = 0;
+    // Said of the entry in the manifest; versions before 1.9.3 do not read it. On
+    // "config/settings.json" kWholeSettingsNote; on "files/skins/<id>/skin.json" the name the user
+    // gave the skin (skins\.names.json).
+    std::string note;
 };
+
+// The settings file has every setting changed on that computer: one it lacks was at its default.
+constexpr char kWholeSettingsNote[] = "whole";
 
 struct UserBackupSummary {
     std::uint32_t format_version = 0;
@@ -101,8 +110,8 @@ bool user_backup_is_file_path(const std::string& path);
 // "files/skins/blue/skin.json" -> L"skins\blue\skin.json" (where it goes under a folder; '/'
 // stays elsewhere).
 std::wstring user_backup_file_relative_path(const std::string& path);
-// Written to `path`.tmp and renamed. The "files/" entries are read from disk as they are written;
-// one that changed since it was listed fails the backup.
+// Written to `path`.tmp and renamed. The "files/" entries are read from disk once, as they are
+// written: one another program is writing to goes in as it was read.
 bool write_user_backup_archive(const std::wstring& path,
                                const std::vector<UserBackupEntry>& entries,
                                UserBackupSummary* summary, unsigned long* error_code = nullptr);

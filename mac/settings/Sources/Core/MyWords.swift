@@ -3,7 +3,9 @@
 // The My words (我的词表) requests of the word list channel: their types, limits and JSON, as
 // ipc/src/word_list_control.cc (the interop tests compare it with the C++ codec).
 //
-//   {"operation":"preview_words"|"add_words","text":T}
+//   {"operation":"preview_words"|"add_words","text":T[,"more":true]}
+//        more (add_words): another box of the same file follows; the words are kept, and typed
+//        only after the next "list" (Windows 1.9.3)
 //   {"operation":"query_words","query":Q,"offset":N,"limit":N}
 //   {"operation":"set_reading","word":W,"pinyin":P}
 //   {"operation":"remove_words","words":[W]}
@@ -171,14 +173,17 @@ extension ControlRequester {
         try await boxRequest("preview_words", text)
     }
 
-    /// The new words of the box go into My words; returns every line as it was read.
-    func addWords(_ text: String) async throws -> [MyWordLine] {
-        try await boxRequest("add_words", text)
+    /// The new words of the box go into My words; returns every line as it was read. `more`: they
+    /// are typed only after the next `wordLists()`.
+    func addWords(_ text: String, more: Bool = false) async throws -> [MyWordLine] {
+        try await boxRequest("add_words", text, more: more)
     }
 
-    private func boxRequest(_ operation: String, _ text: String) async throws -> [MyWordLine] {
+    private func boxRequest(_ operation: String, _ text: String, more: Bool = false) async throws -> [MyWordLine] {
         guard !text.isEmpty, text.utf8.count <= MyWordOps.maxTextBytes else { throw SettingsError.errno(EINVAL) }
-        let result = try await wordListRequest(["operation": .string(operation), "text": .string(text)])
+        var request: [String: JSONValue] = ["operation": .string(operation), "text": .string(text)]
+        if more { request["more"] = .bool(true) }
+        let result = try await wordListRequest(request)
         return try MyWordOps.array(result, "lines").map(MyWordOps.line)
     }
 

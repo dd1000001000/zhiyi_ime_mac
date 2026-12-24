@@ -54,6 +54,14 @@ extension SceneFactory {
             s.variant = "fallback"
             scenes.append(s)
         }
+        // The smallest and the largest size the settings offer.
+        for size in [10, 25] {
+            for (orientation, content) in [(CandidateOrientation.vertical, SceneContent.gloss), (.horizontal, .pages)] {
+                var s = SnapshotScene(orientation: orientation, theme: .moonLight, content: content)
+                s.fontSize = size
+                scenes.append(s)
+            }
+        }
         for name in ["Segoe UI", "SimSun", "Consolas"] {
             var s = SnapshotScene(orientation: .vertical, theme: .moonLight, content: .emoji)
             s.fontName = name

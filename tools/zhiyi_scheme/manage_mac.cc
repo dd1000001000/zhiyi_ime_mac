@@ -136,11 +136,15 @@ double import_max_bad_ratio() {
 int import_pack(const std::vector<std::string>& words, choices::Collision collision, int column,
                 const Environment& environment) {
     const manager::Places places = manager::default_places();
+    const std::vector<std::string> syllabary = syllables();
     const choices::ImportResult result = choices::import_zip(
-        words[0], places.schemes_root, syllables(), collision,
+        words[0], places.schemes_root, syllabary, collision,
         environment.trash ? std::function<bool(const std::string&)>(environment.trash)
                           : std::function<bool(const std::string&)>(),
-        column, import_max_bad_ratio());
+        column, import_max_bad_ratio(), [&places, &syllabary] {
+            // How the characters are read and typed: a table's codes may start with the pinyin.
+            return choices::load_aux_readings(data_path("pinyin.dict.bin"), places.shuangpin_builtin, syllabary);
+        });
     if (result.ok) {
         // The list's state of the new pack: this check.
         manager::save_report(choices::kind_folder(places.schemes_root, result.kind) + "/" + result.id,
@@ -157,7 +161,8 @@ int import_pack(const std::vector<std::string>& words, choices::Collision collis
                 {"ignored_files", result.ignored_files},
                 {"error_key", result.error_key},
                 {"error_args", result.error_args}};
-    // A plain table made into a pack (issue #91): how it read (aux_import.done, skipped_example).
+    // A plain table made into a pack (issue #91): how it read (aux_import.done, skipped_example, dropped,
+    // reading_removed, no_aux).
     if (result.converted) {
         out["converted"] = true;
         out["format"] = result.format;
@@ -165,6 +170,10 @@ int import_pack(const std::vector<std::string>& words, choices::Collision collis
         out["chars"] = result.chars;
         out["skipped"] = result.skipped;
         out["skipped_examples"] = result.skipped_examples;
+        out["dropped"] = result.dropped;
+        out["dropped_examples"] = result.dropped_examples;
+        out["reading"] = result.reading;  // a ui.*.json key; "" when no pinyin was taken off
+        out["no_aux"] = result.no_aux;
     }
     // A CSV of several schemes and no --column: nothing done; their names (aux_import.pick_column).
     if (result.needs_column) {

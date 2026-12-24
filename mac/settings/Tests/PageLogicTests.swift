@@ -19,7 +19,9 @@ func registerPageLogicTests() {
             "style.expand_on_down": ["style.layout"],
         ]
         for spec in ConfigSchema.specs {
-            TestKit.expectEqual(ControlRules.guardKeys(of: spec.key).map(\.description), guarded[spec.key.description] ?? [],
+            // Windows 1.9.3: every method an AI app may call, by the switch above them.
+            let mcp = spec.key.description.hasPrefix("playground.mcp.methods.") ? ["playground.mcp.enable"] : []
+            TestKit.expectEqual(ControlRules.guardKeys(of: spec.key).map(\.description), guarded[spec.key.description] ?? mcp,
                                 "guard of \(spec.key)")
             for guarding in ControlRules.guardKeys(of: spec.key) {
                 TestKit.expectEqual(PageRegistry.page(editing: guarding), PageRegistry.page(editing: spec.key),
@@ -184,11 +186,11 @@ func registerPageLogicTests() {
             TestKit.expectEqual(f.model.int("style.font_point"), choice.point, "\(choice)")
             TestKit.expectEqual(f.model.fontSize("style.font_point"), choice)
         }
-        TestKit.expectEqual(Set(FontSizeChoice.allCases.map(\.point)).count, 3, "three different sizes")
+        TestKit.expectEqual(Set(FontSizeChoice.allCases.map(\.point)).count, 6, "six different sizes")
         let odd = await Fixture.make(initial: ConfigSchema.defaultDocument().setting(["style", "font_point"], to: .int(13)))
         TestKit.expectEqual(odd.model.fontSize("style.font_point"), .medium, "a stored 13 lights medium")
         await f.settle()
-        TestKit.expectEqual(await f.backend.config.value(at: ["style", "font_point"]), .int(FontSizeChoice.large.point))
+        TestKit.expectEqual(await f.backend.config.value(at: ["style", "font_point"]), .int(FontSizeChoice.xxlarge.point), "the last one written")
     }
 
     TestKit.test("page logic: a button performs its action, and a failure is reported") {
@@ -283,7 +285,7 @@ func registerPageLogicTests() {
         TestKit.expectEqual(localizer.tr("nav.wordlists"), "自定义词表")
         localizer.update(setting: "en-US")
         TestKit.expectEqual(localizer.strings.language, "en-US")
-        TestKit.expectEqual(localizer.tr("nav.fuzzy"), "Fuzzy pinyin")
+        TestKit.expectEqual(localizer.tr("nav.wordlists"), "Word lists")
         localizer.update(setting: "zh-CN")
         TestKit.expectEqual(localizer.strings.language, "zh-CN")
         localizer.update(setting: UIStrings.autoLanguage)

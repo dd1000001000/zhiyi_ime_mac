@@ -436,6 +436,17 @@ func registerOpeningTests() {
         TestKit.expect(!following.isMoving && following.notice == nil)
     }
 
+    TestKit.test("data folder: other files that were in the target before are not counted as copied") {
+        let source = makeTemporaryDirectory("source"), target = makeTemporaryDirectory("target")
+        writeData(Data(count: 5000), to: source.appendingPathComponent("db/words.bin"))
+        writeData(Data(), to: target.appendingPathComponent(DataFolderMeasure.incompleteMarker))
+        writeData(Data(count: 700), to: target.appendingPathComponent("holiday/photo.jpg"))
+        TestKit.expectEqual(DataFolderMeasure.copied(into: target, from: source), 0)
+        writeData(Data(count: 3000), to: target.appendingPathComponent("db/words.bin"))
+        TestKit.expectEqual(DataFolderMeasure.copied(into: target, from: source), 3000)
+        TestKit.expectEqual(DataFolderMeasure.copied(into: target), 3700, "a source that is not known: all of it")
+    }
+
     TestKit.test("data folder: a move this window starts is counted too; using the data there copies nothing") {
         for (mode, counted) in [(DataFolderMode.copy, true), (.replace, true), (.useExisting, false)] {
             let target = makeTemporaryDirectory("target").appendingPathComponent("Zhiyi", isDirectory: true)

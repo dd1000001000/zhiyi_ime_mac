@@ -50,8 +50,9 @@ PageKey page_key(const KeyEvent& event, const Context& context);
 // (Context::cycle_highlight).
 bool is_cycle_key(const KeyEvent& event);
 
-// F1 aux codes: the lead key of advanced.aux_code_key ("`" or "/"): its virtual key (VK_OEM_3 or
-// VK_OEM_2, the physical key on any layout) and the character it puts into the text.
+// F1 aux codes: the lead key of advanced.aux_code_key ("`" or "/") or the gather key of
+// aux_gather_key (also ","): its virtual key (VK_OEM_3, VK_OEM_2 or VK_OEM_COMMA, the physical key on
+// any layout) and the character it puts into the text.
 uint32_t aux_lead_vk(const std::string& aux_code_key);
 char aux_lead_char(uint32_t lead_vk);
 
@@ -68,9 +69,8 @@ class PinyinProcessor : public IProcessor {
 public:
     void set_shuangpin_enabled(bool enabled) { shuangpin_enabled_ = enabled; }
     // F1 aux codes (advanced.aux_code, aux_code_key, aux_code_scheme): whether the lead key starts
-    // the aux state. Whether the scheme's data is there is asked at the key (AuxCodeTable::shared()):
-    // the table of `scheme_ref` itself (F8, AuxCodeTable::ready_for), so not another imported
-    // scheme's table still shared during a switch.
+    // the aux state. Whether the scheme's data is there is asked at the key
+    // (AuxCodeTable::shared(scheme_ref)).
     void set_aux_key_policy(bool enabled, uint32_t lead_vk, AuxScheme scheme, std::string scheme_ref) {
         aux_enabled_ = enabled;
         aux_lead_vk_ = lead_vk;
@@ -89,16 +89,29 @@ public:
     // Whether the lead key `event` starts the aux state now: on, the scheme's data loaded, a pinyin
     // composition typed as codes (not CapsLock's letters kept as typed).
     bool aux_lead_starts(const KeyEvent& event, const Context& context) const;
-    // Whether the gather key `event` gathers now: as aux_lead_starts, and at least two keys before
-    // the two letters it takes.
+    // Issue #96: whether it starts the code of the character at the cursor, which is in the pinyin: as
+    // aux_lead_starts, also with an aux code at the end.
+    bool lead_corrects(const KeyEvent& event, const Context& context) const;
+    // Whether the gather key `event` gathers now: as aux_lead_starts, and at least two keys (of one
+    // syllable at least, after the last code inside the input) before the two letters it takes.
     bool gather_starts(const KeyEvent& event, const Context& context) const;
 
 private:
-    // The keys of the aux state (design §3.3); nothing when the key goes on as usual.
+    // Issue #96, tab_key "lock": Tab locks the highlighted candidate; with no letter typed since, it lets the
+    // last locked character go again, one more each time.
+    ProcessResult process_lock_key(Context& context) const;
+    // The keys of the aux state (design §3.3), and of a code typed inside the input (#96); nothing when the key goes on as usual.
     std::optional<ProcessResult> process_aux_key(const KeyEvent& event, Context& context) const;
-    // aux_lead_starts' and gather_starts' common part: `vk` typed alone in a pinyin composition
-    // that can take an aux code now.
+    // Whether `letter` goes on with the code being typed; else the code ends and the letter is pinyin
+    // (#96): the code was ended, has the scheme's length, or no code of the scheme goes on so.
+    bool joins_aux_code(char letter, const Context& context) const;
+    // The common part of the three above: `vk` typed alone in a pinyin composition that can take an aux
+    // code now, no code being typed inside the input.
     bool aux_key_usable(const KeyEvent& event, const Context& context, uint32_t vk) const;
+    // Whether the aux state keeps the key out of the input: the lead key (it ends the code, #96), ; and
+    // ', and the gather key (as the lead key) unless it is the
+    // comma, which there commits and types a comma as always (#97).
+    bool aux_state_eats(uint32_t vk) const;
 
     bool shuangpin_enabled_ = false;
     bool aux_enabled_ = false;

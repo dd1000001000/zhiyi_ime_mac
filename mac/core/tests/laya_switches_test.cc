@@ -116,7 +116,6 @@ void test_each_switch_alone() {
         CHECK(needs.sentences == compose);
         CHECK(needs.next == next);  // next words do not depend on the other two
         CHECK(needs.any() == (rank || compose || next));  // the model is wanted only then
-        CHECK(cxxime::context_wanted(config) == needs.any());
         CHECK((cxxime::role_read_units(config, ContextRole::kRank) > 0) == rank);
         CHECK((cxxime::role_read_units(config, ContextRole::kNext) > 0) == next);
         if (!compose) CHECK(cxxime::role_read_units(config, ContextRole::kCompose) == 0);

@@ -93,6 +93,9 @@ private func madeUserFile(_ rng: inout SeededGenerator) -> JSONValue {
             // checks that shuangpin's is kept.
             file = file.setting(["advanced", "aux_code_key"], to: .string(pick(["`", "/", "x"])))
             file = file.setting(["advanced", "aux_direct"], to: .bool(false))
+            // aux_direct_sentence (#96) false and no "," as the old gather key (#97) for the same reason:
+            // full pinyin's copy reads as "/" from the first file with "methods". Shuangpin's own are below.
+            file = file.setting(["advanced", "aux_direct_sentence"], to: .bool(false))
             file = file.setting(["advanced", "aux_gather_key"], to: .string(pick(["/", "`", "x"])))
         }
     }
@@ -126,11 +129,18 @@ private func madeUserFile(_ rng: inout SeededGenerator) -> JSONValue {
             file = file.setting(["methods", language, "shuangpin", "aux_code"], to: .bool(rng.below(4) != 0))
             file = file.setting(["methods", language, "shuangpin", "aux_direct"], to: .bool(rng.below(3) != 0))
             file = file.setting(["methods", language, "shuangpin", "aux_code_key"], to: .string(pick(["`", "/"])))
-            file = file.setting(["methods", language, "shuangpin", "aux_gather_key"], to: .string(pick(["/", "`", "?"])))
+            file = file.setting(["methods", language, "shuangpin", "aux_gather_key"], to: .string(pick(["/", "`", ",", "?"])))
+            file = file.setting(["methods", language, "shuangpin", "aux_direct_sentence"], to: .bool(rng.below(2) == 0))
             if rng.below(3) == 0 {
                 file = file.setting(["methods", language, "full", "aux_direct"], to: .bool(true))
                 file = file.setting(["methods", language, "full", "aux_gather_key"], to: .string("`"))
             }
+        }
+        if rng.below(2) == 0 {
+            // Issue #96: the Tab key of the pinyin methods and of jyutping.
+            let (language, method) = pick([("zh_hans", "full"), ("zh_hans", "shuangpin"), ("zh_hant", "full"),
+                                           ("zh_hant", "shuangpin"), ("zh_hant", "jyutping")])
+            file = file.setting(["methods", language, method, "tab_key"], to: .string(pick(["cycle", "lock", "x"])))
         }
         if rng.below(3) == 0 {
             file = file.setting(["methods", "zh_hans", "shuangpin", "shuangpin_scheme"], to: .string("ziranma_shuangpin"))
@@ -164,7 +174,8 @@ private func madeValues(_ path: String, _ current: JSONValue?, _ rng: inout Seed
     case "shuangpin_scheme": out += [.string("ziranma_shuangpin"), .string("custom:abc"), .string(""), .string("user")]
     case "aux_code_scheme": out += [.string("strokes"), .string("user"), .string("custom:auxone")]
     case "aux_code_key": out += [.string("/"), .string("`"), .string("x")]
-    case "aux_gather_key": out += [.string("/"), .string("`"), .string("x")]
+    case "aux_gather_key": out += [.string("/"), .string("`"), .string(","), .string("x")]
+    case "tab_key": out += [.string("lock"), .string("cycle")]
     case "aux_code_match": out += [.string("any")]
     case "shift_letter": out += [.string("capital"), .string("english")]
     case "layout": out += [.string("hsu"), .string("eten26")]
@@ -231,7 +242,7 @@ func registerInputOracleTests(oracle: String) {
                            "auto_space":false,"wubi_auto_commit":false,"wubi_code_hint":true,"wubi_pinyin_lookup":false,
                            "wubi_commit_first_on_fifth_key":false,"wubi_restart_on_fifth_after_miss":false},
                  "advanced":{"aux_code":true,"aux_code_scheme":"strokes","aux_code_key":"/","aux_code_match":"any","aux_code_show":true,
-                             "aux_direct":true,"aux_gather_key":"`"},
+                             "aux_direct":true,"aux_gather_key":"`","aux_direct_sentence":true},
                  "english":{"correction":false,"mixed_in_chinese":false,"mixed_in_sentence":true}}
                 """#),
             SocketTest.json(#"{"engine":{"fuzzy_pinyin":true,"fuzzy_groups":["n_l"],"input_style":"shuangpin"},"advanced":{"aux_code":true}}"#),
@@ -273,7 +284,7 @@ func registerInputOracleTests(oracle: String) {
                 for key in ["fuzzy_pinyin", "fuzzy_groups", "shuangpin_scheme", "auto_space", "wubi_auto_commit", "wubi_code_hint"] {
                     TestKit.expectEqual(runtimeAfter.value(at: ["engine", key]), runtime.value(at: ["engine", key]), "\(label): engine.\(key)")
                 }
-                // Not advanced.aux_direct (see madeUserFile): shuangpin's is checked below.
+                // Not advanced.aux_direct and aux_direct_sentence (see madeUserFile): shuangpin's is checked below.
                 for key in ["aux_code", "aux_code_scheme", "aux_code_key", "aux_code_match", "aux_code_show", "aux_gather_key"] {
                     TestKit.expectEqual(runtimeAfter.value(at: ["advanced", key]), runtime.value(at: ["advanced", key]), "\(label): advanced.\(key)")
                 }
@@ -282,6 +293,7 @@ func registerInputOracleTests(oracle: String) {
                     for language in ["zh_hans", "zh_hant"] where hantReady || language == "zh_hans" {
                         TestKit.expectEqual(valuesAfter["methods.\(language).shuangpin.aux_direct"], .bool(true), "\(label): \(language)")
                         TestKit.expectEqual(valuesAfter["methods.\(language).shuangpin.aux_gather_key"], .string("`"), "\(label): \(language)")
+                        TestKit.expectEqual(valuesAfter["methods.\(language).shuangpin.aux_direct_sentence"], .bool(true), "\(label): \(language)")
                     }
                 }
                 for key in ["correction", "mixed_in_chinese", "mixed_in_sentence"] {

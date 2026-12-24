@@ -203,6 +203,7 @@ for part in Contents/Resources/laya/laya.feather.onnx Contents/Resources/ngram/z
     Contents/Frameworks/libonnxruntime.dylib Contents/Helpers/llama-server \
     Contents/Helpers/zhiyi-asr-worker Contents/Helpers/zhiyi-plugin-guard Contents/Helpers/zhiyi-skin \
     Contents/Helpers/zhiyi-scheme Contents/Helpers/zhiyi-table \
+    Contents/Helpers/zhiyi-mcp Contents/Resources/$data_subdir/settings_catalog.json \
     Contents/Helpers/ZhiyiSettings.app; do
     [ -e "$app/$part" ] || die "the app lacks $part"
 done

@@ -128,8 +128,10 @@ bool atomic_write_file(const std::wstring& path, const std::string& contents,
 
 // Before 1.5.16 the package turned on the fuzzy pairs en=eng and in=ing; now none are on. Someone
 // who used an earlier version (settings or learned words in the user folder) and never chose
-// the pairs keeps the old ones: they are written into the user's settings once.
-bool keep_earlier_fuzzy_pairs(const std::wstring& user_path, nlohmann::json* user_config) {
+// the pairs keeps the old ones: they are written into the user's settings once. For a new user
+// "none" is written, so the files typing makes do not pass for an earlier version's at the next
+// start. False: the settings have the pairs already.
+bool settle_fuzzy_pairs(const std::wstring& user_path, nlohmann::json* user_config) {
     if (user_config->contains("engine") && (*user_config)["engine"].is_object() &&
         (*user_config)["engine"].contains("fuzzy_groups")) {
         return false;
@@ -141,13 +143,11 @@ bool keep_earlier_fuzzy_pairs(const std::wstring& user_path, nlohmann::json* use
         earlier_user = earlier_user ||
                        GetFileAttributesW((folder + name).c_str()) != INVALID_FILE_ATTRIBUTES;
     }
-    if (!earlier_user) {
-        return false;
-    }
     if (!(*user_config)["engine"].is_object()) {
         (*user_config)["engine"] = nlohmann::json::object();
     }
-    (*user_config)["engine"]["fuzzy_groups"] = nlohmann::json::array({"en_eng", "in_ing"});
+    (*user_config)["engine"]["fuzzy_groups"] =
+        earlier_user ? nlohmann::json::array({"en_eng", "in_ing"}) : nlohmann::json::array();
     return true;
 }
 
@@ -184,11 +184,13 @@ bool valid_utf8_path(const std::string& path) {
     return !path.empty() && zhiyi::platform::utf8_to_utf16_strict(path, &converted);
 }
 
-// The migration keep_earlier_fuzzy_pairs of the Windows version is not ported. It treats the
+// The migration settle_fuzzy_pairs of the Windows version is not ported. It treats the
 // settings file itself as proof of an earlier version (the file it looks for is
 // default.json, which is the file being read), so a user of a new installation whose settings
 // were saved once without a fuzzy_groups entry would get en=eng and in=ing switched on at the
-// next start. A Mac installation has no versions before 1.5.16 to carry over.
+// next start (since 1.9.3 Windows writes "none" for a new user at the first start, but Mac
+// installations made before have no such entry). A Mac installation has no versions before
+// 1.5.16 to carry over, and settings without the entry have no pairs on here.
 
 // The Windows settings editor writes the whole configuration, so a settings file there always has
 // schema.version, a "learning" section and a "context" section. The engine reads a file without
@@ -200,7 +202,8 @@ bool valid_utf8_path(const std::string& path) {
 //    every load.
 // The Mac settings program writes only what the user changed, and never a version.
 // ConfigStore::engine_user_json adds what is missing, as Windows would have written it, to the
-// copy the engine reads; the file, and the backups made from it, keep only what the user changed.
+// copy the engine reads, and to a backup's settings (user_backup_service.cc: Windows reads them);
+// the file keeps only what the user changed.
 bool object_member(const nlohmann::json& j, const char* section) {
     return j.contains(section) && j[section].is_object();
 }
@@ -293,15 +296,15 @@ bool ConfigStore::initialize(const std::string& base_config_path,
             return false;
         }
 #ifdef _WIN32
-        const bool kept_fuzzy_pairs = keep_earlier_fuzzy_pairs(user_path, &parsed);
+        const bool settled_fuzzy_pairs = settle_fuzzy_pairs(user_path, &parsed);
         user_json = parsed.dump(4);
         unsigned long write_error = ERROR_SUCCESS;
-        if (kept_fuzzy_pairs && !atomic_write_file(user_path, user_json + "\n", &write_error)) {
+        if (settled_fuzzy_pairs && !atomic_write_file(user_path, user_json + "\n", &write_error)) {
             cxxime::log_problem("config", "cannot write " + user_config_path + ": " +
                                               cxxime::windows_error_text(write_error));
         }
 #else
-        // keep_earlier_fuzzy_pairs is not ported (see above): nothing is written here.
+        // settle_fuzzy_pairs is not ported (see above): nothing is written here.
         user_json = parsed.dump(4);
 #endif
     } catch (const nlohmann::json::exception&) {
@@ -323,6 +326,27 @@ bool ConfigStore::initialize(const std::string& base_config_path,
         *error_code = ERROR_SUCCESS;
     }
     return true;
+}
+
+void ConfigStore::read_hand_edits() {
+    std::string contents;
+#ifdef _WIN32
+    if (!read_file(utf8_to_wide(user_config_path_), &contents, nullptr)) return;
+#else
+    if (!read_file(user_config_path_, &contents, nullptr)) return;
+#endif
+    try {
+        const nlohmann::json on_disk = nlohmann::json::parse(contents);
+        if (on_disk == nlohmann::json::parse(user_config_json_)) return;
+        std::string edited = on_disk.dump(4);
+        std::shared_ptr<const cxxime::Config> config;
+        if (on_disk.is_object() && build_effective_config(edited, &config, nullptr)) {
+            user_config_json_ = std::move(edited);
+            return;
+        }
+    } catch (const nlohmann::json::exception&) {
+    }
+    cxxime::log_problem("config", "the changes made by hand in " + user_config_path_ + " cannot be read as settings");
 }
 
 bool ConfigStore::prepare_update(const std::vector<ConfigMutation>& mutations,

@@ -277,24 +277,41 @@ func registerPhraseControllerTests() {
         TestKit.expectEqual(s.bytes.split(separator: UInt8(ascii: "=")).count - 1, 1, "one entry in the file")
     }
 
-    TestKit.test("phrase list: import leaves out and counts texts a backup would lose the first line of") {
+    TestKit.test("phrase list: import takes texts that need escapes, and says what the file had that was left out") {
         let s = await Setup("k,1=;)\nthere already\n")
         let c = s.controller
         let source = makeTemporaryDirectory("import").appendingPathComponent("in.ini")
-        try? Data("m,1=;x\nsecond\nn,2=fine\no,1=ab,1=\nsecond\nk,1=;)\nthere already\n".utf8).write(to: source)
+        try? Data("junk\nm,1=;x\nsecond\nab1,1=no\nn,2=fine\nempty,1=\no,1=ab,1=\nsecond\nk,1=;)\nthere already\n".utf8).write(to: source)
         await c.importFile(source)
-        TestKit.expectEqual(c.prompt, .notice(.lines([
-            .key("phrases.imported", named: ["read": .literal("4"), "added": .literal("1")]),
-            .key("mac.phrases.import_first_line", args: ["2"]),
-        ])))
-        TestKit.expectEqual(s.onDisk, [phrase("k", 1, ";)\nthere already"), phrase("n", 2, "fine")])
+        guard case let .notice(said)? = c.prompt else { return TestKit.fail("no notice: \(String(describing: c.prompt))") }
+        TestKit.expectEqual(s.onDisk, [phrase("k", 1, ";)\nthere already"), phrase("m", 1, ";x\nsecond"), phrase("n", 2, "fine"),
+                                       phrase("o", 1, "ab,1=\nsecond")])
+        let english = UIStrings.load(language: "en-US", from: URL(fileURLWithPath: TestKit.stagedStringsDirectory))
+        TestKit.expectEqual(said.resolve(english), "Phrases read: 4; added: 3 (those you had were skipped). "
+                            + "Skipped: 3 (invalid code: 1, empty or too long: 1, wrong format: 1).")
+        let chinese = UIStrings.load(language: "zh-CN", from: URL(fileURLWithPath: TestKit.stagedStringsDirectory))
+        TestKit.expect(!said.resolve(chinese).contains("{") && !said.resolve(chinese).contains("phrases."), said.resolve(chinese))
         c.prompt = nil
         // The one that was there already stays as it was through another change.
-        await s.add("z", 1, "z")
+        await s.add("y/", 1, ";x\nsecond")
+        TestKit.expect(c.editor == nil, "\(texts(c.editor?.failure))")
         TestKit.expectEqual(s.onDisk.first, phrase("k", 1, ";)\nthere already"))
-        await s.add("y", 1, ";x\nsecond")
-        TestKit.expectEqual(texts(c.editor?.failure), ["phrases.error_save", "mac.phrases.first_line"])
-        TestKit.expectEqual(s.onDisk.map(\.code), ["k", "n", "z"])
+        TestKit.expectEqual(s.onDisk.last, phrase("y/", 1, ";x\nsecond"))
+        // Nothing to import: the reasons only when the file is one of phrases.
+        try? Data("ab1,1=x\njunk\n".utf8).write(to: source)
+        await c.importFile(source)
+        guard case let .failed(nothing)? = c.prompt else { return TestKit.fail("no failure") }
+        TestKit.expectEqual(nothing.resolve(english), english("phrases.error_format") + " Skipped: 1 (invalid code: 1).")
+        c.prompt = nil
+    }
+
+    TestKit.test("phrase list: an import past the 100,000 phrases counts what did not fit") {
+        let s = await Setup((0..<99_999).map { "a,1=\($0)\n" }.joined())
+        let source = makeTemporaryDirectory("import").appendingPathComponent("in.ini")
+        try? Data("b,1=x\nb,2=y\nb,3=z\na,1=0\n".utf8).write(to: source)
+        await s.controller.importFile(source)
+        TestKit.expectEqual(s.controller.prompt, .notice(PhraseMessages.imported(added: 1, read: 4, PhraseSkips(overLimit: 2))))
+        TestKit.expectEqual(s.controller.phrases.count, 100_000)
     }
 
     TestKit.test("phrase list: a GBK file becomes UTF-8 and its bytes are kept beside it") {
@@ -307,7 +324,7 @@ func registerPhraseControllerTests() {
         TestKit.expectEqual(s.bytes, gbk)
         await s.add("new", 1, "新")
         TestKit.expectEqual(s.onDisk.count, 9)
-        TestKit.expectEqual(CustomPhrases.decode(s.bytes).encoding, .utf8BOM)
+        TestKit.expectEqual(ImportText.decode(s.bytes).encoding, .utf8BOM)
         TestKit.expectEqual(s.names, ["phrases.ini", "phrases.ini.gbk-backup"])
         let kept = s.file.path + ".gbk-backup"
         TestKit.expectEqual((try? Data(contentsOf: URL(fileURLWithPath: kept))).map(Array.init), gbk)
@@ -316,6 +333,11 @@ func registerPhraseControllerTests() {
         await s.add("b", 1, "y")
         TestKit.expectEqual((try? Data(contentsOf: URL(fileURLWithPath: kept))).map(Array.init), gbk)
         TestKit.expectEqual(s.names, ["phrases.ini", "phrases.ini.gbk-backup", "phrases.ini.gbk-backup-2"])
+        // Big5 is a guess too.
+        s.write(utf8("a,1=") + [0xA4, 0xA4, 0xA4, 0xE5, 10])
+        await s.add("b", 1, "y")
+        TestKit.expectEqual(s.onDisk, [phrase("a", 1, "中文"), phrase("b", 1, "y")])
+        TestKit.expect(s.names.contains("phrases.ini.big5-backup"))
     }
 
     TestKit.test("phrase list: import adds what is not there yet, Sogou's or Rime's") {
@@ -324,13 +346,13 @@ func registerPhraseControllerTests() {
         let source = makeTemporaryDirectory("import").appendingPathComponent("in.ini")
         try? Data(phraseFixture("phrases_utf16le_crlf.ini")).write(to: source)
         await c.importFile(source)
-        TestKit.expectEqual(c.prompt, .notice(.lines([.key("phrases.imported", named: ["read": .literal("8"), "added": .literal("7")])])))
+        TestKit.expectEqual(c.prompt, .notice(.key("phrases.imported", named: ["read": .literal("8"), "added": .literal("7")])))
         TestKit.expectEqual(s.onDisk.count, 8)
         TestKit.expectEqual(s.onDisk[0], phrase("dh", 3, "13800000000"), "the one there keeps its place")
         c.prompt = nil
         let before = s.bytes
         await c.importFile(source)
-        TestKit.expectEqual(c.prompt, .notice(.lines([.key("phrases.imported", named: ["read": .literal("8"), "added": .literal("0")])])))
+        TestKit.expectEqual(c.prompt, .notice(.key("phrases.imported", named: ["read": .literal("8"), "added": .literal("0")])))
         TestKit.expectEqual(s.bytes, before)
         c.prompt = nil
         try? Data("甲\tjia\t2\n乙\tjia\t5\n甲\tjia\t1\n".utf8).write(to: source)

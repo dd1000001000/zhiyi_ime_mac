@@ -221,7 +221,7 @@ enum SwitchSlot: Int, CaseIterable, Sendable, Identifiable {
         switch self {
         case .chineseEnglish: return "keys.switch_hint"
         case .inputStyle: return "keys.style_hint"
-        case .voice: return "keys.voice_hint"
+        case .voice: return "mac.keys.voice_hint"
         case .punctuation, .width: return nil
         }
     }

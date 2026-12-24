@@ -11,6 +11,13 @@
 {menu:traditional}{menu:zhuyin}rup{space}
 {menu:traditional}{menu:zhuyin}rup{space}{down}
 {menu:traditional}{menu:zhuyin}rup{space}{enter}
+# (Windows 1.9.3) ㄌㄛ is 咯, with its own (neutral) tone or none; in full pinyin lo.
+{menu:traditional}{menu:zhuyin}xi{down}
+{menu:traditional}{menu:zhuyin}xi7{enter}
+{menu:traditional}{menu:zhuyin}x96xi7{enter}
+{menu:traditional}lo
+{menu:traditional}lailo
+{menu:traditional}lailo{space}
 # 粵拼.
 {menu:traditional}{menu:jyutping}neihou
 {menu:traditional}{menu:jyutping}neihou{space}

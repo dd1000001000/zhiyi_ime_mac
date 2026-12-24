@@ -1,436 +1,338 @@
-# Privacy: user experience improvement program
+# Privacy
 
 [中文](privacy.md)
 
-What differs on macOS is in the [macOS](#macos) section at the end.
+<a id="macos"></a>
+What Zhiyi IME for macOS reads, keeps and sends.
 
-Zhiyi IME's user experience improvement program has two tiers. **Both are off by default**; nothing
-is recorded unless you check them in the installer or in Settings > Privacy.
+- Typing, candidate choice, recommendations, the built-in translation and the built-in speech recognition all run on this
+  Mac. What you type is not uploaded.
+- The input method itself does not go online. Only the settings program does: to check for updates and to download the
+  language packs, models and new versions you ask for.
+- What you type can leave Zhiyi in one case: you chose a **model plugin** (a program written by someone else, which may go
+  online). An **AI app** you connected sees Zhiyi's settings, not what you type. Both are off by default.
+- What records typed content ("Allow collecting your input", "Diagnostic log") is off by default, and its records stay on
+  this Mac.
 
-| Tier | Option | Setting (`%USERPROFILE%\zhiyi\default.json`) |
+Paths below are those of the published version. `<data folder>` is `~/Library/Application Support/ZhiyiIME/` by default,
+or `<folder you chose>/ZhiyiIME/` when you changed the data location in Settings > General. A developer build of your own
+uses `ZhiyiDev`.
+
+## User experience improvement program (off by default)
+
+It has two tiers. Nothing is recorded unless you turn them on in Settings > Privacy or in the Setup guide.
+
+| Tier | Option | Setting |
 |---|---|---|
 | 1 | Join the user experience improvement program | `privacy.experience_program` |
 | 2 | Allow collecting your input | `privacy.collect_input` |
 
-- Tier 2 needs tier 1: checking tier 2 asks for confirmation and checks tier 1 too; unchecking tier
-  1 unchecks tier 2.
-- **Everything stays on your computer and is never uploaded.** Others see it only if you send the
-  files yourself (for example, a diagnostics bundle sent to the
-  developers).
-- Unchecking stops recording at once and keeps the existing records; "Delete all records" in
-  Settings > Privacy deletes the records of both tiers.
-- The records are written by the background service `zhiyi-server.exe`; see
-  `engine/src/experience_log.cc`.
+- Tier 2 needs tier 1: turning tier 2 on asks for confirmation and turns tier 1 on too; turning tier 1 off turns tier 2 off.
+- **Records stay on this Mac and are never uploaded by themselves.** Others see them only if you send them the files.
+- Turning an option off stops its recording at once and keeps the existing records. "Delete all records" on the Privacy page
+  deletes the records of both tiers and the [diagnostic log](#diagnostic-log-off-by-default-not-part-of-this-program).
 
-## Tier 1: basic information
+### Tier 1: basic information
 
-File: `%USERPROFILE%\zhiyi\logs\experience.jsonl`, one JSON record per line; at 1 MB it is renamed
-to `experience.1.jsonl` (only that one old file is kept). Every record has `t` (UTC time) and
-`event` (the record type).
+The file is `<data folder>/logs/experience.jsonl`, one JSON record per line. At 1 MB it is renamed to `experience.1.jsonl`
+(only that one old file is kept). Every record has `t` (UTC time) and `event` (its type).
 
 | Record | Written | Contents |
 |---|---|---|
-| `start` | when the background service starts | `version` IME version; `windows` Windows version number; `cpu_count` logical CPUs; `memory_gb` memory size (GB) |
-| `config` | when first enabled and when settings change | `settings`: Chinese input (pinyin / Wubi), pinyin scheme, pinyin style (full / shuangpin) and shuangpin scheme, fuzzy pinyin and its pairs, self-learning, candidates per page, font size, theme, interface language, recommendation model on/off, English spelling correction, English word mode, renderer, horizontal / vertical layout, whether input collection is allowed, the update reminder switch, the 4 switch keys and the tap Shift / Ctrl setting |
-| `health` | checked every 30 minutes, written only after errors or when the recommendation model state changes | `errors` responses that could not be built (the key then reaches the program unhandled); `laya` recommendation model state (off / ready / failed) |
+| `start` | after the input method starts, or when first turned on | `version` of Zhiyi; `macos` system version; `cpu_count` processor cores; `memory_gb` memory (GB) |
+| `config` | when first turned on and when settings change | `settings`: input method, pinyin and Shuangpin scheme, fuzzy pinyin and its pairs, self-learning, candidates per page, font size, theme, interface language, the three switches for word choice, sentences and next words, English spelling correction, English word typing, candidate layout, whether tier 2 is on, the update check, the 4 switch keys and what tapping Shift or Control does |
+| `health` | checked every 30 minutes, written only after errors or when the state of the recommendation model changes | `errors` in that time; `laya` state of the recommendation model (off / ready / failed) |
 
-Tier 1 does **not** include anything you type, any keys, the programs you use, or usage counts.
+Tier 1 does **not** include what you type, keys, the programs you use, or how much you type.
 
-## Tier 2: input
+### Tier 2: input
 
-Files: `%USERPROFILE%\zhiyi\logs\input-YYYYMMDD.jsonl` (one per UTC day). Only the last 7 days are
-kept, and 10 MB in all at most: the oldest files are deleted first.
+The files are `<data folder>/logs/input-YYYYMMDD.jsonl`, one per UTC day. Only the last 7 days are kept, 10 MB in all at
+most; the oldest files go first.
 
-### `input`: one record per input
-
-From the first key the IME handles for an input (e.g. the first pinyin letter) to its commit or
-cancel:
+**`input`: one record per input**, from the first key the input method handles (for example the first pinyin letter) to the
+commit or cancel:
 
 | Field | Contents |
 |---|---|
 | `t` | time written (UTC) |
-| `app` | file name of the program typed into, e.g. `WINWORD.EXE` |
-| `window_title` | title of its foreground window (often the document or page title) |
-| `mode` | input mode: pinyin / wubi / mixed / english / symbol |
-| `keys` | the keys the IME handled in this input, e.g. `["n", "i", "SPACE"]` (including backspace, arrows, paging and digit picks) |
-| `code` | the typed code, e.g. the pinyin `nihao` |
-| `candidates` | the page of candidates shown before the commit, and which one was recommended |
+| `app` | bundle identifier of the program typed into, for example `com.apple.TextEdit` |
+| `window_title` | always empty: window titles are not read on macOS |
+| `mode` | kind of input: `pinyin`, `wubi`, `english`, `symbol`, `uv` |
+| `keys` | the keys the input method handled, for example `["n", "i", "SPACE"]` (with backspace, arrows, paging and digits) |
+| `code` | the typed code, for example `nihao` |
+| `candidates` | the page of candidates before the commit, and which one was recommended |
 | `picked` | the position picked (from 0; -1 when not picked from the candidates) |
 | `committed` | the committed text (empty when cancelled) |
-| `laya_context` | the context given to the recommendation model: the text before the caret when this input started (up to 128 Chinese / 192 English characters). It is read from the input box, so it may contain text not typed with Zhiyi IME, such as pasted text or what the box already held; where the program does not allow reading it, the text committed with Zhiyi IME before |
-| `plugin_ranked` | only present when a model plugin ranked that page (see "Model plugins" below) |
+| `laya_context` | the text before the caret, at most 128 Chinese or 192 English characters. It is read from the text box, so it may hold text you did not type with Zhiyi, such as pasted text; where it cannot be read, it is what you committed with Zhiyi before |
+| `plugin_ranked` | present only when a model plugin ordered that page |
 | `duration_ms` | how long the input took, in milliseconds |
 
-### `stats`: usage statistics every 30 minutes
+**`stats`: usage every 30 minutes**: length of the period, number of keys, distribution and maximum of the key handling time,
+picks of candidates 1 to 10, picks while there was a recommendation and how many of them took it, and the recommendation
+model's calls, changes and latest time. Pages a plugin ordered are counted apart.
 
-`minutes` period length; `keys` keys handled by the IME; `latency_ms_buckets` key handling time
-distribution (counts under 5, 10, 20, 50, 100, 200 ms and 200 ms or more); `max_latency_ms` longest
-time; `picks_by_position` picks of candidates 1 to 10; `picks_with_recommendation` picks while a
-recommendation was shown; `recommendation_picked` of those, picks of the recommendation;
-`laya_calls`, `laya_reordered`, `laya_last_ms` recommendation model calls, reorderings and the
-latest inference time. Pages a model plugin ranked are counted apart, in
-`plugin_picks_with_recommendation` and `plugin_recommendation_picked` (present only when not 0), not
-as the recommendation model's.
+Not recorded in tier 2 either:
 
-### Never recorded, even in tier 2
+- **Keys the input method does not handle**: letters that go straight to the program in English mode, shortcuts such as
+  Command+C. If that text is before the caret, it appears in `laya_context`.
+- **Password fields**: see the next section.
+- **An input whose candidates included a quick phrase**: the whole record is left out.
+- User name, computer name, IP address, hardware serial numbers and file paths (unless you typed them yourself).
 
-- **Keys the IME does not handle**: letters typed straight into the program in English mode,
-  shortcuts (such as Ctrl+C), and other keys pressed outside an input.
-  (If such text is before the caret, it appears in `laya_context` as context.)
-- **Password fields**: Windows turns the IME off in password fields, so those keys never reach it;
-  the IME also never reads the text of password fields or other fields marked private. Some programs
-  let the IME be used in such a field: when the program marks it as password or private, what is typed
-  there is not recorded either, not learned (no word choices, no English words) and not sent to
-  plugins; next words come from the built-in model only,
-  from the word just committed, which is not kept (with a next-words plugin chosen there are none).
-- Identity information such as user name, computer name, IP address or hardware serial numbers,
-  and full file paths.
+## Password fields, terminals and private windows
+
+On macOS Zhiyi recognizes only secure keyboard entry (system password fields turn it on; some programs let you turn it on by
+hand) and the terminal programs below. It checks for secure keyboard entry at every key, at the voice key and when you use the
+input menu, whatever is switched on and in every language.
+
+| Place | What Zhiyi does |
+|---|---|
+| Secure keyboard entry | Keys do not reach the engine: no candidates, learning, counting, recording (the diagnostic log does not say what was typed either), reading of the text before the caret, plugins or voice recording |
+| Terminals (Terminal, iTerm2, kitty, WezTerm, Alacritty, Ghostty, Warp, Hyper, Tabby, Rio, Wave, Termius) | The text before the caret is not read and plugins are not called. Learning, statistics and the records you turned on go on |
+| A terminal inside an editor | Not recognized; treated as any text box |
+| **A browser's private window** | **Not recognized; treated as any text box**: Zhiyi learns and counts as usual, reads the text before the caret and gives it to the plugins you chose, and with tier 2 on it records there too |
+
+## Learning data and dictionaries
+
+Self-learning (Settings > Dictionary, on by default) remembers the words you picked so that they come first later. Learning
+data, words you added, imported word lists and quick phrases are files in `<data folder>`; they are not uploaded. With
+self-learning off nothing new is remembered; "Clear learning data" deletes what is there.
 
 ## Profile statistics (on by default; not part of this program)
 
-The numbers on Settings > Profile are added up per **local date** by the background service in
-`%USERPROFILE%\zhiyi\profile_stats.json` (under `<data folder>\zhiyi\` when you chose another data folder).
-They **stay on this computer, are never uploaded and are not part of backups**; uninstalling with "Remove user data"
-deletes them. The switch and the "Clear statistics" button are on Settings > Privacy, config key `profile.enabled`
-(the installer's user experience improvement program page has the same box, checked by default). Turned off, nothing
-more is counted and the numbers stay until you clear them. Only the last `profile.keep_days` days (400) are kept.
+The input method adds up the numbers of Settings > Profile per **local day**, in `<data folder>/profile_stats.json`. They are
+**not uploaded**. The switch "Keep Profile statistics" and the button "Clear statistics" are on the Privacy page (setting
+`profile.enabled`); the Setup guide has the switch too. Turned off, nothing more is counted and the numbers stay. Clearing needs
+the input method to be running. The last 400 days are kept (`profile.keep_days`).
 
 One entry per day, numbers only:
 
 | Field | Meaning |
 |---|---|
-| `typing.<language>.<method>.han` | Chinese characters committed |
-| `typing.<language>.<method>.latin` | English words committed (a run of Latin letters is one word) |
-| `typing.<language>.<method>.commits` | Commits (only those with Chinese characters or English words) |
-| `models.<provider>.word` / `sentence`: `use`, `top`, `helped` | Word choice, sentences: picks on a page with this model's recommendation (✦), picks of the ✦ one, and picks of the ✦ one that the model moved to the first place |
-| `models.<provider>.next`: `shown`, `taken`, `first` | Next-word pages shown, next words picked, picks of the first one |
+| `typing.<language>.<method>`: `han`, `latin`, `commits` | Chinese characters, English words (a run of Latin letters is one word) and commits |
+| `models.<provider>.word` / `sentence`: `use`, `top`, `helped` | Word choice, sentences: picks while there was a recommendation (✦), picks of ✦, picks of ✦ that the model had moved to the first place |
+| `models.<provider>.next`: `shown`, `taken`, `first` | Next words shown, picked, and picks of the first one |
 | `models.<provider>.translate.use` | Committed translations made by this translation model |
 | `models.<provider>.voice`: `use`, `han` | Voice commits and their Chinese characters |
-| `models.<provider>.<scene>.lat`, `timeout` | Calls per time bucket (`profile.latency_bounds_ms`). Built-in model: each real model run for word choice, sentences (while typing and in the background) and English words (cache hits are not counted) and each next-words list it made; the built-in translation model: each page of candidates it translated; the built-in voice recognizer: each recording it turned into text (neither counts loading the model); plugins: each successful answer. Plugin calls that timed out. The built-in model's times in private boxes are not kept |
+| `models.<provider>.<scene>`: `lat`, `timeout` | Calls per time bucket; plugin calls that timed out |
 
-Also kept: `first_day` (the first day counted), `names` (plugin ids with the plugin name last seen) and
-`latency_bounds_ms` (the bucket bounds). Languages are `hans` / `hant` / `en`; methods `full`, `shuangpin`, `zhuyin`,
-`jyutping`, `wubi`, `table:<id>`, `english`, `voice`, `next` (next words), `translate` (committed translations);
-providers `builtin:<model name>` or `plugin:<plugin id>`.
+There are also `first_day` (the first day counted), `names` (plugin ids and names) and `latency_bounds_ms` (the bounds of the
+time buckets). A provider is `builtin:<model name>` or `plugin:<plugin id>`.
 
-**Never recorded**: what you type, the words picked, the candidates; the program typed in; the time of day (only the
-date); anything in password and private input boxes; the text of custom phrases (and the built-in date and time).
-Punctuation, symbols, emoji, digits and spaces are not counted.
+**Never recorded**: what you typed, the words picked, the program, the time of day; the text of quick phrases and of the
+built-in date and time is not counted either. Punctuation, symbols, emoji, digits and spaces are not counted. Letters that go
+straight to the program in English mode do not pass through the input method and are not counted. When another plugin takes
+over a plugin id, their numbers add up.
 
-Known limits: letters typed in English (ASCII) mode go to the program without the IME and are not counted; the counts
-are what the IME commits, also in the few old programs that drop a commit; when another plugin takes over a plugin id,
-their numbers add up.
+## Reading the text before the caret (not part of this program)
 
-## Context read by the recommendation model (not part of this program)
+To recommend by context, Zhiyi reads the text before the caret when you start typing. It does so only while one of these is
+in use, with a built-in model or a plugin alike:
 
-To recommend candidates by context, the IME reads the text before the caret when you
-start typing and gives it to the recommendation model running on your computer; as many characters as the
-largest "Context" of the Models page's rows that is in use (256 at most by default, up to 1024; the built-in
-model reads at most 512 for word choice, 640 for sentences). The text is only
-used in memory: **nothing is sent over the network or written to a file**; only tier 2 writes it to
-`laya_context` as listed above. Password fields and fields marked private are never read. Turning
-off all three of picking words by context, composing long input by context and next words on the General page
-(`laya.rank`, `laya.compose`, `laya.next_words`; the old `laya.enable` of 1.9.0 and before is read as the first two)
-stops the reading too (unless a translation or voice plugin is chosen, see below, or learning mode uses the built-in
-translation model).
-When a graphics card is chosen as the device on the General page, the model runs on it through
-Microsoft's DirectML component; the text is still only processed in this computer's memory and
-video memory. The IME turns off ONNX Runtime's own usage events; under its license terms DirectML
-may collect usage information through Windows diagnostic data, which the Windows "Diagnostics &
-feedback" settings control. It does not go through the IME and does not contain what you type.
+- choosing words by context, composing long input by context or next words on the General page (`laya.rank`, `laya.compose`,
+  `laya.next_words`);
+- translation: a language to translate into is chosen on the Learning page, and "Translation" is on or a translation plugin is
+  chosen.
+
+Voice input does not use this text, and a voice plugin never gets it. But with a voice plugin chosen and one of the above in
+use, pressing the voice key reads it too.
+
+How much each one reads is the "Context" of its row on the Models page: by default 128 characters for word choice, 128 for
+sentences, 256 for next words and 32 for translation, from 0 to 1024. A built-in model uses only part of a larger number (at
+most 512 for word choice, 640 for sentences, 120 for translation). The model of a feature that is off gets no text.
+
+The text is used in memory only: it is **not sent over the network and not written to a file**, except to `laya_context` as
+listed above when tier 2 is on. Reading it needs no Accessibility permission. Where a program does not give its text, what you
+committed with Zhiyi before is used.
+
+Besides that, to put a space before an English word and to complete paired symbols, Zhiyi looks at the character on each side
+of the caret when you press a key, and forgets it at once.
 
 ## Model plugins (off by default; not part of this program)
 
-"Settings > Models" lets a program you installed (a plugin, see
-[model-plugins.en.md](model-plugins.en.md)) choose among candidates or composed sentences, suggest next
-words, translate candidates or recognize speech. A plugin
-replaces the built-in model for the scenario it is chosen for: that scenario does not go through the built-in model, and when the plugin gives no answer the default order is shown (no next words for next words). A plugin
-runs only after you choose it for a scenario under Settings > Models and confirm it in the dialog (a voice plugin needs a second confirmation).
-While translation or voice input is switched off (on the Learning page or the Voice input page), the chosen translation / voice
-plugin does not run and receives nothing; the settings program only keeps its name in `plugins.translate_paused` /
-`plugins.voice_paused` so it is used again when the switch is turned back on.
+Settings > Models lets a program you installed (a [model plugin](model-plugins.en.md)) do word choice, sentences, next words,
+translation or speech recognition. It runs only after you choose it for one of these and click "Allow" in the window the input
+method shows; a voice plugin needs a second confirmation. While translation or voice input is off, its plugin does not run.
 
 A plugin receives:
 
-- **For word choice**: **every code, pinyin and candidate list** typed with it (the candidates include
-  words you added and words of imported word lists), and the text before the caret. Typing English
-  words counts as word choice too: the letters you typed and the dictionary words offered for them.
-- **For sentence composition**: **every run of pinyin and the whole sentences the input method's default composer (no model) built
-  for it** (up to 16), and the text before the caret; the plugin may write sentences of its own, and Zhiyi shows only those that read as the typed pinyin.
-- **For next words**: after each commit, the text before the caret and the language (Chinese or
-  English).
-- **For translation**: the candidates on a learning-mode page that the language pack has no gloss for (one
-  page at most, words you added included), their language and the target language, and the text before the caret.
-- **For voice**: the microphone recording when you end it (or streamed while you speak, by the plugin's mode);
-  **not** the text before the caret.
-- The text before the caret is at most as long as the "Context" of that row on the Models page
-  (`context.rank` / `compose` / `next` / `translate`, 0–1024 characters, 0 = none; 128 / 128 / 256 / 32 by
-  default); programs that are already open read more than about 170 Chinese characters only once reopened. It is read from
-  the input box, so it may contain text not typed with Zhiyi, and it **includes what you have just
-  committed** (picked candidates, the text of custom phrases); **it is read even when the
-  recommendation model is off**.
+- **For word choice**: **every code, pinyin and candidate list** typed with it (with words you made or imported), and the text
+  before the caret. Completion of English words belongs to word choice: the letters you typed and the words offered for them.
+- **For sentences**: **every run of pinyin**, the few whole sentences the input method built without a model (up to 16), and the
+  text before the caret.
+- **For next words**: after each commit, the text before the caret and the language.
+- **For translation**: the candidates the language pack has no translation for (one page at most, with words you added), the
+  languages, and the text before the caret.
+- **For voice**: the whole microphone recording, or the recording while you speak (by the plugin's mode); **not** the text
+  before the caret.
 
-A plugin does **not** receive program names, window titles, your settings, lexicon files or records,
-and it is not told which candidate you picked (though committed text is part of the text before the
-caret it gets later). Nothing is sent from a field the program marks as password or private, and a voice plugin gets no recording there; there a scenario with a plugin has no model
-either (default order for word choice and composition, no next words).
-Programs opened before Zhiyi was updated still use the old input method component: **they mark
-password fields only once reopened**.
+The text before the caret is at most as long as the "Context" of that row on the Models page; 0 sends none. It may hold text you
+did not type with Zhiyi, and it **includes what you have just committed** (picked words, the text of quick phrases).
 
-**A plugin is a program running with your account's rights**: it may use the network, read and write
-your files and keep what it receives. Zhiyi does not review third-party plugins and cannot promise
-anything for them. Only run plugins you trust.
+A plugin does **not** receive program names, window titles, settings, dictionary files or records, and it is not told which
+candidate you picked. Nothing is sent to it from secure keyboard entry, terminals, or a text box whose program cannot be told.
+What a plugin was chosen for no longer goes through the built-in model, also when the plugin gives no answer.
 
-The files Zhiyi itself writes for plugins stay on this computer and hold nothing you typed:
-`%LOCALAPPDATA%\zhiyi\plugin_consent.json` (the plugins, commands and times you confirmed; a
-confirmation holds on this computer only: its hash includes a digest of the whole plugin folder and
-Windows' machine identifier) and `plugin_status.json` (state, request counts and timings). `plugin.log` in
-the plugin's data folder `%LOCALAPPDATA%\zhiyi\plugin-data\<id>\` is what the plugin itself wrote to its
-error output (about 1 MB at most); what is in it is up to the plugin. Files a plugin keeps for itself belong
-in that folder too. With a
-data location chosen in Settings > Dictionary, these files (and `plugin-data\<id>\`) are in
-`<data location>\zhiyi\local\`.
+**A plugin is a program that runs with your account's rights and is not sandboxed**: it may go online, read and write your
+files and keep what it receives. It does not inherit Zhiyi's microphone or other privacy permissions. Zhiyi does not review
+third-party plugins and cannot promise anything for them. Run only plugins you trust. See
+[Security limits](model-plugins.en.md#security-limits).
+
+The files Zhiyi writes for plugins hold nothing you typed:
+
+- `<data folder>/local/plugin_consent.json`: the plugins, commands and times you allowed, with a digest of the whole plugin
+  folder and this Mac's hardware identifier (so a confirmation holds on this Mac only);
+- `<data folder>/local/plugin_status.json`: state, number of requests and times;
+- `<data folder>/local/plugin-data/<id>/`: the plugin's own data folder. `plugin.log` in it is what the plugin printed (about
+  1 MB at most); what it holds is up to the plugin.
+
+## Let AI change settings (off by default; not part of this program)
+
+With "Let AI change settings (MCP)" on in Settings > Playground and an AI app connected to `zhiyi-mcp` (see
+[Let AI change settings](settings-mcp.en.md)), the AI gets the following when it calls a method that is on. AI apps usually
+send it to their own provider.
+
+| Method | What it gets |
+|---|---|
+| See settings | the settings open to AI and their current values, **also those whose method is off**: for example whether self-learning, typing statistics or input collection is on, and which plugin is chosen |
+| The methods whose name starts with "Change" | the settings it changed, with the old and new values |
+| See settings, while "Change models and plugins", "Change voice input" or "Change learning translations" is on | also the names of the plugins it can choose |
+| See skins, Switch skins | the names of the installed skins and the one in use |
+| See its changes | the settings the AI changed, not the ones you changed yourself |
+
+- **Never given through MCP**: what you type, the dictionaries, word lists, phrase contents, learning data, statistics, logs,
+  recordings, file paths and user names. Imported code tables, Shuangpin schemes and aux-code schemes go by a code instead of
+  their name.
+- `zhiyi-mcp` is a small program inside the application. The AI app starts it and it runs as your account. It talks only to
+  the input method on this Mac, uses no network and writes no file.
+- The AI can turn self-learning on or off; while it is on, words you pick are kept on this Mac.
+- These two methods are off by default; think before you turn them on:
+  - **Change privacy and logs**: the AI can turn on "Allow collecting your input" and the diagnostic log, which keep typed
+    content on this Mac. No method reads those records, but an AI that can read files can look for itself.
+  - **Change models and plugins**: the AI can hand word choice, sentences, next words, translation or voice to a plugin you
+    have confirmed (see the section above). While this method is off, the AI cannot switch on something a plugin does; when it
+    is already on, another input method can still let the plugin receive more.
+- The changes are recorded in `<data folder>/ai_changes.json`: time, the name the AI app gives itself, the method, what was
+  changed, old and new values. The last 200 are kept.
+- The switches only cover an AI that uses MCP. One that can read files or run commands on this Mac can read Zhiyi's files
+  without it.
 
 ## Offline translation (not part of this program)
 
-With "Translation" turned on on the Learning page and the Zhiyi translation model used in the Translation row of Settings > Models, candidates the language pack lacks and the text before
-the caret (the Translation row's "Context", 32 characters by default, at most 120 for the built-in model) are given to the translation model running on this computer
-(llama.cpp's `llama-server.exe`, listening on 127.0.0.1 only with a random key). The text is only
-processed in this computer's memory and video memory, **never sent over the network**; translations
-are remembered in memory only, not written to a file. The model and its runtime are downloaded from
-GitHub or its ModelScope mirror only on "Download" or "Update" (see "Update check" below).
+While translation on the Learning page is on, translations of the candidates are first looked up in the language packs on this
+Mac. With the Zhiyi translation model, the candidates the packs lack and the text before the caret are given to the
+`llama-server` inside the application. It listens on 127.0.0.1 only, with a random key, and **uses no network**. Quick phrases
+are not given to it. Translations are kept in memory only, not in a file.
 
 ## Voice input (not part of this program)
 
-Only after voice input is turned on on the Voice input page and the voice key is pressed does the
-background service open the microphone; it closes it as soon as the key is pressed again, stop is
-clicked, Esc is pressed or the input box is left (the microphone icon on the taskbar shows exactly
-this time). The recording is turned into text in memory, **never saved and never sent anywhere**,
-and the text is not written to any log. The voice model is downloaded from GitHub or its ModelScope
-mirror only when "Download" or "Update" is clicked. With a voice plugin chosen in the Voice row, the recording is
-handed to that plugin after a second confirmation (see "Model plugins" below); a plugin that declares
-`cloud` sends it over the network.
+- Voice input is off by default. Once on, recording starts only when you press the voice key; the first press makes macOS ask
+  for the microphone permission and records nothing. Only the input method uses the microphone, not the settings program.
+- A recording ends when you press the voice key again (or release it, when holding), click the stop button, pause long enough
+  or reach the longest length. It is thrown away on Esc, when you leave the text box or move to another program, when the
+  display sleeps and on secure keyboard entry.
+- With a built-in model the recording is handed in memory to the application's `zhiyi-asr-worker` and turned into text. It is
+  **never saved and never sent anywhere**, and the text is not written to a log.
+- With a voice plugin the recording goes to the plugin; one that declares `cloud` sends it over the network.
 
-## Update check (not part of this program)
+## Network
 
-"Tell me when a new version is available" in Settings > Updates (on by default, setting
-`update.notify`) downloads the version information of the latest release (`latest.json`) when
-Settings opens; "Check for updates" downloads it too. This is a plain file download:
-**no IME data or records are sent**. The installer is downloaded only after "Update now", and is
-started only after its signature and SHA-256 are verified.
+Of Zhiyi itself only the settings program goes online. Its requests carry no cookies, use no cache, hold nothing you typed and
+no records, use the system proxy and follow https redirects only. The server sees your IP address, the program version
+(User-Agent `ZhiyiIME-Update/<version>`) and the files asked for, which show the components this Mac has. `Accept-Language` is
+always `*`, so the system's languages are not sent.
 
-Download sources (from 1.8.0): the version information, the installer, the models and the
-language packs are on GitHub Releases and on a
-[mirror](https://www.modelscope.cn/models/dd1000001000/zhiyi_packages/files) at ModelScope
-(Alibaba Cloud). Wherever you are, every check asks **both at once** and uses the first valid
-answer; downloads start from that host (or from the host that finished this session's last
-download) and move to the other one when a connection keeps
-failing, a file is missing or the download is too slow. There is no setting for it, and nothing
-guesses your location from your IP address or region. So every check contacts both GitHub and
-ModelScope, and both see the visitor's IP address, the program version (User-Agent) and the paths
-asked for (from which they can tell which components are installed, such as the translation model
-or a voice model); no cookies and nothing else are sent. Every file is checked against the signed
-manifest and its SHA-256 whichever host sent it: the mirror is only another place to fetch from
-and cannot forge anything. The first validly signed list wins and its date is not checked, so a
-mirror that is behind (or hostile) can answer with an older signed list: an update is then not
-offered, or a first download gets the older version.
+### When Settings opens
 
-Language packs in Settings > Learning work the same way: the pack list (`glossary.json`) is
-downloaded when Settings opens (with the reminder above on) and on "Check" or "Check all", a pack
-file on "Download" or "Update to vN", and both are used only after their signature and SHA-256
-are verified. Translations are looked up on this computer; nothing you type is sent.
+"Check for updates when Settings opens" in Settings > Updates decides (on by default, setting `update.notify`). With it on, each
+start of the settings program checks once:
 
-The auxiliary-code shape data comes with the installer and is never downloaded; picking
-characters by auxiliary code happens on this computer.
+- **New version**: the version information `latest-mac.json` and its signature, from GitHub
+  (`github.com/dd1000001000/zhiyi_ime_mac`). A build of your own without the update key does not check.
+- **Language packs**: when a language pack is installed (the ones that come with the application count), the pack list
+  `glossary.json` and its signature. It is asked **at the same time** from GitHub (`github.com/dd1000001000/zhiyi_ime`) and from the
+  [mirror](https://www.modelscope.cn/models/dd1000001000/zhiyi_packages/files) at ModelScope (Alibaba Cloud); the first valid
+  answer is used.
+
+Only these lists are fetched; no installer or pack is downloaded by itself. The settings window that the installer opens after a
+first installation does not check. If you want no checks later, that is a good moment to turn the switch off.
+
+### When you click
+
+Also with the switch off:
+
+- "Download", "Update" and "Check" for language packs, the translation model and the voice models ask GitHub and ModelScope at
+  once and download from the one that answered first; on a broken, missing or slow download the other takes over. Both see what
+  is listed above. There is no setting for the source, and nothing guesses where you are.
+- "Check now" fetches the version information and "Update now" the installer, both from GitHub only.
+
+Every file is used only after its signature, size and SHA-256 are verified, so the mirror cannot forge anything. For a list only
+the signature is checked, not its age: when a source that is behind answers first, you may not see an update for a while, or
+download a slightly older version.
+
+Links such as "Offline packages" open in the browser; "Import from file…" only reads a file on this Mac.
 
 ## Backups (not part of this program)
 
-A backup made with "Export…" in Settings > Dictionary holds the settings, the lexicon and the
-learning records (and imported schemes, the skins and model plugins you installed), so it holds words you typed; it is written only to the folder you choose and is
-never uploaded. The two privacy choices are not in it: importing a backup from another computer
-does not change this computer's choices.
+"Export…" in Settings > Dictionary writes settings, dictionaries, learning data, quick phrases, word lists, imported schemes and
+code tables, the skins and plugins you installed, the Profile statistics and the record of AI changes into one file, so it **holds
+words you typed**. It is written only where you choose and is not uploaded.
 
-## Problem log (not part of this program)
+The two options of the improvement program are not in it: importing a backup does not change the choices of this Mac. The switch
+of the diagnostic log and the settings of the Playground page (with the main switch of "Let AI change settings") are in it: after
+an import they are as on the computer the backup came from, so turn off what you do not want. Plugin confirmations are not in it;
+plugins have to be allowed again.
 
-A failure such as settings that could not be saved adds one line to `problems.log` in the `logs`
-folder: the time, which program, the step that failed and Windows' description of the error (for
-example the path of a settings file that could not be written). No typed text is recorded. It stays
-on this computer; past 256 KB the older lines move to `problems.log.1`, and a file not written for
-7 days is removed. The diagnostics package from "Collect Diagnostics" in the Start menu includes it
-for problem reports; the package is never uploaded by itself.
+## Diagnostic log (off by default; not part of this program)
 
-## Developer diagnostics (not part of this program)
+"Diagnostic log" in Settings > Privacy (setting `diagnostics.trace_mode`) helps to track down slow typing. The improvement program
+never turns it on; an AI can, when "Change privacy and logs" is on in the Playground.
 
-`diagnostics.trace_mode` (default `off`) is a detailed developer trace that records typed codes,
-written as `*-trace.jsonl` in the same `logs` folder. Settings has no switch for it, and the user
-experience improvement program never turns it on.
+While it is on, `<data folder>/logs/server-trace.jsonl` is written: lookups that were slow or did not finish and a few samples,
+with **the typed code** (for example `nihao`), the time of each step and the number of candidates. Committed text, candidates, the
+text before the caret and program names are not recorded. The code and the number of candidates are written only when the text box
+was checked and is not a password field; otherwise at most the times are, marked `"private":true`.
 
-## macOS
+- Each file holds about 8 MB at most and is then renamed to `.1` to `.4`; one not written for 7 days is removed.
+- "Delete all records" while it is on removes the files, and what follows goes to a new one. To stop recording, turn the switch
+  off first.
+- The settings file also takes `error` (only lookups that did not finish) and `verbose` (every lookup); the switch then shows on.
 
-The sections above are written for Windows. On macOS the two tiers, both off by default, tier 2
-needing tier 1, records staying on your computer and the limits (1 MB / 7 days / 10 MB) are the
-same; the differences follow. This section was written from the sources and has not been checked
-point by point on a real system. Paths use the public
-release (`ZhiyiIME`); a developer build of your own uses `ZhiyiDev`.
+## Exporting diagnostics (not part of this program)
 
-### Where records go and what they hold
-
-- The installer has no privacy options. Choose on the "Setup guide" or "Privacy" page of Settings.
-- The records are written by the input method process itself; there is no separate background
-  service.
-- The settings are in `~/Library/Application Support/ZhiyiIME/default.json`, the records in `logs/`
-  of the same data folder (in the new place if the folder was moved).
-- The `start` record has no `windows` field; it has `macos` (the system version) instead.
-- In `input` records `app` is the bundle identifier of the program typed into (for example
-  `com.apple.TextEdit`) and `window_title` is always empty: window titles are not read.
-- An input whose candidates included a custom phrase is not recorded at all (the same on Windows).
-- While the system is in secure keyboard entry (password fields and the like) keys do not reach the
-  engine and no text is read.
-- **On macOS only secure keyboard entry and terminal programs are recognised; a browser's private
-  window is not.** Typing there is treated like typing in any other box: the text before the caret is
-  read when needed and sent to the chosen plugins, with tier 2 on it goes into the local input
-  records, and the user dictionary learns as usual. Where the sections above speak of boxes marked as
-  private, on macOS that means secure keyboard entry only. In terminal programs only the reading of
-  the text before the caret and the calls to plugins stop; records and learning go on.
-- "Delete all records" deletes `experience.jsonl`, `experience.1.jsonl` and `input-*.jsonl`.
-
-### Profile statistics
-
-- The input method process counts them itself, in `profile_stats.json` in the data folder (by default
-  `~/Library/Application Support/ZhiyiIME/profile_stats.json`, or in the new place when the data folder was
-  moved). As on Windows only numbers per day are kept; they are not uploaded or put in backups.
-- The installer has no checkbox for them; the switch is in the setup guide (its privacy part) and on the Privacy
-  page of Settings, on by default. "Clear statistics" has the input method delete the file; nothing is deleted
-  while the input method is not running.
-- "Password and private boxes are not counted" above means, on macOS, secure keyboard entry only (keys do not
-  reach the engine then); a browser's private window is not recognised, and what is typed there is counted.
-- Uninstalling with the script's `--purge` deletes the default data folder, the statistics with it; in a moved data
-  folder they stay.
-
-### Text before the caret, offline translation
-
-- The text before the caret is read when you start typing in any of these cases: context
-  recommendation is on for any of picking words, composing long input or next words on the General page
-  (`laya.rank`, `laya.compose`, `laya.next_words`, separate switches since 1.9.1; all three off by default
-  in an application without the model), a model plugin is chosen, or learning mode uses the built-in
-  translation model. While one of the three is off, its model (built-in or plugin) reads no context. How much follows the
-  "Context" of each row of the Models page (by default 128 for word choice, 128 for sentences, 256 for
-  next words and 32 for translation, up to 1024; a built-in model uses only as much as it can read).
-  The text is only used in memory; only with tier 2 on is the context given to the recommendation
-  model also written to `laya_context` in the local input records, as listed above. Nothing is read in
-  terminal programs or in secure keyboard entry. No Accessibility permission is needed.
-- Offline translation is done by the `llama-server` inside the application: it listens on 127.0.0.1
-  only, with a random key passed to it in an environment variable. It gets the candidates the
-  language pack lacks and the context (custom phrase candidates are not given to it for translation);
-  translations are kept in memory only. Where a program does not give its text, the context is the
-  text committed with Zhiyi before.
-- Apart from talking to that local `llama-server`, the input method process itself uses no network.
-  A plugin you allowed is a separate program and may use it.
-
-### Model plugins
-
-What a plugin receives is as in "Model plugins" above. What differs:
-
-- The input method itself shows the confirmation window, and "Don't Allow" is the default.
-- Nothing is sent to a plugin in terminal programs, in text boxes whose program cannot be told, in
-  password fields or in secure keyboard entry. A terminal built into an editor is not recognised.
-  Nor is a browser's private window: plugins receive there what is described above, as anywhere else.
-- The files Zhiyi writes for plugins are in `local/` of the data folder: `plugin_consent.json` (with a
-  digest of the whole plugin folder and this Mac's hardware identifier) and `plugin_status.json`; a
-  plugin's data folder is `local/plugin-data/<id>/`, the plugin itself `plugins/<id>/`.
-- A plugin is not sandboxed and runs as your account; it does not inherit Zhiyi's microphone or other
-  privacy permissions. For the security limits see [Model plugins](model-plugins.en.md#security-limits).
-
-### Microphone and voice input
-
-- Only voice input uses the microphone, and only the input method process opens it; the settings
-  program neither records nor queries the permission.
-- With voice input on, recording starts only when the voice key is pressed. The first press makes
-  macOS ask for the permission and records nothing.
-- A recording ends on the next press (the release, when holding), the stop button, a pause or the
-  longest length. It is dropped on Esc, leaving the input box, moving to another program, the
-  display sleeping or secure keyboard entry.
-- The recording is handed in memory to the local `zhiyi-asr-worker` process and turned into text,
-  **never saved and never sent anywhere**; the text is not written to a log.
-- What the system's microphone indicator shows has not been checked.
-
-### Network: language packs, models, update checks
-
-Of Zhiyi itself only the settings program goes online. The lists and files of language packs and
-models are on both GitHub and ModelScope; updates of the application itself are on GitHub only.
-
-**Requests made by themselves when Settings opens** depend on "Check for updates when Settings opens"
-in Settings > Updates (on by default, setting `update.notify`). With it on, each start of the settings
-program checks once, after the input method has handed over the settings (while the input method is
-not running, it waits for it):
-
-- The language pack list `glossary/glossary.json` and its signature `glossary.json.sig`, asked
-  **at the same time** from `https://github.com/dd1000001000/zhiyi_ime/releases/download/` and from
-  the ModelScope mirror
-  `https://www.modelscope.cn/models/dd1000001000/zhiyi_packages/resolve/master/releases/`; the first
-  valid answer is used. Only the list is fetched, no pack. It is asked only when at least one language
-  pack is installed (the application's built-in packs count once they are copied into the data
-  folder).
-- The application's own version information: only a build made with both an update address and the
-  public key of the updates fetches `mac/latest-mac.json` and its signature `latest-mac.json.sig` from
-  `https://github.com/dd1000001000/zhiyi_ime_mac/releases/download/`. The list is verified with a key
-  that is for macOS updates only. A developer build, and a build made without the key, **checks and
-  downloads no application update**.
-- The settings window the installer opens after a first installation (started with `--guide`) checks
-  neither the language packs nor the application's version; later openings check as usual.
-- To stop these requests, turn that switch off; opening Settings then makes none. The switch is on by
-  default: unless you turned it off before (in the installer's window, for instance), the first time
-  you open Settings yourself checks once.
-
-**Requests made when you click**, also with the switch off:
-
-- Language packs, the translation model and the voice models: on "Download", "Update", "Check",
-  "Check all" and the like (also when you choose a model not yet downloaded on the Models page and
-  agree to download it), the lists are asked from GitHub and ModelScope at once and the files come
-  from the side that answered first; on a broken, missing or slow download the other side takes over.
-  Whichever side a file comes from, it is used only after the manifest signature, size and SHA-256
-  are verified.
-- In a build with in-app updates: "Check now" fetches the version information, "Update now"
-  downloads the installer package.
-
-These requests carry no cookies, use no cache and send no IME data or records. The server sees the IP
-address and the User-Agent (`ZhiyiIME-Update/<version>`); `Accept-Language` is always `*`, so the
-system's language preferences are not sent. The requested paths show which components this Mac
-uses (a particular voice model, say), and both GitHub and ModelScope see them. Both redirect
-downloads to their file servers; the settings program follows https redirects only. The system proxy settings apply.
-
-The offline packages link opens a ModelScope page in the browser; importing from a file only reads a
-local file.
-
-### Diagnostics export
-
-"Export Diagnostics…" on the "About" page collects in memory and lists every file first; "Save…"
-writes the zip file (named `zhiyi-diagnostics-<date>-<time>.zip` by default). **Nothing is sent
-anywhere**; whether you give it to someone is up to you. It holds:
+"Export Diagnostics…" on the About page first lists the files it will hold; only "Save…" writes the zip file. **Nothing is sent
+anywhere**; whether you give it to someone is up to you.
 
 | File | Contents |
 |---|---|
 | `README.txt` | what is inside |
-| `info.json` | versions and build numbers, identifiers, macOS version, model, processor, core count, memory, up to 3 preferred languages, whether the input method is added and running, whether the data folder is the default or moved (not its path), the folder the application is in, the time |
+| `info.json` | versions and build numbers, identifiers, macOS version, model, processor, core count, memory, up to 3 preferred languages, whether the input method is added and running, the folder the application is in, whether the data location is the default (not its path), the time |
 | `files.txt` | SHA-256, size and relative path of every file of the application |
-| `logs/problems.log` (`.1`) | recognized messages only, rewritten line by line, paths cut to file names; the last 2 MiB of a large file |
-| `logs/experience.jsonl` (`.1`) | the tier 1 `start` / `config` / `health` records, listed fields only |
-| `crashes/` | up to 10 newest system crash reports each of the input method, the settings program, `zhiyi-asr-worker` and `llama-server`: stacks, exception, loaded libraries; registers, memory and most library messages removed |
+| `logs/problems.log` (`.1`) | why things failed; recognized messages only |
+| `logs/experience.jsonl` (`.1`) | the tier 1 records, listed fields only |
+| `crashes/` | the newest crash reports of the input method, the settings program, `zhiyi-asr-worker` and `llama-server`, up to 10 each: stacks, exception, loaded libraries; registers, memory and most library messages are removed |
 
-**Never included**: input records (`input-*.jsonl`), developer traces, the settings file, custom
-phrases, word lists and "My words", learning records, backups. The home folder is written as `~`;
-a moved data folder, paths of other users and disks, the account name and the computer's names are
-replaced (very generic names such as "Mac" are kept). The replacement works by rules, so you may
-unzip and look before sending. The filtering of a real crash report has not been verified.
+**Never included**: input records (`input-*.jsonl`), the diagnostic log, the settings file, quick phrases, word lists and added
+words, learning data, backups. The home folder is written as `~`; a moved data location, paths of other users and disks, the
+account name and the computer's names are replaced (except generic names such as "Mac"). The replacement works by rules, so you
+may unzip the file and look before sending it.
 
-### Other local files
+## Other files on this Mac
 
-- `logs/problems.log`: one line per failure (time, process, step, description, possibly a file
-  path), no typed text; readable by this user only, rotated to `problems.log.1` past 256 KB, removed
-  when not written for 7 days.
-- The input method also writes running information to the system's unified log (visible in
-  Console); by design no typed text goes there.
-- `diagnostics.trace_mode` (default `off`, no switch in Settings), when on, likewise writes
-  `server-trace.jsonl` with typed codes in `logs/`.
-- Backup files hold what "Backups" above says.
-- Uninstalling keeps the data by default; see [Uninstalling](macos/README.en.md#uninstalling).
+- `<data folder>/logs/problems.log`: one line per failure (time, program, step, description, possibly a file path), nothing you
+  typed. Past 256 KB the older lines move to `problems.log.1`; a file not written for 7 days is removed.
+- The system's unified log: the input method writes running information there (visible in Console), nothing you typed.
+- The folders named `io.github.dd1000001000.inputmethod.zhiyi.settings` in `~/Library/Application Support/` and
+  `~/Library/Caches/`, and the preferences of the same name: the settings program keeps the version you skipped, downloaded
+  installers, the folder of the last backup and whether the Setup guide was finished.
+- Temporary files of imports and exports are in the system's temporary folder for your account and are deleted after use.
+
+## Deleting data
+
+| What | How |
+|---|---|
+| Records of the improvement program, diagnostic log | "Delete all records" on the Privacy page |
+| Profile statistics | "Clear statistics" on the Privacy page |
+| Learning data | "Clear learning data" on the Dictionary page |
+| Everything | Uninstalling keeps the data by default; to delete it see [Uninstalling](macos/README.en.md#uninstalling). With the uninstall script, `--purge` deletes all of Zhiyi's data, moved data too; files of your own in the data folder stay and are listed |

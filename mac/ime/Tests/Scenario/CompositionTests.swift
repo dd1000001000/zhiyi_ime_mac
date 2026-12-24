@@ -266,7 +266,7 @@ func registerCompositionTests() {
     }
 
     T.test("window: with no candidates, the window update carries the preedit line") {
-        // README: "The window also shows the preedit line when the engine has no candidates."
+        // README, "The candidate window": without candidates the window shows the typed line.
         let rig = ScenarioRig()
         rig.type(KC.n, answer: Reply.composing("𠮷ni", cursor: 4, converted: 2, focus: 2..<4, candidates: []))
         guard let content = rig.trace.windowUpdates().last else {

@@ -116,7 +116,7 @@ private func answerFolderQueries(_ server: FakeControlServer, with folder: URL) 
     return Task.detached {
         while !Task.isCancelled {
             guard let peer = await server.accept(timeout: 0.05) else { continue }
-            if await peer.readFrame() != nil { await peer.write(TestFrame.bytes(type: 15, payload: Array(answer.utf8))) }
+            if await peer.readFrame() != nil { await peer.write(TestFrame.bytes(type: 101, payload: Array(answer.utf8))) }
             peer.close()
         }
     }

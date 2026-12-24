@@ -57,6 +57,15 @@ final class FakeTextClient: TextClient {
     var onInsertText: ((String) -> Void)?
     /// Not nil: called at the end of every setMarkedText, once the field holds the marked text.
     var onSetMarkedText: ((MarkedText) -> Void)?
+    /// Not nil: called once, when the application is asked for the named thing and has its answer
+    /// ready: a key that InputMethodKit hands over while the input method waits for that answer.
+    var whileAsked: (question: Question, run: () -> Void)?
+    enum Question { case markedRange, selectedRange, text, lineRect }
+    private func asked(_ question: Question) {
+        guard let pending = whileAsked, pending.question == question else { return }
+        whileAsked = nil
+        pending.run()
+    }
     var bundleIdentifier: String? = "com.apple.TextEdit"
     var clientIdentifier: String? = "client-1"
     var windowLevel = 5
@@ -180,12 +189,24 @@ final class FakeTextClient: TextClient {
     // MARK: TextClient
 
     func selectedRange() -> NSRange {
+        let answer = selectedRangeNow()
+        asked(.selectedRange)
+        return answer
+    }
+
+    private func selectedRangeNow() -> NSRange {
         selectedRangeRequests += 1
         if let pinnedSelection { return pinnedSelection }
         return reportsSelection ? selection : textRangeNotFound
     }
 
     func markedRange() -> NSRange {
+        let answer = markedRangeNow()
+        asked(.markedRange)
+        return answer
+    }
+
+    private func markedRangeNow() -> NSRange {
         markedRangeRequests += 1
         if let lateMarkedRange { return lateMarkedRange }
         guard reportsMarkedRange else { return textRangeNotFound }
@@ -194,6 +215,12 @@ final class FakeTextClient: TextClient {
     }
 
     func text(in range: NSRange) -> String? {
+        let answer = textNow(in: range)
+        asked(.text)
+        return answer
+    }
+
+    private func textNow(in range: NSRange) -> String? {
         // The adapter reads back its own marked text to see whether the application changed it.
         // That is not a read of the context: it is counted apart.
         if range == marked {
@@ -213,6 +240,12 @@ final class FakeTextClient: TextClient {
     }
 
     func lineRect(forCharacterIndex index: Int) -> CGRect? {
+        let answer = lineRectNow(forCharacterIndex: index)
+        asked(.lineRect)
+        return answer
+    }
+
+    private func lineRectNow(forCharacterIndex index: Int) -> CGRect? {
         lineRectRequests.append(index)
         log.record(.lineRect(index))
         // InputMethodKit counts from the start of the marked text (measured in Notes and TextEdit)

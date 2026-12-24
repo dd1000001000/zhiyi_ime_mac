@@ -152,6 +152,42 @@ func registerSchemeManagerTests() {
         TestKit.expectEqual(bench.model.string("advanced.aux_code_scheme"), "custom:auxone")
     }
 
+    TestKit.test("scheme manager: a pack goes to the setting of its own kind, whichever button imported it") {
+        // web_api_lists.cc choose_scheme.
+        let bench = await SchemeBench.make()
+        let input = InputController(model: bench.model)
+        bench.schemes.input = input
+        let english = strings("en-US")
+        let shuangpin = "methods.zh_hans.shuangpin.shuangpin_scheme"
+        let aux = "methods.zh_hans.shuangpin.aux_code_scheme", fullAux = "methods.zh_hans.full.aux_code_scheme"
+        let builtIn = JSONValue.string("components")
+        TestKit.expect(input.value(aux) == builtIn && input.value(fullAux) == builtIn)
+        @MainActor func run(_ name: String, beside path: String) async -> String {
+            bench.schemes.importPath = path
+            await bench.schemes.importPack(bench.zip(name))
+            return bench.schemes.message?.resolve(english) ?? ""
+        }
+        // An aux-code pack beside the shuangpin scheme while shuangpin's aux codes are off: imported,
+        // not chosen, and it says so. The shuangpin scheme never takes it.
+        let before = input.value(shuangpin)
+        var said = await run("auxone", beside: shuangpin)
+        TestKit.expectEqual(said, english.format("scheme.import_done_off", ["auxone"]))
+        TestKit.expectEqual(input.value(shuangpin), before)
+        TestKit.expect(input.value(aux) == builtIn && input.value(fullAux) == builtIn)
+        // With them on: that method's aux codes.
+        TestKit.expect(input.set("methods.zh_hans.shuangpin.aux_code", .bool(true)))
+        said = await run("auxtwo", beside: shuangpin)
+        TestKit.expect(said.hasPrefix(english.format("scheme.import_done", ["auxtwo"])), said)
+        TestKit.expect(input.value(shuangpin) == before && input.value(aux) == .string("custom:auxtwo") && input.value(fullAux) == builtIn)
+        // A shuangpin pack beside full pinyin's aux codes: full pinyin has no such setting, shuangpin takes it.
+        TestKit.expect(input.set("methods.zh_hans.full.aux_code", .bool(true)))
+        said = await run("moqi", beside: fullAux)
+        TestKit.expect(input.value(shuangpin) == .string("custom:moqi") && input.value(fullAux) == builtIn, said)
+        // The kind of the button: that very setting.
+        _ = await run("auxthree", beside: fullAux)
+        TestKit.expect(input.value(fullAux) == .string("custom:auxthree") && input.value(aux) == .string("custom:auxtwo"))
+    }
+
     TestKit.test("scheme manager: a plain table is converted, a CSV of several asks which, the answer goes on to replace or keep both") {
         let english = strings("en-US"), chinese = strings("zh-CN")
         let bench = await SchemeBench.make()
@@ -166,6 +202,18 @@ func registerSchemeManagerTests() {
         TestKit.expect(bench.schemes.message?.resolve(chinese).contains("从码表转换（txt，UTF-8）：3 字，跳过 1 行") == true,
                        bench.schemes.message?.resolve(chinese) ?? "")
         bench.schemes.message = nil
+        // What was left out of lines that were read, and the reading taken off the codes (Windows 1.9.3).
+        await bench.schemes.importPack(bench.file("yinxing.txt"))
+        TestKit.expectEqual(bench.schemes.message?.resolve(english).components(separatedBy: "\n\u{2022} ").dropFirst(3).map { $0 }, [
+            english.format("aux_import.dropped", ["2", "5: x9"]),
+            english.format("aux_import.reading_removed", [english("general.shuangpin_xiaohe")]),
+            english.format("aux_import.no_aux", ["7"])])
+        bench.schemes.message = nil
+        // Every text the import can answer with is there.
+        for key in ["aux_import.err_only_reading", "aux_import.err_part_reading", "scheme.warn_codes_dropped", "scheme.warn_filled",
+                    "scheme.warn_missing"] {
+            for strings in [english, chinese] { TestKit.expect(strings(key) != key, key) }
+        }
 
         // Two schemes in one CSV: which one; none leaves nothing behind and asks the tool nothing more.
         await bench.schemes.importPack(bench.file("wanxiang.csv", "字,xhxm,zrm\n张,gc,zh\n"))
@@ -175,7 +223,7 @@ func registerSchemeManagerTests() {
         await bench.schemes.answerColumn(nil)?.value
         TestKit.expect(bench.schemes.question == nil && bench.schemes.message == nil)
         var commands = await bench.commands()
-        TestKit.expectEqual(commands.count, 2)
+        TestKit.expectEqual(commands.count, 3)
         TestKit.expect(bench.schemes.answerExists("--replace") == nil, "not that question")
 
         await bench.schemes.importPack(bench.file("wanxiang.csv"))
@@ -309,7 +357,7 @@ func registerSchemeManagerTests() {
                       "replaced", "issues", "ignored_files", "error_key", "error_args", "keys", "initials", "finals",
                       "zero_initials", "exceptions", "single_key_codes", "erhua_key", "lines_read", "skipped", "characters",
                       "common_total", "common_covered", "max_code_len", "samples", "converted", "encoding", "chars",
-                      "skipped_examples", "needs_column", "columns"] {
+                      "skipped_examples", "dropped", "dropped_examples", "reading", "no_aux", "needs_column", "columns"] {
             TestKit.expect(source.contains("\"\(field)\""), field)
         }
         TestKit.expect(ProcessHelperTool.scheme(inputMethod: makeTemporaryDirectory("noscheme")) == nil)

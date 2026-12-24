@@ -332,7 +332,7 @@ same_volume_id() { # id id
 }
 
 # Ends every process of the app at APP and of no other app (app_processes.sh: the input method, the
-# settings program, llama-server, zhiyi-asr-worker), before or after that app is replaced or removed.
+# settings program, llama-server, zhiyi-asr-worker, zhiyi-mcp), before or after that app is replaced or removed.
 # APP may also be the settings program nested in it. SIGTERM and up to 10 s of waiting, never
 # SIGKILL. Only printed under --dry-run and DESTDIR.
 stop_app_processes() { # app

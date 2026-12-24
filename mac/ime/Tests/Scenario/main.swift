@@ -18,6 +18,7 @@ registerIndicatorTests()
 registerContextTests()
 registerNextWordsTests()
 registerAuxDirectTests()
+registerTypingCodesTests()
 #if HAS_LOCAL_TESTS
 // test/mac/ime/*.swift: local, git-ignored tests (see build_and_test.sh).
 registerLocalTests()

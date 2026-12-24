@@ -19,8 +19,8 @@ extension ConfigSchema {
     /// The window's own light or dark look; "" is a file that never said (it follows the system).
     static let settingsThemes = ["", "system", "light", "dark"]
     static let layouts = ["vertical", "horizontal"]
-    /// What the font size choice writes: small, medium, large (settings/editor_general_panel.cc).
-    static let fontPoints = [12, 14, 17]
+    /// What the font size choice writes, extra small to largest (settings/lists_view_model.h kFont*).
+    static let fontPoints = [10, 12, 14, 17, 20, 25]
     /// What the candidates-per-page picker offers (the engine clamps to 1...100).
     static let pageSizes = 3...10
 
@@ -52,22 +52,28 @@ extension ConfigSchema {
 }
 
 enum FontSizeChoice: String, CaseIterable, Sendable {
-    case small, medium, large
+    case xsmall, small, medium, large, xlarge, xxlarge
 
     var point: Int {
         switch self {
-        case .small: return ConfigSchema.fontPoints[0]
-        case .medium: return ConfigSchema.fontPoints[1]
-        case .large: return ConfigSchema.fontPoints[2]
+        case .xsmall: return ConfigSchema.fontPoints[0]
+        case .small: return ConfigSchema.fontPoints[1]
+        case .medium: return ConfigSchema.fontPoints[2]
+        case .large: return ConfigSchema.fontPoints[3]
+        case .xlarge: return ConfigSchema.fontPoints[4]
+        case .xxlarge: return ConfigSchema.fontPoints[5]
         }
     }
 
     var titleKey: String { "general.\(rawValue)" }
 
-    /// Which radio button a stored size lights: anything up to the small size is small, from the
-    /// large size on is large, the rest is medium (editor_general_panel.cc populate_controls).
+    /// The choice a stored size shows (settings/lists_view_model.cc value): below medium the first
+    /// size that is not smaller, from large on the last one that is not larger, else medium.
     static func choice(forPoint point: Int) -> FontSizeChoice {
+        if point <= FontSizeChoice.xsmall.point { return .xsmall }
         if point <= FontSizeChoice.small.point { return .small }
+        if point >= FontSizeChoice.xxlarge.point { return .xxlarge }
+        if point >= FontSizeChoice.xlarge.point { return .xlarge }
         if point >= FontSizeChoice.large.point { return .large }
         return .medium
     }
@@ -83,8 +89,8 @@ enum InputStyleChoice {
 
     static func titleKey(for style: String) -> String {
         switch style {
-        case "wubi": return "general.wubi"
-        case "shuangpin": return "general.shuangpin"
+        case "wubi": return "profile.m_wubi"
+        case "shuangpin": return "input.m_shuangpin"
         default: return "general.full_pinyin"
         }
     }

@@ -89,6 +89,8 @@ enum InputRules {
     }
 
     static let shiftLetterChoices = ["english", "capital"]
+    /// Issue #96 (Windows 1.9.3).
+    static let tabKeyChoices = ["cycle", "lock"]
 
     static let pinyinFields: [Field] = [
         Field(name: "fuzzy_pinyin", kind: .bool),
@@ -102,15 +104,18 @@ enum InputRules {
         Field(name: "mixed_in_sentence", kind: .bool),
         Field(name: "mixed_space", kind: .bool),
         Field(name: "shift_letter", kind: .choice(shiftLetterChoices)),
+        Field(name: "tab_key", kind: .choice(tabKeyChoices)),
     ]
 
     static func fields(_ kind: InputMethodKind) -> [Field] {
         switch kind {
         case .pinyin: return pinyinFields
         case .shuangpin:
-            // Issue #93: direct aux codes and the gather key (never the lead key: setMethodPath).
+            // Issue #93: direct aux codes and the gather key (never the lead key: setMethodPath); issue
+            // #96: direct aux codes inside a sentence too.
             return [Field(name: "shuangpin_scheme", kind: .scheme(.shuangpin))] + pinyinFields
-                + [Field(name: "aux_direct", kind: .bool), Field(name: "aux_gather_key", kind: .choice(ConfigSchema.auxCodeKeys))]
+                + [Field(name: "aux_direct", kind: .bool), Field(name: "aux_direct_sentence", kind: .bool),
+                   Field(name: "aux_gather_key", kind: .choice(ConfigSchema.auxGatherKeys))]
         case .table:
             return [Field(name: "name", kind: .name), Field(name: "max_code_len", kind: .codeLength),
                     Field(name: "auto_commit_unique", kind: .bool), Field(name: "commit_on_overflow", kind: .bool),
@@ -134,7 +139,8 @@ enum InputRules {
         case .jyutping:
             return [Field(name: "initials_only", kind: .bool), Field(name: "lazy", kind: .bool),
                     Field(name: "lazy_pairs", kind: .pairs), Field(name: "colloquial_first", kind: .bool),
-                    Field(name: "shift_letter", kind: .choice(shiftLetterChoices))]
+                    Field(name: "shift_letter", kind: .choice(shiftLetterChoices)),
+                    Field(name: "tab_key", kind: .choice(tabKeyChoices))]
         case .none:
             return []
         }
@@ -220,9 +226,10 @@ enum InputRules {
                     "aux_code_key": .string(ConfigSchema.auxCodeKeys.contains(p.auxCodeKey) ? p.auxCodeKey : "`"),
                     "aux_code_match": .string(ConfigSchema.auxCodeMatches.contains(p.auxCodeMatch) ? p.auxCodeMatch : "last"),
                     "aux_code_show": .bool(p.auxCodeShow), "aux_direct": .bool(p.auxDirect),
+                    "aux_direct_sentence": .bool(p.auxDirectSentence),
                     "aux_gather_key": .string(p.auxGatherKey), "mixed_in_chinese": .bool(p.mixedInChinese),
                     "mixed_in_sentence": .bool(p.mixedInSentence), "mixed_space": .bool(p.mixedSpace),
-                    "shift_letter": .string(p.shiftLetter)]
+                    "shift_letter": .string(p.shiftLetter), "tab_key": .string(p.tabKey)]
         case .table:
             let t = tableOptions(m, language, method)
             return ["name": .string(importedName(m, language, method) ?? ""), "max_code_len": .int(t.maxCodeLen),
@@ -241,7 +248,8 @@ enum InputRules {
         case .jyutping:
             let y = m.jyutping
             return ["initials_only": .bool(y.initialsOnly), "lazy": .bool(y.lazy), "lazy_pairs": strings(y.lazyPairs),
-                    "colloquial_first": .bool(y.colloquialFirst), "shift_letter": .string(y.shiftLetter)]
+                    "colloquial_first": .bool(y.colloquialFirst), "shift_letter": .string(y.shiftLetter),
+                    "tab_key": .string(y.tabKey)]
         case .none:
             return [:]
         }
@@ -292,8 +300,8 @@ enum InputRules {
         return nil
     }
 
-    /// The gather key's choices (web_api_input.cc, issue #93): the lead keys but the one in use.
-    static func gatherKeyChoices(lead: String) -> [String] { ConfigSchema.auxCodeKeys.filter { $0 != lead } }
+    /// The gather key's choices (web_api_input.cc, issue #93): its items but the lead key in use.
+    static func gatherKeyChoices(lead: String) -> [String] { ConfigSchema.auxGatherKeys.filter { $0 != lead } }
 
     /// A method's aux code options need its aux codes on, its fuzzy pairs its fuzzy pinyin on, ...
     static func enabled(_ state: InputState, _ path: String) -> Bool {
@@ -311,7 +319,9 @@ enum InputRules {
         // Zhuyin's initials alone end no syllable while the tone must be typed.
         if kind == .zhuyin { return field != "initials_only" || values["tone"] == .string("optional") }
         if field == "lazy_pairs" { return values["lazy"] == .bool(true) }
-        if field == "aux_gather_key" { return values["aux_code"] == .bool(true) && values["aux_direct"] == .bool(true) }
+        if field == "aux_gather_key" || field == "aux_direct_sentence" {
+            return values["aux_code"] == .bool(true) && values["aux_direct"] == .bool(true)
+        }
         if field == "aux_direct" { return values["aux_code"] == .bool(true) }
         if field.hasPrefix("aux_code_") { return values["aux_code"] == .bool(true) }
         return true
@@ -436,6 +446,7 @@ enum InputRules {
             case "aux_code": p.auxCode = value.boolValue ?? p.auxCode
             case "aux_code_show": p.auxCodeShow = value.boolValue ?? p.auxCodeShow
             case "aux_direct": p.auxDirect = value.boolValue ?? p.auxDirect
+            case "aux_direct_sentence": p.auxDirectSentence = value.boolValue ?? p.auxDirectSentence
             case "mixed_in_chinese": p.mixedInChinese = value.boolValue ?? p.mixedInChinese
             case "mixed_in_sentence": p.mixedInSentence = value.boolValue ?? p.mixedInSentence
             case "mixed_space": p.mixedSpace = value.boolValue ?? p.mixedSpace
@@ -445,6 +456,7 @@ enum InputRules {
             case "aux_gather_key": p.auxGatherKey = value.stringValue ?? p.auxGatherKey
             case "aux_code_match": p.auxCodeMatch = value.stringValue ?? p.auxCodeMatch
             case "shift_letter": p.shiftLetter = value.stringValue ?? p.shiftLetter
+            case "tab_key": p.tabKey = value.stringValue ?? p.tabKey
             default: break
             }
             // Issue #93 (set_method_field): a lead key the gather key had moves the gather key to the other key.
@@ -474,6 +486,7 @@ enum InputRules {
             case "lazy": y.lazy = value.boolValue ?? y.lazy
             case "colloquial_first": y.colloquialFirst = value.boolValue ?? y.colloquialFirst
             case "shift_letter": y.shiftLetter = value.stringValue ?? y.shiftLetter
+            case "tab_key": y.tabKey = value.stringValue ?? y.tabKey
             case "lazy_pairs":
                 // Kept in the seven's own order, whatever order the page sent them in.
                 let chosen = Set((value.arrayValue ?? []).compactMap(\.stringValue))
@@ -595,7 +608,8 @@ enum InputRules {
             error = setCurrent(&changed, .english, on ? "words" : "letters")
         } else if path == "languages.zh_hant.variant" {
             guard let text = value.stringValue else { return .wrongType }
-            guard ["generic", "tw", "hk"].contains(text) else { return .badValue }
+            // "auto" is what a new user has; the page only shows it, an AI app can put it back.
+            guard ["auto", "generic", "tw", "hk"].contains(text) else { return .badValue }
             changed.methods.hantVariant = text
             error = nil
         } else if path == "languages.order" || path == "languages.cycle" || splitListPath(path) != nil {
@@ -641,6 +655,7 @@ enum InputRules {
                 to.shuangpinScheme = kept.shuangpinScheme
                 to.auxDirect = kept.auxDirect
                 to.auxGatherKey = kept.auxGatherKey
+                to.auxDirectSentence = kept.auxDirectSentence
                 InputMethods.normalizeAuxGatherKey(lead: to.auxCodeKey, &to.auxGatherKey)
             }
             if language == .hant { m.hantPinyin[method] = to } else { m.hansPinyin[method] = to }

@@ -160,7 +160,7 @@ func registerTableLogicTests() {
                                 "hasRule": .bool(false), "headLines": .array([.string("a\t日")]),
                                 "badLines": .object(["count": .int(1), "first": .array([.object(["file": .string("t.cin"),
                                     "line": .int(9), "reason": .string("code_chars")])])]),
-                                "unreadableLines": .int(0), "warnings": .array([.string("lowered_codes")]),
+                                "unreadableLines": .int(0), "warnings": .array([.object(["code": .string("lowered_codes"), "count": .int(4)])]),
                                 "scriptGuess": .object(["lang": .string("zh_hant"), "percent": .int(80)])])]))
         await w.tool.answer("import", .object([
             "ok": .bool(true), "options": tableOptionsJSON(maxCodeLen: 2, selectKeys: "custom", custom: "123"),
@@ -171,10 +171,10 @@ func registerTableLogicTests() {
         await w.tables.pick(URL(fileURLWithPath: "/tmp/t.cin"))
         let preview = w.tables.importDraft?.preview
         TestKit.expectEqual(preview?.format, "cin")
-        TestKit.expectEqual(preview?.badCount, 1)
-        TestKit.expectEqual(preview?.badLines.first?.line, 9)
+        TestKit.expectEqual(preview?.skipped.badCount, 1)
+        TestKit.expectEqual(preview?.skipped.badLines.first?.line, 9)
         TestKit.expectEqual(preview?.scriptLanguage, "zh_hant")
-        TestKit.expectEqual(preview?.warnings, ["lowered_codes"])
+        TestKit.expectEqual(preview?.skipped.warnings, [TableSkipped.Warning(code: "lowered_codes", count: 4)])
         // [[key, candidate], ...] shown as input_tables.js does: k[0] + " → " + k[1].
         TestKit.expectEqual(preview?.extraSelect, ["; \u{2192} 2", "' \u{2192} 3"])
         await w.tables.confirmImport(defaultName: "导入的码表 {0}")
@@ -240,6 +240,75 @@ func registerTableLogicTests() {
         TestKit.expectEqual(w.tables.importDraft?.preview, nil)
         w.tables.cancelImport()
         TestKit.expectEqual(w.tables.importDraft, nil)
+    }
+
+    TestKit.test("tables: importing again follows the file's longest code and says what was left out (Windows 1.9.3)") {
+        func answer(_ length: Int, old: Int, skipped: JSONValue = .object([:])) -> JSONValue {
+            .object(["ok": .bool(true), "options": tableOptionsJSON(maxCodeLen: length), "oldMaxCodeLen": .int(old), "skipped": skipped,
+                     "table": .object(["id": .string("mine"), "name": .string("我的码表"), "lang": .string("zh_hans"),
+                                       "file": .string("tables/mine/source/new.txt"), "entries": .int(9), "sha256": .string("n")])])
+        }
+        let done = LocalText.filled("tables.reimported", [.filled("tables.entries", [.literal("9")])])
+        let file = URL(fileURLWithPath: "/tmp/new.txt")
+        // The setting is the old file's: it follows the new one, nothing else to say.
+        let w = await TableWindow.make(initial: documentWithImportedTable())
+        await w.tool.answer("reimport", answer(5, old: 3))
+        await w.tables.reimport(mine, file: file)
+        TestKit.expectEqual(w.tables.notice, done)
+        TestKit.expectEqual(w.tables.value(mine, "max_code_len"), .int(5))
+        TestKit.expectEqual(TableController.entry(w.input.state, .hans, "table:mine")?.value(at: ["file"]), .string("tables/mine/source/new.txt"))
+        TestKit.expectEqual(await w.lastPatch()?.value(at: ["methods", "zh_hans", "table:mine", "max_code_len"]), .int(5))
+        // Changed by the user: it stays, and the longer codes are said first, then what was left out.
+        TestKit.expect(w.tables.set(mine, "max_code_len", .int(4)))
+        let left = JSONValue.object([
+            "badLines": .object(["count": .int(7), "first": .array([
+                .object(["file": .string("new.txt"), "line": .int(2), "reason": .string("shift")]),
+                .object(["file": .string("new.txt"), "line": .int(9), "reason": .string("columns")])])]),
+            "unreadableLines": .int(1),
+            "warnings": .array([.object(["code": .string("command_rows"), "count": .int(3)])])])
+        await w.tool.answer("reimport", answer(6, old: 5, skipped: left))
+        await w.tables.reimport(mine, file: file)
+        TestKit.expectEqual(w.tables.value(mine, "max_code_len"), .int(4))
+        let strings = UIStrings.load(language: "en-US", from: URL(fileURLWithPath: TestKit.stagedStringsDirectory))
+        let bad = "line 2 (" + strings("tables.bad_shift") + "), line 9 (" + strings("tables.bad_columns") + ")"
+        TestKit.expectEqual(w.tables.notice?.resolve(strings), [
+            done.resolve(strings), strings.format("tables.reimported_longer", ["6", "4"]), strings.format("tables.pv_bad", ["7", bad]),
+            strings.format("tables.pv_unreadable", ["1"]), strings.format("tables.warn_command_rows", ["3"])].joined(separator: "\n"))
+        // Refused: the reason and the lines, in the words of a file that was not taken.
+        await w.tool.answer("reimport", .object(["ok": .bool(false), "error": .string("too_many_bad_lines"), "detail": .string(""),
+                                                 "skipped": left]), status: 1)
+        let sent = await w.f.patchCount()
+        await w.tables.reimport(mine, file: file)
+        let refused = w.tables.notice?.resolve(strings) ?? ""
+        TestKit.expect(refused.hasPrefix(strings("tables.err_too_many_bad_lines") + "\n" + strings.format("tables.pv_bad_refused", ["7", bad])), refused)
+        TestKit.expectEqual(await w.f.patchCount(), sent, "the settings stay")
+        // The import sheet shows them too, until another file is picked.
+        var preview = left.objectValue ?? [:]
+        preview["error"] = .object(["code": .string("too_many_bad_lines"), "detail": .string("")])
+        await w.tool.answer("preview", .object(["ok": .bool(true), "preview": .object(preview)]))
+        w.tables.startImport(.hans)
+        await w.tables.pick(file)
+        TestKit.expectEqual(w.tables.importDraft?.failure, .key("tables.err_too_many_bad_lines"))
+        TestKit.expectEqual(w.tables.importDraft?.failureNotes.count, 3)
+        await w.tool.answer("preview", .object(["ok": .bool(true), "preview": .object(["error": .object(["code": .string("read")])])]))
+        await w.tables.pick(file)
+        TestKit.expectEqual(w.tables.importDraft?.failureNotes, [])
+    }
+
+    TestKit.test("tables: every format, bad line and warning the reader names has its text") {
+        let reader = readText(TestKit.repositoryRoot + "/engine/src/table_source.cc")
+        let helper = readText(TestKit.repositoryRoot + "/tools/zhiyi_table/table_tool.cc")
+        let strings = UIStrings.load(language: "en-US", from: URL(fileURLWithPath: TestKit.stagedStringsDirectory))
+        let views = readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/TableViews.swift")
+        let formats = allMatches(#"case TableFormat::k[A-Za-z]+: return "([a-z]+)";"#, in: reader).map { $0[1] }
+        TestKit.expectEqual(formats.count, 7)
+        for format in formats { TestKit.expect(views.contains("\"\(format)\": \"tables.format_\(format)\""), "TableViews.swift: \(format)") }
+        let warnings = allMatches(#"warn\("([a-z_]+)","#, in: helper).map { $0[1] }
+        TestKit.expectEqual(warnings.count, 9)
+        for code in warnings { TestKit.expect(strings("tables.warn_" + code) != "tables.warn_" + code, code) }
+        for reason in ["columns", "code_chars", "code_length", "text", "unreadable", "case", "selkey", "shift"] {
+            TestKit.expect(strings("tables.bad_" + reason) != "tables.bad_" + reason && reader.contains("\"\(reason)\""), reason)
+        }
     }
 
     TestKit.test("tables: delete takes the table out of the settings first, then its files to the Trash") {

@@ -141,7 +141,8 @@ NSString* context_tail(NSString* text) {
           visibleCandidateCount:visibleCandidateCount
                    wasComposing:wasComposing
                       caretText:ZYBCaretText{}
-         expandedPanelSupported:NO];
+         expandedPanelSupported:NO
+               typedMayBeLogged:NO];
 }
 
 - (ZYBKeyResult*)processKeyCode:(uint32_t)keyCode
@@ -151,7 +152,8 @@ NSString* context_tail(NSString* text) {
           visibleCandidateCount:(uint32_t)visibleCandidateCount
                    wasComposing:(BOOL)wasComposing
                       caretText:(ZYBCaretText)caretText
-         expandedPanelSupported:(BOOL)expandedPanelSupported {
+         expandedPanelSupported:(BOOL)expandedPanelSupported
+               typedMayBeLogged:(BOOL)typedMayBeLogged {
     zhiyi::mac::KeyDispatchInput input;
     input.session_id = _sessionID;
     input.event.keycode = keyCode;
@@ -168,6 +170,7 @@ NSString* context_tail(NSString* text) {
     input.caret.before = input.caret.before_known() ? caretText.before : 0;
     input.caret.after = input.caret.readable ? caretText.after : 0;
     input.expand_supported = expandedPanelSupported;
+    input.typed_may_be_logged = typedMayBeLogged;
     zhiyi::mac::VoiceHooks* voice = [self voiceInput];
     return [self keyResultFrom:[input, voice](SessionManager& sessions) {
       return zhiyi::mac::dispatch_process_key(sessions, input, voice);

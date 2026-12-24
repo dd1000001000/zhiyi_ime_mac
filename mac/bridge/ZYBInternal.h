@@ -39,6 +39,7 @@
 #include "diagnostic_log_maintenance_worker.h"
 #include "phrase_service.h"
 #include "control_socket_posix.h"  // cxxime::ControlSocketOptions
+#include "mcp_service.h"
 #include "plugin_admin.h"
 #include "plugin_host.h"
 #include "process_key_dispatch.h"
@@ -250,11 +251,15 @@ private:
                                 std::string* response_payload);
     // ZYBPlugins.mm: what settings may ask about model plugins (server/src/plugin_admin.h).
     void start_plugin_admin();
+    // ZYBMcp.mm: the settings an AI app may see and change (server/src/mcp_service.h).
+    void start_mcp(const std::function<bool()>& light_mode);
     // ZYBDataMove.mm: query, check and move of the user data folder.
     bool handle_data_folder_request(const std::string& payload, std::string* response_payload);
     void exit_step(const char* name, const std::function<void()>& step);
     // The input switch handler's work on the writer's thread: input_state.json, then the notice.
     void input_state_switched();
+    // Tells the settings program to read the settings and input_state.json again. Any thread.
+    void post_input_state_notification();
     std::string input_state_notification_;
     std::function<void()> input_state_hook_;
     std::string user_dir_;
@@ -285,11 +290,13 @@ private:
     // exit sequence stops that first. Made before the control server starts, stopped with the
     // plugins.
     std::unique_ptr<cxxime::plugin::Admin> admin_;
+    // The same: made before the control server starts, told to stop just before it.
+    std::unique_ptr<McpService> mcp_;
     cxxime::ControlSocketOptions control_options_;
     CandidatePreferenceSaveWorker saver_;
     cxxime::DictionaryMonitor monitor_;
     PhraseService phrases_;
-    // The aux-code table (aux_code_service.h), read only while a setting uses it.
+    // The aux-code tables (aux_code_service.h), one for each scheme a ticked method uses.
     AuxCodeService aux_codes_;
     DiagnosticLogMaintenanceWorker maintenance_;
 

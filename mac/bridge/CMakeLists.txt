@@ -36,7 +36,7 @@ add_library(zhiyi-bridge STATIC ${ZHIYI_BRIDGE_SOURCES})
 # ZhiyiBridge.h is public (Swift imports it through module.modulemap in this folder); private
 # headers of the bridge are next to the sources.
 target_include_directories(zhiyi-bridge PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(zhiyi-bridge PUBLIC cxxime-mac-core cxxime-session)
+target_link_libraries(zhiyi-bridge PUBLIC cxxime-mac-core cxxime-session cxxime-mcp-service)
 # The control server of the input method process (ZYBControl.mm; mac/control). PUBLIC: the private
 # header ZYBInternal.h, which the bridge tests include, includes control_server.h.
 target_link_libraries(zhiyi-bridge PUBLIC cxxime-control-socket)
@@ -102,11 +102,13 @@ endif()
 set(ZHIYI_BRIDGE_BASE_ARCHIVES
     "$<TARGET_FILE:zhiyi-bridge>"
     "$<TARGET_FILE:cxxime-mac-core>" "$<TARGET_FILE:cxxime-session>"
+    "$<TARGET_FILE:cxxime-mcp-service>" "$<TARGET_FILE:cxxime-settings-model>"
     "$<TARGET_FILE:cxxime-control-socket>"
     "$<TARGET_FILE:cxxime-ipc-protocol>" "$<TARGET_FILE:cxxime-engine>"
     "$<TARGET_FILE:cxxime-shared>" "$<TARGET_FILE:zhiyi-platform>"
     "$<TARGET_FILE:sqlite3>" "$<TARGET_FILE:miniz>" ${ZHIYI_BRIDGE_LAYA_ARCHIVES})
-set(ZHIYI_BRIDGE_BASE_DEPENDS zhiyi-bridge cxxime-mac-core cxxime-session cxxime-control-socket
+set(ZHIYI_BRIDGE_BASE_DEPENDS zhiyi-bridge cxxime-mac-core cxxime-session cxxime-mcp-service
+    cxxime-settings-model cxxime-control-socket
     cxxime-ipc-protocol cxxime-engine cxxime-shared zhiyi-platform ${ZHIYI_BRIDGE_LAYA_DEPENDS})
 add_custom_command(
     OUTPUT "${ZHIYI_BRIDGE_BUNDLE}"

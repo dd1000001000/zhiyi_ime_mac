@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
 // The Profile page's state: the snapshot it read when it opened and what the user chose on it
-// (the period, the heatmap's view, each card's scene), as profile.js keeps them while the window
+// (the period, the heatmap's view, each card's scene, the other models unfolded), as profile.js keeps them while the window
 // is open. The numbers come from ProfileLogic.swift.
 //
 // Where the counts come from (web_api_profile.cc profile.get): the input method's
@@ -56,6 +56,10 @@ final class ProfileController: ObservableObject {
     @Published var heatView: ProfileHeatView = .daily
     /// The scene chosen on each provider's card.
     @Published var scenes: [String: ProfileScene] = [:]
+    /// The group of the other models (translation, voice, plugins) is unfolded.
+    @Published var othersShown = false
+    /// The search's name for that group.
+    static let othersAnchor = "profile-plugins"
 
     private let source: (@Sendable () async throws -> ProfileSnapshot)?
     private let today: () -> Int
@@ -100,6 +104,11 @@ final class ProfileController: ObservableObject {
     func choose(from: Int, to: Int) {
         custom = (min(from, to), max(from, to))
         range = .custom
+    }
+
+    /// A search result for something in the folded group unfolds it.
+    func reveal(_ anchor: String) {
+        if anchor == Self.othersAnchor { othersShown = true }
     }
 
     /// The scene a provider's card shows: the one chosen on it while it still has counts, else its first.

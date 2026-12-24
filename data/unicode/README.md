@@ -1,36 +1,34 @@
-# Unicode 分类数据原始输入
+# Unicode 数据
 
-`17.0/` 内的三份官方文件纳入版本管理，供 `generate_emoji_classification.py` 离线再生成。
-总计约 2.84 MiB，仅作为维护和测试输入；不会加载到输入法进程或复制进安装包。
-普通词典构建仍直接使用冻结的 `tools/dict_builder/emoji_classification.json`。
-`emoji-test.txt` 也是 `generate_symbols.py` 展开 `/bq` 表情分类的输入；`cldr48/` 的
-CLDR 中文 emoji 注释（约 0.4 MiB）生成拼音候选后面的 emoji 对照表（`symbols.json` 的 `emoji_words`）。
+这里保存 Unicode 官方文件的原样副本，用来离线生成符号和 emoji 的分类数据。它们不会装进 app，
+输入法运行时也不读取；构建词典时用的是由它们生成的 `data/tools/dict_builder/emoji_classification.json`。
 
 ## 官方下载地址
 
 | 本地文件 | 官方下载地址 | 用途 |
 |---|---|---|
-| `17.0/emoji-test.txt` | [emoji-test.txt](https://www.unicode.org/Public/17.0.0/emoji/emoji-test.txt) | 完整 emoji 序列及分组 |
-| `17.0/emoji-data.txt` | [emoji-data.txt](https://www.unicode.org/Public/17.0.0/ucd/emoji/emoji-data.txt) | Emoji 等码点属性 |
-| `17.0/UnicodeData.txt` | [UnicodeData.txt](https://www.unicode.org/Public/17.0.0/ucd/UnicodeData.txt) | Unicode 通用类别，提取 P/S |
-| `cldr48/annotations.zh.json` | [annotations.json](https://raw.githubusercontent.com/unicode-org/cldr-json/48.0.0/cldr-json/cldr-annotations-full/annotations/zh/annotations.json) | 中文 emoji 名字和关键词 |
+| `17.0/emoji-test.txt` | [emoji-test.txt](https://www.unicode.org/Public/17.0.0/emoji/emoji-test.txt) | 完整 emoji 序列及分组；`/bq` 表情分类也按它展开 |
+| `17.0/emoji-data.txt` | [emoji-data.txt](https://www.unicode.org/Public/17.0.0/ucd/emoji/emoji-data.txt) | 每个码点的 emoji 属性 |
+| `17.0/UnicodeData.txt` | [UnicodeData.txt](https://www.unicode.org/Public/17.0.0/ucd/UnicodeData.txt) | Unicode 通用类别，从中取标点（P）和符号（S） |
+| `cldr48/annotations.zh.json` | [annotations.json](https://raw.githubusercontent.com/unicode-org/cldr-json/48.0.0/cldr-json/cldr-annotations-full/annotations/zh/annotations.json) | emoji 的中文名字和关键词，生成 `symbols.json` 的 `emoji_words` |
 
-保留官方文件原始字节，不手工修订内容或转换换行。
-`.gitattributes` 禁止这三类输入的 Git 文本换行转换，避免 Windows 检出改变哈希。
-三个预期 SHA-256 固定在生成器的 `SOURCES` 中；生成的 JSON 也记录来源及哈希。
+文件必须保持官方的原始字节，不要修改内容或换行符。`.gitattributes` 已关闭这些文件的换行转换。
+前三个文件的 SHA-256 固定在 `generate_emoji_classification.py` 里，第四个固定在 `generate_symbols.py` 里。
 
-## 生成与验证
+## 重新生成
 
-从项目根目录运行：
+在仓库根目录运行，不需要联网：
 
-```bat
-python data/tools/generate_emoji_classification.py
-python data/tools/generate_symbol_ranges.py --source data/tools/dict_builder/emoji_classification.json --output shared/src/symbol_ranges.inc
+```sh
+python3 data/tools/generate_emoji_classification.py
+python3 data/tools/generate_symbol_ranges.py \
+    --source data/tools/dict_builder/emoji_classification.json \
+    --output shared/src/symbol_ranges.inc
+python3 data/tools/generate_symbols.py \
+    --catalog data/symbol_catalog.json --output data/symbols.json
 ```
 
-生成器默认读取本目录 `17.0/`，无需准备仓库外文件，也不会访问网络。
-测试会从三份原始输入重新生成临时 JSON，并与仓库中的分类表按 UTF-8 文本比较；
-范围测试同样验证 `symbol_ranges.inc` 可再生。派生文本比较统一换行，不区分 LF/CRLF；
-官方原始输入仍按原始字节校验 SHA-256。
-缺失输入或哈希不符会在打开输出文件前报错。需要重新取得原始文件时，
-从上表地址下载到对应路径，再运行生成器校验；不能修改预期哈希来绕过损坏检测。
+没有升级 Unicode 版本时，重新生成的文件应该和仓库里的完全一样，用 `git diff` 可以确认。
+
+少了文件或 SHA-256 不符时，脚本在写输出之前就报错。这时从上表的地址重新下载到原来的位置，不要改脚本里的
+SHA-256 来绕过检查。要升级 Unicode 版本，先审核新的官方文件，再更新脚本里的地址和 SHA-256。

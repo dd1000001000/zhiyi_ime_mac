@@ -170,7 +170,7 @@ struct ModelCard: Equatable, Sendable {
             return .key("learning.importing", args: [String(done >> 20), String(total >> 20)])
         case .idle:
             if let installed {
-                parts = [.key(voice ? "voice.installed" : "learning.translator_installed", args: [installed.shownVersion])]
+                parts = [.key(voice ? "voice.model_installed" : "learning.translator_installed", args: [installed.shownVersion])]
                 if hasUpdate {
                     parts.append(.key("learning.has_update", args: [shownRemote]))
                 } else if remoteVersion != nil {

@@ -370,6 +370,138 @@ func registerUserFilesTests() {
         TestKit.expectEqual(await t.fake.requests.count, 2)
     }
 
+    TestKit.test("files: what a backup left out is said, and Back Up First asks before importing (Windows 1.9.3)") {
+        let strings = UIStrings.load(language: "en-US", from: URL(fileURLWithPath: TestKit.stagedStringsDirectory))
+        // One line for each reason, in the order of dictionary.js; a reason this program does not know is left out.
+        let all: BackupProblems = ["not_written": ["f"], "no_room": ["e"], "too_large": ["d"], "in_use": ["c"], "bad_lines": ["b (3)"],
+                                   "broken": ["skins\\mine", "a\nb", "…"], "new_reason": ["x"], "empty": []]
+        guard let lines = UserFileMessages.leftOut(all)?.resolve(strings) else { return TestKit.fail("no lines") }
+        let expected = [("broken", "skins/mine, a b, …"), ("bad_lines", "b (3)"), ("in_use", "c"), ("too_large", "d"), ("no_room", "e"), ("not_written", "f")]
+            .map { strings("backup.problem.\($0.0)").replacingOccurrences(of: "{names}", with: $0.1) }
+        TestKit.expectEqual(lines, expected.joined(separator: "\n"))
+        TestKit.expect(UserFileMessages.leftOut([:]) == nil && UserFileMessages.leftOut(["broken": []]) == nil)
+        let s = await FilesTest.setup(config: SocketTest.json(#"{"theme":"moon_light"}"#))
+        let picked = s.documents.appendingPathComponent("in.zhiyi-backup")
+        FilesTest.writeBackup(SocketTest.json(#"{"theme":"moon_dark"}"#), to: picked)
+        await s.backup.beginImport(from: picked)
+        s.backup.confirmImport()
+        // The backup taken first lacks something: the question, and nothing imported yet.
+        let inUse: BackupProblems = ["in_use": ["user.db"]]
+        await s.fake.setBackupProblems(inUse)
+        let safety = s.documents.appendingPathComponent("before.zhiyi-backup")
+        await s.backup.backUpFirst(to: safety)
+        guard case let .backupLeftOut(question)? = s.backup.prompt else { return TestKit.fail("no question: \(String(describing: s.backup.prompt))") }
+        TestKit.expectEqual(question.resolve(strings), strings("backup.backup_left_out") + "\n\n"
+                            + strings("backup.problem.in_use").replacingOccurrences(of: "{names}", with: "user.db"))
+        TestKit.expect(FileManager.default.fileExists(atPath: safety.path), "the backup is there")
+        TestKit.expectEqual(await s.fake.requests.count, 2, "inspect and export")
+        // No: nothing imported, the copy goes. Yes: imported, and what that left out.
+        s.backup.cancelImport()
+        TestKit.expect(s.backup.prompt == nil && s.backup.pending == nil)
+        TestKit.expectEqual(FilesTest.staged(s.staging), [])
+        await s.backup.beginImport(from: picked)
+        s.backup.confirmImport()
+        await s.backup.backUpFirst(to: safety)
+        await s.backup.importWithoutBackup()
+        TestKit.expectEqual(s.backup.prompt, .imported)
+        TestKit.expect(s.backup.importedMessage.resolve(strings).hasSuffix("user.db"))
+        TestKit.expectEqual(s.model.document.value(at: ["theme"]), .string("moon_dark"))
+        // An export: said with where it went.
+        await s.backup.export(to: safety)
+        TestKit.expectEqual(s.backup.prompt, .exported(path: safety.path, leftOut: inUse))
+        // An import: said after "imported".
+        let summary = BackupSummary(formatVersion: 2, components: BackupOps.withoutPlugins, appVersion: "1.9.3", createdAtUTC: "t",
+                                    entryCount: 1, totalSize: 1)
+        var result = BackupImportResult(summary: summary, importedCount: 3, skippedCount: 0)
+        result.problems = ["bad_lines": ["phrases.ini (2)"]]
+        let text = BackupController.importedMessage(result, notForMac: []).resolve(strings)
+        TestKit.expectEqual(text, strings("backup.imported") + "\n\n" + strings("backup.import_left_out") + "\n"
+                            + strings("backup.problem.bad_lines").replacingOccurrences(of: "{names}", with: "phrases.ini (2)"))
+        // Data that cannot be read, or too much of it: its own text.
+        await s.fake.scriptAnswer(.userBackup, SocketTest.json(#"{"operation":"export","succeeded":false,"error_code":\#(EILSEQ)}"#))
+        await s.backup.export(to: s.documents.appendingPathComponent("x.zhiyi-backup"))
+        TestKit.expectEqual(s.backup.prompt, .failed(.key("backup.export_failed_data")))
+    }
+
+    TestKit.test("files: the dictionaries a Rime dictionary names go to the staging area with it (Windows 1.9.3)") {
+        func names(_ text: String, dashesNeeded: Bool = false) -> [String] { RimeTables.names(in: Array(text.utf8), dashesNeeded: dashesNeeded) }
+        TestKit.expectEqual(names("# c\n---\nname: a\nimport_tables:\n  - base # main\n# note\n  - \"cn/词 库\"\n\n- 'x'\nsort: by_weight\n  - no\n...\n  - no\n"),
+                            ["base", "cn/词 库", "x"])
+        TestKit.expectEqual(names("name: a\r\nimport_tables: [a, 'b', , c] # d\r\n...\r\n"), ["a", "b", "c"], "no ---, a flow list")
+        TestKit.expectEqual(names("---\nimport_tables: # those\n  - a\n"), ["a"], "no end: all header")
+        TestKit.expectEqual(names("import_tables:\n  - a\n你好\tni hao\n"), [], "no header at all")
+        TestKit.expectEqual(names("name: a\nimport_tables: [a]\n...\n", dashesNeeded: true), [])
+        TestKit.expect(names("").isEmpty && names("\n\n").isEmpty && names("---").isEmpty)
+        for elsewhere in ["../a", "/a", "\\a", "c:a", "", "a/../../b"] { TestKit.expectEqual(RimeTables.path(elsewhere, in: "/f"), nil, elsewhere) }
+
+        let s = await FilesTest.setup()
+        let folder = makeTemporaryDirectory("rime tables")
+        try? FileManager.default.createDirectory(at: folder.appendingPathComponent("cn/deep"), withIntermediateDirectories: true)
+        func write(_ name: String, _ text: String) { writeFile(text, to: folder.appendingPathComponent(name)) }
+        write("main.dict.yaml", "---\nname: main\nimport_tables:\n  - cn/base\n  - gone\n  - ../outside\n  - main\n...\n你好\tni hao\n")
+        write("cn/base.dict.yaml", "---\nname: base\nimport_tables: [deep/more, base]\n...\n世界\tshi jie\n")
+        write("cn/deep/more.dict.yaml", "---\nname: more\n...\n朝阳\tzhao yang\n")
+        write("other.dict.yaml", "---\nname: other\n...\n")
+        writeFile("no", to: folder.deletingLastPathComponent().appendingPathComponent("outside.dict.yaml"))
+        let picked = folder.appendingPathComponent("main.dict.yaml")
+        guard let item = try? s.staging.stage(copyOf: picked) else { return TestKit.fail("not staged") }
+        do { try RimeTables.stage(namedBy: picked, beside: item) } catch { TestKit.fail("\(error)") }
+        let copied = (FileManager.default.enumerator(atPath: item.folder.path)?.allObjects as? [String] ?? []).filter { $0.hasSuffix(".yaml") }
+        TestKit.expectEqual(copied.sorted(), ["cn/base.dict.yaml", "cn/deep/more.dict.yaml", "main.dict.yaml"], "the named ones and no other")
+        TestKit.expectEqual(readText(item.folder.path + "/cn/deep/more.dict.yaml"), readText(folder.path + "/cn/deep/more.dict.yaml"))
+        s.staging.discard(item)
+        TestKit.expectEqual(FilesTest.staged(s.staging), [], "the tables go with the copy")
+        // The import does it, and more than 64 MB together is refused before anything is sent.
+        let big = folder.appendingPathComponent("gone.dict.yaml")
+        FileManager.default.createFile(atPath: big.path, contents: nil)
+        let handle = try? FileHandle(forWritingTo: big)
+        try? handle?.truncate(atOffset: UInt64(RimeTables.maxBytes))
+        try? handle?.close()
+        await s.lists.beginImport(from: picked)
+        TestKit.expectEqual(s.lists.prompt, .failed(.key("wordlists.error_too_large")))
+        TestKit.expectEqual(await s.fake.requests.count, 0)
+        TestKit.expectEqual(FilesTest.staged(s.staging), [])
+        try? FileManager.default.removeItem(at: big)
+        await s.lists.beginImport(from: picked)
+        let path = await s.fake.requests.last?.value.value(at: ["path"])?.stringValue ?? ""
+        TestKit.expect(FileManager.default.fileExists(atPath: (path as NSString).deletingLastPathComponent + "/cn/base.dict.yaml"), path)
+        s.lists.cancelImport()
+        TestKit.expectEqual(FilesTest.staged(s.staging), [])
+    }
+
+    TestKit.test("files: why words of a file were left out, an example of each, and the tables it misses (Windows 1.9.3)") {
+        let strings = UIStrings.load(language: "en-US", from: URL(fileURLWithPath: TestKit.stagedStringsDirectory))
+        var list = WordListInfo(name: "N", format: "rime", language: "zh", read: 9, added: 2, existing: 3, invalid: 4, pinyin: 2)
+        TestKit.expect(UserFileMessages.leftOut(list).isEmpty)
+        let plain = WordListsController.previewText(list).resolve(strings)
+        let reasons = ["format", "unreadable", "language", "no_pinyin", "code", "text", "repeated"]
+        list.skips = reasons.enumerated().map { WordListSkip(reason: $1, count: $0 + 1, example: "行\nx\($0)") }
+        list.unusedPinyin = WordListSkip(count: 12, example: "嗯")
+        list.missingTables = ["base", "…"]
+        let text = WordListsController.previewText(list).resolve(strings)
+        TestKit.expect(text.hasPrefix(plain + "\n\n"), "the question first: \(text)")
+        for (index, reason) in reasons.enumerated() {
+            let name = strings("wordlists.skip_" + reason)
+            TestKit.expect(name != "wordlists.skip_" + reason && text.contains(name + ": \(index + 1), for example 行 x\(index)"), reason)
+        }
+        TestKit.expect(text.contains("12 words cannot be typed") && text.contains(strings("wordlists.missing_tables")) && text.contains("base"), text)
+        TestKit.expect(!text.contains("{"), text)
+        // No new word: with a reason only when words were left out.
+        TestKit.expectEqual(UserFileMessages.nothingNew(WordListInfo(read: 4, existing: 4)), .key("wordlists.error_nothing_new"))
+        let none = UserFileMessages.wordListImportFailure(WordListRefusal(code: WordListOps.errorNothingNew, list: list)).resolve(strings)
+        TestKit.expect(none.contains("Words in the file: 9; already in the dictionary: 3; skipped: 4.") && none.contains(strings("wordlists.skips")), none)
+        let empty = UserFileMessages.wordListImportFailure(WordListRefusal(code: WordListOps.errorNoWords, list: list)).resolve(strings)
+        TestKit.expect(empty.hasPrefix(strings("wordlists.error_no_words") + "\n\n") && empty.contains(strings("wordlists.skips")), empty)
+        // In the window: a preview without a new word, a notice with the reasons.
+        let s = await FilesTest.setup()
+        let file = s.documents.appendingPathComponent("a.txt")
+        writeFile("你好\n", to: file)
+        await s.fake.scriptAnswer(.wordList, SocketTest.json(#"{"operation":"preview","succeeded":true,"error_code":0,"lists":[],"list":{"read":1,"added":0,"invalid":1,"skips":[["text",1,"a"]]}}"#))
+        await s.lists.beginImport(from: file)
+        guard case let .notice(notice)? = s.lists.prompt else { return TestKit.fail("no notice") }
+        TestKit.expect(notice.resolve(strings).contains(strings("wordlists.skip_text") + ": 1, for example a"), notice.resolve(strings))
+    }
+
     TestKit.test("files: Back Up First never takes the plugins (Windows 1.9.0)") {
         let s = await FilesTest.setup()
         let picked = s.documents.appendingPathComponent("in.zhiyi-backup")

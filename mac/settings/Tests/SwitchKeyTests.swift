@@ -215,7 +215,7 @@ func registerSwitchKeyTests() {
         TestKit.expectEqual(SwitchKeyText.holdNote(mode: "tap", voiceKey: combo("F9")), nil)
         TestKit.expectEqual(SwitchKeyText.holdNote(mode: "hold", voiceKey: .tap(.option, .right)), nil)
         TestKit.expectEqual(SwitchKeyText.holdNote(mode: "hold", voiceKey: .none), nil)
-        TestKit.expectEqual(SwitchSlot.voice.hintKey, "keys.voice_hint")
+        TestKit.expectEqual(SwitchSlot.voice.hintKey, "mac.keys.voice_hint")
         let views = readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/SwitchKeyViews.swift")
         TestKit.expect(views.contains(#"SwitchKeyText.holdNote(mode: model.string("voice.key_mode"), voiceKey: choice)"#))
         TestKit.expect(views.contains("if slot == .voice { voiceMode }"), "the menu is beside the voice key only")

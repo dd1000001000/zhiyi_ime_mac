@@ -64,6 +64,16 @@ func registerPreeditTests() {
         T.expect(listOnly.preedit == nil && listOnly.candidatesGreyed && listOnly.highlighted == -1)
     }
 
+    T.test("aux code: the error starts in the middle of the preedit, the cursor before, in and after it") {
+        for cursor in [2, 5, 8] {
+            let layout = auxLayout("wo`rmmen", suffix: 6, error: true, cursor: cursor)
+            let runs = layout.preedit?.runs ?? []
+            T.expectEqual(runs.filter { $0.kind == .auxError }.map(\.text).joined(), "`rmmen", "cursor \(cursor)")
+            T.expectEqual(runs.filter { $0.kind != .auxError }.map(\.text).joined(), "wo", "cursor \(cursor)")
+            T.expectEqual(layout.highlighted, -1)
+        }
+    }
+
     T.test("aux code: page 2 of a greyed list keeps its page buttons and has no highlight") {
         let layout = auxLayout("ni;zz", suffix: 3, error: true, pageCurrent: 2)
         T.expect(layout.showsPageButtons && layout.canPage(.previous) && layout.canPage(.next))

@@ -3,6 +3,7 @@
 #ifndef CXXIME_CONFIG_H_
 #define CXXIME_CONFIG_H_
 
+#include <map>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -161,6 +162,25 @@ struct Config {
         std::vector<int> latency_bounds_ms = {2, 5, 10, 20, 50, 100, 200, 500};
     };
     ProfileConfig profile;
+    // playground.mcp: an AI app may see and change settings through zhiyi-mcp (settings/mcp_methods.h).
+    struct McpConfig {
+        bool enable = false;
+        std::map<std::string, bool> methods;  // by name; one not written is off
+        int history_count = 200;       // changes kept in ai_changes.json
+        int history_shown = 5;         // changes the Settings page shows first
+        int changes_per_reply = 20;    // changes in one answer
+        int settings_per_reply = 60;   // settings in one answer
+        int changes_per_call = 20;     // settings changed by one call
+        int calls_per_minute = 120;    // all apps together, changes included
+        int writes_per_minute = 60;
+        int name_max_chars = 40;       // an app's name, cut to this
+
+        bool method_on(const std::string& name) const {
+            const auto found = methods.find(name);
+            return enable && found != methods.end() && found->second;
+        }
+    };
+    McpConfig mcp;
     // Learning mode (docs/learning-mode.md): the language of the translations shown after
     // Chinese and English candidates; empty: none. A language pack must be installed.
     std::string chinese_gloss_target;  // en ja ko fr de es ru
@@ -220,6 +240,9 @@ struct Config {
     // PR #88: what Shift+letter does with nothing typed (PinyinMethodSettings::shift_letter of the
     // pinyin method in use; "english" for table methods, as before 1.9). Not a key of its own.
     std::string shift_letter = "english";
+    // Issue #96: what Tab does (PinyinMethodSettings::tab_key of the pinyin method in use; "cycle" for
+    // zhuyin and table methods). Not a key of its own.
+    std::string tab_key = "cycle";
     // Tunables of zhuyin and jyutping (data/default.json "zhuyin" / "jyutping"; not in Settings).
     // zhuyin.tone_relax: tones that leave no candidate are ignored. A candidate whose characters do not
     // take the first tone a Space typed (tones optional): zhuyin.space_tone_demote places down in the
@@ -450,6 +473,12 @@ struct Config {
         // default: typists who stop inside the last syllable (jinti for 今天) lose the model's
         // pick (bench eng_test, last syllable cut short: 67.2 -> 50.4%; full pinyin 86.7 -> 87.2).
         bool exact_pinyin_first = false;
+        // The softer rule while that is off: when a compared candidate spells the input exactly, one that
+        // does not (国家 for "guoji") loses this much of its ln score, so it goes first only when the
+        // context clearly asks for it. Not a learned word. 0: no difference. Not in Settings. 3 against 0
+        // (2026-12-21, neutral v3 / v4 rows): typed in full +10 of 2600 right, last syllable cut short -12 of
+        // 2600; the strict rule costs the latter 192 of 1200.
+        double unfinished_penalty = 3.0;
         // Leading candidates the model looks at (those covering the whole input are compared);
         // 0 = 2 * page_size. See Config::laya_candidate_count.
         int max_candidates = 0;
@@ -609,6 +638,9 @@ struct Config {
         double compose_lm_weight_hant = 0.3;
         int compose_beam = 8;
         int compose_sentences = 8;
+        // Issue #96: such a model also writes sentences while an aux code is typed after the pinyin, their last
+        // character one with that code. Not in Settings: a way to turn it off.
+        bool compose_in_aux = true;
     };
     LayaConfig laya;
     int laya_candidate_count() const {
@@ -666,7 +698,7 @@ struct Config {
         bool aux_code_show = false;    // a single character's code after it in the list
         // Issue #93 (docs/aux-code.md), shuangpin only. aux_direct: an odd key count also reads
         // as the code and one aux letter at the end (vfj = zhen + j); its best candidates go in after
-        // the first. aux_gather_key ("/" or "`", never aux_code_key): typed after two aux
+        // the first. aux_gather_key ("/", "`" or ",", never aux_code_key): typed after two aux
         // letters it reads them as the last syllable's code (Xiaohe shape vfjb/). Off by default.
         bool aux_direct = false;
         std::string aux_gather_key = "/";
@@ -678,6 +710,15 @@ struct Config {
         // Not that reading past this many keys (0: no limit; not in Settings): on long input it rarely
         // ends within its time and rarely changes the page.
         int aux_direct_max_keys = 15;
+        // Issue #96 (direct_aux.h), only with aux_code and aux_direct on: shuangpin input also reads with an
+        // aux letter after any syllable, not only the last (vfjxm = vf + j, xm); its best candidates take
+        // the same places after the first. Off by default.
+        bool aux_direct_sentence = false;
+        // Up to how many keys (not in Settings): with one such letter (an odd number of keys, 3-64); with
+        // two, each after another syllable (an even number, 0-64; 0: two are never read). Two have many
+        // more places to stand, so they stop earlier.
+        int aux_sentence_max_keys = 25;
+        int aux_sentence_two_max_keys = 16;
         // Issue #57: long pinyin's pages after the first list the input's parts (words, the first
         // syllable's characters, the first sentence without its last word); not in Settings.
         bool later_page_segments = true;
@@ -686,6 +727,10 @@ struct Config {
         // Microsoft Pinyin's code while Zhiyi is active (tsf/src/host_compatibility/). Not in
         // Settings.
         bool source2_ime_fix = true;
+        // How long the TSF side waits for the server's answer to one request (200-10000 ms) before it
+        // takes a new session and types the composition's keys again. The program waits with it, so
+        // not much longer. Not in Settings.
+        int server_reply_timeout_ms = 2000;
     };
     AdvancedConfig advanced;
 

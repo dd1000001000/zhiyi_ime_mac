@@ -4,8 +4,8 @@
 // my_words_file_text, my_words_boxes; web_api_lists.cc my.export, my.import, my.importConfirm).
 // The file is in the Add words box's format: a word a line, a Chinese word followed by its pinyin,
 // an English word or phrase; lines starting with # are left out. Export writes UTF-8 without a BOM
-// and CRLF line ends; import also reads UTF-16 (by its BOM) and GBK, as Notepad and older Chinese
-// programs save it.
+// and CRLF line ends; import reads every encoding ImportText does (UTF-16, GB18030, Big5), as Notepad
+// and older Chinese programs save it.
 
 import Foundation
 
@@ -34,34 +34,9 @@ enum MyWordsFile {
         return out
     }
 
-    /// The file's text as the box takes it (`MyWordOps.boxText`): UTF-16 little or big endian by
-    /// its BOM; else UTF-8 (a BOM dropped); else, when that is not valid UTF-8, GBK (GB 18030, which
-    /// contains it), as the engine reads an imported word list.
+    /// The file's text as the box takes it (`MyWordOps.boxText`), in any encoding of ImportText.
     static func text(of bytes: Data) -> String {
-        let all = [UInt8](bytes)
-        var text: String
-        if all.count >= 2 && (all[0] == 0xFF && all[1] == 0xFE || all[0] == 0xFE && all[1] == 0xFF) {
-            let little = all[0] == 0xFF
-            var units: [UInt16] = []
-            units.reserveCapacity(all.count / 2)
-            var index = 2
-            while index + 1 < all.count {
-                let a = UInt16(all[index]), b = UInt16(all[index + 1])
-                units.append(little ? a | b << 8 : a << 8 | b)
-                index += 2
-            }
-            text = String(decoding: units, as: UTF16.self)
-        } else {
-            let body = all.starts(with: [0xEF, 0xBB, 0xBF]) ? Array(all.dropFirst(3)) : all
-            if let utf8 = String(validatingUTF8Bytes: body) {
-                text = utf8
-            } else {
-                let gbk = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(
-                    CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
-                text = String(data: Data(body), encoding: gbk) ?? String(decoding: body, as: UTF8.self)
-            }
-        }
-        return MyWordOps.boxText(text)
+        MyWordOps.boxText(String(decoding: ImportText.decode([UInt8](bytes)).bytes, as: UTF8.self))
     }
 
     /// The word lines of `text` in boxes Add takes (at most `MyWordOps.maxLines` lines and
@@ -91,21 +66,5 @@ enum MyWordsFile {
         }
         if lines > 0 { boxes.append(box) }
         return (boxes, tooLong)
-    }
-}
-
-private extension String {
-    /// The text of `bytes` when they are valid UTF-8, else nil.
-    init?(validatingUTF8Bytes bytes: [UInt8]) {
-        var iterator = bytes.makeIterator()
-        var decoder = UTF8()
-        var scalars = String.UnicodeScalarView()
-        while true {
-            switch decoder.decode(&iterator) {
-            case let .scalarValue(scalar): scalars.append(scalar)
-            case .emptyInput: self = String(scalars); return
-            case .error: return nil
-            }
-        }
     }
 }

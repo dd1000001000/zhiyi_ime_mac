@@ -10,6 +10,9 @@
 
 #include <cstddef>
 #include <string>
+#include <vector>
+
+#include <cxxime/scheme_package.h>
 
 namespace cxxime {
 namespace settings {
@@ -18,6 +21,8 @@ namespace aux_data {
 // The combo items of advanced.aux_code_key and _match, in combo order; the first is the default
 // (config.h). The scheme is a dropdown by id (scheme_choices.h, F8).
 inline constexpr const char* kKeyValues[] = {"`", "/"};
+// The items of aux_gather_key (issue #93; "," #97): the lead key in use is left out of the list.
+inline constexpr const char* kGatherKeyValues[] = {"`", "/", ","};
 inline constexpr const char* kMatchValues[] = {"last", "any"};
 
 // The item of `value` (0, the default, for anything else).
@@ -35,11 +40,13 @@ const char* value_at(const char* const (&values)[N], int index) {
     return index >= 0 && index < static_cast<int>(N) ? values[index] : values[0];
 }
 
-// The user's tables in `directory`: aux_user.tsv and aux_user.<scheme>.tsv together.
+// The user's tables in `directory`: aux_user.tsv and aux_user.<scheme>.tsv together, read as the
+// engine reads them (scheme_chars.h).
 struct UserTables {
     bool present = false;      // at least one of them is there
     std::size_t chars = 0;     // lines read
     std::size_t skipped = 0;   // lines that did not parse
+    std::vector<SchemeIssue> problems;  // a file that cannot be read (not UTF-8), why lines were skipped
 };
 UserTables read_user_tables(const std::string& directory);
 

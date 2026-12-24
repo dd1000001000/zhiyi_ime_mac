@@ -1,72 +1,82 @@
-# Model plugins (macOS)
+# Model plugins
 
-[中文](model-plugins.md)
+**English** | [中文](model-plugins.md)
 
-This page describes the macOS version. The protocol and `plugin.json` are those of the Windows version; importing, confirming, running and the security limits are described as they are on macOS.
+A plugin is a **separate program** started by the Zhiyi input method; it can take the place of the model that
+comes with Zhiyi. It can do five things and declares which:
 
-A plugin is a **separate program** started by the Zhiyi input method to
-suggest **next words** (`next`), to **reorder candidate words** (`rank`) or to **score, or write, whole
-sentences** (`compose`), and also to **translate** candidates in learning mode (`translate`) or **recognize speech** (`voice`; the
-protocol of these two is in section 7 of the SDK's `protocol.en.md`). It exchanges JSON-RPC 2.0
-messages with the input method over standard input and output, so any language will do. Off by default;
-the protocol is version 0 and may change incompatibly.
+| Capability | What it does |
+|---|---|
+| `rank` (word choice) | orders candidate words and English word completions |
+| `compose` (sentences) | scores the whole sentences for long pinyin, or writes them |
+| `next` (next words) | suggests what you may type after a committed word |
+| `translate` (translation) | gives the glosses the language packs lack in learning mode |
+| `voice` (voice) | recognizes the recording of voice input |
 
-SDK, examples and a checking tool: <https://github.com/dd1000001000/zhiyi_ime_SDKs>.
+It exchanges JSON-RPC 2.0 messages with the input method over standard input and output, so any language will
+do. No plugin is used by default. The protocol is version 0 and may change incompatibly. The protocol and
+`plugin.json` are those of the Windows version; one package can serve both systems (see `command_macos`).
 
-> **Read this first.** A plugin receives the pinyin and candidate lists typed with it, and the text
-> before the caret (see [privacy.en.md](privacy.en.md)). It is a program running with your account's
-> rights: it may use the network and read and write files. Zhiyi does not review third-party plugins
-> and cannot promise anything for them. A plugin is **not sandboxed**: read "Confirming" and "Security limits" below first.
+SDK, examples and a checking tool: <https://github.com/dd1000001000/zhiyi_ime_SDKs>. The protocol of `translate`
+and `voice` is in section 7 of the SDK's `protocol.en.md`.
 
-## Installing, choosing and updating
+> **Read this first.** A plugin receives the code, pinyin and candidates typed with it and the text before the
+> caret; a voice plugin receives the microphone recording (see [privacy](privacy.en.md)). It runs with your
+> account's rights and is **not sandboxed**: it may use the network and read and write files. Zhiyi does not
+> review third-party plugins and cannot promise anything for them. Read [Confirming](#confirming) and
+> [Security limits](#security-limits) first.
 
-"Settings > Models" has one drop-down list for each of the three scenarios (word choice, sentence
-composition, next words) and an "Installed models" list below. **The first entry is always "Zhiyi built-in"**:
-the model that comes with Zhiyi. It is chosen the same way as a plugin, but it is installed with the input
-method, starts no other program, needs no confirmation, and cannot be deleted or renamed. With "Zhiyi
-built-in" in all three scenarios, no plugin runs.
+## Using plugins
 
-**The Translation and Voice rows** (since 2026-12-10) only choose which model is used: their lists hold the
-downloaded built-in models (the Zhiyi translator V5; SenseVoice-Small and Qwen3-ASR-0.6B) and the plugins that
-declare `translate` / `voice`; there is no "Not used". The switches, the built-in models' downloads and how they
-run are on the Learning page (translation) and the Voice input page (voice; recognition language, numbers and the
-voice key). While a feature is off, its chosen plugin is kept in `plugins.translate_paused` / `plugins.voice_paused`:
-the IME does not read these, so the plugin is not started and receives nothing; turning the switch on moves it back
-to `plugins.translate` / `plugins.voice`. A plugin that is gone or unusable is still shown in the row, marked
-"(missing)", with a "Fix" button that switches to a downloaded built-in model, or turns the feature off when there is
-none (saved at once); it never switches to another plugin. A voice plugin needs a second confirmation after the first one ("Confirm voice": the recording
-goes to the plugin; the dialog names its mode and whether it is `cloud`); until then the installed list says it needs the voice confirmation. A
-recognition language the plugin's `voice.languages` lacks is sent as `auto` when listed, otherwise the voice
-bar says "The plugin does not support this language". A translation plugin's targets come from its
-`translate.targets`.
+Everything is on Settings > Models; changes apply at once.
 
-**The three scenarios are independent, and a plugin replaces the built-in model.** Each scenario uses either "Zhiyi built-in" or one plugin, in
-any combination. **A scenario with a plugin is left entirely to the plugin and no longer goes through the built-in model**: no built-in scoring,
-and no switch to the built-in model when the plugin fails. When the plugin gives no answer (not confirmed, crashed, timed out, empty or an error,
-a private box), word choice and sentence composition keep the **default order** (dictionary / frequency, as with the recommendation model off) and
-next words show **nothing**. The built-in model works only for the scenarios that still say "Zhiyi built-in"; with all three on plugins it does not
-run and uses no memory. English word completion belongs to word choice: with a word-choice plugin, that plugin orders it (a `rank` request with `scheme` `"english"`, see "English word completion" below); when it cannot answer the words stay in frequency order and the built-in model is never used instead.
-
-1. Click "Import…" and choose the plugin's .zip file (with `plugin.json` directly at the top level of the zip). The plugin is put
-   at `~/Library/Application Support/ZhiyiIME/plugins/<id>/` (after moving the data folder, `<chosen folder>/ZhiyiIME/plugins/<id>/`).
-   The `<id>` comes from the zip file name: lower-case letters, digits, `.`, `_` and `-`, starting with a
-   letter or digit, 64 characters at most. Importing only checks and copies files; nothing is run. `__pycache__` folders,
-   `.DS_Store` and `._*` files are not installed (a confirmation does not cover them). You can also put the folder there
+1. **Import**: click "Import…" and choose the plugin's .zip file (with `plugin.json` at the top level of the zip).
+   Importing only checks and copies files; nothing is run. You can also put a folder into the plugins folder
    yourself ("Open plugins folder") and click "Reload".
-2. Choose the plugin in the drop-down list of a scenario (only plugins whose manifest offers that function
-   are listed). **The first time you choose it, the input method shows a confirmation window** (see "Confirming" below).
-   Changes apply at once; there is no "Apply" button.
-3. **Update**: import a .zip with the same id again. You are asked "Replace (update) / Save under a
-   new name / Cancel". "Replace" sends the old folder to the Trash, and the scenarios that used the
-   plugin keep using the new version without choosing again. You are asked to confirm again when any
-   file differs from what you confirmed.
-4. **Delete**: select the plugin in the list and click "Delete"; the scenarios that used it go back to
-   "Zhiyi built-in", the plugin stops, and its folder and data folder go to the Trash.
-5. **Data folder**: select the plugin in the list and click "Open plugin data folder" to open
-   `~/Library/Application Support/ZhiyiIME/local/plugin-data/<id>/`. The plugin's log `plugin.log` and what the plugin saves are
-   there; it is not part of the plugin package, so changing files there needs no new confirmation.
-6. **Details**: select a plugin and click "Details" to see the command that starts it, its folder, the number and size of
-   its files, its code signature and whether it is confirmed.
+2. **Choose**: under "Which model to use" pick the plugin for an item (only plugins that declare it are listed). The
+   first time, the input method shows a [confirmation window](#confirming). For voice you confirm once more
+   ("Confirm voice"), agreeing that it gets the recording.
+3. **Update**: import a .zip of the same name again and choose "Replace (update)". The old folder goes to the
+   Trash, and what used the plugin keeps using it; you are asked to confirm again when files changed. "Save under a
+   new name" keeps both.
+4. **Delete**: select it and click "Delete". What used it goes back to "Zhiyi built-in" (translation and voice to
+   a downloaded built-in model, or off when there is none), the plugin stops, and its folder and data folder go to
+   the Trash.
+5. **Look**: "Details" shows the command, the working folder, the number and size of the files, the code signature
+   and whether it is confirmed. "Open plugin data folder" holds its log `plugin.log` and what it saved.
+
+### Word choice, sentences, next words
+
+The three are independent: each uses "Zhiyi built-in" or one plugin, in any combination. "Zhiyi built-in" is
+installed with the input method, starts no other program, needs no confirmation and cannot be deleted or renamed.
+
+**What has a plugin is left entirely to the plugin.** When it gives no answer (not confirmed, crashed, timed out,
+empty or an error) the built-in model is not used instead: words and sentences keep the default order (dictionary
+and frequency), and no next words are shown. With plugins for all three the built-in model normally does not run.
+**Word choice and sentences for Jyutping never use a plugin**: the built-in model orders them even when one is chosen.
+
+The switches for word choice, sentences and next words on the General page hold for plugins too: with one off, its
+plugin is not called.
+
+### Translation and voice
+
+These rows only choose the model: a downloaded built-in one, or a plugin that declares `translate` / `voice`. The
+switches and the downloads are on the Learning page and the Voice input page.
+
+- While the feature is off, the chosen plugin is not started and receives nothing.
+- When the plugin is gone or unusable the row says "(missing)". "Fix" switches to a downloaded built-in model, or
+  turns the feature off when there is none; it never switches to another plugin.
+- A recognition language the voice plugin lacks becomes "automatic"; when it lacks that too, the voice bar says the
+  plugin does not support the language. More in [voice input](voice-input.md#语音插件) (in Chinese).
+- Which languages a translation plugin can translate into is declared by the plugin.
+
+### Folders
+
+Plugins are in `~/Library/Application Support/ZhiyiIME/plugins/<id>/`, their data folders in
+`~/Library/Application Support/ZhiyiIME/local/plugin-data/<id>/` (after changing the data location, both in the
+`ZhiyiIME` folder there). `<id>` comes from the zip file's name: lower-case letters, digits, `.`, `_` and `-`,
+starting with a letter or digit, 64 characters at most. `__pycache__` folders, `.DS_Store` and `._*` files are not
+installed.
 
 ## Confirming
 
@@ -92,7 +102,10 @@ shows as unusable and cannot be confirmed. Zhiyi reads the whole folder before e
 big model makes the start take a little longer; a plugin never confirmed is not read but shown as needing
 confirmation), not while it runs: a folder changed while the plugin runs
 keeps it running, and the next reload or IME restart asks for the confirmation again.
-Consent withdrawn while the plugin runs (the consent file changed, or the confirmed program gone, say): it keeps running until the next reload ("Reload", a change of the plugin settings, the IME restarting), and Settings says the consent was withdrawn and it stops at the next reload; it is not started again until it is confirmed again.
+
+When the confirmation stops holding while the plugin runs (the consent file changed, or the confirmed program is gone,
+say), it keeps running until the next reload ("Reload", a change of the plugin settings, the input method restarting),
+and the Models page says so; after that it is not started until confirmed again.
 
 ## Security limits
 
@@ -126,6 +139,7 @@ Consent withdrawn while the plugin runs (the consent file changed, or the confir
   "version": "0.1.0",
   "description": "optional",
   "command": ["python", "main.py"],
+  "command_macos": ["python3", "main.py"],
   "capabilities": ["next", "rank", "compose"],
   "generate": false,
   "env": {"MY_MODEL": "model.gguf"}
@@ -139,9 +153,9 @@ Consent withdrawn while the plugin runs (the consent file changed, or the confir
 | `description` | optional (2048 bytes at most) |
 | `command` | required array of strings (64 at most); the first is a program or an interpreter |
 | `command_macos` | optional, written like `command`; replaces it on macOS, so one package can serve both systems |
-| `capabilities` | required: one or more of `"next"`, `"rank"`, `"compose"`, `"translate"` (glosses) and `"voice"` (speech recognition; it needs `"voice": {"mode": "final"}` or `"stream"` too). This version runs `"translate"` and `"voice"` of both modes (`"final"` recognizes the whole recording when you stop; `"stream"` recognizes while you speak, its text so far shown on the voice bar); both can be chosen in the Voice row. A name it does not know makes the manifest invalid. The protocol is in section 7 of the SDK's `protocol.en.md` |
+| `capabilities` | required: one or more of `"next"`, `"rank"`, `"compose"`, `"translate"` (glosses) and `"voice"` (speech recognition; it needs `"voice": {"mode": "final"}` or `"stream"` too). `"final"` recognizes the whole recording when you stop, `"stream"` while you speak. An unknown name makes the manifest invalid |
 | `generate` | optional boolean, default `false`. `true`: I write whole sentences for composition (`sentences` in my answer): ask me even when the composer made only one sentence |
-| `combine` | retired, new plugins do not write it. `"replace"` (default) or `"add"`. **Since v2 `add` is treated as `replace`**: the built-in model does not run for a scenario a plugin serves, so there are no built-in scores to add; the field is still accepted but has no effect |
+| `combine` | retired, new plugins do not write it. `"replace"` and `"add"` are accepted and have no effect |
 | `env` | optional environment variables to add or override |
 
 The file is UTF-8, 64 KB at most.
@@ -154,8 +168,8 @@ The file is UTF-8, 64 KB at most.
   `/sbin`, `/opt/homebrew/bin`, `/usr/local/bin` (not the plugin's folder, and not the `PATH` of your terminal).
   Without the Xcode command line tools `/usr/bin/python3` is skipped.
 
-A plugin whose command line and environment are too long to be shown whole in the dialog (over 2000
-characters) cannot be confirmed; its `plugin.json` is refused when it is read ("too long to show whole").
+A plugin whose command line and environment are too long to be shown whole in the confirmation window (over 2000
+characters) cannot be used; its `plugin.json` is refused when it is read ("too long to show whole").
 
 ## How it runs
 
@@ -187,12 +201,12 @@ most one request per capability is with the plugin at a time; answers with a sta
 ### initialize
 
 ```json
-{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":0,"client":{"name":"zhiyi","version":"1.8.0"},"capabilities":["rank"],"data_dir":"/Users/me/Library/Application Support/ZhiyiIME/local/plugin-data/my-model"}}
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":0,"client":{"name":"zhiyi","version":"1.9.3"},"capabilities":["rank"],"data_dir":"/Users/me/Library/Application Support/ZhiyiIME/local/plugin-data/my-model"}}
 {"jsonrpc":"2.0","id":1,"result":{"protocol":0}}
 ```
 
 `capabilities` is what the user lets this plugin do (offered by the manifest and chosen in Settings).
-`data_dir` is a folder the plugin may write in (missing with older versions). An `error`, a `protocol`
+`data_dir` is a folder the plugin may write in. An `error`, a `protocol`
 other than 0, or an answer that is not valid UTF-8 is a failed start.
 
 ### next (next words)
@@ -214,12 +228,13 @@ Called after a word is committed.
 - With a next-words plugin chosen, **all** words come from it; there are no built-in next words. An empty list, a `null` or malformed
   `result`, an error, a timeout or a plugin that is not up yet all mean no next words this time: the built-in model is **not** used instead.
   Next words wait for the plugin's answer and none are shown meanwhile, so answer quickly.
-- The next-words switch on the General page applies to plugins too.
+- Not called while "Show next words" is off on the General page. For Traditional Chinese `lang` is `"zh"` too.
 
 ### rank (word choice)
 
-The **words** on the first page of pinyin (full, shuangpin) and Wubi candidates, and the word completions of English typing
-(`scheme` `"english"`, below); not called
+The **words** on the first page of candidates of pinyin (full, shuangpin, zhuyin) and shape tables (Wubi, Cangjie, Array,
+imported ones), and the word completions of English typing (`scheme` `"english"`, below). Not called for Jyutping, nor for the
+temporary pinyin of a table; not called
 with fewer than two words to compare, nor when the first candidate covering the whole code is a
 composed sentence (that is `compose`'s job). Word choice only **reorders** dictionary words; it never makes new ones.
 
@@ -229,20 +244,20 @@ composed sentence (that is `compose`'s job). Word choice only **reorders** dicti
 {"jsonrpc":"2.0","id":3,"result":{"scores":[-3.1,-0.2,null]}}
 ```
 
-- `scheme` is `"pinyin"`, `"wubi"` or `"english"`; `input` is the typed code (the typed letters for `english`); `pinyin` is the full pinyin of the
-  first candidate covering the whole code (syllables separated by `'`; empty for Wubi; absent for `english`).
+- `scheme` is `"pinyin"` (full, shuangpin, zhuyin), `"wubi"` (every shape table) or `"english"`; `input` is the typed code (the typed letters for `english`); `pinyin` is the full pinyin of the
+  first candidate covering the whole code (syllables separated by `'`; empty for tables; absent for `english`).
 - `context` is at most the "Context" of the Word choice row (`context.rank`, 0–1024, 128 by default; for `compose` the
   Sentences row's `context.compose`) characters, whatever the built-in model's window; unlike for next words, its line breaks may be `\r\n` or `\r`.
 - `candidates` are those covering the whole code (up to two pages by default), without pinned words, in the **default order** (dictionary /
   frequency), not an order made by the built-in model;
-  `kind` is `"word"` (a dictionary word; composed sentences go to `compose`, but older versions sent
-  `"sentence"` here too, so tolerate it).
+  `kind` is `"word"` (a dictionary word; tolerate other values, for later versions).
 - `scores` has one entry per candidate, higher is better (logits or ln p); `null` means no opinion on
   that candidate. A `null` `result`, or a wrong length or type, means no opinion at all. **Only a
   candidate with a score can go first**; to keep the default order answer `"result": null`.
 - The scored candidate with the highest score goes first (with General > "Put the pick" set to Second, it goes second when it is not the default first candidate, which stays first; `laya.promote_position`).
-- Only the winner moves; the others keep their order, and ties keep the order they had. With "full
-  pinyin first" on and candidates spelling the input in full, only those can win.
+- Only the winner moves; the others keep their order, and ties keep the order they had. When the pinyin of some
+  candidates matches the input in full, only those can win in these cases: "Only lift exact pinyin matches to the top" is on (General page), Traditional
+  Chinese is typed, or only two keys of shuangpin are typed.
 - The default order is shown at once and refreshed when the plugin answers. If you typed on, paged
   or moved the highlight meanwhile, the answer is not used; Space always commits the first candidate
   that is shown. Without an answer the default order stays; the built-in model's order is not put in its place.
@@ -271,10 +286,10 @@ same `rank` method (the manifest needs nothing extra for it):
 
 ### compose (sentence composition)
 
-For **pinyin** input only: when a long run of pinyin is typed and the first candidate covering the whole code is a sentence built by the
+For **pinyin** input only (full, shuangpin, zhuyin; not Jyutping): when a long run of pinyin is typed and the first candidate covering the whole code is a sentence built by the
 default composer (not a dictionary word), the pinyin has to become whole sentences. With a compose plugin chosen, **the plugin does that** and the built-in model does not take
 part. It can **choose** (score the few whole sentences the default composer builds) or **write** (write sentences itself; Zhiyi checks
-that they read as the typed pinyin before showing them), and may do both. A plugin that only scores keeps working unchanged.
+that they read as the typed pinyin before showing them), and may do both.
 
 ```json
 {"jsonrpc":"2.0","id":4,"method":"compose","params":{"scheme":"pinyin","input":"jintiantianqihenhao","pinyin":"jin'tian'tian'qi'hen'hao","context":"周末出门前看了看窗外，",
@@ -284,7 +299,7 @@ that they read as the typed pinyin before showing them), and may do both. A plug
 
 - When it is called: on the first pinyin page, when the first candidate covering the whole code is a
   composed sentence and there are at least 2 such sentences; a plugin whose manifest says `"generate": true` is asked with just one too.
-  Not when the composer made no sentence, nor for Wubi, English or U / V mode, nor when that first candidate is a word, so on one page
+  Not when the composer made no sentence, nor for shape tables, English or U / V mode, nor when that first candidate is a word, so on one page
   either word choice or composition is asked, never both.
 - `candidates` are the **hints**: 1 to 16 whole sentences of the default composer (no model, frequency based; 2 to 16 for a plugin
   without `generate`), each at most 256 UTF-16 units; `input` is at most 128 bytes. Beyond that nothing is sent. The other fields are as
@@ -295,7 +310,7 @@ that they read as the typed pinyin before showing them), and may do both. A plug
   the last unfinished syllable may be completed; fuzzy pinyin counts when on; `huar` may be written 花儿) and
   drops what does not, without showing it or reporting an error. Repeats of a hint or of another candidate are merged or dropped; at most
   `16 - number of hints` are added to the page. Once the hints and your sentences are ordered by score, **up to three sentences per reading stay
-  in front**, up to five in total. Learned and pinned entries keep their places. The rest move to the end of the list. Give the best answer the highest score and list it first.
+  in front**, up to five in total (`engine.shown_sentences` changes the total). Learned and pinned entries keep their places. The rest move to the end of the list. Give the best answer the highest score and list it first.
 - `scores` and `sentences` share one scale: the sum of the characters' log-probabilities (not length-normalised). With nothing usable in
   either, there is no opinion.
 - The hints and the written sentences are put in the order of their scores, highest first, and the first is marked as recommended; hints
@@ -313,11 +328,11 @@ not asked again until "Reload". The text of an error is not recorded.
 ## When a plugin is not called
 
 - in password fields and while "secure keyboard entry" is on (keys do not reach the engine, nothing is sent);
-- in terminal programs (Terminal, iTerm2, kitty, WezTerm, Alacritty, Ghostty, Warp, Hyper and the like) and in text boxes whose program cannot be told. A terminal built into an editor is not recognised, and plugins work there as usual;
-- symbol input, U / V mode and the English candidates mixed into Chinese typing (English word completion is sent to a word-choice plugin only, see above);
+- in terminal programs (Terminal, iTerm2, kitty, WezTerm, Alacritty, Ghostty, Warp, Hyper, Tabby, Rio, Wave, Termius) and in text boxes whose program cannot be told. A terminal built into an editor is not recognised, and plugins work there as usual;
+- word choice and sentences for Jyutping (the built-in model stays), the temporary pinyin of a table, symbol input, U / V mode and the English candidates mixed into Chinese typing (English word completion is sent to a word-choice plugin only, see above);
 - while it needs confirmation, cannot be used or is turned off after failures.
 
-In those cases a scenario with a plugin **does not switch to the built-in model**: word choice and sentence composition stay in the default
+Except for Jyutping, what has a plugin **does not switch to the built-in model** in those cases: word choice and sentence composition stay in the default
 order, and no next words are shown.
 
 **A browser's private window is not recognised**: plugins are called there as in any other box and

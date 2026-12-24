@@ -58,6 +58,13 @@ if(CXXIME_BUILD_TESTS)
     add_test(NAME mac_core_problem_log_test COMMAND mac_core_problem_log_test)
     set_tests_properties(mac_core_problem_log_test PROPERTIES TIMEOUT 60)
 
+    # The aux-code tables, one for each scheme in use, read on the service's own thread. No
+    # dictionaries.
+    add_executable(mac_core_aux_code_service_test tests/aux_code_service_test.cc)
+    target_link_libraries(mac_core_aux_code_service_test PRIVATE cxxime-mac-core)
+    add_test(NAME mac_core_aux_code_service_test COMMAND mac_core_aux_code_service_test)
+    set_tests_properties(mac_core_aux_code_service_test PROPERTIES TIMEOUT 120)
+
     # Everything the session libraries need is in the libraries: every object of each is linked
     # into one executable, so that an unresolved symbol stops the build.
     add_executable(mac_core_link_check tests/link_check.cc)
@@ -187,6 +194,43 @@ if(CXXIME_BUILD_TESTS)
     target_compile_options(mac_core_engine_features_test PRIVATE ${ZHIYI_W2_WARNINGS})
     add_test(NAME mac_core_engine_features_test COMMAND mac_core_engine_features_test)
     set_tests_properties(mac_core_engine_features_test PROPERTIES
+        FIXTURES_REQUIRED mac_core_data
+        ENVIRONMENT "ZHIYI_TEST_DATA_DIR=${ZHIYI_TEST_DATA_DIR}"
+        TIMEOUT 900
+        SKIP_RETURN_CODE 77)
+
+    # Windows 1.9.3's typing through the dispatch: aux codes inside the input, one character corrected,
+    # tab_key "lock", Space without candidates, phrases that end in the gather key.
+    add_executable(mac_core_typing_codes_test tests/typing_codes_test.cc)
+    target_link_libraries(mac_core_typing_codes_test PRIVATE cxxime-mac-core)
+    target_compile_options(mac_core_typing_codes_test PRIVATE ${ZHIYI_W2_WARNINGS})
+    add_test(NAME mac_core_typing_codes_test COMMAND mac_core_typing_codes_test)
+    set_tests_properties(mac_core_typing_codes_test PROPERTIES
+        FIXTURES_REQUIRED mac_core_data
+        ENVIRONMENT "ZHIYI_TEST_DATA_DIR=${ZHIYI_TEST_DATA_DIR}"
+        TIMEOUT 900
+        SKIP_RETURN_CODE 77)
+
+    # Rime import_tables, word lists in other encodings typed after their import, a table with more than
+    # 31 code keys, fuzzy pinyin at a second start.
+    add_executable(mac_core_imports_test tests/imports_test.cc)
+    target_link_libraries(mac_core_imports_test PRIVATE cxxime-mac-core)
+    target_compile_options(mac_core_imports_test PRIVATE ${ZHIYI_W2_WARNINGS})
+    add_test(NAME mac_core_imports_test COMMAND mac_core_imports_test)
+    set_tests_properties(mac_core_imports_test PROPERTIES
+        FIXTURES_REQUIRED mac_core_data
+        ENVIRONMENT "ZHIYI_TEST_DATA_DIR=${ZHIYI_TEST_DATA_DIR}"
+        TIMEOUT 900
+        SKIP_RETURN_CODE 77)
+
+    # Four fixes of Windows 1.9.3: zhuyin's tones, a Traditional table's temporary pinyin, default.json
+    # changed by hand, the red heart. ZHIYI_TEST_HANT_TABLES_DIR (an app's data folder with the Traditional
+    # tables) adds the built-in tables.
+    add_executable(mac_core_fixes_193_test tests/fixes_193_test.cc)
+    target_link_libraries(mac_core_fixes_193_test PRIVATE cxxime-mac-core)
+    target_compile_options(mac_core_fixes_193_test PRIVATE ${ZHIYI_W2_WARNINGS})
+    add_test(NAME mac_core_fixes_193_test COMMAND mac_core_fixes_193_test)
+    set_tests_properties(mac_core_fixes_193_test PROPERTIES
         FIXTURES_REQUIRED mac_core_data
         ENVIRONMENT "ZHIYI_TEST_DATA_DIR=${ZHIYI_TEST_DATA_DIR}"
         TIMEOUT 900

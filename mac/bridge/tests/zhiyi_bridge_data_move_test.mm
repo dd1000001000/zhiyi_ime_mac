@@ -4,7 +4,7 @@
 // and the real control socket: the pointer of a channel and its fallback, every refusal of a
 // target, a move in each mode (copy, use the data that is there, replace it), back to the default,
 // failures (in the middle of the copy, the switch, a new folder that does not start) that must
-// leave the old data in use, -stop during a move, a subscriber that sees the input method come
+// leave the old data in use, the user's own files in either folder (they stay), -stop during a move, a subscriber that sees the input method come
 // back, and typing from the new folder. Needs the dictionary bundle of mac/core
 // (ZHIYI_TEST_DATA_DIR; exit 77 without it).
 //
@@ -43,6 +43,7 @@
 
 #include <cxxime/control_client.h>
 #include <cxxime/control_protocol.h>
+#include <cxxime/data_files.h>
 #include <cxxime/experience_log.h>
 #include <zhiyi/vk_codes.h>
 
@@ -133,6 +134,10 @@ bool exists(const std::string& path) {
     std::string p = path;
     while (p.size() > 1 && p.back() == '/') p.pop_back();
     return lstat(p.c_str(), &info) == 0;
+}
+
+std::size_t entries_in(const std::string& dir) {
+    return [[NSFileManager defaultManager] contentsOfDirectoryAtPath:ns(dir) error:nil].count;
 }
 
 void remove_all(const std::string& path) {
@@ -732,6 +737,10 @@ void test_every_refusal() {
         refused(linked, "target_not_folder");
         const std::string other = fresh_dir("other-there");
         write_text(other + channel.name + "/notes.txt", "someone's notes");
+        NSDictionary* fine = check_folder(channel.socket, other);  // they stay there: no obstacle
+        CHECK(fine && flag(fine, @"ok") && !flag(fine, @"existing"));
+        // But not under a name the data needs.
+        write_text(other + channel.name + "/logs", "a file");
         refused(other, "target_not_empty");
     }
     // Not writable: the chosen folder, or <chosen>/<name> that exists.
@@ -848,15 +857,15 @@ void test_move_copy_and_back() {
     // Data of all kinds.
     CHECK(!type_picks(channel.service).empty());
     write_text(channel.fallback + "phrases/phrases.ini", "[phrases]\n");
-    write_text(channel.fallback + "deep/er/still.txt", "deep");
+    write_text(channel.fallback + "plugins/deep/er/still.txt", "deep");
     {
         std::vector<char> big(3 * 1024 * 1024 + 17);
         for (std::size_t i = 0; i < big.size(); ++i) big[i] = static_cast<char>((i * 131) % 251);
         [[NSData dataWithBytes:big.data() length:big.size()]
-            writeToFile:ns(channel.fallback + "deep/big.bin") atomically:NO];
-        chmod((channel.fallback + "deep/big.bin").c_str(), 0640);
+            writeToFile:ns(channel.fallback + "plugins/deep/big.bin") atomically:NO];
+        chmod((channel.fallback + "plugins/deep/big.bin").c_str(), 0640);
     }
-    symlink("phrases/phrases.ini", (channel.fallback + "phrases-link").c_str());
+    symlink("phrases.ini", (channel.fallback + "phrases/link").c_str());
     ZYBSession* old_session = [channel.service createSessionWithCapabilities:kMacCapabilities];
     CHECK(old_session != nil);
 
@@ -888,7 +897,7 @@ void test_move_copy_and_back() {
     if (watch.joined() != "stopped copy_file copied started deleted") std::printf("  steps: %s\n", watch.joined().c_str());
     // Copied exactly what the old core left.
     CHECK(!watch.old_tree.empty());
-    CHECK(watch.old_tree.count("deep/big.bin") == 1 && watch.old_tree.count("phrases-link") == 1 &&
+    CHECK(watch.old_tree.count("plugins/deep/big.bin") == 1 && watch.old_tree.count("phrases/link") == 1 &&
           watch.old_tree.count("learning_pinyin.tsv") == 1);
     CHECK(same_tree(watch.old_tree, watch.copied_tree));
     // The switch, the new core, the old folder gone.
@@ -997,7 +1006,8 @@ void test_move_replace() {
     const std::string chosen = fresh_dir("replace");
     const std::string target = dm::real_dir(chosen) + channel.name + "/";
     write_text(target + "default.json", "{\"engine\":{\"page_size\":4}}");
-    write_text(target + "only-there.txt", "old");
+    write_text(target + "skins/only-there/skin.json", "old");
+    write_text(target + "notes.txt", "the user's");
     MoveWatch watch;
     watch.from = channel.fallback;
     watch.to = target;
@@ -1006,8 +1016,10 @@ void test_move_replace() {
     CHECK(answer && flag(answer, @"accepted"));
     NSDictionary* done = wait_move(channel.socket, number(answer, @"move_id"));
     CHECK(done && text_of(done[@"last_move"], @"state") == "done");
-    CHECK(same_tree(watch.old_tree, watch.copied_tree));  // only the current data, nothing of the old
-    CHECK(!exists(target + "only-there.txt"));
+    // Only the current data, nothing of the old, and the user's own file.
+    CHECK(watch.copied_tree.erase("notes.txt") == 1);
+    CHECK(same_tree(watch.old_tree, watch.copied_tree));
+    CHECK(!exists(target + "skins") && read_text(target + "notes.txt") == "the user's");
     CHECK(read_text(target + "default.json") == "{\"laya\":{\"rank\":false,\"compose\":false,\"next_words\":false}}");
     CHECK(channel.current() == target && !exists(channel.fallback));
     // No aside folder left next to it.
@@ -1023,9 +1035,9 @@ void test_failures_restore() {
     dm::set_test_hooks(base_hooks());
     CHECK(channel.start());
     CHECK(!type_picks(channel.service).empty());
-    write_text(channel.fallback + "a/one.txt", "1");
-    write_text(channel.fallback + "a/two.txt", "2");
-    write_text(channel.fallback + "b/three.txt", "3");
+    write_text(channel.fallback + "skins/a/one.txt", "1");
+    write_text(channel.fallback + "skins/a/two.txt", "2");
+    write_text(channel.fallback + "wordlists/three.txt", "3");
 
     // Where the undo of a copy ran: never on the main thread (deleting a big copy takes a while;
     // the input method's main thread draws the candidate window).
@@ -1052,7 +1064,7 @@ void test_failures_restore() {
         CHECK(done && text_of(done[@"last_move"], @"error") == error);
         CHECK(channel.service.isRunning && channel.current() == channel.fallback);
         CHECK(dm::read_pointer(channel.name).empty());
-        CHECK(exists(channel.fallback + "a/two.txt") && read_text(channel.fallback + "b/three.txt") == "3");
+        CHECK(exists(channel.fallback + "skins/a/two.txt") && read_text(channel.fallback + "wordlists/three.txt") == "3");
         CHECK(!type_picks(channel.service).empty());
         return done;
     };
@@ -1085,7 +1097,7 @@ void test_failures_restore() {
         const std::string chosen = fresh_dir("fail-replace");
         write_text(chosen + channel.name + "/default.json", "{\"engine\":{\"page_size\":4}}");
         write_text(chosen + channel.name + "/learning_pinyin.tsv", "theirs\n");
-        write_text(chosen + channel.name + "/x/y.txt", "y");
+        write_text(chosen + channel.name + "/skins/x/y.txt", "y");
         const auto before = tree(chosen);
         dm::TestHooks hooks = base_hooks();
         hooks.fail_after_files = 2;
@@ -1168,18 +1180,18 @@ void test_leftovers_counted() {
     dm::set_test_hooks(base_hooks());
     Channel channel("ZhiyiLeft");
     CHECK(channel.start());
-    write_text(channel.fallback + "stuck/a.txt", "a");
-    write_text(channel.fallback + "stuck/b.txt", "b");
-    chmod((channel.fallback + "stuck").c_str(), 0555);
+    write_text(channel.fallback + "plugins/stuck/a.txt", "a");
+    write_text(channel.fallback + "plugins/stuck/b.txt", "b");
+    chmod((channel.fallback + "plugins/stuck").c_str(), 0555);
     const std::string chosen = fresh_dir("left");
     NSDictionary* answer = move_to(channel.socket, chosen, @"copy");
     NSDictionary* done = wait_move(channel.socket, number(answer, @"move_id"));
     CHECK(done && text_of(done[@"last_move"], @"state") == "done");
     CHECK(number(done[@"last_move"], @"left") == 2);
-    CHECK(exists(channel.fallback + "stuck/a.txt"));
+    CHECK(exists(channel.fallback + "plugins/stuck/a.txt"));
     CHECK(!exists(channel.fallback + "default.json"));
-    CHECK(read_text(dm::real_dir(chosen) + channel.name + "/stuck/b.txt") == "b");
-    chmod((channel.fallback + "stuck").c_str(), 0700);
+    CHECK(read_text(dm::real_dir(chosen) + channel.name + "/plugins/stuck/b.txt") == "b");
+    chmod((channel.fallback + "plugins/stuck").c_str(), 0700);
 }
 
 // -stop while the copy runs: the copy is cancelled and removed, the pointer is not touched, no
@@ -1192,7 +1204,7 @@ void stop_at(const char* at) {
     Channel channel(std::strcmp(at, "copied") == 0 ? "ZhiyiStopCopied" : "ZhiyiStop");
     dm::set_test_hooks(base_hooks());
     CHECK(channel.start());
-    for (int i = 0; i < 6; ++i) write_text(channel.fallback + "f" + std::to_string(i) + ".txt", "data");
+    for (int i = 0; i < 6; ++i) write_text(channel.fallback + "wordlists/f" + std::to_string(i) + ".txt", "data");
     const std::string chosen = fresh_dir("stop");
     std::mutex mutex;
     std::condition_variable event;
@@ -1353,7 +1365,7 @@ void test_stop_while_undoing() {
     const std::string chosen = fresh_dir("stop-undo");
     write_text(chosen + channel.name + "/default.json", "{\"engine\":{\"page_size\":4}}");
     write_text(chosen + channel.name + "/learning_pinyin.tsv", "theirs\n");
-    write_text(chosen + channel.name + "/x/y.txt", "y");
+    write_text(chosen + channel.name + "/skins/x/y.txt", "y");
     const auto before = tree(chosen);
     const std::string copied_settings = dm::real_dir(chosen) + channel.name + "/default.json";
     std::mutex mutex;
@@ -1657,6 +1669,400 @@ void test_stale_config_not_delivered() {
     }
 }
 
+// ---- What is Zhiyi's, and what is the user's (cxxime/data_files.h) ----
+
+void test_data_file_names() {
+    using cxxime::is_data_entry;
+    for (const char* name : {"default.json", "DEFAULT.JSON", "user_pinyin.tsv.tmp", "user_pinyin.tsv.tmp77",
+                             "user_pinyin.tsv.tmp.1234.5", "skin_loading", ".zhiyi-incomplete", ".zhiyi-write-test",
+                             ".zhiyi-write-test-123", "laya-gpu.json"}) {
+        CHECK(is_data_entry(name, false));
+        CHECK(!is_data_entry(name, true));
+    }
+    for (const char* name : {"skins", "Skins", "local-voice", "voice", "voice-qwen3-asr", "plugin-data"}) {
+        CHECK(is_data_entry(name, true) == (std::strcmp(name, "local-voice") != 0));
+        CHECK(!is_data_entry(name, false));
+    }
+    for (const char* name : {"", "default.jso", "default.json.bak", "user_pinyin.tsv.tmp.old", "default.json.tm",
+                             "notes.txt", "local", ".zhiyi-write-test-", ".zhiyi-write-test-1x", ".DS_Store",
+                             "s\xC5\xBFins", "\xE2\x84\xAAins"}) {  // no folding of letters that are not ASCII
+        CHECK(!is_data_entry(name, false) && !is_data_entry(name, true));
+    }
+}
+
+// A plan between two folders made for one test (no service).
+struct Folders {
+    std::string from = fresh_dir("own-from");
+    std::string chosen = fresh_dir("own-to");
+    std::string elsewhere = fresh_dir("own-elsewhere");
+    dm::Plan plan;
+    dm::Context context;
+    dm::Undo undo;
+    std::string error;
+
+    explicit Folders(dm::Mode mode) {
+        context.name = "ZhiyiOwn";
+        context.current = from;
+        plan.mode = mode;
+        plan.name = context.name;
+        plan.from = from;
+        plan.to = chosen + context.name + "/";
+        write_text(from + "default.json", "mine");
+        write_text(from + "skins/blue/skin.json", "blue");
+        write_text(from + "local/voice/v1/model.bin", "model");
+        write_text(from + "local/plugin_consent.json", "{}");
+        write_text(elsewhere + "keep/me.txt", "keep");
+    }
+    bool copy() { return dm::copy_data(plan, &undo, &error, nullptr, nullptr); }
+    void fail_after(int files) {
+        dm::TestHooks hooks = base_hooks();
+        hooks.fail_after_files = files;
+        dm::set_test_hooks(hooks);
+    }
+};
+
+// Adds files of the user's to a data folder: beside Zhiyi's, in local/, a link, names of the list
+// of the other kind.
+void add_user_files(const std::string& dir, const std::string& elsewhere) {
+    write_text(dir + "notes.txt", "notes");
+    write_text(dir + "default.json.bak", "a copy by hand");
+    write_text(dir + "photos/1.jpg", "photo");
+    write_text(dir + "local/mine.db", "db");
+    write_text(dir + "local/plugins-old/x", "x");
+    write_text(dir + "backup-state.json/deep.txt", "a folder");
+    symlink(elsewhere.c_str(), (dir + "my-link").c_str());
+}
+const char* const kUserFiles[] = {"notes.txt", "default.json.bak", "photos/1.jpg", "local/mine.db",
+                                  "local/plugins-old/x", "backup-state.json/deep.txt", "my-link"};
+constexpr std::size_t kUserEntries = 11;  // of tree(): with the folders photos, local, ...
+
+// Through the service: the user's files stay in the old and in the new folder, are not measured,
+// and the status names the folders; then back to the default, where the files of the first move are.
+void test_users_files_stay() {
+    dm::set_test_hooks(base_hooks());
+    Channel channel("ZhiyiOwn");
+    CHECK(channel.start());
+    write_text(channel.fallback + "skins/blue/skin.json", "{}");
+    const std::string elsewhere = fresh_dir("elsewhere");
+    write_text(elsewhere + "keep/me.txt", "keep");
+    const std::uint64_t size = dm::data_size(channel.fallback);
+    add_user_files(channel.fallback, elsewhere);
+    CHECK(dm::data_size(channel.fallback) == size);
+    const std::string chosen = fresh_dir("own");
+    const std::string target = dm::real_dir(chosen) + channel.name + "/";
+    write_text(target + "theirs.txt", "theirs");
+    write_text(target + "local/theirs/a", "a");
+    NSDictionary* answer = check_folder(channel.socket, chosen);
+    CHECK(answer && flag(answer, @"ok") && !flag(answer, @"existing"));
+    answer = move_to(channel.socket, chosen, @"copy");
+    CHECK(answer && flag(answer, @"accepted"));
+    NSDictionary* done = wait_move(channel.socket, number(answer, @"move_id"));
+    NSDictionary* last = done[@"last_move"];
+    CHECK(done && text_of(last, @"state") == "done" && number(last, @"left") == 0);
+    NSArray* other = @[ ns(channel.fallback), ns(channel.fallback + "local/") ];
+    CHECK([last[@"other"] isEqual:other]);
+    for (const char* name : kUserFiles) {
+        CHECK(exists(channel.fallback + name));
+        CHECK(!exists(target + name));
+    }
+    CHECK(tree(channel.fallback).size() == kUserEntries);  // and nothing of Zhiyi's
+    CHECK(read_text(elsewhere + "keep/me.txt") == "keep");
+    CHECK(read_text(target + "theirs.txt") == "theirs" && read_text(target + "local/theirs/a") == "a");
+    CHECK(exists(target + "skins/blue/skin.json") && !type_picks(channel.service).empty());
+    // Back: the user's files there are no obstacle.
+    answer = data_folder(channel.socket, @{@"operation" : @"move", @"default" : @YES, @"mode" : @"copy"});
+    CHECK(answer && flag(answer, @"accepted"));
+    done = wait_move(channel.socket, number(answer, @"move_id"));
+    CHECK(done && text_of(done[@"last_move"], @"state") == "done");
+    NSArray* there = @[ ns(target), ns(target + "local/") ];
+    CHECK([done[@"last_move"][@"other"] isEqual:there]);
+    CHECK(tree(target).size() == 4);  // theirs.txt, local, local/theirs, local/theirs/a
+    for (const char* name : kUserFiles) CHECK(exists(channel.fallback + name));
+    CHECK(exists(channel.fallback + "skins/blue/skin.json"));
+    // Nothing of the user's: [].
+    answer = move_to(channel.socket, fresh_dir("own-none"), @"copy");
+    done = wait_move(channel.socket, number(answer, @"move_id"));
+    CHECK([done[@"last_move"][@"other"] isKindOfClass:[NSArray class]]);
+}
+
+// Which folders are named, and what does not keep a folder: Finder's files.
+void test_remove_data() {
+    dm::set_test_hooks(base_hooks());
+    {
+        Folders f(dm::Mode::kCopy);
+        write_text(f.from + ".DS_Store", "finder");
+        write_text(f.from + "._default.json", "finder");
+        write_text(f.from + "local/.DS_Store", "finder");
+        write_text(f.from + "user_pinyin.tsv.tmp.12.3", "interrupted");
+        const dm::Removed removed = dm::remove_data(f.from);
+        CHECK(removed.left == 0 && removed.other.empty());
+        CHECK(!exists(f.from));
+    }
+    {
+        Folders f(dm::Mode::kCopy);  // only local/ holds something: the folder above stays for it
+        write_text(f.from + ".DS_Store", "finder");
+        write_text(f.from + "local/mine.db", "db");
+        const dm::Removed removed = dm::remove_data(f.from);
+        CHECK(removed.other == std::vector<std::string>{f.from + "local/"});
+        CHECK(exists(f.from + "local/mine.db") && !exists(f.from + "local/voice") && !exists(f.from + "default.json"));
+    }
+    {
+        Folders f(dm::Mode::kCopy);  // only the folder itself: local/ goes
+        write_text(f.from + "notes.txt", "notes");
+        const dm::Removed removed = dm::remove_data(f.from);
+        CHECK(removed.other == std::vector<std::string>{f.from});
+        CHECK(!exists(f.from + "local") && read_text(f.from + "notes.txt") == "notes");
+    }
+    CHECK(dm::remove_data(fresh_dir("own-gone") + "nothing/").other.empty());
+}
+
+// Links are copied and deleted as links; what they point at is neither copied nor deleted.
+void test_links_are_not_followed() {
+    dm::set_test_hooks(base_hooks());
+    Folders f(dm::Mode::kCopy);
+    remove_all(f.from + "local");
+    symlink(f.elsewhere.c_str(), (f.from + "local").c_str());
+    symlink(f.elsewhere.c_str(), (f.from + "plugins").c_str());
+    symlink(f.elsewhere.c_str(), (f.from + "skins/linked").c_str());
+    symlink(f.elsewhere.c_str(), (f.from + "my-link").c_str());
+    CHECK(dm::data_size(f.from) == 8);  // "mine", "blue"
+    CHECK(f.copy());
+    char target[PATH_MAX] = {};
+    for (const char* name : {"local", "plugins", "skins/linked"}) {
+        CHECK(readlink((f.plan.to + name).c_str(), target, sizeof(target) - 1) == static_cast<ssize_t>(f.elsewhere.size()));
+    }
+    CHECK(!exists(f.plan.to + "my-link"));
+    CHECK(dm::remove_data(f.from).other == std::vector<std::string>{f.from});
+    CHECK(exists(f.from + "my-link") && !exists(f.from + "local") && !exists(f.from + "plugins"));
+    CHECK(read_text(f.elsewhere + "keep/me.txt") == "keep");
+}
+
+// A failed copy, and a start that failed after a whole copy: the target is as it was, the user's
+// files, the replaced data and the leftovers of Zhiyi's included.
+void test_undo_leaves_the_target_as_it_was() {
+    for (const dm::Mode mode : {dm::Mode::kCopy, dm::Mode::kReplace}) {
+        for (const int files : {0, 1, 2, 3, -1}) {
+            dm::set_test_hooks(base_hooks());
+            Folders f(mode);
+            add_user_files(f.plan.to, f.elsewhere);
+            // kCopy: what an earlier move could not delete, under names that are copied too.
+            write_text(f.plan.to + "updates/old.pkg", "old update");
+            write_text(f.plan.to + "local/plugin_consent.json", "old");
+            if (mode == dm::Mode::kReplace) {
+                write_text(f.plan.to + "skins/blue/skin.json", "old blue");
+                write_text(f.plan.to + "skins/red/skin.json", "red");
+                write_text(f.plan.to + "default.json", "theirs");
+                write_text(f.plan.to + "local/voice/voice.json", "theirs");
+            }
+            const auto before = tree(f.chosen);
+            f.fail_after(files);
+            CHECK(f.copy() == (files < 0));
+            if (files < 0) {
+                CHECK(!exists(f.plan.to + ".zhiyi-incomplete") && dm::has_zhiyi_data(f.plan.to));
+                CHECK(read_text(f.plan.to + "skins/blue/skin.json") == "blue");
+                CHECK(!exists(f.plan.to + "skins/red"));
+                CHECK(exists(f.plan.to + "updates/old.pkg") == (mode == dm::Mode::kCopy));
+                for (const char* name : kUserFiles) CHECK(exists(f.plan.to + name));
+                write_text(f.plan.to + "input_state.json", "written by the engine that did not stay");
+                write_text(f.plan.to + "logs/problems.log", "why");
+                write_text(f.plan.to + "local/skin_loading", "x");
+            } else {
+                CHECK(f.error == "copy_failed");
+            }
+            dm::undo_copy(f.plan, f.undo);
+            CHECK(same_tree(before, tree(f.chosen)));
+        }
+    }
+    dm::set_test_hooks(base_hooks());
+    // A folder the copy made, where the user puts a file meanwhile: the file stays.
+    Folders f(dm::Mode::kCopy);
+    CHECK(f.copy());
+    write_text(f.plan.to + "notes.txt", "notes");
+    dm::undo_copy(f.plan, f.undo);
+    CHECK(tree(f.plan.to).size() == 1 && read_text(f.plan.to + "notes.txt") == "notes");
+    // After the switch the replaced data goes, with the folder it was put in.
+    Folders g(dm::Mode::kReplace);
+    write_text(g.plan.to + "default.json", "theirs");
+    write_text(g.plan.to + "notes.txt", "notes");
+    CHECK(g.copy());
+    CHECK(tree(g.chosen).count(".ZhiyiOwn.zhiyi-replaced") == 1);
+    CHECK(dm::drop_aside(g.undo) == 0);
+    CHECK(entries_in(g.chosen) == 1 && exists(g.plan.to + "notes.txt"));
+}
+
+// Something of the user's under a name the data needs: refused before anything is changed.
+void test_a_users_file_in_the_way() {
+    dm::set_test_hooks(base_hooks());
+    for (const char* name : {"skins", "local", "local/voice", "default.json/x"}) {
+        for (const dm::Mode mode : {dm::Mode::kCopy, dm::Mode::kReplace}) {
+            Folders f(mode);
+            write_text(f.plan.to + name, "the user's");
+            if (mode == dm::Mode::kReplace) write_text(f.plan.to + "learning_pinyin.tsv", "theirs");
+            const auto before = tree(f.chosen);
+            CHECK(dm::check(f.context, f.chosen, false, mode).error == "target_not_empty");
+            CHECK(!f.copy() && f.error == "target_not_empty");
+            dm::undo_copy(f.plan, f.undo);
+            CHECK(same_tree(before, tree(f.chosen)));
+        }
+    }
+}
+
+// A link "local" in the data where the target has a real folder local/: the folder makes way as a
+// whole, so nothing of the user's may be in it.
+void test_a_link_local_and_a_folder_local() {
+    dm::set_test_hooks(base_hooks());
+    for (const dm::Mode mode : {dm::Mode::kCopy, dm::Mode::kReplace}) {
+        for (const bool users : {true, false}) {
+            Folders f(mode);
+            remove_all(f.from + "local");
+            symlink(f.elsewhere.c_str(), (f.from + "local").c_str());
+            write_text(f.plan.to + "local/plugin_consent.json", "theirs");
+            if (users) write_text(f.plan.to + "local/mine.db", "db");
+            if (mode == dm::Mode::kReplace) write_text(f.plan.to + "default.json", "theirs");
+            const auto before = tree(f.chosen);
+            const dm::Check check = dm::check(f.context, f.chosen, false, mode);
+            if (users) {
+                CHECK(check.error == "target_not_empty");
+                CHECK(!f.copy() && f.error == "target_not_empty");
+            } else {
+                CHECK(check.ok && f.copy());
+                struct stat info;
+                CHECK(lstat((f.plan.to + "local").c_str(), &info) == 0 && S_ISLNK(info.st_mode));
+            }
+            dm::undo_copy(f.plan, f.undo);
+            CHECK(same_tree(before, tree(f.chosen)));
+            CHECK(read_text(f.elsewhere + "keep/me.txt") == "keep");
+        }
+    }
+}
+
+// Words, phrases or skins without the settings beside them: asked about, never replaced unasked.
+void test_some_data_is_existing_data() {
+    dm::set_test_hooks(base_hooks());
+    for (const char* name : {"user_wubi.tsv", "words_wubi.tsv", "disabled_pinyin.tsv", "candidate_order_wubi.tsv",
+                             "learning_typo.txt", "phrases/phrases.ini", "wordlists/a.txt", "skins/red/skin.json",
+                             "auxcode/mine.txt", "glossary/p.tsv", "local/plugin-data/p/notes.db",
+                             "local/voice/voice.json", "local/translator/m.gguf"}) {
+        Folders f(dm::Mode::kCopy);
+        write_text(f.plan.to + name, "theirs");
+        const dm::Check asked = dm::check(f.context, f.chosen, false, dm::Mode::kNone);
+        CHECK(asked.ok && asked.existing);
+        CHECK(dm::check(f.context, f.chosen, false, dm::Mode::kCopy).error == "needs_mode");
+        CHECK(!f.copy() && f.error == "target_not_empty");
+        CHECK(dm::check(f.context, f.chosen, false, dm::Mode::kUseExisting).ok);
+        CHECK(read_text(f.plan.to + name) == "theirs");
+    }
+    for (const char* name : {"logs/old.log", "local/plugin_consent.json", "notes.txt", "input_state.json",
+                             "updates/a.pkg", "local/laya-cache/x", "skins/._x", "skins/a/.DS_Store"}) {
+        Folders f(dm::Mode::kCopy);
+        write_text(f.plan.to + name, "x");
+        mkdir((f.plan.to + "skins").c_str(), 0700);  // empty: nothing to lose
+        const dm::Check asked = dm::check(f.context, f.chosen, false, dm::Mode::kNone);
+        CHECK(asked.ok && !asked.existing);
+    }
+}
+
+// A folder below the first level that cannot be read: the move fails, and nothing is deleted.
+void test_a_folder_that_cannot_be_read() {
+    dm::set_test_hooks(base_hooks());
+    Folders f(dm::Mode::kCopy);
+    const std::string blue = f.from + "skins/blue";
+    chmod(blue.c_str(), 0300);
+    CHECK(!f.copy() && f.error == "copy_failed");
+    dm::undo_copy(f.plan, f.undo);
+    CHECK(!exists(f.plan.to + "default.json") && exists(f.from + "default.json"));
+    CHECK(dm::remove_tree(f.from + "skins") == 1);  // counted as left
+    chmod(blue.c_str(), 0700);
+    CHECK(read_text(blue + "/skin.json") == "blue");
+    // One that can be listed, but not what is in it.
+    chmod((f.from + "local").c_str(), 0600);
+    Folders g(dm::Mode::kCopy);
+    g.plan.from = f.from;
+    CHECK(!g.copy() && g.error == "copy_failed");
+    dm::undo_copy(g.plan, g.undo);
+    chmod((f.from + "local").c_str(), 0700);
+}
+
+// A link that joins the two folders: whichever is deleted would take the other's data along.
+void test_a_link_between_the_two_folders() {
+    dm::set_test_hooks(base_hooks());
+    for (const char* name : {"local", "local/voice", "skins", "plugins/deep"}) {
+        for (const dm::Mode mode : {dm::Mode::kCopy, dm::Mode::kReplace, dm::Mode::kUseExisting}) {
+            Folders f(mode);
+            const bool use = mode == dm::Mode::kUseExisting;
+            const std::string linked = use ? f.plan.to : f.from;  // the folder with the link
+            const std::string other = use ? f.from : f.plan.to;
+            const std::string leaf = std::string(name) == "local" ? "/plugin_consent.json" : "/x.log";
+            remove_all(linked + name);
+            write_text(other + name + leaf, "the data");
+            write_text(linked + "default.json", "mine");
+            if (std::strchr(name, '/')) mkdir((linked + std::string(name).substr(0, std::strchr(name, '/') - name)).c_str(), 0700);
+            CHECK(symlink((other + name).c_str(), (linked + name).c_str()) == 0);
+            const auto before = tree(f.chosen);
+            const dm::Check check = dm::check(f.context, f.chosen, false, mode);
+            CHECK(!check.ok && (check.error == "linked_data" || check.error == "needs_mode"));
+            if (!use) {
+                if (!f.copy()) CHECK(f.error == "linked_data" || f.error == "target_not_empty");
+                else CHECK(false);
+                dm::undo_copy(f.plan, f.undo);
+                CHECK(same_tree(before, tree(f.chosen)));
+            }
+            CHECK(read_text(other + name + leaf) == "the data");
+        }
+    }
+}
+
+// The copy of a link leads to what the link led to.
+void test_links_lead_to_the_same_thing() {
+    dm::set_test_hooks(base_hooks());
+    Folders f(dm::Mode::kCopy);
+    const std::string from = dm::real_dir(f.from);
+    write_text(f.from + "notes/a.txt", "the user's");  // not moved
+    write_text(f.from + "skins/two/skin.json", "two");
+    const std::string back = "../" + from.substr(0, from.size() - 1).substr(from.rfind('/', from.size() - 2) + 1);
+    const std::map<std::string, std::string> links = {
+        {"skins/inside", "two"},                                  // as it is
+        {"skins/absolute", from + "skins/two"},                   // the copy
+        {"skins/around", "../" + back + "/skins/two"},            // leaves the folder and returns
+        {"phrases", "notes"},                                     // to the user's, which stays
+        {"plugins", f.elsewhere + "keep"},
+        {"glossary", "nowhere"},                                  // leads nowhere: as it is
+    };
+    for (const auto& [name, link] : links) CHECK(symlink(link.c_str(), (f.from + name).c_str()) == 0);
+    CHECK(f.copy());
+    const std::string to = dm::real_dir(f.plan.to);
+    const auto end = [&](const char* name) { return dm::real_dir(f.plan.to + name); };
+    CHECK(end("skins/inside") == to + "skins/two/");
+    CHECK(end("skins/absolute") == to + "skins/two/");
+    CHECK(end("skins/around") == to + "skins/two/");
+    CHECK(end("phrases") == from + "notes/");
+    CHECK(end("plugins") == dm::real_dir(f.elsewhere + "keep"));
+    char text[PATH_MAX] = {};
+    CHECK(readlink((f.plan.to + "glossary").c_str(), text, sizeof(text) - 1) == 7 && std::string(text) == "nowhere");
+    CHECK(readlink((f.plan.to + "skins/inside").c_str(), text, sizeof(text) - 1) == 3);
+    CHECK(dm::remove_data(f.from, &f.undo.copied).left == 0);
+    CHECK(read_text(f.plan.to + "phrases/a.txt") == "the user's");
+    CHECK(read_text(f.plan.to + "skins/absolute/skin.json") == "two");
+}
+
+// What was written in the old folder while it was copied is in no other place: it stays.
+void test_a_file_written_during_the_copy_stays() {
+    dm::set_test_hooks(base_hooks());
+    Folders f(dm::Mode::kCopy);
+    write_text(f.from + "skins/.DS_Store", "finder");
+    CHECK(f.copy());
+    CHECK(f.undo.copied.size() == 4);
+    write_text(f.from + "skins/new/skin.json", "new");
+    write_text(f.from + "default.json", "changed");
+    write_text(f.from + "logs/problems.log", "late");
+    const dm::Removed removed = dm::remove_data(f.from, &f.undo.copied);
+    CHECK(removed.left == 2);
+    CHECK(read_text(f.from + "skins/new/skin.json") == "new" && read_text(f.from + "default.json") == "changed");
+    CHECK(!exists(f.from + "skins/blue") && !exists(f.from + "local") && !exists(f.from + "logs"));
+    // Without the list (use_existing) everything goes.
+    CHECK(dm::remove_data(f.from).left == 0 && !exists(f.from));
+}
+
 struct Test {
     const char* name;
     void (*run)();
@@ -1677,6 +2083,18 @@ const Test kTests[] = {
     {"stop_while_undoing", test_stop_while_undoing},
     {"partial_copy_is_not_data", test_partial_copy_is_not_data},
     {"new_user_files_are_data", test_new_user_files_are_data},
+    {"data_file_names", test_data_file_names},
+    {"users_files_stay", test_users_files_stay},
+    {"remove_data", test_remove_data},
+    {"links_are_not_followed", test_links_are_not_followed},
+    {"undo_leaves_the_target_as_it_was", test_undo_leaves_the_target_as_it_was},
+    {"a_users_file_in_the_way", test_a_users_file_in_the_way},
+    {"a_link_local_and_a_folder_local", test_a_link_local_and_a_folder_local},
+    {"some_data_is_existing_data", test_some_data_is_existing_data},
+    {"a_folder_that_cannot_be_read", test_a_folder_that_cannot_be_read},
+    {"a_link_between_the_two_folders", test_a_link_between_the_two_folders},
+    {"links_lead_to_the_same_thing", test_links_lead_to_the_same_thing},
+    {"a_file_written_during_the_copy_stays", test_a_file_written_during_the_copy_stays},
     {"experience_log_follows", test_experience_log_follows},
     {"engine_lost_after_failed_restart", test_engine_lost_after_failed_restart},
     {"stale_config_not_delivered", test_stale_config_not_delivered},

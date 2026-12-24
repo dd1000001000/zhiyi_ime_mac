@@ -427,25 +427,29 @@ std::size_t count_language(const std::vector<cxxime::WordListInfo>& lists, const
     }));
 }
 
-// FNV-1a of the file's bytes, as hex: the same file is recognized when imported again.
-#ifdef _WIN32
-std::string file_checksum(const std::wstring& path) {
-#else
-std::string file_checksum(const std::string& path) {
-#endif
-    std::ifstream file(path, std::ios::binary);
-    if (!file) return {};
+// FNV-1a of the bytes of the file and of the tables it imports, as hex: the same file is
+// recognized when imported again.
+std::string file_checksum(const std::string& path, const std::vector<std::string>& tables) {
+    std::vector<std::string> paths = {path};
+    paths.insert(paths.end(), tables.begin(), tables.end());
     std::uint64_t hash = 14695981039346656037ULL;
     char buffer[65536];
     std::uint64_t size = 0;
-    while (file.read(buffer, sizeof(buffer)) || file.gcount() > 0) {
-        const std::streamsize n = file.gcount();
-        for (std::streamsize i = 0; i < n; ++i) {
-            hash ^= static_cast<unsigned char>(buffer[i]);
-            hash *= 1099511628211ULL;
+    for (const std::string& name : paths) {
+#ifdef _WIN32
+        std::ifstream file(widen(name), std::ios::binary);
+#else
+        std::ifstream file(name, std::ios::binary);
+#endif
+        if (!file) return {};
+        while (file.read(buffer, sizeof(buffer)) || file.gcount() > 0) {
+            const std::streamsize n = file.gcount();
+            for (std::streamsize i = 0; i < n; ++i) {
+                hash ^= static_cast<unsigned char>(buffer[i]);
+                hash *= 1099511628211ULL;
+            }
+            size += static_cast<std::uint64_t>(n);
         }
-        size += static_cast<std::uint64_t>(n);
-        if (size > cxxime::kMaxWordListBytes) return {};  // refused as too large when read
     }
     char text[48];
     std::snprintf(text, sizeof(text), "%016llx-%llu", static_cast<unsigned long long>(hash),
@@ -464,11 +468,24 @@ std::string first_characters(const std::string& text, std::size_t limit) {
     return text;
 }
 
+std::vector<cxxime::WordListSkipInfo> skip_infos(const cxxime::WordSkips& skips) {
+    std::vector<cxxime::WordListSkipInfo> infos;
+    for (const cxxime::WordSkip& skip : skips.reasons()) {
+        infos.push_back({cxxime::word_skip_name(skip.reason), skip.count, skip.example});
+    }
+    return infos;
+}
+
 constexpr std::size_t kMaxNameCharacters = 48;
 constexpr std::size_t kMaxFileNameCharacters = 64;
 
+// Words were added that apply_locked has not given to the dictionaries yet
+// (WordListControlRequest::more). Guarded by store_mutex().
+bool g_words_waiting = false;
+
 // Caller holds store_mutex().
 void apply_locked(cxxime::Dict* pinyin, cxxime::Dict* wubi) {
+    g_words_waiting = false;
     cxxime::ExtensionWords words;
     std::vector<std::string> disabled_texts;
     std::unordered_set<std::string> enabled_texts;
@@ -693,64 +710,103 @@ void apply_word_lists(cxxime::Dict* pinyin, cxxime::Dict* wubi) {
     apply_locked(pinyin, wubi);
 }
 
-std::string snapshot_word_lists() {
+namespace {
+
+// A list as a backup's problems name it (My words have no name).
+std::string backup_list_name(const cxxime::WordListInfo& info) {
+#ifdef _WIN32
+    return info.name.empty() ? "wordlists\\" + info.id + ".tsv" : info.name;
+#else
+    return info.name.empty() ? "wordlists/" + info.id + ".tsv" : info.name;
+#endif
+}
+
+void add_problem(cxxime::UserBackupProblems* problems, const char* reason, const std::string& name) {
+    if (problems) (*problems)[reason].push_back(name);
+}
+
+}  // namespace
+
+std::string snapshot_word_lists(std::size_t max_size, cxxime::UserBackupProblems* problems) {
+    const std::string begin = R"({"format":1,"lists":[)";
+    const std::string end = "]}";
     std::lock_guard<std::mutex> lock(store_mutex());
-    json lists = json::array();
     std::vector<cxxime::WordListInfo> kept;
     load_index(&kept);
+    // My words first: there is no file to import them from again.
+    std::stable_partition(kept.begin(), kept.end(), [](const cxxime::WordListInfo& info) {
+        return cxxime::is_my_word_list_id(info.id);
+    });
+    std::string lists;
     for (const cxxime::WordListInfo& info : kept) {
 #ifdef _WIN32
         std::ifstream file(widen(list_path(info.id)), std::ios::binary);
 #else
         std::ifstream file(list_path(info.id), std::ios::binary);
 #endif
-        if (!file) continue;
         std::ostringstream contents;
         contents << file.rdbuf();
-        json item = info_json(info);
-        item["contents"] = contents.str();
-        lists.push_back(std::move(item));
+        cxxime::ResolvedWordList list;
+        if (!file || !cxxime::parse_word_list_contents(contents.str(), &list)) {
+            add_problem(problems, cxxime::kBackupBroken, backup_list_name(info));
+            continue;
+        }
+        std::string item;
+        try {
+            json document = info_json(info);
+            document["contents"] = contents.str();
+            item = document.dump();
+        } catch (const json::exception&) {
+            add_problem(problems, cxxime::kBackupBroken, backup_list_name(info));
+            continue;
+        }
+        if (!lists.empty()) item.insert(0, ",");
+        if (begin.size() + lists.size() + item.size() + end.size() > max_size) {
+            add_problem(problems, cxxime::kBackupTooLarge, backup_list_name(info));
+            continue;
+        }
+        lists += item;
     }
-    if (lists.empty()) return {};
-    try {
-        return json{{"format", 1}, {"lists", std::move(lists)}}.dump();
-    } catch (const json::exception&) {
-        return {};
-    }
+    return lists.empty() ? std::string() : begin + lists + end;
 }
 
 namespace {
 
-// The lists of a backup's document, each with its words; false when it is damaged.
+// The lists of a backup's document, each with its words; one that is damaged is named in
+// *problems. False when the document itself is damaged.
 bool parse_backup(const std::string& contents,
-                  std::vector<std::pair<cxxime::WordListInfo, std::string>>* lists) {
-    try {
-        const json root = json::parse(contents);
-        if (!root.is_object() || root.value("format", 0) != 1 || !root.contains("lists") ||
-            !root["lists"].is_array()) {
-            return false;
-        }
-        for (const json& item : root["lists"]) {
-            cxxime::WordListInfo info = parse_info(item);
-            if (!valid_id(info.id)) return false;
+                  std::vector<std::pair<cxxime::WordListInfo, std::string>>* lists,
+                  cxxime::UserBackupProblems* problems) {
+    const json root = json::parse(contents, nullptr, false);
+    if (!root.is_object() || !root.contains("format") || root["format"] != 1 ||
+        !root.contains("lists") || !root["lists"].is_array()) {
+        return false;
+    }
+    for (const json& item : root["lists"]) {
+        cxxime::WordListInfo info;
+        try {
+            info = parse_info(item);
             info.name = first_characters(info.name, kMaxNameCharacters);
             info.file_name = first_characters(info.file_name, kMaxFileNameCharacters);
             std::string words = item.at("contents").get<std::string>();
             cxxime::ResolvedWordList list;
-            if (!cxxime::parse_word_list_contents(words, &list)) return false;
-            lists->emplace_back(std::move(info), std::move(words));
+            if (valid_id(info.id) && cxxime::parse_word_list_contents(words, &list)) {
+                lists->emplace_back(std::move(info), std::move(words));
+                continue;
+            }
+        } catch (const json::exception&) {
         }
-        return true;
-    } catch (const json::exception&) {
-        return false;
+        add_problem(problems, cxxime::kBackupBroken, backup_list_name(info));
     }
+    return true;
 }
 
 }  // namespace
 
 bool validate_word_lists_backup(const std::string& contents) {
     std::vector<std::pair<cxxime::WordListInfo, std::string>> lists;
-    return parse_backup(contents, &lists);
+    cxxime::UserBackupProblems problems;
+    return parse_backup(contents, &lists, &problems) && problems.empty();
 }
 
 #ifndef _WIN32
@@ -759,9 +815,13 @@ bool validate_word_lists_backup(const std::string& contents) {
 #pragma clang diagnostic ignored "-Wc++20-extensions"
 #endif
 void merge_word_lists_backup(SessionManager* sessions, const std::string& contents,
-                             std::size_t* imported, std::size_t* skipped) {
+                             std::size_t* imported, std::size_t* skipped,
+                             cxxime::UserBackupProblems* problems) {
     std::vector<std::pair<cxxime::WordListInfo, std::string>> backup;
-    if (!parse_backup(contents, &backup)) return;
+    if (!parse_backup(contents, &backup, problems)) {
+        add_problem(problems, cxxime::kBackupBroken, "wordlists.json");
+        return;
+    }
 #ifndef _WIN32
     // The lists end up applied to the dictionaries the sessions use: no reload may swap them
     // between the dictionary() reads and the apply (reload_mutex_ before the store's, the order
@@ -772,10 +832,12 @@ void merge_word_lists_backup(SessionManager* sessions, const std::string& conten
     std::lock_guard<std::mutex> lock(store_mutex());
     std::vector<cxxime::WordListInfo> lists;
     if (!load_index(&lists)) {
-        if (skipped) *skipped += backup.size();
+        for (const auto& [info, words] : backup) {
+            add_problem(problems, cxxime::kBackupNotWritten, backup_list_name(info));
+        }
         return;
     }
-    bool changed = false;
+    std::vector<std::string> taken;  // counted as imported once the index is written
     for (auto& [info, words] : backup) {
         // My words: the backup's words this computer does not have are added to its own.
         if (cxxime::is_my_word_list_id(info.id)) {
@@ -802,8 +864,12 @@ void merge_word_lists_backup(SessionManager* sessions, const std::string& conten
                 }
             }
             std::vector<std::string> emptied;
-            if (added == 0 || !store_mine(&lists, info.id, std::move(mine), &emptied)) {
+            if (added == 0) {
                 if (skipped) ++*skipped;
+                continue;
+            }
+            if (!store_mine(&lists, info.id, std::move(mine), &emptied)) {
+                add_problem(problems, cxxime::kBackupNotWritten, backup_list_name(info));
                 continue;
             }
             if (!existed) {
@@ -811,33 +877,50 @@ void merge_word_lists_backup(SessionManager* sessions, const std::string& conten
                     if (l.id == info.id) l.enabled = info.enabled;
                 }
             }
-            changed = true;
-            if (imported) ++*imported;
+            taken.push_back(backup_list_name(info));
             continue;
         }
-        // Kept already (the same list, or one made from the same file), or no room for it.
+        // Kept already (the same list, or one made from the same file).
         const bool kept = std::any_of(lists.begin(), lists.end(), [&](const auto& l) {
             return l.id == info.id || (!info.source_hash.empty() && l.source_hash == info.source_hash);
         });
-        if (kept || count_language(lists, info.language) >= cxxime::kMaxWordListsPerLanguage) {
+        if (kept) {
             if (skipped) ++*skipped;
             continue;
         }
-        if (!ensure_directory()) break;
+        if (count_language(lists, info.language) >= cxxime::kMaxWordListsPerLanguage) {
+            add_problem(problems, cxxime::kBackupNoRoom, backup_list_name(info));
+            continue;
+        }
 #ifdef _WIN32
         const std::wstring path = widen(list_path(info.id));
-        std::ofstream file(path, std::ios::binary | std::ios::trunc);
-        if (!file || !file.write(words.data(), static_cast<std::streamsize>(words.size()))) continue;
+        std::ofstream file;
+        if (ensure_directory()) file.open(path, std::ios::binary | std::ios::trunc);
+        file.write(words.data(), static_cast<std::streamsize>(words.size()));
         file.close();
+        if (!file) {
+            DeleteFileW(path.c_str());
+            add_problem(problems, cxxime::kBackupNotWritten, backup_list_name(info));
+            continue;
+        }
 #else
         // Written whole and flushed (the Windows code writes in place): a list is never half there.
-        if (!zhiyi::platform::write_file_atomically(list_path(info.id), words)) continue;
+        if (!ensure_directory() ||
+            !zhiyi::platform::write_file_atomically(list_path(info.id), words)) {
+            add_problem(problems, cxxime::kBackupNotWritten, backup_list_name(info));
+            continue;
+        }
 #endif
         lists.push_back(info);
-        changed = true;
-        if (imported) ++*imported;
+        taken.push_back(backup_list_name(info));
     }
-    if (changed && save_index(lists) && sessions) {
+    if (taken.empty()) return;
+    if (!save_index(lists)) {
+        for (const std::string& name : taken) add_problem(problems, cxxime::kBackupNotWritten, name);
+        return;
+    }
+    if (imported) *imported += taken.size();
+    if (sessions) {
         apply_locked(sessions->dictionary(cxxime::UserDictKind::PINYIN).get(),
                      sessions->dictionary(cxxime::UserDictKind::WUBI).get());
     }
@@ -872,6 +955,17 @@ bool WordListService::handle_request(const std::string& payload, std::string* re
     case cxxime::WordListOperation::kRemoveWords:
         reload_lock = sessions_->lock_reload();
         break;
+    case cxxime::WordListOperation::kList: {
+        // Applies only the words that wait (WordListControlRequest::more), so only then waits for a
+        // running reload.
+        bool words_waiting = false;
+        {
+            std::lock_guard<std::mutex> store_lock(store_mutex());
+            words_waiting = g_words_waiting;
+        }
+        if (words_waiting) reload_lock = sessions_->lock_reload();
+        break;
+    }
     default:
         break;
     }
@@ -894,6 +988,12 @@ bool WordListService::handle_request(const std::string& payload, std::string* re
 
     switch (request.operation) {
     case cxxime::WordListOperation::kList:
+#ifdef _WIN32
+        if (g_words_waiting) apply_locked(pinyin.get(), wubi.get());
+#else
+        // Without the lock (words added since the look above): the next kList applies them.
+        if (g_words_waiting && reload_lock.owns_lock()) apply_locked(pinyin.get(), wubi.get());
+#endif
         result.succeeded = true;
         break;
 
@@ -907,22 +1007,40 @@ bool WordListService::handle_request(const std::string& payload, std::string* re
             result.error_code = cxxime::kWordListErrorExtension;
             break;
         }
+        cxxime::WordListSource source;
 #ifdef _WIN32
-        const std::string checksum = file_checksum(path);
+        const cxxime::WordListReadError error = cxxime::read_word_list(path, &source);
 #else
         // The file (up to 64 MB) is read and parsed with the store unlocked; the checks that need
         // the lists follow, in the order they have on Windows.
         lock.unlock();
-        const std::string checksum = file_checksum(request.path);
-        cxxime::WordListSource source;
         // read_word_list takes a wide path: one code point per element here.
         const cxxime::WordListReadError error =
             cxxime::read_word_list(zhiyi::platform::utf8_to_wide(request.path), &source);
+        const std::string checksum = error == cxxime::WordListReadError::kNone
+                                         ? file_checksum(request.path, source.table_files)
+                                         : std::string();
         lock.lock();
         if (!load_index(&lists)) {  // the lists may have changed meanwhile
             result.error_code = cxxime::kWordListErrorStorage;
             break;
         }
+#endif
+        cxxime::WordListInfo& info = result.list;
+        for (const std::string& table : source.missing_tables) {
+            if (info.missing_tables.size() == cxxime::kMaxMissingTables) {
+                info.missing_tables.push_back("…");
+                break;
+            }
+            info.missing_tables.push_back(first_characters(table, kMaxNameCharacters));
+        }
+        if (error != cxxime::WordListReadError::kNone) {
+            info.skips = skip_infos(source.skips);
+            result.error_code = read_error_code(error);
+            break;
+        }
+#ifdef _WIN32
+        const std::string checksum = file_checksum(request.path, source.table_files);
 #endif
         const auto same = std::find_if(lists.begin(), lists.end(), [&](const auto& l) {
             return !checksum.empty() && l.source_hash == checksum;
@@ -930,14 +1048,6 @@ bool WordListService::handle_request(const std::string& payload, std::string* re
         if (same != lists.end()) {
             result.error_code = cxxime::kWordListErrorDuplicate;
             result.existing_name = same->name;
-            break;
-        }
-#ifdef _WIN32
-        cxxime::WordListSource source;
-        const cxxime::WordListReadError error = cxxime::read_word_list(path, &source);
-#endif
-        if (error != cxxime::WordListReadError::kNone) {
-            result.error_code = read_error_code(error);
             break;
         }
         const char* language = source.language == cxxime::WordListLanguage::kEnglish ? "en" : "zh";
@@ -953,7 +1063,6 @@ bool WordListService::handle_request(const std::string& payload, std::string* re
 #endif
         cxxime::ResolvedWordList list =
             cxxime::resolve_word_list(source, pinyin.get(), wubi.get(), english.get());
-        cxxime::WordListInfo& info = result.list;
         info.file_name = first_characters(file_name_of(request.path), kMaxFileNameCharacters);
         info.name = first_characters(!list.name.empty() ? list.name : stem_of(file_name_of(request.path)),
                                      kMaxNameCharacters);
@@ -961,6 +1070,9 @@ bool WordListService::handle_request(const std::string& payload, std::string* re
         info.format = format_name(source.format);
         info.imported_at = local_time_text();
         fill_counts(list, &info);
+        info.skips = skip_infos(list.skips);
+        info.unused_pinyin.count = list.unused_pinyin.count;
+        info.unused_pinyin.example = first_characters(list.unused_pinyin.example, kMaxNameCharacters);
         if (request.operation == cxxime::WordListOperation::kPreview) {
             result.succeeded = true;
             break;
@@ -1135,7 +1247,11 @@ bool WordListService::handle_request(const std::string& payload, std::string* re
             load_index(&lists);
             break;
         }
-        apply_locked(pinyin.get(), wubi.get());
+        if (request.more) {
+            g_words_waiting = true;
+        } else {
+            apply_locked(pinyin.get(), wubi.get());
+        }
         result.succeeded = true;
         break;
     }

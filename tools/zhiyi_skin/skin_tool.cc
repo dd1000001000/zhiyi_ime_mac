@@ -46,6 +46,15 @@ constexpr char kSeparator[] = "/";
 constexpr wchar_t kWideSeparator[] = L"/";
 #endif
 
+// The words of the usage and of "remove" that differ between the systems.
+#ifdef _WIN32
+#define ZHIYI_TRASH_ZH "回收站"
+#define ZHIYI_TRASH_EN "Recycle Bin"
+#else
+#define ZHIYI_TRASH_ZH "废纸篓"
+#define ZHIYI_TRASH_EN "Trash"
+#endif
+
 constexpr const char* kUsage =
     "zhiyi-skin：知意输入法皮肤工具 / Zhiyi IME skin tool (docs/skins.md)\n"
     "\n"
@@ -54,21 +63,23 @@ constexpr const char* kUsage =
     "      new skin from a template (a bare id: in your skins folder)\n"
     "  zhiyi-skin validate <dir|id> [--json] [--strict]\n"
     "      检查 skin.json 和图片 / check skin.json and the pictures\n"
+#ifdef _WIN32
     "  zhiyi-skin preview <dir|id> [--out <dir>] [--dpi 100,150,200] [--strict]\n"
     "      画出预览图（默认到 <dir>\\.preview，先看 sheet.png）\n"
     "      draw preview pictures (default <dir>\\.preview, look at sheet.png)\n"
+#endif
     "  zhiyi-skin apply <dir|id|@light|@dark> [--strict]\n"
     "      启用皮肤（皮肤文件夹以外的先复制进去；@light / @dark 是内置的浅色 / 深色）\n"
     "      use the skin (a folder from elsewhere is copied in first; @light / @dark are the\n"
     "      built-in looks)\n"
     "  zhiyi-skin import <zip|dir|skin.json> [--id <id>] [--replace|--rename]\n"
-    "      把 zip 或文件夹装进用户皮肤文件夹（重名时默认失败；--replace 旧的进回收站，\n"
+    "      把 zip 或文件夹装进用户皮肤文件夹（重名时默认失败；--replace 旧的进" ZHIYI_TRASH_ZH "，\n"
     "      --rename 换一个新 id）\n"
     "      install a zip or folder into your skins folder (a taken id fails by default;\n"
-    "      --replace sends the old one to the Recycle Bin, --rename picks a new id)\n"
+    "      --replace sends the old one to the " ZHIYI_TRASH_EN ", --rename picks a new id)\n"
     "  zhiyi-skin remove <id> [--reset]\n"
-    "      把自己的皮肤移到回收站（正在用的要加 --reset）\n"
-    "      move one of your skins to the Recycle Bin (--reset first if it is in use)\n"
+    "      把自己的皮肤移到" ZHIYI_TRASH_ZH "（正在用的要加 --reset）\n"
+    "      move one of your skins to the " ZHIYI_TRASH_EN " (--reset first if it is in use)\n"
     "  zhiyi-skin rename <id> <name>\n"
     "      改皮肤在设置里显示的名称 / change the name shown in Settings\n"
     "  zhiyi-skin reset [--light|--dark]\n"
@@ -1133,7 +1144,7 @@ int run_remove(const Arguments& args, const Environment& environment, const Outp
     }
 #endif
     if (!result.ok) return output.fail(result.error_zh + " / " + result.error_en);
-    output.line("已移到回收站 / moved to the Recycle Bin: " + id);
+    output.line("已移到" ZHIYI_TRASH_ZH " / moved to the " ZHIYI_TRASH_EN ": " + id);
     return kExitOk;
 }
 

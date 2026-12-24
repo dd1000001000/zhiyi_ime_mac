@@ -106,6 +106,13 @@ func registerSchemaTests() {
         TestKit.expect(loader.contains("apply_config_json"), "config.cc is readable")
         for spec in ConfigSchema.specs {
             let path = spec.key.path
+            if McpKeys.isMethod(spec.key) {
+                // config.cc reads every name under "methods"; which there are, and in which order, is
+                // settings/mcp_methods.cc's (PlaygroundTests).
+                TestKit.expect(loader.contains("j[\"playground\"][\"mcp\"]") && loader.contains("m[\"methods\"].items()"),
+                               "config.cc reads the switches of the methods")
+                continue
+            }
             TestKit.expect(loader.contains("\"\(path.last!)\""), "config.cc has no \"\(path.last!)\" (\(spec.key))")
             if path.count > 1 {
                 TestKit.expect(loader.contains("\"\(path[0])\""), "config.cc has no section \"\(path[0])\" (\(spec.key))")
@@ -149,7 +156,7 @@ func registerSchemaTests() {
             TestKit.fail("style.font_point is not an int")
         }
         for point in ConfigSchema.fontPoints { TestKit.expect((8...72).contains(point)) }
-        TestKit.expect(ConfigSchema.fontPoints.contains(14), "the default size is one of the three")
+        TestKit.expect(ConfigSchema.fontPoints.contains(14), "the default size is one of them")
         // Layout values: the engine only tests for "horizontal"; vertical is its default.
         TestKit.expect(ConfigSchema.layouts.contains("vertical") && ConfigSchema.layouts.contains("horizontal"))
     }

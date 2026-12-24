@@ -210,12 +210,16 @@ struct KeyDispatchInput {
     // it (the server's "presenter is SERVER"). Only for a session made with
     // kClientCapabilityExpandedPanel; the shell sends it with every key, not a measured count.
     bool expand_supported = false;
+    // The shell asked whether the input box is private, and it is not: the diagnostic log may say
+    // what was typed (the request's kKeyTypedMayBeLogged). The session's own private state still
+    // decides against it.
+    bool typed_may_be_logged = false;
 };
 
 // One key down or key up. In order, as the server and the text service do:
 //  1. the visible candidate count (shared/key_gesture: cxxime::candidate_ui_visible_count, the
 //     function the server uses; presenter LOCAL with the window shown, NONE otherwise);
-//  2. SessionManager::process_key, with the caret text and expand_supported;
+//  2. SessionManager::process_key, with the caret text, expand_supported and typed_may_be_logged;
 //  3. key_handled: the engine said so, or the result is SWITCH_INPUT_MODE,
 //     INPUT_MODE_SHORTCUT_HANDLED, TOGGLE_ENGLISH_STYLE or CYCLE_INPUT_STYLE (not TOGGLE_SHAPE
 //     and TOGGLE_PUNCT: the Windows server does not set it for them);

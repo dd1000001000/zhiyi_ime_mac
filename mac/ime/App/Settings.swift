@@ -38,19 +38,10 @@ struct AppSettings: Equatable {
         if case .bool(let collect)? = root["privacy"]?["collect_input"] {
             adapter.reportsInputTarget = collect
         }
-        // The context switches (issue #95, each on its own): laya.rank and laya.compose read the
-        // text before the caret, and so does laya.next_words, which also answers a commit with next
-        // words (context_budget.h, context_wanted; the Windows text service:
-        // tsf/src/text_service_key.cpp). A key that is missing or not a boolean counts as off. The
-        // running engine's own answer replaces this (ServiceHost.appSettings): it also knows the
-        // plugins and the translator.
-        let laya = root["laya"]
-        func on(_ key: String) -> Bool {
-            if case .bool(true)? = laya?[key] { return true }
-            return false
-        }
-        adapter.readsContext = on("rank") || on("compose") || on("next_words")
-        adapter.showsNextWords = on("next_words")
+        // laya.next_words answers a commit with next words; missing or not a boolean counts as off.
+        // How much text before the caret is read is not decided here: the running engine says it
+        // (ServiceHost.appSettings), which also knows the plugins and the translator.
+        if case .bool(true)? = root["laya"]?["next_words"] { adapter.showsNextWords = true }
     }
 }
 

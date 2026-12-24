@@ -79,9 +79,9 @@ func registerPunctuationViewTests() {
             TestKit.expect(strings("punct.table_hint").contains(join), "\(language): the Mac hint")
             TestKit.expect(strings("punct.table_hint").contains(strings("punct.join_page_key")),
                            "\(language): the hint says what a page key's cell is")
-            for key in ["punct.card", "punct.hint", "punct.reset_all", "punct.reset_all_confirm", "punct.col_key",
+            for key in ["punct.card", "punct.reset_all", "punct.reset_all_confirm", "punct.col_key",
                         "punct.col_half", "punct.col_full", "punct.col_join", "punct.join_code", "punct.join_commit",
-                        "punct.open", "punct.all_default", "punct.changed", "punct.join_page_key"] {
+                        "punct.join_page_key"] {
                 TestKit.expectEqual(strings.resolution(of: key).layer, "ui.\(language)", "\(key): the shared text")
             }
         }

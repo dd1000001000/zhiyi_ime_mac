@@ -151,20 +151,36 @@ enum SchemeFolders {
 // MARK: - The user's own aux-code tables
 
 /// What aux_user.tsv and the supplements of the built-in schemes hold, counted as the input method
-/// reads them (engine/src/aux_code.cc AuxCodeTable::parse): lines read and lines skipped.
+/// reads them (engine/src/scheme_chars.cc read_aux_chars, settings/aux_code_data.cc): lines read,
+/// lines skipped, and why (Windows 1.9.3). Tests/SchemeTests.swift has the engine's answers.
 struct AuxUserTables: Equatable, Sendable {
     static let folderName = "auxcode"
     static let ownTable = "aux_user.tsv"
     static let supplements = ["aux_user.components.tsv", "aux_user.wubi.tsv", "aux_user.strokes.tsv"]
-    /// settings/aux_code_data.cc: a larger file is not read.
-    static let maxBytes = 16 * 1024 * 1024
-    /// The longest code of a user's file.
-    static let maxCodeLength = 6
+    /// AuxCharsLimits: a larger file is not read, a longer line is skipped, and reading stops after so
+    /// many lines with data.
+    static let maxBytes = 64 * 1024 * 1024
+    static let maxLineBytes = 1024
+    static let maxLines = 200_000
+
+    /// Something to tell about one file: a text of the scheme.* messages.
+    struct Problem: Equatable, Sendable {
+        var file: String
+        var key: String
+        var args: [String]
+
+        /// The text, with the file's name in front unless it says it.
+        func text(_ strings: UIStrings) -> String {
+            let text = strings.format(key, args)
+            return text.contains(file) ? text : file + ": " + text
+        }
+    }
 
     /// aux_user.tsv is there: the scheme "my code table" has something to read.
     var hasOwnTable = false
     var characters = 0
     var skipped = 0
+    var problems: [Problem] = []
 
     static func read(in folder: URL) -> AuxUserTables {
         var tables = AuxUserTables()
@@ -173,58 +189,127 @@ struct AuxUserTables: Equatable, Sendable {
             var info = stat()
             guard stat(url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { continue }
             if name == ownTable { tables.hasOwnTable = true }
-            guard info.st_size <= maxBytes, let data = try? Data(contentsOf: url) else { continue }
-            tables.count(Array(data), supplement: name != ownTable)
+            guard info.st_size <= maxBytes, let data = try? Data(contentsOf: url) else {
+                if info.st_size > maxBytes { tables.problems.append(tooBig(name)) }
+                continue
+            }
+            tables.count(Array(data), file: name)
         }
         return tables
     }
 
-    /// One file: a line is a character, a tab and its codes ("gz,gc"); a supplement may also take a
-    /// code away ("-gz"). Blank lines and "#" comments are nothing.
-    mutating func count(_ bytes: [UInt8], supplement: Bool) {
-        var text = bytes[...]
-        if text.starts(with: [0xEF, 0xBB, 0xBF]) { text = text.dropFirst(3) }
-        for var line in text.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false) {
+    private static func tooBig(_ file: String) -> Problem {
+        Problem(file: file, key: "scheme.err_too_big", args: [file, "64 MB"])
+    }
+
+    /// Why a line is skipped (kReasonNames).
+    private enum Reason: String, CaseIterable {
+        case tooLong = "line longer than 1 KB"
+        case notOneCharacter = "not one character"
+        case badCharacter = "U+FFFD, private use or control character"
+        case notChinese = "not a Chinese character"
+        case noCode = "no code"
+        case badCode = "a code with keys outside the alphabet"
+    }
+
+    /// One file: a line is a character, a tab and its codes ("gz,gc"), or without a tab "张=gz" or
+    /// "张 gz"; a supplement may also take a code away ("-gz"). Blank lines and "#" comments are
+    /// nothing. A longer code is cut, not refused. A file that is not UTF-8 is not read at all.
+    mutating func count(_ bytes: [UInt8], file: String) {
+        let supplement = file != Self.ownTable
+        // The strokes' five keys (horizontal, vertical, left-falling, dot, turning), else the letters.
+        let alphabet = Set((file == "aux_user.strokes.tsv" ? "hspnz" : "abcdefghijklmnopqrstuvwxyz").utf8)
+        let lines = bytes.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
+        if !ImportText.isUTF8(bytes) {
+            // A new line is never inside a character: the first line that is not UTF-8 by itself.
+            let line = (lines.firstIndex { !ImportText.isUTF8($0) } ?? 0) + 1
+            problems.append(Problem(file: file, key: "scheme.err_encoding", args: [file, String(line)]))
+            return
+        }
+        var reasons: [Reason: (count: Int, examples: [String])] = [:]
+        var withData = 0
+        for (index, whole) in lines.enumerated() {
+            var line = whole
+            if index == 0, line.starts(with: [0xEF, 0xBB, 0xBF]) { line = line.dropFirst(3) }
             if line.last == UInt8(ascii: "\r") { line = line.dropLast() }
             let trimmed = Self.trim(line)
             if trimmed.isEmpty || trimmed.first == UInt8(ascii: "#") { continue }
-            let fields = line.split(separator: UInt8(ascii: "\t"), omittingEmptySubsequences: false)
-            if fields.count >= 2, Self.isCharacter(fields[0]), Self.hasCodes(fields[1], supplement: supplement) {
-                characters += 1
-            } else {
-                skipped += 1
+            withData += 1
+            if withData > Self.maxLines {
+                problems.append(Problem(file: file, key: "scheme.err_too_big", args: ["\(withData) lines", "\(Self.maxLines) lines"]))
+                return
             }
+            guard let reason = Self.reason(line, trimmed, supplement: supplement, alphabet: alphabet) else {
+                characters += 1
+                continue
+            }
+            skipped += 1
+            var seen = reasons[reason] ?? (0, [])
+            seen.count += 1
+            if seen.examples.count < 3 { seen.examples.append("\(index + 1): " + Self.start(line)) }
+            reasons[reason] = seen
         }
+        for reason in Reason.allCases {
+            guard let seen = reasons[reason] else { continue }
+            problems.append(Problem(file: file, key: "scheme.warn_skipped",
+                                    args: [String(seen.count), ([reason.rawValue] + seen.examples).joined(separator: "; ")]))
+        }
+    }
+
+    /// The first 60 bytes of a line, without a character cut in two.
+    private static func start(_ line: ArraySlice<UInt8>) -> String {
+        var shown = line.prefix(60)
+        while !ImportText.isUTF8(shown) { shown = shown.dropLast() }
+        return String(decoding: shown, as: UTF8.self)
     }
 
     /// Spaces and tabs go from both ends, a carriage return only from the end.
     private static func trim(_ s: ArraySlice<UInt8>) -> ArraySlice<UInt8> {
-        let space: Set<UInt8> = [UInt8(ascii: " "), UInt8(ascii: "\t")]
+        func space(_ byte: UInt8) -> Bool { byte == UInt8(ascii: " ") || byte == UInt8(ascii: "\t") }
         var s = s
-        while let first = s.first, space.contains(first) { s = s.dropFirst() }
-        while let last = s.last, space.contains(last) || last == UInt8(ascii: "\r") { s = s.dropLast() }
+        while let first = s.first, space(first) { s = s.dropFirst() }
+        while let last = s.last, space(last) || last == UInt8(ascii: "\r") { s = s.dropLast() }
         return s
     }
 
-    /// Exactly one character, not an ASCII one.
-    private static func isCharacter(_ field: ArraySlice<UInt8>) -> Bool {
-        // Broken bytes decode to U+FFFD, which does not count. (String(bytes:encoding:) would drop
-        // a byte order mark in the middle of a file, which the engine reads as a character.)
-        let scalars = String(decoding: trim(field), as: UTF8.self).unicodeScalars
-        guard scalars.count == 1, let scalar = scalars.first else { return false }
-        return scalar.value >= 0x80 && scalar.value != 0xFFFD
-    }
-
-    /// At least one code, and every one made of the letters a to z.
-    private static func hasCodes(_ field: ArraySlice<UInt8>, supplement: Bool) -> Bool {
-        let field = trim(field)
-        if field.isEmpty { return false }
-        return field.split(separator: UInt8(ascii: ","), omittingEmptySubsequences: false).allSatisfy { item in
+    /// Why a line of data is not read; nil: it is.
+    private static func reason(_ line: ArraySlice<UInt8>, _ trimmed: ArraySlice<UInt8>, supplement: Bool,
+                               alphabet: Set<UInt8>) -> Reason? {
+        if line.count > maxLineBytes { return .tooLong }
+        var fields = line.split(separator: UInt8(ascii: "\t"), omittingEmptySubsequences: false)
+        if fields.count == 1, let first = String(decoding: trimmed, as: UTF8.self).unicodeScalars.first {
+            // "张=gc" or "张 gc" (issue #91).
+            let rest = trimmed.dropFirst(String(first).utf8.count)
+            if let mark = rest.first, mark == UInt8(ascii: "=") || mark == UInt8(ascii: " ") {
+                fields = [trimmed.prefix(String(first).utf8.count), rest.dropFirst()]
+            }
+        }
+        let scalars = String(decoding: trim(fields[0]), as: UTF8.self).unicodeScalars
+        guard scalars.count == 1, let scalar = scalars.first else { return .notOneCharacter }
+        let value = scalar.value
+        if value == 0xFFFD || value < 0x20 || (0x7F...0x9F).contains(value) || (0xE000...0xF8FF).contains(value)
+            || (0xF0000...0xFFFFD).contains(value) || (0x100000...0x10FFFD).contains(value) { return .badCharacter }
+        if !isChinese(scalar) { return .notChinese }
+        let codes = fields.count >= 2 ? trim(fields[1]) : []
+        if codes.isEmpty { return .noCode }
+        for item in codes.split(separator: UInt8(ascii: ","), omittingEmptySubsequences: false) {
             var code = trim(item)
             if supplement && code.first == UInt8(ascii: "-") { code = code.dropFirst() }
-            return !code.isEmpty && code.count <= maxCodeLength
-                && code.allSatisfy { $0 >= UInt8(ascii: "a") && $0 <= UInt8(ascii: "z") }
+            if code.isEmpty || !code.allSatisfy(alphabet.contains) { return .badCode }
         }
+        return nil
+    }
+
+    /// is_aux_han, after a compatibility ideograph became the unified one it stands for.
+    private static func isChinese(_ scalar: Unicode.Scalar) -> Bool {
+        let folded = String(scalar).precomposedStringWithCanonicalMapping.unicodeScalars.first?.value ?? scalar.value
+        let ranges: [ClosedRange<UInt32>] = [
+            0x3007...0x3007, 0x3400...0x4DBF, 0x4E00...0x9FFF, 0x20000...0x2A6DF, 0x2A700...0x2B73F, 0x2B740...0x2B81F,
+            0x2B820...0x2CEAF, 0x2CEB0...0x2EBEF, 0x2EBF0...0x2EE5F, 0x30000...0x3134F, 0x31350...0x323AF, 0x323B0...0x3347F,
+        ]
+        // The unified ideographs inside the compatibility block.
+        let inBlock: Set<UInt32> = [0xFA0E, 0xFA0F, 0xFA11, 0xFA13, 0xFA14, 0xFA1F, 0xFA21, 0xFA23, 0xFA24, 0xFA27, 0xFA28, 0xFA29]
+        return ranges.contains { $0.contains(folded) } || inBlock.contains(folded)
     }
 }
 
@@ -376,6 +461,13 @@ final class SchemeCatalog: ObservableObject {
     var userTableStatus: LocalText? {
         found.map {
             .key("advanced.aux_code_user_status", args: [String($0.tables.characters), String($0.tables.skipped)])
+        }
+    }
+
+    /// The line of the input page: what was read of the user's tables, and what was wrong with them.
+    func userTableLine(_ strings: UIStrings) -> String? {
+        userTableStatus.map { status in
+            ([status.resolve(strings)] + (found?.tables.problems ?? []).map { $0.text(strings) }).joined(separator: " · ")
         }
     }
 

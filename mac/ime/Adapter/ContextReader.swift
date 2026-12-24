@@ -1,16 +1,16 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
 // The text before the caret, for the model and the offline translator: read before a key that may
-// start text input, never in secure input and never in a terminal. On when the engine wants it
-// (`AdapterSettings.readsContext`, InputAdapter.readContextIfStarting).
+// start text input, never in secure input and never in a terminal, and only as much as the engine
+// uses (`AdapterSettings.contextReadUnits`, InputAdapter.readContextIfStarting).
 // What the application cannot give is not guessed here: the engine keeps its own history of what
 // this input method committed and falls back to it when `textRead` is false.
 
 import Foundation
 
 enum ContextReader {
-    /// The UTF-16 units read before the caret when the settings do not say how many
-    /// (`AdapterSettings.contextReadUnits`).
+    /// The UTF-16 units `read` takes when the caller does not say how many (what the shipped
+    /// settings ask for).
     static let maximumUnits = 256
 
     /// Programs whose "text before the caret" is a command line or a screen, not prose.

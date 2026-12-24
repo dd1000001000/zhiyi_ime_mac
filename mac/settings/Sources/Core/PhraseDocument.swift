@@ -5,7 +5,10 @@
 // file is kept line by line: only the lines of the phrase that is changed or removed are touched,
 // comments, lines before the first entry and entries the input method does not take (a code that is
 // too long, an empty text) stay as they are. For a file the programs wrote themselves the result is
-// byte for byte what the Windows editor writes.
+// byte for byte what the Windows editor writes, but for CustomPhrases.escapeLine (Windows 1.9.3),
+// which stays once it is there. A phrase that needs it brings it: it goes below the comments at the
+// head of the file, and a line of another phrase that begins with "\" gets one more, so that every
+// phrase reads as before.
 //
 // The file is always written as UTF-8 with a BOM, as on Windows, whatever it was read as.
 
@@ -29,8 +32,8 @@ struct PhraseDocument: Sendable {
 
     private static let crlf: [UInt8] = [13, 10]
 
-    let encoding: DecodedPhraseFile.Encoding
-    /// False: the file cannot be written back without losing something (DecodedPhraseFile).
+    let encoding: DecodedText.Encoding
+    /// False: the file cannot be written back without losing something (DecodedText).
     let lossless: Bool
     private var preamble: [Line] = []
     private var blocks: [Block] = []
@@ -43,14 +46,17 @@ struct PhraseDocument: Sendable {
             preamble = CustomPhrases.headerLines.map { Line(content: Array($0.utf8), end: Self.crlf) }
             return
         }
-        let decoded = CustomPhrases.decode(file)
+        let decoded = ImportText.decode(file)
         encoding = decoded.encoding
         lossless = decoded.lossless
         var open: [Line] = []
+        var entry: CustomPhrases.OpenEntry?
+        var ended = false  // a line that cannot be read ended the entry
+        var escaped = false
         var count = 0
         func close() {
             if open.isEmpty { return }
-            var phrase = Self.phrase(of: open)
+            var phrase = entry.flatMap { CustomPhrases.finished($0.phrase) }
             var beyond: CustomPhrase?
             if phrase != nil {
                 if count < CustomPhrases.maxPhrases { count += 1 } else { (phrase, beyond) = (nil, phrase) }
@@ -59,13 +65,20 @@ struct PhraseDocument: Sendable {
             open = []
         }
         for line in Self.lines(of: decoded.bytes) {
-            if CustomPhrases.parseHeader(line.content[...]) != nil {
+            let content = line.content[...]
+            escaped = escaped || CustomPhrases.isEscapeLine(content)
+            if let header = CustomPhrases.parseHeader(content) {
                 close()
                 open = [line]
+                entry = CustomPhrases.OpenEntry(header)
+                ended = false
             } else if open.isEmpty {
                 preamble.append(line)
             } else {
                 open.append(line)
+                if CustomPhrases.isComment(content) { continue }
+                ended = ended || line.content == ImportText.unreadable
+                if !ended { entry?.add(content, escaped: escaped) }
             }
         }
         close()
@@ -89,15 +102,6 @@ struct PhraseDocument: Sendable {
         return out
     }
 
-    private static func phrase(of lines: [Line]) -> CustomPhrase? {
-        guard let header = CustomPhrases.parseHeader(lines[0].content[...]) else { return nil }
-        var text = header.rest
-        for line in lines.dropFirst() where !CustomPhrases.isComment(line.content[...]) {
-            CustomPhrases.append(line: line.content[...], to: &text)
-        }
-        return CustomPhrases.finished(CustomPhrase(code: header.code, position: header.position, textBytes: text))
-    }
-
     /// The phrases, as the input method reads them.
     var phrases: [CustomPhrase] { blocks.compactMap(\.phrase) }
 
@@ -113,32 +117,47 @@ struct PhraseDocument: Sendable {
         return nil
     }
 
-    private static func block(of phrase: CustomPhrase) -> Block {
-        Block(lines: CustomPhrases.entryLines(phrase).map { Line(content: $0, end: crlf) }, phrase: phrase)
+    private mutating func block(of phrase: CustomPhrase) -> Block {
+        let entry = CustomPhrases.entryLines(phrase)
+        if entry.escaped { ensureEscapeLine() }
+        return Block(lines: entry.lines.map { Line(content: $0, end: Self.crlf) }, phrase: phrase)
     }
 
-    /// The lines of a block that are not its phrase: comments, and blank lines after its text.
-    private static func kept(of block: Block) -> [Line] {
-        var last = 0
-        for (index, line) in block.lines.enumerated().dropFirst()
-        where !CustomPhrases.isComment(line.content[...]) && line.content.contains(where: { $0 != 32 }) {
-            last = index
+    /// escapeLine above every entry; the lines that were read without it get what keeps them.
+    private mutating func ensureEscapeLine() {
+        if preamble.contains(where: { CustomPhrases.isEscapeLine($0.content[...]) }) { return }
+        let place = preamble.firstIndex { !CustomPhrases.isComment($0.content[...]) } ?? preamble.count
+        if place > 0 && preamble[place - 1].end.last != 10 { preamble[place - 1].end = Self.crlf }
+        preamble.insert(Line(content: Array(CustomPhrases.escapeLine.utf8), end: Self.crlf), at: place)
+        for at in blocks.indices {
+            for index in blocks[at].lines.indices.dropFirst() {
+                let content = blocks[at].lines[index].content
+                if CustomPhrases.isEscapeLine(content[...]) { return }  // in force from here on already
+                if content.first == UInt8(ascii: "\\") { blocks[at].lines[index].content.insert(UInt8(ascii: "\\"), at: 0) }
+            }
         }
-        return block.lines.enumerated().dropFirst().filter {
-            CustomPhrases.isComment($0.element.content[...]) || $0.offset > last
-        }.map(\.element)
+    }
+
+    /// The lines of a block that are not its phrase: comments, empty lines after its text, and what
+    /// stands from a line that cannot be read on.
+    private static func kept(of block: Block) -> [Line] {
+        let lines = Array(block.lines.dropFirst())
+        let end = lines.firstIndex { $0.content == ImportText.unreadable } ?? lines.count
+        let last = lines[..<end].lastIndex { !$0.content.isEmpty && !CustomPhrases.isComment($0.content[...]) } ?? -1
+        return lines.enumerated().filter { $0.offset > last || CustomPhrases.isComment($0.element.content[...]) }.map(\.element)
     }
 
     mutating func append(_ phrase: CustomPhrase) {
-        blocks.append(Self.block(of: phrase))
+        let added = block(of: phrase)
+        blocks.append(added)
     }
 
     /// The phrase at `index` of `phrases` becomes `phrase`, in its place in the file.
     mutating func replace(at index: Int, with phrase: CustomPhrase) {
         guard let at = blockIndex(ofPhrase: index) else { return }
-        var block = Self.block(of: phrase)
-        block.lines += Self.kept(of: blocks[at])
-        blocks[at] = block
+        var changed = block(of: phrase)
+        changed.lines += Self.kept(of: blocks[at])
+        blocks[at] = changed
     }
 
     mutating func remove(at index: Int) {

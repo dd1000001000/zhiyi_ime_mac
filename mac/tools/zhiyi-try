@@ -43,7 +43,7 @@ Types each CASE (or each line of standard input when there is none; there empty 
 starting with # are skipped; a CASE argument cannot start with #: write {shift+3}) through the real engine and adapter of a built input method, with
 a fake text field, and prints the field and the candidate window after the last key. The key
 syntax is that of mac/ime/App/HeadlessTyping.swift: printable ASCII is typed as on a US keyboard,
-other keys in braces: {space} {enter} {bs} {esc} {kp/} {kp1} {select:2} {menu:shuangpin} ...
+other keys in braces: {space} {enter} {bs} {esc} {kp/} {kp1} {shift+tab} {option+left} {select:2} {menu:shuangpin} ...
 Every case starts in full pinyin, whatever the settings say: use --method or {menu:NAME}.
 
 options:

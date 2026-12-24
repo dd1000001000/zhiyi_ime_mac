@@ -11,7 +11,20 @@ extension ConfigSchema {
         // Issue #78: the Profile page's counts. keep_days, flush_seconds and latency_bounds_ms have
         // no control, on Windows either.
         .init("profile.enabled", .bool, default: .bool(true), from: .defaultsFile),
+        // The diagnostic log (Windows 1.9.3). The page has a switch for it (TraceMode).
+        .init("diagnostics.trace_mode", .choice(TraceMode.all), default: .string(TraceMode.off), from: .defaultsFile),
     ]
+}
+
+/// diagnostics.trace_mode as the page's switch (basic_view_model.cc of Windows 1.9.3): off is "off", on
+/// any other mode. Turned on it is "normal"; a mode written in the file stays while it is on.
+enum TraceMode {
+    static let off = "off"
+    /// The names of shared/src/diagnostics_config.cc.
+    static let all = [off, "error", "normal", "verbose"]
+
+    static func isOn(_ mode: String) -> Bool { mode != off }
+    static func after(turning on: Bool, from mode: String) -> String { on ? (isOn(mode) ? mode : "normal") : off }
 }
 
 /// Keys that move together. The engine drops `privacy.collect_input` while the improvement

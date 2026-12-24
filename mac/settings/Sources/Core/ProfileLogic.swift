@@ -3,8 +3,8 @@
 // Issue #78: the Profile page (个人主页). The input method counts per local day and writes
 // profile_stats.json in its data folder (engine/include/cxxime/profile_stats.h has the format);
 // this file works out what the page shows from the days, as settings/web/pages/profile.js does:
-// the totals of a period, the streaks, a year of typing, a card per model and per plugin, and a
-// few insights. Nothing here reads a file or knows a language: ProfileController loads the
+// the totals of a period, the streaks, a year of typing, one card for the built-in word model (all
+// its versions together), a card per other model and plugin, and a few insights. Nothing here reads a file or knows a language: ProfileController loads the
 // file, ProfileText turns the numbers into words, App/ProfileViews.swift draws them.
 //
 // Days are numbers of days since 1970-01-01 on the local calendar (H. Hinnant's civil calendar
@@ -90,7 +90,8 @@ enum ProfileDays {
 /// One scene of one provider on one day.
 struct ProfileSceneCounts: Equatable, Sendable {
     var fields: [String: Double] = [:]
-    var lat: [Double] = []
+    /// The calls per latency bucket; nil when the file has none.
+    var lat: [Double]?
 }
 
 struct ProfileDay: Equatable, Sendable {
@@ -133,6 +134,8 @@ enum ProfileHeatView: String, CaseIterable, Sendable {
 struct ProfileProvider: Equatable, Sendable, Identifiable {
     var key: String
     var plugin: Bool
+    /// The built-in word model: the card above the group of the other models.
+    var main: Bool
     /// The scenes it has counts in, in ProfileScene order.
     var scenes: [ProfileScene]
     var id: String { key }
@@ -210,7 +213,7 @@ struct ProfileFigures: Sendable {
     let firstDay: Int?
     let bounds: [Double]
     let names: [String: String]
-    /// Every day of the file by number.
+    /// Every day of the file by number, the built-in word model's versions added up.
     let days: [Int: ProfileDay]
 
     init(stats: JSONValue, today: Int) {
@@ -227,7 +230,59 @@ struct ProfileFigures: Sendable {
             guard let n = ProfileDays.parse(key) else { continue }
             days[n] = Self.day(value)
         }
+        Self.mergeBuiltinVersions(&days)
         self.days = days
+    }
+
+    /// The scenes of a word model.
+    static let wordScenes: [ProfileScene] = [.word, .sentence, .next]
+
+    /// Whether a key is the built-in word model on a day with these scenes. The built-in translation
+    /// and voice are other models.
+    private static func isWordModel(_ key: String, _ scenes: [String: ProfileSceneCounts]) -> Bool {
+        key.hasPrefix("builtin:") && wordScenes.contains { scenes[$0.rawValue] != nil }
+    }
+
+    /// The order of the page's keys (JavaScript's sort).
+    private static func before(_ a: String, _ b: String) -> Bool { a.utf16.lexicographicallyPrecedes(b.utf16) }
+
+    /// The built-in word model changes its name with every version: its counts under the older
+    /// names are added to the newest one's, day by day (profile.js mergeBuiltinVersions). Only
+    /// here in memory: the file keeps them apart.
+    static func mergeBuiltinVersions(_ days: inout [Int: ProfileDay]) {
+        // The newest by date, not by name.
+        var newest = ""
+        for n in days.keys.sorted() {
+            let names = days[n]!.models.filter { isWordModel($0.key, $0.value) }.keys.sorted(by: before)
+            // On the day of an update both are there: the one not seen before is the new one.
+            if let fresh = names.last(where: { $0 != newest }) { newest = fresh }
+        }
+        for n in days.keys {
+            let names = days[n]!.models.filter { isWordModel($0.key, $0.value) }.keys.sorted(by: before)
+            var sum: [String: ProfileSceneCounts]?
+            for name in names {
+                let scenes = days[n]!.models.removeValue(forKey: name)!
+                sum = sum.map { adding(scenes, to: $0) } ?? scenes
+            }
+            if let sum { days[n]!.models[newest] = sum }
+        }
+    }
+
+    /// Two versions' counts of one day. Of latency lists of different lengths the added one's
+    /// length counts, as in profile.js.
+    private static func adding(_ scenes: [String: ProfileSceneCounts],
+                               to sum: [String: ProfileSceneCounts]) -> [String: ProfileSceneCounts] {
+        var out = sum
+        for (scene, counts) in scenes {
+            var to = out[scene] ?? ProfileSceneCounts()
+            for (field, v) in counts.fields { to.fields[field, default: 0] += v }
+            if let lat = counts.lat {
+                let old = to.lat ?? []
+                to.lat = lat.enumerated().map { i, v in v + (i < old.count ? old[i] : 0) }
+            }
+            out[scene] = to
+        }
+        return out
     }
 
     /// A finite number, else 0 (profile.js num).
@@ -252,10 +307,11 @@ struct ProfileFigures: Sendable {
         }
         for (provider, scenes) in value.value(at: ["models"])?.objectValue ?? [:] {
             var row: [String: ProfileSceneCounts] = [:]
-            for (scene, counts) in scenes.objectValue ?? [:] {
+            // A scene that is not an object is no scene.
+            for (scene, counts) in scenes.objectValue ?? [:] where counts.isObject {
                 var item = ProfileSceneCounts()
                 for (field, v) in counts.objectValue ?? [:] where field != "lat" { item.fields[field] = number(v) }
-                item.lat = (counts.value(at: ["lat"])?.arrayValue ?? []).map(number)
+                item.lat = counts.value(at: ["lat"])?.arrayValue?.map(number)
                 row[scene] = item
             }
             day.models[provider] = row
@@ -437,8 +493,10 @@ struct ProfileFigures: Sendable {
             }
         }
         let order = ProfileScene.allCases
-        let sorted = seen.keys.sorted { $0.utf16.lexicographicallyPrecedes($1.utf16) }.map { key in
+        let sorted = seen.keys.sorted(by: Self.before).map { key in
             ProfileProvider(key: key, plugin: key.hasPrefix("plugin:"),
+                            main: key.hasPrefix("builtin:")
+                                && Self.wordScenes.contains { seen[key]?.contains($0.rawValue) == true },
                             scenes: order.filter { seen[key]?.contains($0.rawValue) == true })
         }.filter { !$0.scenes.isEmpty }
         // A stable sort by the first scene (Array.sort is not stable).
@@ -561,10 +619,10 @@ struct ProfileText {
     func providerName(_ key: String, names: [String: String]) -> String {
         let id = key.firstIndex(of: ":").map { String(key[key.index(after: $0)...]) } ?? key
         if key.hasPrefix("plugin:") { return names[key] ?? id }
+        if id.hasPrefix("qwen") { return "Qwen3-ASR-0.6B" }
         switch id {
         case "translator": return strings("profile.model_translator")
         case "sensevoice": return "SenseVoice-Small"
-        case "qwen": return "Qwen3-ASR-0.6B"
         default: return id.replacingOccurrences(of: "_", with: "-")
         }
     }
@@ -621,7 +679,7 @@ struct ProfileText {
 
 /// The made-up year of `--selftest` and `--fake-backend` (web_api_profile.cc sample_stats): 300
 /// days of typing ending today, the same every time (a fixed generator), with days off, the
-/// built-in word model, the translator and a voice model; no plugin. Never the user's file.
+/// built-in word model (updated 20 days ago), the translator and a voice model; no plugin. Never the user's file.
 /// Unlike the Windows sample, weekends are the real Saturdays and Sundays.
 enum ProfileSample {
     static let name = "Zhiyi Test"
@@ -638,7 +696,6 @@ enum ProfileSample {
             return .object(object)
         }
         func lat(_ values: [Int]) -> JSONValue { .array(values.map(JSONValue.int)) }
-        let model = "builtin:zhiyi_feather_1212"
         var days: [String: JSONValue] = [:]
         for day in (today - 299)...today {
             let weekend = ProfileDays.weekday(day) >= 5
@@ -657,6 +714,7 @@ enum ProfileSample {
                 typing["hant"] = .object(["zhuyin": counts(["han": next(50, 900), "commits": next(20, 200)])])
             }
             typing["en"] = .object(["english": counts(["latin": next(20, 400), "commits": next(10, 200)])])
+            let model = day < today - 20 ? "builtin:zhiyi_feather_1212" : "builtin:zhiyi_feather_1222"
             let words = volume / 4, sentences = volume / 25, shown = volume / 3
             let taken = shown * next(10, 17) / 100
             var word = counts(["use": words, "top": words * next(88, 95) / 100, "helped": words * next(3, 7) / 100])

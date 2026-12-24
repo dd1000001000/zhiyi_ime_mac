@@ -10,11 +10,11 @@ func registerPageTests() {
 
     // Windows 1.8.2 added the Voice input page between Phrases and Learning (kWebPageIds); 1.9.0 made
     // Languages & input the first page, with the Fuzzy pinyin page in it.
-    TestKit.test("pages: the sidebar has the fifteen pages in the order of the Windows window, and the setup guide before About") {
-        // Windows 1.9.0 put the Profile page (#78) before Privacy.
+    TestKit.test("pages: the sidebar has the sixteen pages in the order of the Windows window, and the setup guide before About") {
+        // Windows 1.9.0 put the Profile page (#78) before Privacy, 1.9.3 the Playground after Advanced.
         TestKit.expectEqual(PageRegistry.sidebar.map(\.page),
                             [.input, .general, .skin, .keys, .dictionary, .wordlists, .phrases, .voice, .learning, .models, .advanced,
-                             .profile, .privacy, .update, .guide, .about])
+                             .playground, .profile, .privacy, .update, .guide, .about])
         TestKit.expectEqual(PageRegistry.all.filter { !$0.isShown }.map(\.page), [])
         TestKit.expectEqual(PageRegistry.all.count, SettingsPage.allCases.count, "every page has an entry")
         TestKit.expectEqual(Set(PageRegistry.all.map(\.page)).count, PageRegistry.all.count, "no page twice")
@@ -60,11 +60,11 @@ func registerPageTests() {
                                                .phrases: "PhrasesPage", .advanced: "AdvancedPage",
                                                .privacy: "PrivacyPage", .about: "AboutPage", .learning: "LearningPage",
                                                .skin: "SkinPage", .models: "ModelsPage", .update: "UpdatePage",
-                                               .guide: "GuidePage", .voice: "VoicePage"]
+                                               .guide: "GuidePage", .voice: "VoicePage", .playground: "PlaygroundPage"]
         // With the section views of its own keys (ViewWiringTests pageSections).
         let bodies = pageControlBodies()
         // A page writes a key through a binding or `model.set`; it may also read others to enable controls.
-        let writes = try! NSRegularExpression(pattern: #"(?:boolBinding|choiceBinding|inputStyleBinding|fuzzyRegionBinding|intBinding|memberBinding|fontSizeBinding|settingsThemeBinding|roleBinding|featureBinding|model\.set)\("([A-Za-z_.]+)""#)
+        let writes = try! NSRegularExpression(pattern: #"(?:boolBinding|choiceBinding|inputStyleBinding|fuzzyRegionBinding|intBinding|memberBinding|fontSizeBinding|settingsThemeBinding|roleBinding|featureBinding|traceBinding|model\.set)\("([A-Za-z_.]+)""#)
         let reads = try! NSRegularExpression(pattern: #"model\.(?:bool|string|int|stringList)\("([A-Za-z_.]+)""#)
         func keys(_ expression: NSRegularExpression, in body: String) -> Set<String> {
             Set(expression.matches(in: body, range: NSRange(body.startIndex..., in: body)).map {
@@ -89,7 +89,8 @@ func registerPageTests() {
                 TestKit.expect(body.contains("InputSwitchCard()") && body.contains("InputPanelView(panel: panel)"), "InputPage shows its parts")
                 continue
             }
-            let byRows: Set<String> = page == .skin ? ["theme"] : page == .voice ? ["voice.model"] : page != .models ? [] :
+            // The methods' switches of the Playground page are a view of their own (McpMethodRow).
+            let byRows: Set<String> = page == .playground ? Set(ConfigSchema.mcpMethods.map(\.key.description)) : page == .skin ? ["theme"] : page == .voice ? ["voice.model"] : page != .models ? [] :
                 Set(["plugins.enable", "plugins.translate_paused", "plugins.voice_paused"]
                     + ModelRole.allCases.map(\.pluginKey.description) + ModelRole.allCases.compactMap { $0.contextKey?.description })
             TestKit.expectEqual(keys(writes, in: body).union(byRows), owned, "configuration keys written by \(name)")
@@ -121,13 +122,19 @@ func registerPageTests() {
 
     TestKit.test("pages: font sizes and fuzzy pairs") {
         TestKit.expectEqual(FontSizeChoice.allCases.map(\.point), ConfigSchema.fontPoints)
+        TestKit.expectEqual(FontSizeChoice.choice(forPoint: 8), .xsmall)
+        TestKit.expectEqual(FontSizeChoice.choice(forPoint: 10), .xsmall)
+        TestKit.expectEqual(FontSizeChoice.choice(forPoint: 11), .small)
         TestKit.expectEqual(FontSizeChoice.choice(forPoint: 12), .small)
-        TestKit.expectEqual(FontSizeChoice.choice(forPoint: 8), .small)
         TestKit.expectEqual(FontSizeChoice.choice(forPoint: 13), .medium)
         TestKit.expectEqual(FontSizeChoice.choice(forPoint: 14), .medium)
         TestKit.expectEqual(FontSizeChoice.choice(forPoint: 16), .medium)
         TestKit.expectEqual(FontSizeChoice.choice(forPoint: 17), .large)
-        TestKit.expectEqual(FontSizeChoice.choice(forPoint: 40), .large)
+        TestKit.expectEqual(FontSizeChoice.choice(forPoint: 19), .large)
+        TestKit.expectEqual(FontSizeChoice.choice(forPoint: 20), .xlarge)
+        TestKit.expectEqual(FontSizeChoice.choice(forPoint: 24), .xlarge)
+        TestKit.expectEqual(FontSizeChoice.choice(forPoint: 25), .xxlarge)
+        TestKit.expectEqual(FontSizeChoice.choice(forPoint: 40), .xxlarge)
         for choice in FontSizeChoice.allCases { TestKit.expectEqual(FontSizeChoice.choice(forPoint: choice.point), choice) }
         let shown = FuzzyLayout.initials + FuzzyLayout.finals
         TestKit.expectEqual(Set(shown), Set(ConfigSchema.fuzzyGroups), "every pair is on the page once")

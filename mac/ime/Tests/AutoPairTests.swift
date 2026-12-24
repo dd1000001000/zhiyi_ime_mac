@@ -319,7 +319,7 @@ func registerAutoPairTests() {
 
     T.test("auto space: from the text read for the model, without a second read") {
         let r = spaceRig(text: "abc")
-        r.world.settings.readsContext = true
+        r.world.settings.contextReadUnits = ContextReader.maximumUnits
         r.key(KC.w)
         T.expectEqual(lastDown(r)?.caret, CaretText(beforeOnly: true, before: unit("c")))
         T.expectEqual(r.client.textRequests.count, 1, "the context read only")
@@ -327,7 +327,6 @@ func registerAutoPairTests() {
 
     T.test("auto space: with no units to read for the model, read alone") {
         let r = spaceRig(text: "abc")
-        r.world.settings.readsContext = true
         r.world.settings.contextReadUnits = 0
         r.key(KC.w)
         T.expectEqual(lastDown(r)?.caret, CaretText(beforeOnly: true, before: unit("c")))

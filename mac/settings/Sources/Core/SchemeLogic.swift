@@ -247,8 +247,9 @@ enum SchemeText {
         return .filled("scheme.import_failed", [reason ?? .key("scheme.err_not_package")])
     }
 
-    static func importDone(_ result: JSONValue) -> LocalText {
-        let head: LocalText = .key("scheme.import_done", args: [result.value(at: ["id"])?.stringValue ?? ""])
+    /// `chosen`: a method uses it now; else that method's aux codes are off (scheme_import_done_text).
+    static func importDone(_ result: JSONValue, chosen: Bool) -> LocalText {
+        let head: LocalText = .key(chosen ? "scheme.import_done" : "scheme.import_done_off", args: [result.value(at: ["id"])?.stringValue ?? ""])
         var lines: [LocalText] = []
         if result.value(at: ["converted"]) == .bool(true) {
             // A table file made into a pack (Windows 1.9.1, issue #91; lists_view_model.cc
@@ -258,6 +259,14 @@ enum SchemeText {
             lines.append(.key("aux_import.done", args: [text("format"), text("encoding"), number("chars"), number("skipped")]))
             if let example = result.value(at: ["skipped_examples"])?.arrayValue?.first?.stringValue {
                 lines.append(.key("aux_import.skipped_example", args: [oneLine(example)]))
+            }
+            // Parts of lines that were read (Windows 1.9.3), and the reading taken off the codes.
+            if let example = result.value(at: ["dropped_examples"])?.arrayValue?.first?.stringValue {
+                lines.append(.key("aux_import.dropped", args: [number("dropped"), oneLine(example)]))
+            }
+            if let reading = result.value(at: ["reading"])?.stringValue, !reading.isEmpty {
+                lines.append(.filled("aux_import.reading_removed", [.key(reading)]))
+                if number("no_aux") != "0" { lines.append(.key("aux_import.no_aux", args: [number("no_aux")])) }
             }
         }
         lines += (result.value(at: ["issues"])?.arrayValue ?? []).filter { !isError($0) }.prefix(mostWarnings).map(issue)
@@ -460,16 +469,29 @@ final class SchemeController: ObservableObject {
         // Read before choosing it: a pack that was in use and has been replaced is read again.
         let wasInUse = SchemeKind.allCases.contains { inUse($0) == ref }
         await catalog.load()
-        if let path = importPath, let input {
-            // Imported from a method's panel: that method uses it (input_panels.js schemeButtons).
-            input.set(path, .string(ref))
-        } else {
-            model.set(kind.configKey, .string(ref))
-        }
+        let chosen = choose(kind, ref)
         importPath = nil
         await model.flush()
         if value.value(at: ["replaced"]) == .bool(true) && wasInUse { await model.reloadFiles() }
-        message = SchemeText.importDone(value)
+        message = SchemeText.importDone(value, chosen: chosen)
+    }
+
+    /// Chooses the imported scheme (web_api_lists.cc choose_scheme). The pack says its kind itself, and
+    /// it can be the other one than the import button's. The method the import came from takes it in its
+    /// setting of that kind; not while its aux codes are off (false: the others keep theirs). Without a
+    /// method, or one without such a setting: Simplified shuangpin's / full pinyin's, else the old key.
+    private func choose(_ kind: SchemeKind, _ ref: String) -> Bool {
+        let field = kind == .shuangpin ? "shuangpin_scheme" : "aux_code_scheme"
+        if let input {
+            if let path = importPath, path.hasPrefix("methods."), let dot = path.lastIndex(of: ".") {
+                let error = input.trySet(path[...dot] + field, .string(ref))
+                if error != .unknownPath { return error == nil }
+            }
+            let simplified = kind == .shuangpin ? "methods.zh_hans.shuangpin." : "methods.zh_hans.full."
+            if input.trySet(simplified + field, .string(ref)) == nil { return true }
+        }
+        model.set(kind.configKey, .string(ref))
+        return true
     }
 
     /// The answer to "a scheme of this name is imported": "--replace", "--rename", or nil for

@@ -684,11 +684,22 @@ void test_basic_requests() {
     CHECK(f.replace(R"({"a":1})", &generation, &error));
     CHECK_EQ(generation.revision, 2);
 
-    // The three request kinds reach the request handler and come back as their result kind.
+    // The numbers on the wire: Windows' next ones, and the Mac's own from 100 on.
+    CHECK_EQ(static_cast<int>(ControlMessageType::kMcpRequest), 14);
+    CHECK_EQ(static_cast<int>(ControlMessageType::kMcpResult), 15);
+    CHECK_EQ(static_cast<int>(ControlMessageType::kDataFolderRequest), 100);
+    CHECK_EQ(static_cast<int>(ControlMessageType::kDataFolderResult), 101);
+    CHECK_EQ(static_cast<int>(ControlMessageType::kPluginRequest), 102);
+    CHECK_EQ(static_cast<int>(ControlMessageType::kPluginResult), 103);
+
+    // Every request kind reaches the request handler and comes back as its result kind.
     const std::pair<ControlMessageType, ControlMessageType> kinds[] = {
         {ControlMessageType::kLexiconRequest, ControlMessageType::kLexiconResult},
         {ControlMessageType::kUserBackupRequest, ControlMessageType::kUserBackupResult},
-        {ControlMessageType::kWordListRequest, ControlMessageType::kWordListResult}};
+        {ControlMessageType::kWordListRequest, ControlMessageType::kWordListResult},
+        {ControlMessageType::kMcpRequest, ControlMessageType::kMcpResult},
+        {ControlMessageType::kDataFolderRequest, ControlMessageType::kDataFolderResult},
+        {ControlMessageType::kPluginRequest, ControlMessageType::kPluginResult}};
     for (const auto& kind : kinds) {
         CHECK(send_control_request(kind.first, "hello", kind.second, &response, &error, 3000,
                                    f.dir.sock(), 0, &f.options));

@@ -37,7 +37,7 @@ struct LearningPage: View {
                     .searchAnchor("translator-switch")
                 ModelUsingLine(role: .translate)
                 GlossPreviewView()
-                HintedToggle(title: text.tr("learning.digits_translation"), hint: text.tr("learning.keys_hint"),
+                HintedToggle(title: text.tr("learning.digits_translation"), hint: text.tr("learning.digits_translation_hint"),
                              isOn: model.boolBinding("learning.digits_type_translation"))
                     .disabled(!model.isEnabled("learning.digits_type_translation"))
                     .searchAnchor("digits-translation")

@@ -55,7 +55,7 @@ candidate order and anything about behavior. No animation, no scripts, no networ
 ## Rules that are easy to get wrong
 
 - `schema_version` is 1. The full format: the `$schema` in `skin.json`, and docs/skins.md in
-  https://github.com/dd1000001000/zhiyi_ime.
+  https://github.com/dd1000001000/zhiyi_ime_mac.
 - Colors are `#RGB`, `#RRGGBB`, `#RRGGBBAA` or `transparent`. The alpha comes LAST: `#80FF0000` is
   a fully transparent red here (Android's `#AARRGGBB` order does not apply); `validate` warns about
   a text or background color with alpha `00`. Nothing checks contrast: have the user look.

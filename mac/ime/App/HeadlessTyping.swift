@@ -15,6 +15,7 @@
 //   {f1}..{f12} {help} {eisu} {kana}         function keys and keys with no virtual key
 //   {NAME*N}                                 one press of a key, then N-1 autorepeat events ({pgdn*3})
 //   {ctrl+;} {ctrl+space} {shift+space} {ctrl+.} {alt+a} {shift+u}   a key with modifiers held
+//   {option+left} {roption+right}            Option by its Mac name: option is alt, roption is ralt
 //   {select:N}                               a click on the Nth candidate (from 1) of the window
 //   {menu:NAME}                              a choice of the input method's menu: pinyin, wubi,
 //                                            shuangpin, chinese, english, englishwords,
@@ -345,6 +346,7 @@ private let namedKeys: [String: UInt16] = [
 private let keypadCodes: Set<UInt16> = [82, 83, 84, 85, 86, 87, 88, 89, 91, 92, 76, 65, 69, 78, 67, 75, 81, 71]
 private let modifierKeyCodes: [String: UInt16] = [
     "shift": 56, "rshift": 60, "ctrl": 59, "rctrl": 62, "alt": 58, "ralt": 61, "cmd": 55, "rcmd": 54,
+    "option": 58, "roption": 61,
 ]
 
 /// The flags of a modifier key held (family bit and the device-dependent bit of the physical key).

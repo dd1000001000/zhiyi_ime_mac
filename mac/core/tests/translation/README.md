@@ -1,73 +1,62 @@
-# Offline translator tests (`ZHIYI_TRANSLATION`)
+# Offline translator: tests and contract (`ZHIYI_TRANSLATION`)
 
-Configure with `-DZHIYI_TRANSLATION=ON -DCXXIME_BUILD_TESTS=ON`; then `ctest -R translation`.
-Nothing here needs llama.cpp, a model or a network: `fake_llama_server.cc` takes llama-server's
-arguments, listens on 127.0.0.1 and does what `<model>.behaviour` says (load slowly, never get
-ready, hang, crash, answer chunked), writing what it was given to `<model>.log`.
+The translator asks a small local model for candidates the language pack has no translation for. The model runs in
+`llama-server`, a child process on 127.0.0.1. What users see is in
+[docs/learning-mode.md](../../../../docs/learning-mode.md).
 
-| test | what |
-|------|------|
-| `mac_core_translation_test` | paths and `translator.json`; arguments, environment, descriptors and signals of the child; prompts and request bodies; line breaks of the text before the caret as spaces in the prompts; start failures; cancel; hung server; another process on the port; idle unload (also of a server slow to die), a page answered in part, one candidate that is never answered, what `unload()` forgets, crash, back-off after a failed start and after lost pages, quick stop, model update, threads; a parent that is killed or exits |
-| `mac_core_translation_fixtures_test` | the prompts sent equal those of a fixture file byte for byte; the file is not part of the repository, and the test is skipped without it |
-| `mac_core_translation_session_test` | typing through `SessionManager` and `MachineTranslator::instance()` in a made-up application bundle; needs the dictionary bundle |
+## Tests
 
-One test can be run alone: `mac_core_translation_test translator_quick_stop`.
+Configure with `-DZHIYI_TRANSLATION=ON -DCXXIME_BUILD_TESTS=ON`, then `ctest --test-dir <build> -R translation`. Nothing
+needs llama.cpp, a model or a network: `fake_llama_server.cc` takes the server's arguments and does what
+`<model>.behaviour` says (load slowly, hang, crash), writing what it was given to `<model>.log`.
 
-The input method's side is `mac/bridge/tests/zhiyi_bridge_translation_test.mm` (late translations on
-an open page, the callback's thread, stopping, a data folder move), and, with a built app,
-`mac/ime/Tests/headless/translator_check.py`. `ctest` does not run that one: run it with
-`mac/ime/Tests/headless/check.sh APP.app --set translator` and `ZHIYI_TRANSLATOR_SERVER` set to the
-stand-in built here (`mac/ime/README.md` "Learning mode and the offline translator").
+| Test | What |
+|---|---|
+| `mac_core_translation_test` | paths, arguments and environment, prompts, every way a server can fail, idle unload, stopping, a parent that is killed. One case alone: `mac_core_translation_test translator_quick_stop` |
+| `mac_core_translation_fixtures_test` | the prompts equal those of a fixture file byte for byte; skipped without the file, which is not in the repository |
+| `mac_core_translation_session_test` | typing through `SessionManager`; needs the dictionaries of `mac_core_data` |
 
-**Lost pages** (`server/src/machine_translator.cc`, macOS). When a page gets no HTTP answer, a
-running server is asked one trial word (`你好`, with the page's time limit). A page is lost when the
-server is gone or does not answer that either (hung, too slow or crashing server): it ends the
-server. The first one is only that: the next page starts a new server. A second one in a row on the same device is held like a failed start: no new server for five
-minutes, then one try. An answered page forgets the count, and `unload()` forgets both.
+The input method's side is `zhiyi_bridge_translation_test` and, for a built app, `mac/ime/Tests/headless/check.sh APP.app
+--set translator` with `ZHIYI_TRANSLATOR_SERVER` set to the stand-in built here.
 
-**What is remembered** (macOS). A candidate the server answered, also with nothing to show. A
-candidate that got no answer while others of its page did is not remembered: the page is fetched
-again for the others, and it is asked again then. If it is then alone, gets no answer and the
-server answers the trial word, it is left aside (same device, text before and target) for as long as
-the back-off, five minutes, and the server stays. Several candidates that all get no answer are not
-left aside: they are asked again on the next showing. `unload()` (the engine stops, the data folder
-moves) forgets every translation, as a restarted Windows server does. The idle unload keeps them.
+The stand-in obeys `ZHIYI_PARENT_PID` by itself, so these tests show that the variable is passed, not that the patched
+`llama-server` obeys it (`scripts/llama_server_pos`).
 
-The fake honours `ZHIYI_PARENT_PID` itself, so `parent_ends` shows that the translator passes it,
-not that the patched llama-server obeys it (`scripts/llama_server_pos`).
+## Files and settings
 
-## What the other parts of the port use
-
-**Model files** (the downloader). `cxxime::mt::translator_directory()` is
-`<user data folder>/translator/`:
+The downloaded model is in `<user data folder>/translator/`:
 
     translator.json       {"version": N, "dir": "v<N>", "model": "<file>.gguf",
                            "prompt": "zhiyi-mt-1", "name": "<shown>"}
     v<N>/<file>.gguf
 
-The manifest's `runtime` entry is ignored. Put the model in its version folder first, then replace
-`translator.json` in one rename. A running input method loads a new version on the next page that
-needs translating. Folders of old versions may be removed at any time (a running server keeps the
-file it opened).
+Put the model in its version folder first, then replace `translator.json` in one rename. A running input method loads the new
+version on the next page that needs translating. Folders of old versions may be removed at any time.
 
-**Server program** (packaging). `Contents/Helpers/llama-server` of the input method, executable,
-signed with the app; configure with `-DZHIYI_TRANSLATION=ON`. It is started as
+`learning.translator` turns it on; `learning.translator_device` is `"metal"` or `"cpu"`, and any other value starts nothing.
+`cxxime::mt::find_installed()` says whether both the model and the program are there.
+
+## The server program
+
+`Contents/Helpers/llama-server`, signed with the app, started as
 
     llama-server -m <model> --device MTL0|none -ngl 99|0 [-t N] -np 10 -c 5120 --cache-ram 0
                  --host 127.0.0.1 --port <p> --no-webui --offline --log-disable
 
-with `LLAMA_API_KEY` and `ZHIYI_PARENT_PID` in a small environment, `/dev/null` as 0, 1 and 2.
-It must listen itself (the translator checks that the process it started holds the connection).
+with `LLAMA_API_KEY` and `ZHIYI_PARENT_PID` in a small environment and `/dev/null` as 0, 1 and 2. It must listen itself: the
+translator checks that the process it started holds the connection.
 
-**Settings.** `learning.translator` (bool) and `learning.translator_device`: `"metal"` or `"cpu"`;
-any other value starts nothing. `cxxime::mt::find_installed()` says whether both the model and the
-program are there (it also works from an application nested in `Contents/Helpers`, whose process
-must have the same user data folder set). A trial translation is `cxxime::mt::LlamaServer`:
-`start(installed, device, &error)`, `translate()`, `stop()`; `cancel()` from another thread ends
-either early.
+## Failures and what is remembered
 
-**Input method** (bridge). `MachineTranslator::instance()` (`server/src/machine_translator.h`):
-`set_callback` — called on the translator's thread when translations arrived; have the sessions
-that refresh fetch their page again, and do not wait for the main thread in it; `unload()` when
-the engine is stopped (also before the data folder moves). `mac/bridge` does this
-(`ZYBCore.mm`).
+* **A lost page.** When a page gets no answer, the server is asked one trial word. If that is not answered either, the server
+  is ended and the next page starts a new one. A second lost page in a row counts as a failed start: no new server for five
+  minutes, then one try.
+* **One candidate without an answer**, while others of its page got one, is asked again when the page is shown again. If it
+  then fails alone, it is left aside for five minutes and the server stays.
+* **Answers are remembered**, also empty ones. The idle unload keeps them; `unload()` forgets everything.
+
+## For the input method
+
+`MachineTranslator::instance()` (`server/src/machine_translator.h`): the callback runs on the translator's thread. Have the
+sessions fetch their page again, and never wait for the main thread in it. Call `unload()` when the engine is stopped, also
+before the data folder moves. `mac/bridge/ZYBCore.mm` does this.

@@ -85,6 +85,8 @@ final class IMKTextClient: TextClient {
         _ = input.attributes(forCharacterIndex: index, lineHeightRectangle: &rect)
         // The adapter asks ten times a second while a window is on screen: logged (with two more
         // questions to the application) only when the answer changed.
+        // Not in secure input (Log.geometry).
+        if isSecureInputActive { return rect }
         if let logged, logged.index == index, logged.rect == rect { return rect }
         logged = (index, rect)
         let marked = input.markedRange()

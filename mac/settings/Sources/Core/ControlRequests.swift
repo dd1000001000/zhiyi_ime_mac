@@ -9,6 +9,9 @@
 //   kWordListRequest    {"operation":"list"} {"operation":"preview"|"import","path":P}
 //                       {"operation":"set_enabled","id":I,"enabled":B} {"operation":"remove"|"guessed","id":I}
 //                       (the My words operations of kWordListRequest: MyWords.swift)
+//   kMcpRequest         {"operation":"history","skip":S,"limit":L}   the changes AI made, for the
+//                       Playground page (server/src/mcp_service.cc). The other operations of it are
+//                       zhiyi-mcp's: this program never sends them.
 //
 // A backend that can carry them is a `ControlRequester` (SocketBackend over the socket, FakeBackend
 // in memory); the operations themselves are written once, in the extension below, so the window
@@ -36,13 +39,32 @@ struct BackupSummary: Equatable, Sendable {
     var totalSize: Int
 }
 
+/// What an export or an import left out, by reason (user_backup.h UserBackupProblems): the names of
+/// each, at most 20 and then "…".
+typealias BackupProblems = [String: [String]]
+
+struct BackupExportResult: Equatable, Sendable {
+    var summary: BackupSummary
+    var problems: BackupProblems = [:]
+}
+
 struct BackupImportResult: Equatable, Sendable {
     var summary: BackupSummary
     var importedCount: Int
     var skippedCount: Int
+    var problems: BackupProblems = [:]
 
     /// The backup brought model plugins (data_services.cc import_backup): they wait to be allowed here.
     var plugins: Bool { summary.components & BackupOps.pluginsComponent != 0 }
+}
+
+/// Words of a file left out for one reason (word_list_control.h WordListSkipInfo).
+struct WordListSkip: Equatable, Sendable {
+    /// format / unreadable / language / no_pinyin / code / text / repeated.
+    var reason: String = ""
+    var count = 0
+    /// One of them, as the file has it.
+    var example: String = ""
 }
 
 /// A kept word list, or the file a preview read (word_list_control.h WordListInfo).
@@ -61,6 +83,12 @@ struct WordListInfo: Equatable, Sendable, Identifiable {
     var pinyin = 0
     var wubi = 0
     var guessed = 0
+    // Of the file of a preview or an import only (Windows 1.9.3).
+    var skips: [WordListSkip] = []
+    /// Tables a Rime dictionary names that were not found; at most 10 and then "…".
+    var missingTables: [String] = []
+    /// Words that come in, or are known, without the file's pinyin (no reason).
+    var unusedPinyin = WordListSkip()
 
     /// My words (我的词表): the lists made from words typed in, not from a file.
     var isMyWords: Bool { WordListOps.myWordsIDs.contains(id) }
@@ -76,6 +104,8 @@ struct WordListRefusal: Error, Equatable, Sendable {
     var language: String = ""
     /// A reading refused (set_reading): why, as MyWordLine.problem.
     var problem: String = ""
+    /// What the file held: why there is no word to import (kWordListErrorNoWords, ...NothingNew).
+    var list = WordListInfo()
 }
 
 enum BackupOps {
@@ -145,9 +175,9 @@ extension ControlRequester {
     }
 
     func exportBackup(path: String, components: Int = BackupOps.portableComponents,
-                      timeout: TimeInterval = BackupOps.timeout) async throws -> BackupSummary {
+                      timeout: TimeInterval = BackupOps.timeout) async throws -> BackupExportResult {
         let result = try await backupRequest("export", path: path, components: components, timeout: timeout)
-        return try Self.summary(of: result)
+        return BackupExportResult(summary: try Self.summary(of: result), problems: try Self.problems(of: result))
     }
 
     func importBackup(path: String, components: Int = BackupOps.portableComponents,
@@ -155,7 +185,8 @@ extension ControlRequester {
         let result = try await backupRequest("import", path: path, components: components, timeout: timeout)
         return BackupImportResult(summary: try Self.summary(of: result),
                                   importedCount: try Self.count(result, "imported_count"),
-                                  skippedCount: try Self.count(result, "skipped_count"))
+                                  skippedCount: try Self.count(result, "skipped_count"),
+                                  problems: try Self.problems(of: result))
     }
 
     private func backupRequest(_ operation: String, path: String, components: Int?, timeout: TimeInterval) async throws -> JSONValue {
@@ -219,10 +250,35 @@ extension ControlRequester {
         let result = try await requestJSON(.wordList, .object(request), timeout: nil)
         try Self.checkHead(result, operation: operation)
         if result.value(at: ["succeeded"]) == .bool(true) { return result }
-        let language = result.value(at: ["list", "language"])?.stringValue ?? ""
+        let list = try result.value(at: ["list"]).map(Self.info) ?? WordListInfo()
         throw WordListRefusal(code: result.value(at: ["error_code"])?.intValue ?? 0,
-                              existingName: result.value(at: ["existing_name"])?.stringValue ?? "", language: language,
-                              problem: result.value(at: ["problem"])?.stringValue ?? "")
+                              existingName: result.value(at: ["existing_name"])?.stringValue ?? "", language: list.language,
+                              problem: result.value(at: ["problem"])?.stringValue ?? "", list: list)
+    }
+
+    // MARK: The changes AI made (kMcpRequest)
+
+    /// The changes after the newest `skip`, at most `limit` (and at most what the input method gives
+    /// in one answer). An answer without a list of changes is no answer.
+    func mcpHistory(skip: Int, limit: Int) async throws -> McpHistory {
+        let request: JSONValue = .object(["operation": .string("history"), "skip": .int(skip), "limit": .int(limit)])
+        let answer = try await requestJSON(.mcp, request, timeout: McpKeys.historyTimeout)
+        guard let changes = answer.value(at: ["changes"])?.arrayValue else {
+            throw SettingsError.malformedReply("no \"changes\"")
+        }
+        func text(_ object: JSONValue, _ key: String) -> String { object.value(at: [key])?.stringValue ?? "" }
+        let last = answer.value(at: ["last_connection"]).flatMap { value in
+            value.isObject ? McpConnection(time: text(value, "time"), client: text(value, "client")) : nil
+        }
+        return McpHistory(
+            changes: changes.map { change in
+                McpChange(time: text(change, "time"), client: text(change, "client"), method: text(change, "method"),
+                          items: (change.value(at: ["items"])?.arrayValue ?? []).map { item in
+                              McpChangeItem(page: text(item, "page"), name: text(item, "name"), title: text(item, "title"),
+                                            oldText: text(item, "old_text"), newText: text(item, "new_text"))
+                          })
+            },
+            more: max(0, answer.value(at: ["more"])?.intValue ?? 0), lastConnection: last)
     }
 
     // MARK: Decoding (the rules of decode_user_backup_result / decode_word_list_result)
@@ -251,6 +307,33 @@ extension ControlRequester {
         guard let value = object.value(at: [key]) else { return 0 }
         guard let number = value.intValue, number >= 0 else { throw SettingsError.malformedReply("\"\(key)\" is not a count") }
         return number
+    }
+
+    /// The array of texts `value` is.
+    private static func strings(_ value: JSONValue, _ what: String) throws -> [String] {
+        guard let items = value.arrayValue else { throw SettingsError.malformedReply("\"\(what)\" is not an array") }
+        return try items.map {
+            guard let text = $0.stringValue else { throw SettingsError.malformedReply("\"\(what)\" holds something that is not text") }
+            return text
+        }
+    }
+
+    /// "problems" of a backup answer, which is left out when there is none.
+    private static func problems(of result: JSONValue) throws -> BackupProblems {
+        guard let value = result.value(at: ["problems"]) else { return [:] }
+        guard let reasons = value.objectValue else { throw SettingsError.malformedReply("\"problems\" is not an object") }
+        return try reasons.mapValues { try strings($0, "problems") }
+    }
+
+    /// [reason, count, example], or without a reason [count, example].
+    private static func skip(_ value: JSONValue, hasReason: Bool) throws -> WordListSkip {
+        let parts = value.arrayValue ?? []
+        let at = hasReason ? 1 : 0
+        guard parts.count > at + 1, let count = parts[at].intValue, count >= 0, let example = parts[at + 1].stringValue,
+              let reason = hasReason ? parts[0].stringValue : "" else {
+            throw SettingsError.malformedReply("words left out are not [reason, count, example]")
+        }
+        return WordListSkip(reason: reason, count: count, example: example)
     }
 
     private static func string(_ object: JSONValue, _ key: String) throws -> String {
@@ -304,6 +387,12 @@ extension ControlRequester {
         info.pinyin = try count(object, "pinyin")
         info.wubi = try count(object, "wubi")
         info.guessed = try count(object, "guessed")
+        if let skips = object.value(at: ["skips"]) {
+            guard let items = skips.arrayValue else { throw SettingsError.malformedReply("\"skips\" is not an array") }
+            info.skips = try items.map { try skip($0, hasReason: true) }
+        }
+        if let tables = object.value(at: ["missing_tables"]) { info.missingTables = try strings(tables, "missing_tables") }
+        if let unused = object.value(at: ["unused_pinyin"]) { info.unusedPinyin = try skip(unused, hasReason: false) }
         return info
     }
 }

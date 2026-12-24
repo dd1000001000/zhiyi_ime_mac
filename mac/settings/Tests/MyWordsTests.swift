@@ -122,12 +122,14 @@ func registerMyWordsTests() {
         await fake.setMyWords([MyWordsTest.ali])
         _ = try? await fake.previewWords("行长\nmachine learning")
         _ = try? await fake.addWords("词语")
+        _ = try? await fake.addWords("词语", more: true)
         _ = try? await fake.queryWords("ali", offset: 100, limit: 100)
         try? await fake.setReading(MyWordsTest.ali, pinyin: "e li")
         try? await fake.removeWords([MyWord(language: "en", text: "x"), MyWordsTest.bank])
         let expected = [
             #"{"operation":"preview_words","text":"行长\nmachine learning"}"#,
             #"{"operation":"add_words","text":"词语"}"#,
+            #"{"operation":"add_words","text":"词语","more":true}"#,
             #"{"operation":"query_words","query":"ali","offset":100,"limit":100}"#,
             #"{"operation":"set_reading","word":{"language":"zh","text":"阿里","syllables":"a li","wubi":"bsjf","guessed":true},"pinyin":"e li"}"#,
             #"{"operation":"remove_words","words":[{"language":"en","text":"x"},{"language":"zh","text":"行长","syllables":"hang zhang"}]}"#,
@@ -763,6 +765,8 @@ func registerMyWordsTests() {
         await s.lists.confirmMyWordsImport()
         let adds = await s.fake.requests.filter { $0.value.value(at: ["operation"])?.stringValue == "add_words" }
         TestKit.expectEqual(adds.count, 2)
+        TestKit.expect(adds.allSatisfy { $0.value.value(at: ["more"]) == .bool(true) }, "the words are typed after the list that follows")
+        TestKit.expectEqual(await s.fake.requests.last?.value, SocketTest.json(#"{"operation":"list"}"#))
         TestKit.expectEqual(s.lists.prompt, .notice(.key("words.imported", named: ["added": .literal("122"), "skipped": .literal("0")])))
         TestKit.expectEqual(s.lists.myWords.map(\.id).sorted(), ["my-en", "my-zh"], "the lists are read again")
         TestKit.expect(s.lists.myWordsHasWords)
@@ -798,6 +802,7 @@ func registerMyWordsTests() {
         await s.lists.confirmMyWordsImport()
         let adds = await s.fake.requests.filter { $0.value.value(at: ["operation"])?.stringValue == "add_words" }
         TestKit.expectEqual(adds.count, 2, "the third box is not sent")
+        TestKit.expectEqual(await s.fake.requests.last?.value, SocketTest.json(#"{"operation":"list"}"#), "what was added is put to use")
         TestKit.expectEqual(s.lists.prompt, .notice(.key("words.import_stopped", named: ["added": .literal("1"), "skipped": .literal("1")])))
         // Failing at the first box: nothing added, the reason.
         await s.lists.beginMyWordsImport(from: file)

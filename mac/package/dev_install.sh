@@ -155,9 +155,9 @@ if [ "$BUILD" = 1 ]; then
     if [ "$(id -u)" = 0 ]; then
         # sudo drops the environment: pass on the variables build_app.sh reads (all optional).
         env_args=()
-        for name in SIGN_IDENTITY ZHIYI_APP_DIR ZHIYI_BUILD_DIR ZHIYI_VERSION ZHIYI_BUILD_NUMBER \
+        for name in ZHIYI_CHANNEL DEVELOPER_DIR SIGN_IDENTITY ZHIYI_APP_DIR ZHIYI_BUILD_DIR ZHIYI_VERSION ZHIYI_BUILD_NUMBER \
             ZHIYI_JOBS REBUILD_DATA SKIP_SELFTEST PYTHON ZHIYI_VOICE LAYA_ORT_DIR ZHIYI_LAYA_MODEL_DIR \
-            ZHIYI_NGRAM_PATH ZHIYI_LLAMA_SERVER ZHIYI_LLAMA_DIR ZHIYI_GLOSSARY_DIR ZHIYI_GLOSSARY_MANIFEST; do
+            ZHIYI_NGRAM_PATH ZHIYI_NGRAM_HANT_PATH ZHIYI_TABLE_SOURCES ZHIYI_REQUIRE_HANT ZHIYI_LLAMA_SERVER ZHIYI_LLAMA_DIR ZHIYI_GLOSSARY_DIR ZHIYI_GLOSSARY_MANIFEST; do
             if [ -n "${!name:-}" ]; then env_args+=("$name=${!name}"); fi
         done
         run /bin/launchctl asuser "$TARGET_UID" /usr/bin/sudo -u "$TARGET_USER" -H \

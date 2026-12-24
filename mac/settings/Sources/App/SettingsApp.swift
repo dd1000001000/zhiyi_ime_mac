@@ -147,7 +147,8 @@ final class AppContext: ObservableObject {
                           inputData: inputData,
                           // The tables' files: none with the fake backend (its panels show the settings only).
                           tableTool: fake != nil ? nil : host.flatMap { ProcessHelperTool.table(inputMethod: $0.url) },
-                          zhuyinLayouts: AppResources.zhuyinLayouts(arguments: arguments, inputMethod: host?.url))
+                          zhuyinLayouts: AppResources.zhuyinLayouts(arguments: arguments, inputMethod: host?.url),
+                          mcpProgram: fake != nil ? McpProgram.samplePath : host.map { McpProgram.path(inInputMethodAt: $0.url) })
         // The switch keys move the language or method in use: the input method says so.
         if let host { files.input.follow(inputMethod: host.bundleIdentifier) }
         // No check of the language packs or of the application's version in the window the installer
@@ -275,6 +276,7 @@ struct ZhiyiSettingsApp: App {
                     // The interface language follows ui.language (Localizer.follow, set up by
                     // AppContext), also for a configuration that arrives by itself.
                     await context.model.load()
+                    await context.model.takeHandEdits()
                     // Also when the load failed: the first snapshot of an input method that starts
                     // later is the load (ConfigModel.receive).
                     await context.model.observeBackend()

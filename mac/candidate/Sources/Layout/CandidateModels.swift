@@ -26,6 +26,34 @@ struct CandidateItem: Equatable {
         self.recommended = recommended
         self.gloss = gloss
     }
+
+    /// The candidate as a row shows it: a custom phrase may have several lines, a row has one.
+    /// Only what is drawn: the engine commits the text with its line breaks.
+    var onOneLine: CandidateItem {
+        var item = self
+        item.text = oneLine(text)
+        return item
+    }
+}
+
+/// LF, VT, FF, CR, NEL and the Unicode line and paragraph separators: what AppKit starts a new
+/// line at. Each is one UTF-16 unit.
+func isLineBreak(_ scalar: Unicode.Scalar) -> Bool {
+    (0x0A...0x0D).contains(scalar.value) || scalar.value == 0x85
+        || scalar.value == 0x2028 || scalar.value == 0x2029
+}
+
+/// `text` with a space for every run of line breaks (Windows draws a row with DT_SINGLELINE).
+func oneLine(_ text: String) -> String {
+    guard text.unicodeScalars.contains(where: isLineBreak) else { return text }
+    var result = String.UnicodeScalarView()
+    var inBreak = false
+    for scalar in text.unicodeScalars {
+        let isBreak = isLineBreak(scalar)
+        if !isBreak { result.append(scalar) } else if !inBreak { result.append(" ") }
+        inBreak = isBreak
+    }
+    return String(result)
 }
 
 enum CandidateExtentState: Equatable {

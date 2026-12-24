@@ -558,7 +558,7 @@ func registerKeyDownTests() {
 
     T.test("secure input: nothing is read, learned or sent, key after key") {
         let r = Rig()
-        r.world.settings.readsContext = true
+        r.world.settings.contextReadUnits = ContextReader.maximumUnits
         r.world.settings.reportsInputTarget = true
         r.client.isSecureInputActive = true
         r.client.setText("secret", caret: 6)

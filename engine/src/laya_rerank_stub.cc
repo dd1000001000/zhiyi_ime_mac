@@ -28,8 +28,12 @@ std::unique_ptr<SpanScorer> LayaRerank::span_scorer(const Config&, const std::st
 }
 
 bool LayaRerank::prepare_sentences(const Config&, const std::string&, const std::string&, const TranslationResult&,
-                                   SpanScorer&, const FuzzyPinyin*) {
+                                   SpanScorer&, const FuzzyPinyin*, const AuxConstraint*, const SlotAuxConstraint*) {
     return false;
+}
+
+std::shared_ptr<const ContinuationWork> LayaRerank::take_continuation_work(SpanScorer&) {
+    return nullptr;
 }
 
 bool LayaRerank::apply_english(const Config&, const std::string&, const std::string&,
@@ -48,10 +52,6 @@ LayaRerankStats LayaRerank::stats() const {
 #ifndef _WIN32
 // Without the model there is no continuation head, next-word decoder or comparison to capture.
 void LayaRerank::set_continuation_in_background(bool) {}
-
-std::shared_ptr<const ContinuationWork> LayaRerank::take_continuation_work(SpanScorer&) {
-    return nullptr;
-}
 
 bool LayaRerank::compute_continuation(const Config&, const ContinuationWork&, const std::function<bool()>&,
                                       bool) {

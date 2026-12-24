@@ -10,7 +10,8 @@
 // user_backup_control.cc, included below as they are) to small services that read and write the
 // files the requests name, the way the input method's services do:
 //   word lists: preview/import read the file at `path` (one word per line, "~word" a word whose
-//     reading was worked out; no file ENOENT, no line kWordListErrorNoWords, a file name kept
+//     reading was worked out, "!word" a line of the wrong format, "?word" a word known without its
+//     pinyin, "@name" a table that was not found; no file ENOENT, no line kWordListErrorNoWords, a file name kept
 //     already kWordListErrorDuplicate); import keeps it as "list-<n>"; list, set_enabled, remove,
 //     guessed act on the kept lists (an unknown id ENODATA). Operations "echo" and "slow" (not
 //     real ones) echo the request, "slow" after 1.5 s.
@@ -19,7 +20,8 @@
 //     "ZHIYI-INTEROP-BACKUP" (no file ENOENT, another file EILSEQ); export writes that line and the
 //     configuration to `path` with the writer the input method's export uses
 //     (zhiyi::platform::write_file_atomically, platform/macos/file.cc, built as it is: a temporary
-//     file `<path>.tmp.<pid>.<n>` renamed over `path`; its errno when it cannot). A request the
+//     file `<path>.tmp.<pid>.<n>` renamed over `path`; its errno when it cannot). What the member
+//     "interop_problems" of that configuration holds is what an export or import left out. A request the
 //     decoder refuses closes the connection, as the input method does.
 // Built by mac/settings/build_settings.sh with /usr/bin/c++; nothing here is part of the product.
 //
@@ -34,7 +36,7 @@
 //         features             prints "features wordlist" (+ " backup" when the backup codec was
 //                              built: it needs shared/include on the include path)
 //         last-wordlist        prints "wordlist <json>": the last word list request as
-//                              decode_word_list_request read it (operation, path, id, enabled)
+//                              decode_word_list_request read it (operation, path, id, enabled; more when set)
 //         last-backup          prints "backup <json>": the last backup request as
 //                              decode_user_backup_request read it (operation, path, components)
 //         quit                 stop() and exit 0
@@ -330,6 +332,7 @@ bool word_list_answer(State& state, const std::string& payload, std::string* res
     std::lock_guard<std::mutex> lock(state.mutex);
     state.last_word_list = {{"operation", word_list_operation(request.operation)}, {"path", request.path},
                             {"id", request.id}, {"enabled", request.enabled}};
+    if (request.more) state.last_word_list["more"] = true;
     cxxime::WordListControlResult result;
     result.operation = request.operation;
     result.succeeded = true;
@@ -364,7 +367,18 @@ bool word_list_answer(State& state, const std::string& payload, std::string* res
         while (std::getline(lines, line)) {
             if (!line.empty() && line.back() == '\r') line.pop_back();
             if (line.empty()) continue;
+            if (line[0] == '@') {
+                info.missing_tables.push_back(line.substr(1));
+                continue;
+            }
             ++info.read;
+            if (line[0] == '!') {
+                ++info.invalid;
+                if (info.skips.empty()) info.skips.push_back({"format", 0, line.substr(1)});
+                ++info.skips[0].count;
+                continue;
+            }
+            if (line[0] == '?' && ++info.unused_pinyin.count == 1) info.unused_pinyin.example = line.substr(1);
             ++info.added;
             ++info.pinyin;
             if (line[0] == '~') {
@@ -374,6 +388,7 @@ bool word_list_answer(State& state, const std::string& payload, std::string* res
         }
         if (info.read == 0) {
             fail(cxxime::kWordListErrorNoWords);
+            result.list = info;
             break;
         }
         for (const cxxime::WordListInfo& kept : state.lists) {
@@ -387,6 +402,9 @@ bool word_list_answer(State& state, const std::string& payload, std::string* res
             info.id = "list-" + std::to_string(++state.next_list);
             info.imported_at = "2026-12-07 14:30";
             state.lists.push_back(info);
+            state.lists.back().skips.clear();
+            state.lists.back().missing_tables.clear();
+            state.lists.back().unused_pinyin = {};
             state.guessed.push_back(guessed);
         }
         result.list = info;
@@ -464,6 +482,10 @@ bool backup_answer(State& state, const std::string& payload, std::string* respon
         result.summary.entry_count = 1;
         result.summary.total_size = contents.size();
         if (request.operation == cxxime::UserBackupOperation::kImport) result.imported_count = 1;
+        const json config = json::parse(contents.substr(sizeof(kBackupHeader) - 1), nullptr, false);
+        if (request.operation != cxxime::UserBackupOperation::kInspect && config.is_object()) {
+            result.problems = config.value("interop_problems", cxxime::UserBackupProblems());
+        }
     }
     return cxxime::encode_user_backup_result(result, response);
 }

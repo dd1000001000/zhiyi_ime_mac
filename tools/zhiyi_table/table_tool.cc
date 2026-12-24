@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
-// The file work of settings/tables_service.cc (Windows v1.9.0) on macOS: the same steps and the
+// The file work of settings/tables_service.cc (Windows v1.9.3) on macOS: the same steps and the
 // same answers, with '/' paths, std::filesystem copies, rename(2) and the Trash. See table_tool.h.
 
 #include "table_tool.h"
@@ -130,13 +130,10 @@ bool clear_compiled(const Places& places, const std::string& id) {
 }
 
 // Copies the read files into `folder`; a file in a sub-folder of the first file's folder keeps
-// that sub-folder (a Rime import_tables "flypy/flypy.primary").
+// that sub-folder (a Rime import_tables "flypy/flypy.primary"), so the copy reads as the original does.
 bool copy_sources(const std::vector<std::string>& files, const std::string& folder, std::vector<std::string>* copied) {
-    const std::size_t slash = files.empty() ? std::string::npos : files.front().find_last_of('/');
-    const std::string base = slash == std::string::npos ? std::string() : lower(files.front().substr(0, slash + 1));
     for (const std::string& file : files) {
-        const bool inside = !base.empty() && lower(file).compare(0, base.size(), base) == 0;
-        const std::string target = folder + (inside ? file.substr(base.size()) : file_name(file));
+        const std::string target = folder + table_source_relative_path(files.front(), file);
         std::error_code error;
         fs::create_directories(utf8_fs_path(target).parent_path(), error);
         if (error) return false;
@@ -163,13 +160,13 @@ std::string fill(std::string text, const std::string& value) {
     return text;
 }
 
-// At most `bytes` bytes, not cutting a UTF-8 character.
-std::string cut_utf8(std::string text, std::size_t bytes) {
-    if (text.size() <= bytes) return text;
-    std::size_t end = bytes;
-    while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80) --end;
-    text.resize(end);
-    return text;
+// tables_service.cc fit_name: at most kMaxTableNameBytes, cut at a whole character.
+std::string fit_name(std::string name) {
+    if (name.size() <= kMaxTableNameBytes) return name;
+    std::size_t end = kMaxTableNameBytes;
+    while (end > 0 && (static_cast<unsigned char>(name[end]) & 0xC0) == 0x80) --end;  // inside a character
+    name.resize(end);
+    return name;
 }
 
 bool write_file(const std::string& path, const std::string& bytes) {
@@ -248,6 +245,7 @@ struct Imported {
     std::string error, detail;
     json table;  // {id, name, lang, file, schema?, entries, sha256}
     TableOptions options;
+    int old_max_code_len = 0;  // reimport: the longest code the old file gave (0: not known)
 };
 
 struct Inspection {
@@ -263,40 +261,64 @@ Inspection inspect(const std::string& path, const TableLimits& limits) {
     return inspection;
 }
 
+// What was left out of the file (tables_service.cc skipped_json), for the preview and after a
+// reimport: {badLines, unreadableLines, warnings: [{code, count}]}; {} for a refused file unless its
+// bad lines are the reason.
+json skipped_json(const Inspection& inspection) {
+    const TableSourceError error = inspection.result.error;
+    if (error != TableSourceError::kNone && error != TableSourceError::kTooManyBadLines &&
+        error != TableSourceError::kCodeTooLong && error != TableSourceError::kUnreadable) {
+        return json::object();
+    }
+    const TableSource& source = inspection.source;
+    json bad = json::array();
+    for (const TableBadLine& line : source.bad_lines) bad.push_back({{"file", line.file}, {"line", line.line}, {"reason", line.reason}});
+    json warnings = json::array();
+    const auto warn = [&](const char* code, std::size_t count) {
+        if (count > 0) warnings.push_back({{"code", code}, {"count", count}});
+    };
+    warn("use_preset_vocabulary", source.use_preset_vocabulary ? 1 : 0);
+    warn("lowered_codes", source.lowered_codes);
+    warn("uncoded_rows", source.uncoded_rows);
+    warn("outside_rows", source.outside_rows);
+    warn("command_rows", source.command_rows);
+    warn("punctuation_rows", source.punctuation_rows);
+    warn("lookup_rows", source.lookup_rows);
+    warn("extra_columns", source.extra_column_rows);
+    warn("algebra", source.algebra_skipped ? 1 : 0);
+    return {{"badLines", {{"count", source.bad_line_count}, {"first", bad}}},
+            {"unreadableLines", source.unreadable_lines},
+            {"warnings", warnings}};
+}
+
 json preview_json(const Inspection& inspection) {
     if (!inspection.result.ok()) {
-        return {{"error", {{"code", table_source_error_name(inspection.result.error)}, {"detail", inspection.result.detail}}}};
+        json refused = skipped_json(inspection);
+        refused["error"] = {{"code", table_source_error_name(inspection.result.error)}, {"detail", inspection.result.detail}};
+        return refused;
     }
     const TableSource& source = inspection.source;
     json head = json::array();
     for (std::size_t i = 0; i < source.entries.size() && head.size() < 6; ++i) {
         head.push_back(source.entries[i].code + "\t" + source.entries[i].text);
     }
-    json bad = json::array();
-    for (const TableBadLine& line : source.bad_lines) bad.push_back({{"file", line.file}, {"line", line.line}, {"reason", line.reason}});
     json extra_select = json::array();
     for (const auto& [key, candidate] : source.extra_select_keys) extra_select.push_back({std::string(1, key), candidate});
     const TableScriptGuess guess = guess_table_script(source.entries);
-    json warnings = json::array();
-    if (source.use_preset_vocabulary) warnings.push_back("use_preset_vocabulary");
-    if (source.lowered_codes > 0) warnings.push_back("lowered_codes");
-    if (source.uncoded_rows > 0) warnings.push_back("uncoded_rows");
-    if (source.outside_rows > 0) warnings.push_back("outside_rows");
-    if (source.algebra_skipped) warnings.push_back("algebra");
-    return {{"format", table_format_name(source.format)},
+    json preview = {
+            {"format", table_format_name(source.format)},
             {"encoding", text_encoding_name(source.encoding)},
             {"alphabet", source.alphabet},
             {"maxCodeLen", source.max_code_length},
             {"entries", source.entries.size()},
             {"selkey", source.select_keys},
             {"extraSelect", extra_select},
-            {"name", blocked_name(source.name) ? std::string() : source.name},
+            {"name", blocked_name(source.name) ? std::string() : fit_name(source.name)},
             {"hasRule", source.encoder.has_value()},
             {"headLines", head},
-            {"scriptGuess", {{"lang", guess.lang}, {"percent", guess.lang == "zh_hant" ? guess.hant_percent : guess.hans_percent}}},
-            {"badLines", {{"count", source.bad_line_count}, {"first", bad}}},
-            {"unreadableLines", source.unreadable_lines},
-            {"warnings", warnings}};
+            {"scriptGuess", {{"lang", guess.lang}, {"percent", guess.lang == "zh_hant" ? guess.hant_percent : guess.hans_percent}}}};
+    preview.update(skipped_json(inspection));
+    return preview;
 }
 
 json table_json(const std::string& id, const std::string& name, Language language, const std::vector<std::string>& copied,
@@ -343,7 +365,7 @@ Imported import_table(const Places& places, const Inspection& inspection, Langua
         if (blocked_name(chosen)) chosen.clear();
     }
     if (chosen.empty()) chosen = fill(default_name, std::to_string(number));
-    chosen = cut_utf8(chosen, kMaxTableNameBytes);
+    chosen = fit_name(std::move(chosen));
 
     TableCompileOptions options;
     options.id = id;
@@ -384,6 +406,8 @@ Imported reimport_table(const Places& places, const std::string& id, const std::
         out.error = "copy";
         return out;
     }
+    const json old_meta = read_meta(places, id);
+    if (old_meta.is_object()) out.old_max_code_len = file_options(old_meta).max_code_len;
     TableCompileOptions options;
     options.id = id;
     options.name = name;
@@ -626,8 +650,10 @@ int usage(const Environment& environment) {
     return kExitUsage;
 }
 
-int refuse(const Environment& environment, const std::string& error, const std::string& detail = {}) {
-    print(environment, {{"ok", false}, {"error", error}, {"detail", detail}});
+int refuse(const Environment& environment, const std::string& error, const std::string& detail = {},
+           json more = json::object()) {
+    more.update({{"ok", false}, {"error", error}, {"detail", detail}});
+    print(environment, more);
     return kExitRefused;
 }
 
@@ -754,7 +780,7 @@ int run_command(const Command& command, const Environment& environment, const Pl
         Language language = Language::kHans;
         if (!chinese(command.option("lang"), &language)) return usage(environment);
         const std::string name = command.option("name");
-        if (name.size() > kMaxTableNameBytes || name.find_first_of("\t\r\n") != std::string::npos) return usage(environment);
+        if (name.find_first_of("\t\r\n") != std::string::npos) return usage(environment);
         double number = 1;
         if (command.has("number") && !number_of(command.option("number"), &number)) return usage(environment);
         const Inspection inspection = inspect(w[1], limits);
@@ -771,7 +797,7 @@ int run_command(const Command& command, const Environment& environment, const Pl
         Language language = Language::kHans;
         if (!imported_id(w[1]) || !chinese(command.option("lang"), &language)) return usage(environment);
         const std::string name = command.option("name");
-        if (name.empty() || name.size() > kMaxTableNameBytes) return usage(environment);
+        if (name.empty()) return usage(environment);
         const Inspection inspection = inspect(w[2], limits);
         if (inspection.result.ok() && command.has("sha256") &&
             table_sources_sha256(inspection.source.files) != command.option("sha256")) {
@@ -779,8 +805,12 @@ int run_command(const Command& command, const Environment& environment, const Pl
         }
         const Imported result = reimport_table(places, w[1], name, language, inspection,
                                                command.option("short-code-first", "1") != "0", trash);
-        if (!result.ok) return refuse(environment, result.error, result.detail);
-        return done(environment, {{"table", result.table}, {"options", options_json(result.options)}});
+        const json skipped = skipped_json(inspection);
+        if (!result.ok) return refuse(environment, result.error, result.detail, {{"skipped", skipped}});
+        return done(environment, {{"table", result.table},
+                                  {"options", options_json(result.options)},
+                                  {"oldMaxCodeLen", result.old_max_code_len},
+                                  {"skipped", skipped}});
     }
     if ((verb == "delete" || verb == "discard") && w.size() == 2) {
         if (!imported_id(w[1])) return usage(environment);

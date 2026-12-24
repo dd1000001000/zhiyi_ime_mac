@@ -123,7 +123,8 @@ final class BridgeBackedSession: BridgeSession {
     }
     func processKey(_ key: EngineKey) -> KeyOutput {
         KeyOutput(raw.processKey(code: key.virtualKey, modifiers: ZYBKeyModifiers(rawValue: key.modifiers.rawValue), isKeyUp: key.isKeyUp, candidateWindowVisible: key.candidateWindowVisible, visibleCandidateCount: UInt32(key.visibleCandidateCount), wasComposing: key.wasComposing,
-                                 caretText: key.caret.bridged, expandedPanelSupported: key.expandSupported))
+                                 caretText: key.caret.bridged, expandedPanelSupported: key.expandSupported,
+                                 typedMayBeLogged: key.typedMayBeLogged))
     }
     func selectCandidate(index: Int, revision: UInt64) -> KeyOutput { KeyOutput(raw.selectCandidate(index: index, revision: revision)) }
     func selectGlobalCandidate(index: Int, revision: UInt64) -> KeyOutput { KeyOutput(raw.selectGlobalCandidate(index: index, revision: revision)) }

@@ -114,6 +114,17 @@ enum MarkedTextBuilder {
         return MarkedText(text: normal.text, segments: segments, cursor: normal.cursor)
     }
 
+    /// A preedit without line breaks: a phrase of several lines locked with Tab or picked in part is
+    /// in it, and a field of one line would drop the breaks, or show only the first line, and give
+    /// back another text than was marked. A space for every break, so that the offsets stay.
+    private static func withoutLineBreaks(_ preedit: PreeditUnits) -> PreeditUnits {
+        guard preedit.text.unicodeScalars.contains(where: isLineBreak) else { return preedit }
+        var result = preedit
+        result.text = String(String.UnicodeScalarView(
+            preedit.text.unicodeScalars.map { isLineBreak($0) ? " " : $0 }))
+        return result
+    }
+
     private static func placeholder() -> MarkedText {
         let text = MarkedText.placeholder
         return MarkedText(
@@ -160,6 +171,14 @@ enum MarkedTextBuilder {
     /// ui_element_only programs draw no composition): the window then stays, the only place the
     /// typing is seen.
     ///
+    /// Without candidates (a code nothing matches, letters no candidate has) the window stays and
+    /// shows the typed line alone, as on Windows (popup_shows_preedit). Only when all of the text
+    /// is converted (locked with Tab, nothing typed after it) is there nothing for it to say: no
+    /// window then either, under the same condition that the marked text shows the text. That case
+    /// is a deliberate Mac difference: the Windows window shows the locked text once more.
+    ///
+    /// Line breaks (phrases of several lines) are shown as spaces; the commit keeps them.
+    ///
     /// Zhuyin forced to "composition" in the preview style is a deliberate Mac difference: the
     /// Windows 1.9.0 text service applies style.preedit_type to Zhuyin as to any method
     /// (tsf/src/preedit_mode.h has no Zhuyin case); on macOS the marked text is the one place its
@@ -167,6 +186,9 @@ enum MarkedTextBuilder {
     static func present(_ output: KeyOutput, preeditType: String,
                         pinyinInCandidates: Bool = false,
                         drawsMarkedText: Bool = true) -> Presentation {
+        var output = output
+        output.logicalPreedit = withoutLineBreaks(output.logicalPreedit)
+        output.displayPreedit = withoutLineBreaks(output.displayPreedit)
         let items = output.page.input.items
         let preview = preeditType == "preview" && !output.imeStatus.zhuyin
 
@@ -180,7 +202,7 @@ enum MarkedTextBuilder {
             let logical = normalized(output.logicalPreedit)
             let prefixEnd = Utf16Offsets.boundary(logical.convertedPrefix, in: logical.text)
             let prefix = String(logical.text.utf16.prefix(prefixEnd)) ?? ""
-            let text = prefix + candidate.text
+            let text = prefix + oneLine(candidate.text)
             let count = text.utf16.count
             markedText = count == 0
                 ? placeholder()
@@ -197,10 +219,15 @@ enum MarkedTextBuilder {
         } else {
             markedText = marked(from: output.displayPreedit, auxError: output.auxError)
         }
-        // Where the application shows the typing itself, a composition-only answer has no window.
+        // Where the application shows the typing itself, a composition-only answer has no window, nor
+        // has text that is converted to its end with no candidates (locked with Tab).
         // With the placeholder (the preview style's empty inline text), or in an application that
         // shows no marked text, the window is the only place it is seen, and stays.
-        if output.compositionOnly, drawsMarkedText, markedText.text != MarkedText.placeholder {
+        let typedUnits = output.displayPreedit.text.utf16.count
+        let allConverted = items.isEmpty && typedUnits > 0
+            && output.displayPreedit.convertedPrefix >= typedUnits
+        if output.compositionOnly || allConverted, drawsMarkedText,
+           markedText.text != MarkedText.placeholder {
             return Presentation(marked: markedText, window: nil)
         }
 

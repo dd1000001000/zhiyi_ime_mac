@@ -48,14 +48,20 @@ enum ControlMessageType: UInt16, Sendable, CaseIterable {
     case userBackupResult = 11
     case wordListRequest = 12
     case wordListResult = 13
+    /// The settings an AI app sees and changes: one JSON request per operation
+    /// (ipc/include/cxxime/mcp_control.h).
+    case mcpRequest = 14
+    case mcpResult = 15
+    // Numbers from 100 on are the Mac's own; those below are the Windows program's
+    // (ipc/include/cxxime/control_protocol.h).
     /// The user data folder of the input method (macOS only): query, check, move. JSON both ways
     /// (mac/bridge/ZYBDataMove.mm; the client is DataFolder.swift).
-    case dataFolderRequest = 14
-    case dataFolderResult = 15
+    case dataFolderRequest = 100
+    case dataFolderResult = 101
     /// Model plugins (macOS only): one JSON request per operation (mac/bridge/README.md "Model
     /// plugins"; the client is PluginClient.swift).
-    case pluginRequest = 16
-    case pluginResult = 17
+    case pluginRequest = 102
+    case pluginResult = 103
 }
 
 struct ControlGeneration: Equatable, Hashable, Sendable, CustomStringConvertible {

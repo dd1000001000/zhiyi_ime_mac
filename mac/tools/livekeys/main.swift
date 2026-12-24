@@ -28,6 +28,7 @@
 //   {NAME*N}                one press of a key, then N-1 autorepeat key downs, then one key up
 //                           (keys only: *N on a modifier, {hold:...} or {idle:...} is an error)
 //   {ctrl+space} {shift+space} {ctrl+;} {alt+a} {cmd+rshift+x}   a key with modifiers held
+//   {option+left} {roption+right}   Option by its Mac name: option is alt, roption is ralt
 //   {hold:K} {release:K}    a modifier (shift, rctrl ...) down, and later up; every hold must be
 //                           released by the end of the input, a held modifier may not be held
 //                           again or be part of a combination, and only a held one can be released
@@ -115,6 +116,7 @@ let functionCodes: Set<UInt16> = [123, 124, 125, 126, 115, 119, 116, 121, 117, 1
                                   122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111]
 let modifierKeyCodes: [String: UInt16] = [
     "shift": 56, "rshift": 60, "ctrl": 59, "rctrl": 62, "alt": 58, "ralt": 61, "cmd": 55, "rcmd": 54,
+    "option": 58, "roption": 61,
 ]
 
 // MARK: - Flags (the bits of ModifierFlags in mac/ime/Adapter/KeyMap.swift, the same as CGEventFlags)
