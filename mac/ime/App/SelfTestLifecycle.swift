@@ -124,7 +124,7 @@ private final class RecordingMenuBarItem: MenuBarItem {
     var clicked: (@MainActor (MenuBarClick) -> Void)?
     private(set) var title = ""
 
-    func show(title: String, tooltip: String) { self.title = title }
+    func show(title: String, lined: Bool, tooltip: String) { self.title = title }
     func hide() { title = "" }
     func remove() {
         print("lifecycle-child: menu bar item removed")

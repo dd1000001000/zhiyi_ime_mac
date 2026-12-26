@@ -20,6 +20,10 @@ final class ActiveAdapterRegistry {
     /// process: every input box of an application is the same code.
     var caretMoves: [String: Bool] = [:]
 
+    /// Applications (by bundle identifier) that put a text of 改错 in at the caret instead of at the
+    /// place it was for: not tried again there.
+    var ignoresRanges: Set<String> = []
+
     init() {}
 
     /// Makes `adapter` the active one; the previous active adapter, if another, gets

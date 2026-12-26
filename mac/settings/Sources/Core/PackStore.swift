@@ -421,20 +421,9 @@ struct ModelStore: Sendable {
 
     /// One change of a model at a time, also from another window: the lock is held until the
     /// returned descriptor is closed.
-    private func lockRoot() throws -> Int32 {
-        let lock = open(root.path, O_RDONLY | O_CLOEXEC)
-        if lock < 0 { throw PackError.disk(errno) }
-        if flock(lock, LOCK_EX | LOCK_NB) != 0 {
-            let code = errno
-            close(lock)
-            throw code == EWOULDBLOCK ? PackError.busy : PackError.disk(code)
-        }
-        return lock
-    }
+    private func lockRoot() throws -> Int32 { try PackFiles.lock(root) }
 
-    private func link(_ source: URL, _ destination: URL) throws {
-        if Darwin.link(source.path, destination.path) != 0 { try PackFiles.copy(source, to: destination) }
-    }
+    private func link(_ source: URL, _ destination: URL) throws { try PackFiles.link(source, destination) }
 
     /// "v<digits>", also ".new" and ".old": the folders this program makes here.
     static func isVersionFolder(_ name: String) -> Bool {

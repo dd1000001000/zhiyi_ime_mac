@@ -243,7 +243,8 @@ func registerStringsTests() {
             let pageSuffix = ["zh-CN": "”页", "zh-TW": "」頁"][language] ?? " page"
             // Windows 1.8.2: the translator's card is on the Learning page, the voice models' on the
             // Voice input page (offline.place_*_web, with the page's name put in).
-            for (kind, page) in [(PackImportPlace.translator, "nav.learning"), (.voice, "nav.voice"), (.glossary, "nav.learning")] {
+            for (kind, page) in [(PackImportPlace.translator, "nav.learning"), (.voice, "nav.voice"), (.glossary, "nav.learning"),
+                                 (.uni, "nav.playground")] {
                 let text = PackController.place(of: kind).resolve(strings)
                 TestKit.expect(text.contains(strings(page)) && !text.contains("{"), "\(language) \(kind): \(text)")
                 // The page named is that one, not the Models page.
@@ -264,7 +265,8 @@ func registerStringsTests() {
 
     /// The text of every string literal in the sources that is a key of the strings files.
     func keysUsedBySources() -> Set<String> {
-        let configKeys = Set(ConfigSchema.specs.map { $0.key.description })
+        // And two numbers of the file that are read and have no control.
+        let configKeys = Set(ConfigSchema.specs.map { $0.key.description } + [AdvancedKeys.correctSlow, AdvancedKeys.choiceSlow].map(\.description))
         let pattern = #""((?:"# + keyGroups.sorted().joined(separator: "|") + #")\.[a-z0-9_.]+)""#
         var used = Set<String>()
         for folder in ["Core", "App"] {
@@ -305,6 +307,7 @@ func registerStringsTests() {
             "advanced.aux_code_scheme_": ConfigSchema.auxSchemes,
             "fuzzy.region_": FirstRunLanguages.fuzzyRegions.filter { $0 != "off" } + [FirstRunLanguages.fuzzyKept],
             "general.": FontSizeChoice.allCases.map(\.rawValue),
+            "input.m_": ["pinyin", "shuangpin", "zhuyin", "jyutping"],
             "input.variant_": FirstRunLanguages.variants,
             "jyutping.pair_": JyutpingMethodSettings.allLazyPairs.flatMap { [$0, $0 + "_hint"] },
             "lang.": Array(Set(["zh", "en"].flatMap { [$0] + GlossaryCatalog.targets(of: $0) })),
@@ -313,8 +316,10 @@ func registerStringsTests() {
             "models.fallback_": ModelRole.allCases.map(\.rawValue) + ["head", "sep", "end"],
             "models.feature_off_": ["translate", "voice"],
             "models.none_usable_": ["translate", "voice"],
-            "offline.kind_": [PackImportPlace.glossary, .translator, .voice].map(\.rawValue),
+            "offline.kind_": [PackImportPlace.glossary, .translator, .voice, .uni].map(\.rawValue),
             "playground.mcp.": ConfigSchema.mcpMethods.flatMap { [$0.name, $0.name + "_desc"] },
+            "playground.uni.": AdvancedFunction.allCases.flatMap { [$0.titleKey, $0.descriptionKey] }
+                .map { String($0.dropFirst("playground.uni.".count)) } + ["title", "mixed", "memory"],
             "playground.mcp.tab_": PlaygroundController.Tab.allCases.map(\.rawValue),
             "plugins.state_": ["idle", "starting", "running", "stopping", "restarting", "disabled", "none"],
             "profile.lang_": ["hans", "hant", "en"],

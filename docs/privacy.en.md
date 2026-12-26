@@ -5,8 +5,8 @@
 <a id="macos"></a>
 What Zhiyi IME for macOS reads, keeps and sends.
 
-- Typing, candidate choice, recommendations, the built-in translation and the built-in speech recognition all run on this
-  Mac. What you type is not uploaded.
+- Typing, candidate choice, recommendations, the built-in translation, the built-in speech recognition and the
+  advanced model all run on this Mac. What you type is not uploaded.
 - The input method itself does not go online. Only the settings program does: to check for updates and to download the
   language packs, models and new versions you ask for.
 - What you type can leave Zhiyi in one case: you chose a **model plugin** (a program written by someone else, which may go
@@ -89,7 +89,7 @@ input menu, whatever is switched on and in every language.
 | Place | What Zhiyi does |
 |---|---|
 | Secure keyboard entry | Keys do not reach the engine: no candidates, learning, counting, recording (the diagnostic log does not say what was typed either), reading of the text before the caret, plugins or voice recording |
-| Terminals (Terminal, iTerm2, kitty, WezTerm, Alacritty, Ghostty, Warp, Hyper, Tabby, Rio, Wave, Termius) | The text before the caret is not read and plugins are not called. Learning, statistics and the records you turned on go on |
+| Terminals (Terminal, iTerm2, kitty, WezTerm, Alacritty, Ghostty, Warp, Hyper, Tabby, Rio, Wave, Termius) | The text before the caret is not read, plugins are not called and Automatic notes collects nothing. Learning, statistics and the records you turned on go on |
 | A terminal inside an editor | Not recognized; treated as any text box |
 | **A browser's private window** | **Not recognized; treated as any text box**: Zhiyi learns and counts as usual, reads the text before the caret and gives it to the plugins you chose, and with tier 2 on it records there too |
 
@@ -118,7 +118,7 @@ One entry per day, numbers only:
 | `models.<provider>.<scene>`: `lat`, `timeout` | Calls per time bucket; plugin calls that timed out |
 
 There are also `first_day` (the first day counted), `names` (plugin ids and names) and `latency_bounds_ms` (the bounds of the
-time buckets). A provider is `builtin:<model name>` or `plugin:<plugin id>`.
+time buckets). What you type with Mixed typing is counted under `mixed`. A provider is `builtin:<model name>` or `plugin:<plugin id>`.
 
 **Never recorded**: what you typed, the words picked, the program, the time of day; the text of quick phrases and of the
 built-in date and time is not counted either. Punctuation, symbols, emoji, digits and spaces are not counted. Letters that go
@@ -145,6 +145,8 @@ most 512 for word choice, 640 for sentences, 120 for translation). The model of 
 The text is used in memory only: it is **not sent over the network and not written to a file**, except to `laya_context` as
 listed above when tier 2 is on. Reading it needs no Accessibility permission. Where a program does not give its text, what you
 committed with Zhiyi before is used.
+
+The features of the advanced model read some text of their own, see [below](#advanced-model-off-by-default-not-part-of-this-program).
 
 Besides that, to put a space before an English word and to complete paired symbols, Zhiyi looks at the character on each side
 of the caret when you press a key, and forgets it at once.
@@ -201,7 +203,7 @@ send it to their own provider.
 | See skins, Switch skins | the names of the installed skins and the one in use |
 | See its changes | the settings the AI changed, not the ones you changed yourself |
 
-- **Never given through MCP**: what you type, the dictionaries, word lists, phrase contents, learning data, statistics, logs,
+- **Never given through MCP**: what you type, the dictionaries, word lists, phrase contents, learning data, statistics, notes, logs,
   recordings, file paths and user names. Imported code tables, Shuangpin schemes and aux-code schemes go by a code instead of
   their name.
 - `zhiyi-mcp` is a small program inside the application. The AI app starts it and it runs as your account. It talks only to
@@ -224,6 +226,41 @@ While translation on the Learning page is on, translations of the candidates are
 Mac. With the Zhiyi translation model, the candidates the packs lack and the text before the caret are given to the
 `llama-server` inside the application. It listens on 127.0.0.1 only, with a random key, and **uses no network**. Quick phrases
 are not given to it. Translations are kept in memory only, not in a file.
+
+## Advanced model (off by default; not part of this program)
+
+The features in Settings > Playground > Advanced model are done by a model you download to this Mac. The `llama-server` inside the
+application runs it. It listens on 127.0.0.1 only, with a random key, and **uses no network**. The text it is given is used in
+memory only and written to no file or log. It is not used in secure keyboard entry. In terminals the text around the caret is
+not read: Correct text does not work there, and the other features have only what you type and your notes.
+
+Each feature is turned on separately. By default it is given:
+
+| Feature | When | What |
+|---|---|---|
+| Mixed typing | while you type with it | the line you type, 512 characters before the caret and 128 after it, your own words and long dictionary words that match its readings (10 at most in all) |
+| Correct text | only when you press its shortcut, once | the selected text, or without a selection the sentence before the caret; the 128 characters before it and the 64 after it; your own words that sound like a part of it (5 at most) |
+| Advanced word choice | when candidates are shown | the letters you typed, the candidates and which of them are your own words (5 at most), 256 characters before the caret and 16 after it |
+| Advanced next words | after a commit | 512 characters before the caret and 16 after it, the next words, your own words whose beginning you have just typed (3 at most) |
+
+With "Memory" on, the notes that apply are given too. What you commit with Mixed typing counts in the Profile statistics and is
+learned like other typing, also when you picked no word yourself.
+
+### Memory
+
+What you write in Settings > Playground > Advanced model > Memory is kept in `<data folder>/notes.json`, **not encrypted**. With
+"Memory" on, the global notes and the notes whose reading matches (10 at most in all) are given to the advanced model on this Mac.
+
+- **Automatic notes** is a choice of its own, "Read only" by default: the model uses the notes and changes none. With "Add" it
+  can add new ones; with "Add, change, delete" it can also change and delete notes, but never the global ones.
+- With either of these, Zhiyi keeps the last 512 characters you typed with Mixed typing in memory. After a pause of 30 seconds, if
+  the advanced model is running, it turns them into notes on this Mac, and they are dropped. It does not look at ordinary typing,
+  voice input, the text around the caret, quick phrases or translations. Going back to "Read only" drops them at once.
+- What it changes takes effect directly. The page lists the last 50 changes, with the text before and after.
+- In secure keyboard entry nothing is collected and no notes are used; in terminals nothing is collected. What looks like a password, an ID number
+  or a health condition is not noted automatically, but not every case can be recognized.
+- AI apps cannot read the notes or change these two settings. A backup has the notes. Neither removing the advanced model nor
+  "Delete all records" deletes them: delete them on the Memory page.
 
 ## Voice input (not part of this program)
 
@@ -262,7 +299,8 @@ first installation does not check. If you want no checks later, that is a good m
 
 Also with the switch off:
 
-- "Download", "Update" and "Check" for language packs, the translation model and the voice models ask GitHub and ModelScope at
+- "Download", "Update" and "Check" for language packs, the translation model, the voice models and the advanced model, and
+  turning on the advanced model or one of its features before its files are downloaded, ask GitHub and ModelScope at
   once and download from the one that answered first; on a broken, missing or slow download the other takes over. Both see what
   is listed above. There is no setting for the source, and nothing guesses where you are.
 - "Check now" fetches the version information and "Update now" the installer, both from GitHub only.
@@ -276,12 +314,12 @@ Links such as "Offline packages" open in the browser; "Import from file…" only
 ## Backups (not part of this program)
 
 "Export…" in Settings > Dictionary writes settings, dictionaries, learning data, quick phrases, word lists, imported schemes and
-code tables, the skins and plugins you installed, the Profile statistics and the record of AI changes into one file, so it **holds
-words you typed**. It is written only where you choose and is not uploaded.
+code tables, the skins and plugins you installed, the Profile statistics, the record of AI changes and your notes into one file, so it **holds
+words you typed**, and it is not encrypted. It is written only where you choose and is not uploaded.
 
 The two options of the improvement program are not in it: importing a backup does not change the choices of this Mac. The switch
 of the diagnostic log and the settings of the Playground page (with the main switch of "Let AI change settings") are in it: after
-an import they are as on the computer the backup came from, so turn off what you do not want. Plugin confirmations are not in it;
+an import they are as on the computer the backup came from, so turn off what you do not want. Only the choice for "Automatic notes" stays as it was on this Mac. Plugin confirmations are not in it;
 plugins have to be allowed again.
 
 ## Diagnostic log (off by default; not part of this program)
@@ -313,7 +351,7 @@ anywhere**; whether you give it to someone is up to you.
 | `logs/experience.jsonl` (`.1`) | the tier 1 records, listed fields only |
 | `crashes/` | the newest crash reports of the input method, the settings program, `zhiyi-asr-worker` and `llama-server`, up to 10 each: stacks, exception, loaded libraries; registers, memory and most library messages are removed |
 
-**Never included**: input records (`input-*.jsonl`), the diagnostic log, the settings file, quick phrases, word lists and added
+**Never included**: input records (`input-*.jsonl`), the diagnostic log, the settings file, the notes of the advanced model, quick phrases, word lists and added
 words, learning data, backups. The home folder is written as `~`; a moved data location, paths of other users and disks, the
 account name and the computer's names are replaced (except generic names such as "Mac"). The replacement works by rules, so you
 may unzip the file and look before sending it.

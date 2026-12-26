@@ -41,7 +41,9 @@ struct PluginRankQuery {
     std::string input;    // the typed code (english: the typed letters, as typed)
     std::string pinyin;   // the reading of the first candidate for the whole input ("ni'hao"); empty for english
     std::string context;  // the text before the caret, cut to the role's number (context.rank / compose)
+    std::string after;    // the text after the caret, already cut: for 高级模型 only, a plugin is never told it
     std::vector<PluginRankCandidate> candidates;  // english: the completions, all words
+    std::vector<std::string> user_words;  // the user's own words the model is told, as `after`
 };
 
 constexpr std::size_t kPluginMaxSentences = 16;        // sentences compared / proposed per page
@@ -71,6 +73,8 @@ public:
     // Compose: the chosen plugin's manifest says "generate": true, so it is also asked when the
     // composer made a single sentence, and may answer with sentences of its own.
     virtual bool generates() const { return false; }
+    // 高级选词: whether its model learned this scheme (PluginRankQuery::scheme).
+    virtual bool reads(const std::string& /*scheme*/) const { return true; }
     // The answer already in for exactly this query (under the current plugin settings); never
     // waits.
     virtual std::optional<PluginRankAnswer> cached(const PluginRankQuery& query) = 0;
@@ -123,6 +127,10 @@ std::vector<std::size_t> order_plugin_sentences(const std::vector<std::optional<
                                                 const std::vector<double>& proposal_scores,
                                                 const std::vector<bool>& exact);
 
+// Whose pick the word `pick` is, for the profile page: the plugin's when it scored that word itself, else 高级选词's
+// (kRule: the page counts no such model). `plugin_scores`: the plugin's own, before the averaging; empty: none.
+RecommendedBy picked_by(const std::vector<std::optional<double>>& plugin_scores, std::size_t pick);
+
 // Which of `compared` come first when the entries whose text is in `texts` go first, in that
 // order, and the others follow in their order: a permutation as put_plugin_order takes it. The
 // identity when no entry's text is named.
@@ -140,7 +148,7 @@ void put_plugin_order(TranslationResult& result, const std::vector<std::size_t>&
 
 // Moves entry `from` (one of `compared`) to the first compared slot, or to the one after it with
 // laya.promote_position 2 (place_word_pick, laya_rerank.h: the same rule as the built-in model's), makes it
-// the only recommended one and marks the recommendation as the plugin's (`by`; promoted when `from` was not
+// the only recommended one and marks whose recommendation it is (`by`, picked_by; promoted when `from` was not
 // the first slot); the others keep their order.
 void put_plugin_pick_first(const Config& config, TranslationResult& result, const std::vector<std::size_t>& compared,
                            std::size_t from, RecommendedBy by,

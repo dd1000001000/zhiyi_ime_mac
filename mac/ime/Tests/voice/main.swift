@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
 // The program of the headless voice cases (build_and_check.sh): the input method's own sources with
-// this file in place of App/main.swift, and a made-up microphone, permission, recognizers and voice
-// bar. It only does --headless-typing and --wiring-check (wiring.swift).
+// this file in place of App/main.swift, and a made-up microphone, permission, recognizers, voice bar
+// and 高级模型. It only does --headless-typing and --wiring-check (wiring.swift).
 
 import Foundation
 import ZhiyiBridge
@@ -10,6 +10,7 @@ import ZhiyiBridge
 @MainActor
 private final class FakeVoice: HeadlessVoice {
     var devices: ZYBVoiceDevices { ZYTVoiceWorld.devices() }
+    func prepare(_ configuration: ZYBServiceConfiguration) { ZYTVoiceWorld.prepare(configuration) }
     func engineStarted() { ZYTVoiceWorld.installModels() }
     func command(_ name: String) -> Bool { ZYTVoiceWorld.command(name) }
     func report() -> [String: Any] { ZYTVoiceWorld.report() }

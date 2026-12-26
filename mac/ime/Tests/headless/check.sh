@@ -35,12 +35,14 @@
 # The app must have been configured with -DZHIYI_TRANSLATION=ON (build_app.sh with
 # ZHIYI_LLAMA_SERVER), else the check fails.
 #
-# Three sets, and voice (each: a case file and an expected file next to this script):
+# Three sets, voice and uni (each: a case file and an expected file next to this script):
 #   voice key_checklist_voice.txt -> key_checklist_voice.expected.txt   voice input, run by name only
 #                               (--set voice), on the test program that
 #                               mac/ime/Tests/voice/build_and_check.sh builds: a made-up microphone,
 #                               permission, recognizer and voice bar. The input method's own binary
 #                               has no voice input in headless runs.
+#   uni   key_checklist_uni.txt -> key_checklist_uni.expected.txt   混输 and 改错, run by name only on the
+#                               same test program, whose 高级模型 is made up and knows a few answers
 #   base  key_checklist.txt     -> key_checklist.expected.txt      groups 1-17. Compared fields: text,
 #                               marked, composing, passed, indicator (the fields that do not
 #                               depend on candidate order). Every set also compares panel, which
@@ -128,7 +130,7 @@
 #                        not a case and is not counted; the expected file records what each case ran
 #                        with (config, files, clock).
 set -eu
-app=${1:?usage: check.sh APP.app [--update] [--set base|m3|m6|hant|laya|voice|translator|all] [--match REGEX]}
+app=${1:?usage: check.sh APP.app [--update] [--set base|m3|m6|hant|laya|voice|uni|translator|all] [--match REGEX]}
 shift
 mode=compare
 only=all
@@ -142,7 +144,7 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
-case $only in base | m3 | m6 | hant | laya | voice | translator | all) ;; *) echo "check.sh: --set is base, m3, m6, hant, laya, voice, translator or all" >&2; exit 2 ;; esac
+case $only in base | m3 | m6 | hant | laya | voice | uni | translator | all) ;; *) echo "check.sh: --set is base, m3, m6, hant, laya, voice, uni, translator or all" >&2; exit 2 ;; esac
 if { [ "$only" = laya ] || [ "$only" = translator ]; } && { [ -n "$match" ] || [ "$mode" = --update ]; }; then
     echo "check.sh: --set $only has no expected file: not with --match or --update" >&2
     exit 2
@@ -202,9 +204,9 @@ for text in open(sys.argv[1], encoding="utf-8"):
             out[k] = r.get("preedit_window", "")
         elif k == "highlighted":
             out[k] = r.get("highlighted", -1)
-        elif k == "panel":
-            # Only while the expanded panel is drawn open: the other lines stay as they were.
-            if "panel" in r:
+        elif k in ("panel", "mixed", "correction", "selection"):
+            # Only while there is one: the other lines stay as they were.
+            if k in r:
                 out[k] = r[k]
         else:
             out[k] = r[k]
@@ -324,7 +326,8 @@ sys.stdout.write(json.dumps(config, ensure_ascii=False))
             /bin/cat "$d/err" >&2
             exit 1
         fi
-        CONFIG=$config FILES=$files CLOCK=$clock /usr/bin/python3 -I -c "$annotate" "$d/out.jsonl" "$fields" >>"$raw"
+        CONFIG=$config FILES=$files CLOCK=$clock /usr/bin/python3 -I -c "$annotate" "$d/out.jsonl" "$fields" >>"$raw" ||
+            { echo "check.sh: the answer of a case has not every field: $line" >&2; exit 1; }
         /bin/rm -rf "$d"
     done <"$cases"
     total=$((total + n))
@@ -512,6 +515,10 @@ if [ "$only" = hant ] && [ "$hant_skipped" = 1 ]; then exit 77; fi
 if [ "$only" = voice ]; then
     run_set voice "$here/key_checklist_voice.txt" "$here/key_checklist_voice.expected.txt" \
         "line text marked composing passed voice_shown voice_active recordings mic_open bar messages" || status=1
+fi
+if [ "$only" = uni ]; then
+    run_set uni "$here/key_checklist_uni.txt" "$here/key_checklist_uni.expected.txt" \
+        "line text marked caret selection composing passed indicator window candidates_head mixed correction" || status=1
 fi
 if [ "$only" = all ] && [ -z "$match" ] && [ "$mode" != --update ]; then
     run_laya_smoke || status=1

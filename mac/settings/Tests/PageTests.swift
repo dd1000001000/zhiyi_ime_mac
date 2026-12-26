@@ -89,8 +89,9 @@ func registerPageTests() {
                 TestKit.expect(body.contains("InputSwitchCard()") && body.contains("InputPanelView(panel: panel)"), "InputPage shows its parts")
                 continue
             }
-            // The methods' switches of the Playground page are a view of their own (McpMethodRow).
-            let byRows: Set<String> = page == .playground ? Set(ConfigSchema.mcpMethods.map(\.key.description)) : page == .skin ? ["theme"] : page == .voice ? ["voice.model"] : page != .models ? [] :
+            // The methods' switches of the Playground page are a view of their own (McpMethodRow), and
+            // 高级模型 writes its keys through its rules (AdvancedController, AdvancedTests).
+            let byRows: Set<String> = page == .playground ? Set(ConfigSchema.mcpMethods.map(\.key.description) + ConfigSchema.uniSpecs.map(\.key.description)) : page == .skin ? ["theme"] : page == .voice ? ["voice.model"] : page != .models ? [] :
                 Set(["plugins.enable", "plugins.translate_paused", "plugins.voice_paused"]
                     + ModelRole.allCases.map(\.pluginKey.description) + ModelRole.allCases.compactMap { $0.contextKey?.description })
             TestKit.expectEqual(keys(writes, in: body).union(byRows), owned, "configuration keys written by \(name)")

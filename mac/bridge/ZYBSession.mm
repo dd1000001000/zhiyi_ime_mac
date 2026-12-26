@@ -12,6 +12,8 @@
 
 #include <cxxime/context_budget.h>
 #include <cxxime/profile_stats.h>
+#include <cxxime/text_correction.h>
+#include <zhiyi/unicode.h>
 #include <zhiyi/vk_codes.h>
 
 namespace {
@@ -29,8 +31,19 @@ struct CallScope {
 using KeyCall = std::function<zhiyi::mac::KeyDispatchOutput(SessionManager&)>;
 using StatusCall = std::function<zhiyi::mac::StatusOutput(SessionManager&)>;
 
+static_assert(static_cast<std::uint32_t>(ZYBCorrectionReadNothing) ==
+                      static_cast<std::uint32_t>(cxxime::CorrectionRead::kNothing) &&
+                  static_cast<std::uint32_t>(ZYBCorrectionAnswerClosed) ==
+                      static_cast<std::uint32_t>(cxxime::CorrectionAnswer::kClosed) &&
+                  static_cast<std::uint32_t>(ZYBCorrectionWriteFailed) ==
+                      static_cast<std::uint32_t>(cxxime::CorrectionWrite::kFailed),
+              "the enums of 改错 follow correction_wire.h");
+
 // The text before the caret that the engine uses: at most 1024 UTF-16 units (ZhiyiBridge.h).
 constexpr NSUInteger kMaxContextUnits = cxxime::kMaxContextChars;
+
+// What one request of the Windows text service holds of the text after the caret, in UTF-8.
+constexpr std::size_t kMaxAfterBytes = 510;
 
 NSString* context_tail(NSString* text) {
     if (text.length <= kMaxContextUnits) return text;
@@ -48,10 +61,13 @@ NSString* context_tail(NSString* text) {
     BOOL _ended;
     int _callDepth;
     void (^_candidatesDidChange)(void);
+    void (^_correctionApplyRequested)(void);
+    std::string _correctionText;  // of the last -beginCorrection...
 }
 
 @synthesize sessionID = _sessionID;
 @synthesize candidatesDidChange = _candidatesDidChange;
+@synthesize correctionApplyRequested = _correctionApplyRequested;
 
 - (instancetype)initWithCore:(std::shared_ptr<zyb::Core>)core sessionID:(uint32_t)sessionID {
     self = [super init];
@@ -230,6 +246,7 @@ NSString* context_tail(NSString* text) {
 }
 
 - (ZYBKeyResult*)focusOut {
+    [self closeCorrection];
     const uint32_t id = _sessionID;
     zhiyi::mac::VoiceHooks* voice = [self voiceInput];
     return [self keyResultFrom:[id, voice](SessionManager& sessions) {
@@ -409,6 +426,109 @@ NSString* context_tail(NSString* text) {
     return NO;
 }
 
+- (BOOL)setTextAfterCaret:(NSString*)text {
+    if ([self isEnded]) return NO;
+    CallScope scope(&_callDepth);
+    try {
+        std::string after = zyb::utf8_from_ns(text);
+        if (after.size() > kMaxAfterBytes) {
+            std::size_t end = kMaxAfterBytes;
+            while (end > 0 && (static_cast<unsigned char>(after[end]) & 0xC0) == 0x80) --end;
+            after.resize(end);
+        }
+        return zhiyi::mac::dispatch_set_text_after_caret(_core->sessions(), _sessionID, after) ==
+               cxxime::IPCStatus::OK;
+    } catch (...) {
+        zyb::log_error("setTextAfterCaret failed: exception");
+    }
+    return NO;
+}
+
+// ---- 改错 (ZYBCorrection.mm) ----
+
+- (void)beginCorrectionWithRead:(ZYBCorrectionRead)read
+                           text:(NSString*)text
+                     textBefore:(NSString*)textBefore
+                       textRect:(NSRect)textRect
+              clientWindowLevel:(NSInteger)level {
+    if ([self isEnded]) return;
+    CallScope scope(&_callDepth);
+    try {
+        const cxxime::CorrectionStart start =
+            zyb::correction_start(static_cast<cxxime::CorrectionRead>(read), text, textBefore, textRect, level);
+        _correctionText = start.text;
+        _core->begin_correction(_sessionID, start);
+    } catch (...) {
+        zyb::log_error("beginCorrection failed: exception");
+    }
+}
+
++ (NSInteger)startOfLastSentence:(NSString*)textBeforeCaret {
+    try {
+        const std::wstring text = zhiyi::platform::utf8_to_wide(zyb::utf8_from_ns(textBeforeCaret));
+        return static_cast<NSInteger>(zyb::utf16_offsets(text)[cxxime::last_sentence(text)]);
+    } catch (...) {
+        zyb::log_error("startOfLastSentence failed: exception");
+    }
+    return static_cast<NSInteger>(textBeforeCaret.length);
+}
+
+- (BOOL)correctionOpen {
+    return ![self isEnded] && _core->correction_open(_sessionID);
+}
+
+- (ZYBCorrectionAnswer)correctionKey:(uint32_t)keyCode {
+    if (![self correctionOpen]) return ZYBCorrectionAnswerNone;
+    CallScope scope(&_callDepth);
+    try {
+        return static_cast<ZYBCorrectionAnswer>(_core->correction()->key(_sessionID, keyCode));
+    } catch (...) {
+        zyb::log_error("correctionKey failed: exception");
+    }
+    return ZYBCorrectionAnswerNone;
+}
+
+- (NSArray<ZYBTextEdit*>*)correctionEdits {
+    if (![self correctionOpen]) return @[];
+    try {
+        return zyb::text_edits(_core->correction()->edits(_sessionID), _correctionText);
+    } catch (...) {
+        zyb::log_error("correctionEdits failed: exception");
+    }
+    return @[];
+}
+
+- (void)correctionWritten:(ZYBCorrectionWrite)result {
+    if (![self correctionOpen]) return;
+    try {
+        _core->correction()->written(_sessionID, static_cast<cxxime::CorrectionWrite>(result));
+    } catch (...) {
+        zyb::log_error("correctionWritten failed: exception");
+    }
+}
+
+- (BOOL)closeCorrection {
+    if (![self correctionOpen]) return NO;
+    try {
+        return _core->correction()->close(_sessionID);
+    } catch (...) {
+        zyb::log_error("closeCorrection failed: exception");
+    }
+    return NO;
+}
+
+- (void)deliverCorrectionApply {
+    if ([self isEnded]) return;
+    if (_callDepth > 0) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+          [self deliverCorrectionApply];
+        });
+        return;
+    }
+    void (^block)(void) = _correctionApplyRequested;
+    if (block) block();
+}
+
 // ---- Voice input ----
 
 - (ZYBVoiceStatus*)takeVoiceStatus {
@@ -464,6 +584,7 @@ NSString* context_tail(NSString* text) {
     if (_ended) return;
     _ended = YES;
     _candidatesDidChange = nil;
+    _correctionApplyRequested = nil;
     if (!_core) return;
     try {
         _core->end_session(_sessionID);

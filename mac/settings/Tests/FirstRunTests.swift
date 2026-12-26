@@ -157,7 +157,7 @@ func registerFirstRunTests() {
         TestKit.expect(!FirstRunLanguages.needed(document: model.document))
         await model.flush()
         let sent = await fake.receivedPatches
-        TestKit.expectEqual(sent.last?.value(at: ["languages", "order"]), strings(["zh_hans", "en", "zh_hant"]))
+        TestKit.expectEqual(sent.last?.value(at: ["languages", "order"]), strings(["zh_hans", "en", "zh_hant", "mixed"]))
         // The blocks go whole (a partial "methods" would end the engine's reading of the old keys).
         TestKit.expect(sent.last?.value(at: ["methods", "zh_hans", "full", "aux_code_scheme"]) != nil, "methods whole")
         TestKit.expect(sent.last?.value(at: ["methods", "zh_hant", "zhuyin", "layout"]) != nil, "methods whole")
@@ -207,8 +207,9 @@ func registerFirstRunTests() {
                     }
                     let expected = patch.value(at: leaf)
                     var got = whole.value(at: leaf)
-                    // The lists keep the methods the guide does not offer after its own (normalize_list).
-                    if leaf.count == 3, leaf[0] == "languages", let items = got?.arrayValue, let wanted = expected?.arrayValue {
+                    // The lists keep the methods the guide does not offer after its own (normalize_list), and
+                    // the order 混输.
+                    if leaf.count == 3 || leaf == ["languages", "order"], leaf[0] == "languages", let items = got?.arrayValue, let wanted = expected?.arrayValue {
                         got = .array(Array(items.prefix(wanted.count)))
                     }
                     if leaf.last == "fuzzy_groups" {

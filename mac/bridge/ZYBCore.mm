@@ -41,6 +41,9 @@
 #include <cxxime/profile_stats.h>
 
 #include "machine_translator.h"
+#include "memory_store.h"
+#include "memory_worker.h"
+#include "uni_queue.h"
 
 // laya_rerank.h only declares; laya_needs lives in model_provider.cc, which every build compiles.
 #include <cxxime/laya_rerank.h>
@@ -217,6 +220,14 @@ bool Core::start(const StartParams& params, StartFailure* failure) {
     // the same bounds. Read again from this user folder when the core starts on another one.
     cxxime::ProfileStats::instance().configure(*initial_config);
     cxxime::ProfileStats::instance().load(cxxime::user_data_path("profile_stats.json"));
+    // 高级模型 and 记忆 are the process' too (server_app.cc): empty again before this run's folder is
+    // read. The limits of the notes come from the settings; initialize configures both.
+    UniQueue::instance().begin_new_run();
+    MemoryWorker::instance().begin_new_run();
+    MemoryStore::instance().begin_new_run();
+    MemoryStore::instance().configure(*initial_config);
+    MemoryStore::instance().load(cxxime::user_data_path("notes.json"));
+    if (params.mixed_model_for_testing) mgr_.set_mixed_model(*params.mixed_model_for_testing);
     if (!mgr_.initialize(dict_path, initial_config)) {
         failure->code = ZYBErrorEngineInitFailed;
         failure->description = "A dictionary does not load.";
@@ -253,6 +264,10 @@ bool Core::start(const StartParams& params, StartFailure* failure) {
     mgr_.set_plugin_host(plugins_.get());
     MachineTranslator::instance().set_plugin_host(plugins_.get());  // a translate plugin
 
+    // 高级选词 and 高级联想.
+    mgr_.set_score_model(params.score_model_for_testing ? *params.score_model_for_testing : queue_model(),
+                         initial_config);
+
     // ServerApp's voice_.start. Before the writer, whose thread gives it the new settings.
     if (params.voice) {
         voice_ = params.voice();
@@ -261,6 +276,9 @@ bool Core::start(const StartParams& params, StartFailure* failure) {
             voice_started_ = true;
         }
     }
+
+    start_correction(params, initial_config);
+    uni_trial_ = std::make_unique<UniTrial>(params.uni_measure_for_testing);
 
     // The settings writer (ServerApp's config_writer_.start, with the handlers of
     // mac/core/tests/session_test.cc: prepare, write, apply or cancel).
@@ -277,6 +295,8 @@ bool Core::start(const StartParams& params, StartFailure* failure) {
             // ServerApp: voice_.update_config. Before config() has them: a voice key read by the
             // new settings meets a service that has them too.
             if (voice_) voice_->update_config(config);
+            correction_->update_config(config);
+            UniQueue::instance().update_config(*config);
             // New plugin settings: a composition kept across the change asks the newly chosen
             // plugin now, not at the next key.
             plugins_->set_context_caps(config->context);
@@ -413,6 +433,7 @@ void Core::stop() {
         notifying_sessions_.clear();
     }
     for (std::uint32_t id : remaining) {
+        if (correction_) correction_->close(id);
         zhiyi::mac::end_session(mgr_, id, voice());
     }
     exit_sequence();
@@ -449,6 +470,15 @@ void Core::exit_sequence() {
             voice_->stop();
         });
     }
+    // 改错 asks the queue of 高级模型 and the sessions; its window goes from the screen. Then 自动记忆,
+    // which asks the same queue, before the notes it writes.
+    exit_step("correction", [&] {
+        if (correction_) correction_->stop();
+    });
+    exit_step("memory", [] {
+        MemoryWorker::instance().stop();
+        MemoryStore::instance().stop();
+    });
     // The model server and the thread that asks it: it reads the model in the user data folder
     // (which a data folder move is about to copy) and reports to this core. The callback is
     // cleared first; unload() cuts short what the thread waits for and joins it, so no callback
@@ -458,6 +488,12 @@ void Core::exit_sequence() {
         MachineTranslator::instance().set_callback({});
         MachineTranslator::instance().unload();
         MachineTranslator::instance().set_plugin_host(nullptr);  // it outlives this core
+    });
+    // The server of 高级模型 (its files are in the user data folder too): what waits for an answer gets
+    // "cancelled", so that the workers joined next do not wait for the model.
+    exit_step("uni", [&] {
+        if (uni_trial_) uni_trial_->stop();
+        UniQueue::instance().stop();
     });
     exit_step("continuation", [&] {
         mgr_.stop_background_continuation();  // before anything it reports to; idempotent
@@ -575,6 +611,7 @@ void Core::end_session(std::uint32_t session_id) {
         if (live_sessions_.erase(session_id) == 0) return;  // ended already, or stop did it
         notifying_sessions_.erase(session_id);
     }
+    if (correction_) correction_->close(session_id);
     zhiyi::mac::end_session(mgr_, session_id, voice());
 }
 

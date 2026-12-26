@@ -293,7 +293,8 @@ func registerContextTests() {
             rig.client.bundleIdentifierValue = bundle
             rig.settings.contextReadUnits = ContextReader.maximumUnits
             rig.startComposition("ni")
-            T.expect(!rig.trace.calls().contains(where: isSetContext), bundle)
+            T.expectEqual(rig.trace.calls().filter(isSetContext), [.setContext("", textRead: false, newInputBox: true)],
+                          "\(bundle): a box whose text is unknown")
             T.expectEqual(rig.client.totalTextReads, 0, bundle)
         }
     }

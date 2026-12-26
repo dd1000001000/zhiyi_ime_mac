@@ -17,6 +17,7 @@ add_library(cxxime-engine STATIC
     src/mapped_file.cc
     src/dict_wubi_query.cc
     src/extension_lexicon.cc
+    src/listed_words.cc
     src/import_text.cc
     src/word_list_read.cc
     src/word_list_resolve.cc
@@ -27,6 +28,9 @@ add_library(cxxime-engine STATIC
     src/table_words.cc
     src/user_data_file.cc
     src/profile_stats.cc  # issue #78
+    src/memory_finder.cc  # 记忆 of 高级模型
+    src/memory_rules.cc
+    src/memory_words.cc
     src/disabled_system_lexicon.cc
     src/user_lexicon.cc
     src/user_lexicon_state.cc
@@ -59,6 +63,16 @@ add_library(cxxime-engine STATIC
     src/table_reverse.cc
     src/config.cc
     src/input_methods.cc
+    # 混输 (mixed_input.h)
+    src/mixed_keys.cc
+    src/mixed_align.cc
+    src/mixed_fuzzy.cc
+    src/told_words.cc
+    src/word_counts.cc
+    src/mixed_input.cc
+    src/expanded_panel.cc  # issue #69
+    src/key_segments.cc
+    src/engine_mixed.cc
     src/config_skin.cc
     src/glossary.cc
     src/candidate_placement.cc
@@ -77,6 +91,9 @@ add_library(cxxime-engine STATIC
     src/shuangpin_compiler.cc
     src/shuangpin_pack.cc
     src/plugin_rank.cc
+    src/word_scores.cc
+    src/text_correction.cc  # 改错 of 高级模型
+    src/engine_choice.cc
     src/plugin_sentences.cc
     src/model_provider.cc
     src/context_budget.cc
@@ -121,35 +138,36 @@ target_link_libraries(cxxime-engine PUBLIC zhiyi-platform)
 if(ZHIYI_LAYA_TRACE)
     target_compile_definitions(cxxime-engine PRIVATE ZHIYI_LAYA_TRACE)
 endif()
-if(ZHIYI_TRANSLATION)
-    # Offline translation (machine_translation.h): llama-server over HTTP on 127.0.0.1.
-    # Sockets, posix_spawn and libproc are in libSystem: nothing more to link.
-    target_sources(cxxime-engine PRIVATE src/machine_translation.cc src/machine_translation_posix.cc)
-endif()
+# Offline translation (machine_translation.h) and 高级模型 (uni_model.h): llama-server over HTTP on 127.0.0.1.
+# Sockets, posix_spawn and libproc are in libSystem: nothing more to link. ZHIYI_TRANSLATION only decides whether the
+# session code uses the translator (cmake/ZhiyiMacos.cmake).
+target_sources(cxxime-engine PRIVATE src/machine_translation.cc src/machine_translation_posix.cc
+    src/llama_process.cc src/uni_model.cc src/next_words_page.cc src/laya/next_words.cpp)
+# The portable units of the Laya engine (cmake/ZhiyiLayaCore.cmake, which links this library back: a cycle of static
+# libraries, which CMake repeats on the link line). uni_model.cc uses text_util.h also without ZHIYI_LAYA.
+target_link_libraries(cxxime-engine PUBLIC zhiyi-laya-core)
+# The cycle puts both archives on the link line twice; Apple's linker searches archives
+# until nothing more resolves anyway, and only warns that it ignores the repetition.
+target_link_options(cxxime-engine INTERFACE "LINKER:-no_warn_duplicate_libraries")
 if(ZHIYI_LAYA)
     # The Laya model on the CPU (cmake/ZhiyiMacos.cmake, mac/core/tests/laya_model/README.md).
-    # The portable units come from zhiyi-laya-core (cmake/ZhiyiLayaCore.cmake, which links this
-    # library back: a cycle of static libraries, which CMake repeats on the link line); the
+    # The portable units come from zhiyi-laya-core (above); the
     # three that use ONNX Runtime are compiled here. Nothing links libonnxruntime.dylib: it is
     # opened with dlopen("@rpath/libonnxruntime.dylib") when a model is loaded
     # (laya/reranker.h load_onnx_runtime), so an executable without it, or without the rpath,
     # runs with LayaRerank not ready.
     target_sources(cxxime-engine PRIVATE
         src/laya_rerank.cc
-        src/laya/next_words.cpp
         src/laya/reranker.cpp
         src/laya/reranker_compose.cpp
         src/laya/decoder_composer.cpp
     )
-    target_link_libraries(cxxime-engine PUBLIC zhiyi-laya-core)
-    # The cycle puts both archives on the link line twice; Apple's linker searches archives
-    # until nothing more resolves anyway, and only warns that it ignores the repetition.
-    target_link_options(cxxime-engine INTERFACE "LINKER:-no_warn_duplicate_libraries")
     target_link_libraries(cxxime-engine PRIVATE zhiyi-onnxruntime-headers)
     set(LAYA_ORT_RUNTIME_FILES "${ZHIYI_LAYA_ORT_DYLIB}" CACHE INTERNAL
         "ONNX Runtime dylib to ship in Contents/Frameworks (opened as @rpath/libonnxruntime.dylib)")
 else()
-    # Without the model: the no-op LayaRerank.
+    # Without the model: the no-op LayaRerank, and of next_words.cpp only place_marks, which next_words_page.cc uses.
+    set_source_files_properties(src/laya/next_words.cpp PROPERTIES COMPILE_DEFINITIONS ZHIYI_LAYA_MARKS_ONLY)
     target_sources(cxxime-engine PRIVATE src/laya_rerank_stub.cc)
     set(LAYA_ORT_RUNTIME_FILES "" CACHE INTERNAL "ONNX Runtime dylib to ship in Contents/Frameworks (none without ZHIYI_LAYA)")
 endif()

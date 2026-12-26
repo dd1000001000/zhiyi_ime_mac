@@ -29,6 +29,8 @@ mac/ime/
     KeyMap.swift           key codes and flags to Windows virtual keys (contract)
     ModifierTracker.swift  which modifier went down or up
     MarkedTextBuilder.swift, ContextReader.swift
+    Correction.swift       改错: which text is taken, and the one replacement
+    CorrectionWindow.swift what the window of 改错 shows, its row and sizes
     BridgeSession.swift    the engine as Swift values (contract)
     TextClient.swift       the application's text input (contract)
     CandidateWindow.swift  the candidate window and the indicator (contract)
@@ -271,7 +273,7 @@ the client.
    and in every language. A password field is reported to the engine once as private, without its text, and the first key after it lifts that.
    Before a key that may start text input, with nothing composed, at most `contextReadUnits` UTF-16 units before the caret are read (256 with the
    shipped settings, never more than 1024). With 0 units nothing is read and the box is reported with an empty text. Never in secure input or in a
-   terminal.
+   terminal, which is reported once as a box whose text is unknown, so that 高级模型 works there; plugins get nothing from it.
    `EngineKey.typedMayBeLogged` is true only when the box was asked for this word and is not private: only then may the diagnostic log
    (`diagnostics.trace_mode`) hold the code. `Log.geometry` writes nothing in secure input.
 9. **Next words** (`laya.next_words`, [docs/next-words.md](../../docs/next-words.md)). The engine computes them on a worker and tells the shell later:
@@ -311,13 +313,13 @@ the menu bar.
 
 | | |
 |---|---|
-| Shows | "A" with Caps Lock on, else 繁, 中 or 英; 知 when the engine is not running |
+| Shows | "A" with Caps Lock on, else 繁, 中 or 英; in 混输 混, or with one script 英 or 繁 with a line beneath (a template picture); 知 when the engine is not running |
 | Tooltip | "知意 - " / "Zhiyi - " and the four states |
 | Click | Switches between the languages |
 | Right click, Control-click | The input method's menu |
 
-* **A click leaves an open composition as it is**; the menu's language items commit it, like a switch key. Next words close in both cases. Over a
-  password field a composition is dropped first.
+* **A click is the language key** (`setLanguage(.next)`): what is typed is committed, a line of 混输 too, and next words close. Over a password field a
+  composition is dropped first.
 * **When it appears**: the system's notice of the selected input source, not activation, so that it does not flicker between applications.
 * **Keeping it right**: the adapter tells when an answer changes the status, and the button looks every 0.25 s while it is shown, because Caps Lock
   with no input box sends nothing. There is no timer while it is hidden or the displays sleep.
@@ -331,7 +333,7 @@ the menu bar.
 * **Shift** goes to the next ticked language; with one ticked it does nothing. The menu offers the ticked languages and methods.
 * **Zhuyin, 粵拼 and the tables** are read by key position through the US virtual keys, so they work with any keyboard layout.
 
-`--headless-typing` has the menu names `traditional`, `englishletters`, `zhuyin`, `jyutping`, `cangjie5`, `cangjie3`, `quick3` and `array30`.
+`--headless-typing` has the menu names `traditional`, `englishletters`, `zhuyin`, `jyutping`, `cangjie5`, `cangjie3`, `quick3`, `array30` and `mixed`.
 
 ### Calls in the middle of one another
 
@@ -345,6 +347,39 @@ key while it waits. So an answer may be older than the composition it is compare
   when nothing newer was marked (`markedSerial`).
 
 Known limit: a key that comes while the key before it still asks the application reaches the engine first, so the two letters change places.
+
+## 混输
+
+Chinese and English in one line. The engine has the line, its keys and its words; here:
+
+* The marked text is always the line (`preview` does not apply), and the candidate window is there while the line is open, with candidates or without:
+  it shows the line and its hints (`KeyOutput.mixed`, `CandidateWindowContent.mixed`).
+* An answer may commit the old line and begin a new one, also the answer of a refresh. The commit goes in first (Composition model 2).
+* The keypad's digits have codes of their own (0x60 to 0x69) and start a line; the main row's digits pick from a list. Option and an arrow goes to the
+  engine as it is.
+* The text before and after the caret is read by numbers of its own (`mixedContextReadUnits`, `mixedAfterCaretUnits`), under the rules of Composition
+  model 8. The text after the caret is that behind the selection.
+* Words are clicked as candidates are; the line itself takes no clicks.
+
+## 改错
+
+`InputAdapter` ("改错"), `Correction.swift`, `App/CorrectionPanel.swift`. The shortcut is `shortcuts.correct` (Control+Option+G), an ordinary key while
+改错 is off.
+
+1. **The text**: the selection; with none the last sentence before the caret, or all of what voice input has just put in, until another key. It is read
+   twice and must be the same. An application that gives only the end of what was asked for (Chromium knows some 100 characters around the
+   selection) is taken at that. Not in secure input or a terminal; there, and when something is typed or recorded, the window only says so,
+   clear of the candidates.
+2. **The window** is a panel that never takes the focus. The engine decides what its keys do; an auto-repeat of a key it used goes nowhere, except an
+   arrow while it is open. Any other key closes it and does its own work. It closes when the selection moves (asked every 0.12 s), and with the focus.
+3. **Writing**: the selection and the text must be what they were. All edits are one `insertText(_:replacementRange:)`, from the first edit to the end
+   of the text, or the whole selection, so that one undo takes it back and the caret is behind the text. The new text takes one format: links and fonts
+   in it can be lost. Where a range is known to be followed (`caretMoves`, `richTextBundleIdentifiers`) only the part from the first edit to the last
+   is replaced. A picture in the text (U+FFFC) is never replaced.
+4. **Whether it was taken** is seen by reading again, for up to a second, since Chromium shows the old text for a moment. Meanwhile Enter goes nowhere,
+   Esc closes the window, and any other key closes it and does its own work. After that the window says that nothing was replaced. An application that
+   put the text in at the caret instead is not written to again without a selection (`ignoresRanges`, until the input method restarts); the text it put
+   in the first time stays and has to be undone by hand.
 
 ## Closing without a key
 
@@ -373,7 +408,8 @@ judged. The questions are synchronous calls on the main thread; how long a hung 
 ## Secure input
 
 While `IsSecureEventInputEnabled()` is true, no text is read and no key goes to the engine, so nothing typed can be learned or logged. The engine is
-told once that the box is private. An open composition is dropped rather than committed: the focus may already be in a password field.
+told once that the box is private. An open composition is dropped rather than committed: the focus may already be in a password field. The window of
+改错 closes, and its shortcut only says that it does not work there.
 
 ## Learning mode and the offline translator
 
@@ -455,7 +491,7 @@ mac/ime/Tests/build_and_test.sh [dir]             # the adapter against made-up 
 mac/ime/Tests/Scenario/build_and_test.sh [dir]    # a second suite with its own fakes
 mac/ime/check_contract.sh
 mac/ime/Tests/headless/check.sh /path/to/ZhiyiDev.app    # the key checklists on a built app (next section)
-mac/ime/Tests/voice/build_and_check.sh <build> <dir>     # voice input with a made-up microphone (a ZHIYI_VOICE build)
+mac/ime/Tests/voice/build_and_check.sh <build> <dir>     # voice input, 混输 and 改错 with a made-up microphone and model (a ZHIYI_VOICE build)
 ```
 
 * The two suites were written separately on purpose. A change of behaviour usually needs both.
@@ -529,3 +565,4 @@ Nobody has confirmed these on a running system. IMK and the window server cannot
 * The menu bar button after a restart, with Control-click, fast user switching and sleep.
 * The voice bar over the various kinds of applications, and whether clicking its stop button makes one commit the composition.
 * The look of the start failure notice.
+* 改错 in real applications: which take a replacement range, whether one undo takes it back, and whether VoiceOver speaks the window's words.

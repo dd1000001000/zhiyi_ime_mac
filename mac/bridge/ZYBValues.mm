@@ -6,6 +6,7 @@
 #import "ZYBInternal.h"
 
 #include <algorithm>
+#include <vector>
 
 #include <cxxime/ime_menu.h>
 
@@ -19,6 +20,35 @@ const NSUInteger ZYBTableImported = cxxime::kStatusImportedTable;
 NSUInteger ZYBMenuCommandTableNumber(ZYBMenuCommand command) {
     return cxxime::ime_menu_table_number(static_cast<cxxime::ImeMenuCommand>(command));
 }
+
+static_assert(static_cast<int>(ZYBMixedHintCorrecting) == static_cast<int>(cxxime::MixedView::Hint::kCorrecting) &&
+                  static_cast<int>(ZYBMixedNoticeNotUsed) == static_cast<int>(cxxime::MixedView::Notice::kNotUsed),
+              "ZYBMixedHint and ZYBMixedNotice follow mixed_view.h");
+
+namespace {
+
+// The UTF-16 offset of each byte of a valid UTF-8 text; -1 beyond its end (std::string::npos).
+class TextOffsets {
+public:
+    explicit TextOffsets(const std::string& text) : units_(text.size() + 1, 0) {
+        NSInteger units = 0;
+        for (std::size_t i = 0; i < text.size(); ++i) {
+            units_[i] = units;
+            const auto byte = static_cast<unsigned char>(text[i]);
+            if ((byte & 0xC0) != 0x80) units += byte >= 0xF0 ? 2 : 1;
+        }
+        units_[text.size()] = units;
+    }
+    NSInteger units(std::size_t bytes) const { return bytes < units_.size() ? units_[bytes] : -1; }
+    NSRange range(const cxxime::MixedView::Span& span) const {
+        return NSMakeRange(units(span.begin), units(span.end) - units(span.begin));
+    }
+
+private:
+    std::vector<NSInteger> units_;
+};
+
+}  // namespace
 
 // ---------------------------------------------------------------------------------------------
 // The value classes
@@ -44,6 +74,9 @@ NSUInteger ZYBMenuCommandTableNumber(ZYBMenuCommand command) {
         _zhuyin = status.zhuyin();
         _jyutping = status.jyutping();
         _table = status.table();
+        _mixedTyping = status.mixed_typing();
+        _mixedEnglish = status.mixed_english();
+        _mixedReady = status.mixed_ready();
         _revision = status.revision;
         _rawFlags = status.flags;
     }
@@ -179,6 +212,38 @@ NSUInteger ZYBMenuCommandTableNumber(ZYBMenuCommand command) {
 
 @end
 
+@implementation ZYBMixedView
+
+- (instancetype)initWithView:(const cxxime::MixedView&)view {
+    self = [super init];
+    if (self) {
+        const TextOffsets keys(view.keys), text(view.text);
+        const auto ranges = [&text](const std::vector<cxxime::MixedView::Span>& spans) {
+            NSMutableArray<NSValue*>* values = [NSMutableArray arrayWithCapacity:spans.size()];
+            for (const cxxime::MixedView::Span& span : spans) [values addObject:[NSValue valueWithRange:text.range(span)]];
+            return [values copy];
+        };
+        _candidateRevision = view.candidate_revision;
+        _keys = zyb::ns_from_utf8(view.keys);
+        _focusedKeys = keys.range(view.focused_keys);
+        _keysCaret = keys.units(view.keys_caret);
+        _text = zyb::ns_from_utf8(view.text);
+        _caret = text.units(view.caret);
+        _focus = text.range(view.focus);
+        NSMutableArray<NSNumber*>* groups = [NSMutableArray arrayWithCapacity:view.groups.size()];
+        for (const std::size_t begin : view.groups) [groups addObject:@(text.units(begin))];
+        _groups = [groups copy];
+        _unsure = ranges(view.unsure);
+        _fixed = ranges(view.fixed);
+        _changed = ranges(view.changed);
+        _hint = static_cast<ZYBMixedHint>(view.hint);
+        _notice = static_cast<ZYBMixedNotice>(view.notice);
+    }
+    return self;
+}
+
+@end
+
 @implementation ZYBKeyResult
 
 - (instancetype)initWithOutput:(const zhiyi::mac::KeyDispatchOutput&)output {
@@ -204,6 +269,7 @@ NSUInteger ZYBMenuCommandTableNumber(ZYBMenuCommand command) {
         _caretShift = output.caret_shift;
         _expandedPanel = output.expanded ? [[ZYBExpandedPanel alloc] initWithView:*output.expanded]
                                          : nil;
+        _mixedView = output.mixed ? [[ZYBMixedView alloc] initWithView:*output.mixed] : nil;
     }
     return self;
 }

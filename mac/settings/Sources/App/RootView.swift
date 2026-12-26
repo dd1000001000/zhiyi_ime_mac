@@ -71,6 +71,8 @@ struct SettingsRootView: View {
         .environmentObject(files.tables)
         .environmentObject(files.profile)
         .environmentObject(files.playground)
+        .environmentObject(files.advanced)
+        .environmentObject(files.memory)
         .environmentObject(router)
         .frame(minWidth: 720, minHeight: 480)
         .glassWindow()
@@ -83,7 +85,7 @@ struct SettingsRootView: View {
     private func hiddenRows() -> Set<String> {
         var hidden = InputPlaces.hiddenAnchors(files.input.availability)
         // About's data sources card is shown with Traditional's data only (about.js).
-        if !files.input.availability.hantReady { hidden.insert("about-data") }
+        if !files.input.availability.hantReady { hidden.formUnion(["about-data", "uni-mixed-hant"]) }
         return hidden
     }
 

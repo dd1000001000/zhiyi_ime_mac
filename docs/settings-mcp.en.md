@@ -74,6 +74,9 @@ What the AI cannot do, and you do yourself in Settings:
 - Open methods for it; run a plugin for the first time or confirm it again after its files changed; download, delete,
   import and export. When a setting belongs to a method that is off, the AI tells you which one to turn on.
 - Change the options of a table you imported.
+- Turn the advanced model or its features on or off, set them up, or see or change your notes. It can change only three
+  settings of Mixed typing: English, the space between Chinese and English, and Down opening more words in the horizontal
+  layout.
 - Set a key to Command or F12. Control, Option, Shift and F1 to F11 can be used.
 - Switch the punctuation preset of Traditional Chinese when its quote and bracket keys were changed to something else
   (Settings shows "Custom punctuation"): that would replace your keys, and the record could not bring them back.
@@ -95,7 +98,7 @@ What the AI cannot do, and you do yourself in Settings:
 The settings the AI looks at and the names of skins and plugins are sent to its provider. Imported schemes and
 tables appear only as an id (`imported_…`), not under the names you gave them. It also sees
 the current values of settings whose method is off; it only cannot change them. Through MCP, Zhiyi never gives it
-what you type, your lexicon, phrases, learning records, statistics or logs; see
+what you type, your lexicon, phrases, learning records, statistics, notes or logs; see
 [Privacy](privacy.en.md#let-ai-change-settings-off-by-default-not-part-of-this-program).
 
 The switches are for an AI that uses MCP. They are not a security boundary: an AI that can run commands or edit files

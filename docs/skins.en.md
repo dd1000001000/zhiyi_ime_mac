@@ -163,7 +163,8 @@ choose one for each.
   (worth knowing when you draw and tune it) is under "Details of pictures" below.
 - `highlight_image`: `{ src, scale, slice }`, for the selected candidate, also when it is the
   recommended one (the recommendation then shows as a light wash and a star on the picture).
-- `preedit_icon`: `{ src, scale, width, height, gap }`, left of the preedit line (at most 64 DIP).
+- `preedit_icon`: `{ src, scale, width, height, gap }`, left of the preedit line (at most 64 DIP). The window of mixed typing
+  has no preedit line and does not show it.
 - `shadow`: `{ color, blur 0–32, offset [x, y] (±16) }`.
 - `decorations`: pictures around the box, at most 8 (below).
 

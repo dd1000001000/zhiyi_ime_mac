@@ -51,6 +51,15 @@ final class FakeTextClient: TextClient {
     /// nil), whatever the field holds: a client that gives back something else than what is
     /// marked (normalised, delayed, wrong).
     var textAnswer: ((NSRange, String?) -> String?)?
+    /// Not nil: text(in:) knows only so many units on either side of the selection and answers with
+    /// those of them that are in the range (Chromium).
+    var knownAround: Int?
+    /// true: after an insertion with a replacement range the queries give the text and the selection
+    /// from before it, until this is false again (Chromium, for a moment).
+    var isLate = false { didSet { if !isLate { old = nil } } }
+    private var old: (units: [UInt16], selection: NSRange)?
+    /// true: insertText ignores the replacement range.
+    var ignoresRanges = false
     /// Not nil: called at the end of every insertText, once the field holds the text: an
     /// application that reacts to the new text by calling the input method (the system's
     /// commitComposition, a key) from inside the call.
@@ -197,7 +206,7 @@ final class FakeTextClient: TextClient {
     private func selectedRangeNow() -> NSRange {
         selectedRangeRequests += 1
         if let pinnedSelection { return pinnedSelection }
-        return reportsSelection ? selection : textRangeNotFound
+        return reportsSelection ? old?.selection ?? selection : textRangeNotFound
     }
 
     func markedRange() -> NSRange {
@@ -230,6 +239,16 @@ final class FakeTextClient: TextClient {
             log.record(.textRead(range))
         }
         var actual: String?
+        let units = old?.units ?? self.units
+        var range = range
+        if let knownAround {
+            let selection = old?.selection ?? self.selection
+            let known = NSRange(location: max(0, selection.location - knownAround),
+                                length: min(units.count, NSMaxRange(selection) + knownAround)
+                                    - max(0, selection.location - knownAround))
+            range = NSIntersectionRange(range, known)
+            if range.length == 0 { return nil }
+        }
         if textReadable, range.location != NSNotFound, range.location >= 0, range.length >= 0,
            range.location + range.length <= units.count {
             actual = String(decoding: units[range.location..<(range.location + range.length)],
@@ -277,10 +296,11 @@ final class FakeTextClient: TextClient {
         log.record(.insert(text, replacementRange))
         let new = Array(text.utf16)
         let target: NSRange
-        if replacementRange.location == NSNotFound {
+        if replacementRange.location == NSNotFound || ignoresRanges {
             target = marked ?? selection
         } else {
             target = replacementRange
+            if isLate, old == nil { old = (units, selection) }
         }
         guard target.location >= 0, target.location + target.length <= units.count else { return }
         units.replaceSubrange(target.location..<(target.location + target.length), with: new)

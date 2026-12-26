@@ -22,20 +22,27 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 #include <unordered_set>
 
 #include <cxxime/control_protocol.h>
 #include <cxxime/control_server.h>
+#include <cxxime/correction_wire.h>
 #include <cxxime/ipc_protocol.h>
+#include <cxxime/mixed_view.h>
 #include <cxxime/skin_package.h>
+#include <cxxime/uni_model.h>
 
 #include "ZYBDataMove.h"
 #include "aux_code_service.h"
 #include "candidate_preference_save_worker.h"
 #include "config_store.h"
 #include "config_write_coordinator.h"
+#include "correction_service.h"
+#include "correction_ui.h"
 #include "diagnostic_log_maintenance_worker.h"
 #include "phrase_service.h"
 #include "control_socket_posix.h"  // cxxime::ControlSocketOptions
@@ -44,6 +51,7 @@
 #include "plugin_host.h"
 #include "process_key_dispatch.h"
 #include "session_manager.h"
+#include "uni_scorer.h"
 #include "zyb_voice.h"
 
 #include <cxxime/dictionary_monitor.h>
@@ -66,6 +74,82 @@ bool check_skin_images(const cxxime::SkinPackage& package, std::string* failed);
 // What the shell and the control subscribers get: Config::to_runtime_json, with "skin_look"
 // (cxxime/skin_look.h) while a skin is applied.
 std::string runtime_json_of(const cxxime::Config& config);
+
+// ---- 高级模型 (ZYBUni.mm) ----
+
+// 高级选词 and 高级联想 over the process' UniQueue, as server_app.cc's queue_model.
+ScoreModel queue_model();
+
+// kUniRequest: the state of 高级模型, its speed test (Model::time_conversion, as Settings' test_uni on
+// Windows) and ending the server that runs. One JSON object each way (mac/bridge/README.md).
+class UniTrial {
+public:
+    // The time of one conversion in ms; 0: the model does not work there.
+    using Measure = std::function<int(const cxxime::uni::InstalledModel& installed, const std::string& device,
+                                      int threads, const std::atomic<bool>& cancel)>;
+    explicit UniTrial(Measure measure);  // null: the real one
+    ~UniTrial();
+    UniTrial(const UniTrial&) = delete;
+    UniTrial& operator=(const UniTrial&) = delete;
+
+    std::string handle(const std::string& request);  // any thread; never waits for a test
+    void stop();                                      // cancels a test and joins it
+
+private:
+    enum class State { kNone, kRunning, kDone, kFailed, kCancelled };
+    void run(const cxxime::uni::InstalledModel& installed, const std::string& device, int threads);
+    std::string status();
+
+    Measure measure_;
+    std::atomic<bool> cancel_{false};
+    std::mutex mutex_;  // the rest
+    bool stopped_ = false;
+    State state_ = State::kNone;
+    std::string device_;
+    int device_ms_ = 0, cpu_ms_ = 0;
+    std::thread thread_;
+};
+
+// ---- 改错 (ZYBCorrection.mm) ----
+
+// CorrectionStart on the Mac: left < right and bottom < top in screen points, y upward (all 0:
+// unknown), `window` is the window level. Text that is not whole characters is kUnreadable.
+cxxime::CorrectionStart correction_start(cxxime::CorrectionRead read, NSString* text, NSString* before,
+                                         NSRect rect, NSInteger level);
+// CorrectionService::edits for `text`, which was sent; empty when they do not fit it.
+NSArray<ZYBTextEdit*>* text_edits(const std::string& encoded, const std::string& text);
+// The table of words for Config::ui_language, "zh-CN", "zh-TW" or "en-US" (ime_ui_table of
+// cxxime/ui_language.h, which is Windows'); another value follows the system's first language.
+std::string ui_table_code(const std::string& ui_language);
+// The UTF-16 offset of every character of `text`, and of its end.
+std::vector<std::size_t> utf16_offsets(const std::wstring& text);
+
+// The shell's window as CorrectionService sees it: every call is queued to the main queue in order.
+// The events are for the main thread; one for a text before the present one does nothing.
+class CorrectionWindow : public std::enable_shared_from_this<CorrectionWindow> {
+public:
+    // `panel` is asked on the main thread each time; it may be nil.
+    explicit CorrectionWindow(std::function<id<ZYBCorrectionPanel> _Nullable()> panel);
+    std::unique_ptr<CorrectionUi> make_ui();
+    bool visible() const { return visible_; }
+
+    void toggled(std::size_t change);
+    void apply();
+    void closed();
+
+private:
+    class Ui;
+    std::shared_ptr<CorrectionUi::Events> events();
+
+    const std::function<id<ZYBCorrectionPanel> _Nullable()> panel_;
+    __weak id<ZYBCorrectionPanel> shown_on_ = nil;  // main thread: hidden there, also when the service has gone
+    std::atomic<std::uint64_t> opened_{0};     // the number of the text shown
+    std::atomic<std::uint64_t> delivered_{0};  // of the one the panel was told about
+    std::atomic<bool> visible_{false};
+    std::mutex mutex_;  // the two below
+    std::shared_ptr<CorrectionUi::Events> events_;
+    std::shared_ptr<const cxxime::Config> config_;
+};
 
 // ---- The service core ----
 
@@ -100,7 +184,8 @@ struct StartParams {
     // (nothing may be published then).
     std::function<bool()> fail_apply_for_testing;
     // Tests only: called on the main thread with the name of each step of the exit sequence as
-    // it begins ("control", "plugins", "voice" (with voice input only), "translator", "continuation", "maintenance", "monitor", "phrases",
+    // it begins ("control", "plugins", "voice" (with voice input only),
+    // "correction", "memory", "translator", "uni", "continuation", "maintenance", "monitor", "phrases",
     // "aux_codes", "english_learning", "experience_log", "candidate_preferences", "saver", "input_state",
     // "profile_stats", "patch_handler", "writer").
     std::function<void(const char* step)> exit_step_hook;
@@ -115,6 +200,11 @@ struct StartParams {
     std::string input_state_notification;
     // Tests only: called on the writer's thread after that save (and the notification).
     std::function<void()> input_state_saved_for_testing;
+    // Tests only: other models for 混输, 高级选词 and 高级联想, 改错 and the speed test.
+    std::optional<MixedModel> mixed_model_for_testing;
+    std::optional<ScoreModel> score_model_for_testing;
+    std::optional<CorrectionModel> correction_model_for_testing;
+    UniTrial::Measure uni_measure_for_testing;
 };
 
 // Whether the system appearance is light (the AppleInterfaceStyle preference is not "Dark"): the
@@ -170,6 +260,9 @@ public:
     std::function<bool(const cxxime::plugin::Question& question, std::function<void(bool)> answer)> on_plugin_question;
     // The question asked last is not waiting any more.
     std::function<void()> on_plugin_question_withdrawn;
+    // 改错: the shell's window (main thread; nil: none), and Replace was clicked in it (any thread).
+    std::function<id<ZYBCorrectionPanel> _Nullable()> correction_panel;
+    std::function<void(std::uint32_t session_id)> on_correction_apply;
 
     // The order of ServerApp::initialize. Main thread. false: *failure says why, nothing runs.
     bool start(const StartParams& params, StartFailure* failure);
@@ -186,6 +279,13 @@ public:
     VoiceFeature* voice() const { return voice_started_ ? voice_.get() : nullptr; }
     // The settings in force. Any thread.
     std::shared_ptr<const cxxime::Config> config() const;
+
+    // 改错 (ZYBCorrection.mm). Main thread. nullptr before the first start.
+    CorrectionService* correction() const { return correction_.get(); }
+    CorrectionWindow* correction_window() const { return correction_window_.get(); }
+    // Nothing without a window to show it in.
+    void begin_correction(std::uint32_t session_id, const cxxime::CorrectionStart& start);
+    bool correction_open(std::uint32_t session_id) const;
 
     // Capabilities the shell cannot have are dropped. 0: no session could be made.
     std::uint32_t create_session(std::uint64_t capabilities);
@@ -251,6 +351,8 @@ private:
                                 std::string* response_payload);
     // ZYBPlugins.mm: what settings may ask about model plugins (server/src/plugin_admin.h).
     void start_plugin_admin();
+    // ZYBCorrection.mm. After mgr_ and voice input, before the writer.
+    void start_correction(const StartParams& params, const std::shared_ptr<const cxxime::Config>& config);
     // ZYBMcp.mm: the settings an AI app may see and change (server/src/mcp_service.h).
     void start_mcp(const std::function<bool()>& light_mode);
     // ZYBDataMove.mm: query, check and move of the user data folder.
@@ -280,6 +382,10 @@ private:
     // mgr_: it uses the SessionManager until its stop().
     std::unique_ptr<VoiceFeature> voice_;
     bool voice_started_ = false;  // main thread
+    // The same place and reason as voice_.
+    std::shared_ptr<CorrectionWindow> correction_window_;
+    std::unique_ptr<CorrectionService> correction_;
+    std::uint32_t correction_session_ = 0;  // of the last text; main thread
     ConfigStore store_;
     // Before writer_: the writer's thread publishes to it, so it must be destroyed after the
     // writer (members are destroyed in reverse order). Its handlers use mgr_ and writer_: the exit
@@ -292,6 +398,7 @@ private:
     std::unique_ptr<cxxime::plugin::Admin> admin_;
     // The same: made before the control server starts, told to stop just before it.
     std::unique_ptr<McpService> mcp_;
+    std::unique_ptr<UniTrial> uni_trial_;
     cxxime::ControlSocketOptions control_options_;
     CandidatePreferenceSaveWorker saver_;
     cxxime::DictionaryMonitor monitor_;
@@ -355,6 +462,13 @@ cxxime::ImeStatus engine_status_from(ZYBImeStatus* status);
 @interface ZYBKeyResult ()
 - (instancetype)initWithOutput:(const zhiyi::mac::KeyDispatchOutput&)output;
 @end
+@interface ZYBMixedView ()
+// A view that decode_mixed_view passed: its offsets are on characters.
+- (instancetype)initWithView:(const cxxime::MixedView&)view;
+@end
+@interface ZYBTextEdit ()
+- (instancetype)initWithRange:(NSRange)range text:(NSString*)text;
+@end
 @interface ZYBCandidate ()
 // A cell of the expanded panel (cxxime::Candidate: `comment` is the hint the bar shows).
 - (instancetype)initWithCandidate:(const cxxime::Candidate&)candidate;
@@ -395,6 +509,8 @@ cxxime::ImeStatus engine_status_from(ZYBImeStatus* status);
 // Issue #62: called on the writer's thread after a language or method switch was saved for the
 // settings program (StartParams::input_state_saved_for_testing).
 @property (nonatomic, copy, nullable) void (^inputStateSavedForTesting)(void);
+// Changes the start as it is about to be used: the fakes of StartParams.
+@property (nonatomic, copy, nullable) void (^startParamsHookForTesting)(zyb::StartParams* params);
 @end
 
 @interface ZYBVoiceDevices ()
@@ -423,6 +539,8 @@ cxxime::ImeStatus engine_status_from(ZYBImeStatus* status);
 // The main-queue delivery of the notifier: calls candidatesDidChange unless the session ended or
 // is inside a call (then later).
 - (void)deliverCandidatesChanged;
+// The same for correctionApplyRequested.
+- (void)deliverCorrectionApply;
 @end
 
 NS_ASSUME_NONNULL_END

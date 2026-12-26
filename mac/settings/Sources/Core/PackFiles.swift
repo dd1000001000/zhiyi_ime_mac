@@ -14,6 +14,7 @@ enum PackError: Error, Equatable, Sendable {
     case disk(Int32)         // a file could not be written (an errno)
     case unreadable          // the chosen file cannot be read
     case ambiguous           // a folder with the manifests of several parts: choose one
+    case otherSystem         // the advanced model's package for Windows
     case cancelled
     case needsApp(String)    // a newer program is needed (min_app)
     case unsupportedModel    // a model asked in a way this program does not know
@@ -139,6 +140,24 @@ enum PackFiles {
 
     static func rename(_ from: URL, to: URL) throws {
         if Darwin.rename(from.path, to.path) != 0 { throw PackError.disk(errno) }
+    }
+
+    /// Locks `folder` for one change at a time, also from another window, until the returned
+    /// descriptor is closed.
+    static func lock(_ folder: URL) throws -> Int32 {
+        let lock = open(folder.path, O_RDONLY | O_CLOEXEC)
+        if lock < 0 { throw PackError.disk(errno) }
+        if flock(lock, LOCK_EX | LOCK_NB) != 0 {
+            let code = errno
+            close(lock)
+            throw code == EWOULDBLOCK ? PackError.busy : PackError.disk(code)
+        }
+        return lock
+    }
+
+    /// A second name of `source`, or a copy where the disk has none.
+    static func link(_ source: URL, _ destination: URL) throws {
+        if Darwin.link(source.path, destination.path) != 0 { try copy(source, to: destination) }
     }
 
     /// Written beside it, flushed, renamed over: a reader sees the old file or the new one.

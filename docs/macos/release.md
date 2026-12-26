@@ -233,6 +233,17 @@ SIGN_IDENTITY="<证书名>" mac/release/build_release.sh [--channel release]
 
 应用内更新只从 GitHub Release 下载。语言包、翻译模型和语音模型和 Windows 版共用同一批文件，发布 Mac 版时不用上传。
 
+### 高级模型的清单
+
+高级模型的清单是 Mac 版自己的 `advanced-mac.json`，和 Windows 的 `advanced.json` 放在 Windows 仓库的同一个 Release（标签 `advanced`），两边各自升版本。
+格式同 `advanced.json`，但没有 `runtime`（`llama-server` 在应用里），`min_app` 是第一个能用它的 Mac 版。只有模型变了才要重做：
+
+1. `version` 加一。文件内容变了就要换文件名：同一个 Release 里的旧文件不能覆盖，另一边的清单可能还在用。
+2. 用签名语言包和模型的那把私钥（不是上面的 Mac 更新私钥）签出 `advanced-mac.json.sig`，Windows 仓库的 `scripts/update_signing.py sign advanced-mac.json` 就是做这个的。
+3. 上传清单、`.sig` 和新文件。ModelScope 镜像里，清单和 `.sig` 放 `releases/advanced/`，清单列出的文件放 `releases/advanced-mac/v<version>/`。
+4. 离线包 `zhiyi-offline-advanced-mac-v<version>.zip` 是清单、`.sig` 和清单列出的全部文件，不带目录。
+5. 发布使用新清单的 Mac 版之前，用设置里的“检查更新”和下载各试一次。
+
 ## 一次性准备
 
 已经装好的应用只信任现在这把更新公钥，签名证书也关系到用户的麦克风权限。**没有必要不要重做这一节。**

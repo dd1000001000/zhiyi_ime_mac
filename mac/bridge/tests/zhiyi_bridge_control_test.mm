@@ -383,8 +383,8 @@ ExitSteps g_exit_steps;
 
 // The order of ServerApp::finalize / prepare_user_data_shutdown (ZhiyiBridge.h, -stop).
 const char* const kExitOrder =
-    "control plugins translator continuation maintenance monitor phrases aux_codes english_learning "
-    "experience_log candidate_preferences saver input_state profile_stats patch_handler writer";
+    "control plugins correction memory translator uni continuation maintenance monitor phrases aux_codes "
+    "english_learning experience_log candidate_preferences saver input_state profile_stats patch_handler writer";
 
 // ---- The service ----
 
@@ -1614,7 +1614,9 @@ NSString* make_mcp_data_dir() {
     for (NSString* folder in @[ @ZHIYI_SOURCE_DIR "/data", @ZHIYI_SOURCE_DIR "/mac/settings/Resources" ]) {
         for (NSString* name in [manager contentsOfDirectoryAtPath:folder error:nil]) {
             if (![name hasPrefix:@"ui."] && ![name isEqualToString:@"settings_catalog.json"]) continue;
-            CHECK([manager createSymbolicLinkAtPath:[data stringByAppendingString:name]
+            NSString* link = [data stringByAppendingString:name];
+            [manager removeItemAtPath:link error:nil];  // the test bundle may have it already
+            CHECK([manager createSymbolicLinkAtPath:link
                                 withDestinationPath:[folder stringByAppendingPathComponent:name]
                                               error:nil]);
         }

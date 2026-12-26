@@ -62,6 +62,8 @@ ZHIYI_CHANNEL=release mac/package/make_pkg.sh
 ```
 
 - `build_release.sh` 只认 `--channel`，不看 `ZHIYI_CHANNEL`。
+- 发布版必须带 `llama-server`（高级模型和离线翻译都用它），要给[分步构建](#分步构建时带上各项功能)里的四个变量，否则构建停下。
+  只想测试时加 `ZHIYI_TEST_BUILD=1`：这样的应用用不了高级模型，`Info.plist` 里标着 `ZhiyiTestBuild`，安装包名以 `-test.pkg` 结尾。
 - 发布版必须带繁體中文数据和调试符号，`product.env` 里必须有 `SOURCE_URL`；缺一样就不出包。
 - **应用内更新**要 `product.env` 里同时有 `UPDATE_BASE_URL` 和 `UPDATE_PUBLIC_KEY`。只有发布版设了这两项；开发版没有
   应用内更新，也不发更新请求。自己分发修改版时，要换成自己的更新地址和密钥，或者把两项都留空。
@@ -81,7 +83,7 @@ mac/release/fetch_inputs.sh          # 全部；--only onnxruntime|llama|glossar
 | 推荐模型、语音输入 | ONNX Runtime 1.24.4，NuGet 包 `Microsoft.ML.OnnxRuntime` | nuget.org |
 | 推荐模型 | `laya.feather.onnx`、`tokenizer.json`、`unified_vocab.json`、`next_rows.json`，以及词 n-gram `zh.ngram`（简体）、`zh-Hant-free.ngram`（繁體） | Hugging Face 和 github.com/dd1000001000/zhiyi_models；也可以单独运行 `python3 scripts/fetch_model.py` |
 | 繁體中文数据 | 倉頡五代、倉頡三代、速成、行列 30 四个码表的来源，共 8 个文件 | rime-cangjie、ibus-table-chinese、rime-array |
-| 离线翻译 | llama.cpp 标签 `b11480` 的源码 | github.com/ggml-org/llama.cpp |
+| 离线翻译、高级模型 | llama.cpp 标签 `b11480` 的源码 | github.com/ggml-org/llama.cpp |
 | 离线翻译 | `glossary.json` 和中英、英中两个语言包 | github.com/dd1000001000/zhiyi_ime 的 Release `glossary` |
 
 地址、大小和 SHA-256 写在 `mac/release/inputs.pins`；模型和 n-gram 的写在 `scripts/fetch_model.py`。
@@ -108,7 +110,7 @@ mac/package/build_app.sh
 
 语音输入：加 `ZHIYI_VOICE=1`。它需要 `LAYA_ORT_DIR`，不需要推荐模型。
 
-离线翻译：先编译打过补丁的 `llama-server`。`apply_patch.py` 会改动源码目录，要用一份新解开的源码
+离线翻译和高级模型：先编译打过补丁的 `llama-server`。`apply_patch.py` 会改动源码目录，要用一份新解开的源码
 （`<缓存>/downloads/llama.cpp-b11480.tar.gz`）：
 
 ```sh

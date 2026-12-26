@@ -112,6 +112,10 @@ enum SceneChecks {
             let dividerY = preedit.rect.bottom + (layout.config.spacing / 3).rounded(.down) + 2
             rects.append(CGRect(left: 0, top: 0, right: layout.size.width, bottom: dividerY))
         }
+        if let mixed = layout.mixed {
+            rects += mixed.behind.map { $0.rect.grown(0.5, 0.5) } + mixed.over.map { $0.rect.grown(0.5, 0.5) }
+                + mixed.texts.map { $0.rect.settingRight($0.rect.right + 2) }
+        }
         return rects
     }
 

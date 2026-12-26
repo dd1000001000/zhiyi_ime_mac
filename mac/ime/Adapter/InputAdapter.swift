@@ -47,6 +47,16 @@ struct AdapterSettings: Equatable, Sendable {
     /// (`ZYBService.caretBeforeWanted`): a letter that starts a composition sends the character
     /// before the caret, so that the engine can put a space before an English word.
     var caretBeforeWanted = false
+    /// The same as `contextReadUnits` and `caretBeforeWanted` while 混输 is typed (`methods.mixed.space`).
+    var mixedContextReadUnits = 0
+    var mixedCaretBeforeWanted = false
+    /// How many units after the caret are read with the text before it, for 高级模型 (0: none), and
+    /// the same while 混输 is typed.
+    var afterCaretUnits = 0
+    var mixedAfterCaretUnits = 0
+    /// 改错: its shortcut (`shortcuts.correct`; nil: none) and how much text it reads.
+    var correctionShortcut: KeyShortcut?
+    var correction = CorrectionLimits()
 
     init() {}
 }
@@ -175,8 +185,10 @@ final class InputAdapter {
         voiceUndoKey = nil
         typedMayBeLogged = false
         let ownsWindow = registry.active === self || registry.active == nil
+        closeCorrection()
         // The recording was for the input box left; recognized text that is shown stays in it.
         endVoice(keepingTextIn: client)
+        keptVoiceText = ""
         endCompositionWithCommit(client: client, hideWindow: ownsWindow)
         closeNextWords(hideWindow: ownsWindow)
         cancelPendingTap(settledTo: [])
@@ -219,13 +231,25 @@ final class InputAdapter {
             abandonComposition(client: client, hideWindow: true)
             cancelPendingTap(settledTo: key.flags)
             reportPrivateBox()
-            return false
+            keptVoiceText = ""
+            let wasOpen = closeCorrection()
+            // The Esc that closed the window is not the application's too.
+            if wasOpen, KeyMap.virtualKey(forKeyCode: key.keyCode) == VK.escape { return true }
+            guard isCorrectionShortcut(key) else { return false }
+            if !key.isRepeat, !wasOpen { tellCorrection(.privateBox, client: client) }
+            return true
         }
         leavePrivateBox()
         // 3. The application moved or dropped the composition. Next words close when the
         // selection moved since they were shown (the key is then handled as usual).
         if endIfStale(client: client, hideWindow: true) { cancelPendingTap(settledTo: key.flags) }
         closeNextWordsIfSelectionMoved(client: client)
+        // 改错: its shortcut, and the keys of its window.
+        if correctionTakesKey(key, client: client) {
+            voiceOtherKey()  // a voice modifier that is held is part of a combination now
+            cancelPendingTap(settledTo: key.flags)
+            return true
+        }
         // The Backspace or Esc that deleted shown voice text is held: its auto-repeat deletes
         // nothing more (issue #64, Windows `_voiceUndoKey`). A new press, or any other key, ends
         // that.
@@ -297,7 +321,8 @@ final class InputAdapter {
         }
         // Option+Left / Option+Right in pinyin: by a character. After the voice shortcut, which is
         // compared with the keys as they are pressed.
-        if isComposing, let status = lastImeStatus,
+        // Not in 混输, whose line has keys of its own.
+        if isComposing, let status = lastImeStatus, !status.mixedTyping,
            let move = KeyMap.characterMoveModifiers(
                virtualKey, modifiers, pinyin: status.inputMode == .pinyin && !status.zhuyin) {
             modifiers = move
@@ -467,6 +492,8 @@ final class InputAdapter {
         defer { leaveCall() }
         self.client = client
         let ownsWindow = registry.active === self || registry.active == nil
+        // Not for the insertion of 改错 itself, from which an application may call this.
+        if !isWritingCorrection { closeCorrection() }
         endVoice(keepingTextIn: client)
         endCompositionWithCommit(client: client, hideWindow: ownsWindow)
         closeNextWords(hideWindow: ownsWindow)
@@ -652,6 +679,7 @@ final class InputAdapter {
         }
         isWindowHeldBack = false
         defer { if let shown = client ?? self.client { restoreWindow(client: shown) } }
+        closeCorrection()
         checkBoxForMenu()
         guard let session = ensureSession(client: client ?? self.client) else { return }
         // A mode chosen in the menu ends a recording; recognized text that is shown stays.
@@ -687,11 +715,16 @@ final class InputAdapter {
         }
 
         switch command {
-        case .chinese, .english, .traditional:
+        case .chinese, .english, .traditional, .mixedTyping:
             // The language (SET_LANGUAGE): Windows' _handle_ime_menu_command since 1.9.0.
             if command.isChecked(in: status) { break }
-            let language: Language = command == .english ? .english
-                : command == .traditional ? .traditional : .simplified
+            let language: Language
+            switch command {
+            case .english: language = .english
+            case .traditional: language = .traditional
+            case .mixedTyping: language = .mixedTyping
+            default: language = .simplified
+            }
             // Like a switch key: an open composition is committed as typed.
             let answer = session.setLanguage(language)
             if answer.status == .ok, let target {
@@ -745,28 +778,27 @@ final class InputAdapter {
         }
     }
 
-    /// A left click of the menu bar button: what the Windows language bar button does (the toggle
-    /// callback of tsf/src/text_service.cpp, the server's toggle_chinese). Only the mode changes:
-    /// what is typed stays open as it is, marked text and candidates. Nothing is committed (the
-    /// menu's 中文 / 英文 commit, like a switch key). Next words are closed, as at every switch of
-    /// the mode (the Windows button leaves them, and a later digit picks one: fixed here).
+    /// A left click of the menu bar button: the next ticked language, as a tapped Shift
+    /// (SET_LANGUAGE; what the Windows language bar button does). What is typed is committed as it
+    /// is, a line of 混输 too, and next words are closed, as at every switch of the language.
     func toggleChineseFromMenuBar() {
         enterCall()
         defer { leaveCall() }
         isWindowHeldBack = false
         defer { if let client { restoreWindow(client: client) } }
+        closeCorrection()
         checkBoxForMenu()
         if let client { endIfStale(client: client, hideWindow: true) }
         guard let session = ensureSession(client: client) else { return }
         closeNextWords(hideWindow: true)
-        var answer = session.toggleChinese()
+        var answer = session.setLanguage(.next)
         if answer.status == .invalidSession, let client,
            let fresh = renewSession(client: client) {
-            answer = fresh.toggleChinese()
+            answer = fresh.setLanguage(.next)
         }
         guard answer.status == .ok else { return }
         if let client {
-            noteStatus(answer.imeStatus, client: client)
+            apply(answer, client: client, lenient: false, commitMayBringNextWords: false)
         } else {
             lastImeStatus = answer.imeStatus
         }
@@ -823,16 +855,20 @@ final class InputAdapter {
         autoPair = nil
         voiceUndoKey = nil
         let ownsWindow = registry.active === self || registry.active == nil
+        closeCorrection()
         endVoice(keepingTextIn: client)
+        keptVoiceText = ""
         if let client { endCompositionWithCommit(client: client, hideWindow: ownsWindow) }
         closeNextWords(hideWindow: ownsWindow)
         forgetMarkedText()
         if let session = currentSession {
             session.candidatesDidChange = nil
+            session.correctionApplyRequested = nil
             session.end()
             currentSession = nil
         }
         reportedPrivateBox = false
+        sentTextAfterCaret = false
         indicator.hide()
         if ownsWindow { hideWindow() }
         stopWatch()
@@ -864,6 +900,7 @@ final class InputAdapter {
         case .spaceChanged, .screenAway:
             break
         }
+        closeCorrection()
         // The recording was for the input box left; recognized text that is shown stays in it.
         voiceKeys?.focusLost()
         stopVoiceTick()
@@ -881,7 +918,9 @@ final class InputAdapter {
         typedMayBeLogged = false
         autoPair = nil
         voiceUndoKey = nil
+        closeCorrection()
         endVoice(keepingTextIn: client)
+        keptVoiceText = ""
         if let client { endCompositionWithCommit(client: client, hideWindow: true) }
         closeNextWords(hideWindow: true)
         cancelPendingTap(settledTo: [])
@@ -997,6 +1036,23 @@ final class InputAdapter {
     private var lastCaretRect: CGRect?
     /// The client the context was last read for (to tell a new input box).
     private var contextClientIdentifier: String?
+    /// The session holds a text after the caret.
+    private var sentTextAfterCaret = false
+    /// The text 改错 works on; nil while its window is closed or says only why there is none.
+    private var correctionTarget: CorrectionTarget?
+    /// The window says only that something is being typed or recorded: it takes no key.
+    private var correctionSaysBusy = false
+    /// The key the window of 改错 used: its auto-repeat goes nowhere else.
+    private var usedCorrectionKey: UInt32?
+    private var correctionWatch: VoiceTimer?
+    /// The last look found the selection moved.
+    private var correctionSelectionMoved = false
+    private var isWritingCorrection = false
+    /// The changes were given to the application, which has not shown them yet.
+    private var correctionCheck: CorrectionCheck?
+    private var correctionCheckTimer: VoiceTimer?
+    /// What voice input put in last, until another key: 改错 takes all of it.
+    private var keptVoiceText = ""
     /// The session has been told that the input box is private (`reportPrivateBox`).
     private var reportedPrivateBox = false
     /// This word's input box was asked and is not private (`askWhetherPrivate`).
@@ -1042,7 +1098,9 @@ final class InputAdapter {
         let changed = self.client.map { !isSameClient($0, client) } ?? false
         // So does voice input: another input box ends it, and keeps shown text in the old one.
         if changed {
+            closeCorrection()
             endVoice(keepingTextIn: self.client)
+            keptVoiceText = ""
             voiceUndoKey = nil
             typedMayBeLogged = false
         }
@@ -1323,6 +1381,7 @@ final class InputAdapter {
 
     private func startVoicePoll(client: TextClient) {
         guard voicePoll == nil else { return }
+        keptVoiceText = ""
         voiceClient = client
         voicePoll = voiceTimers(Self.voicePollInterval) { [weak self] in self?.pollVoice() }
     }
@@ -1374,6 +1433,7 @@ final class InputAdapter {
         commitVoiceText(client: client)
         hideWindow()
         if commit {
+            keptVoiceText = text
             client.insertText(text, replacementRange: textRangeNotFound)
             return
         }
@@ -1387,6 +1447,7 @@ final class InputAdapter {
         let range = client.markedRange()
         guard range.location != NSNotFound, range.length != NSNotFound, range.length > 0 else {
             client.clearMarkedText()
+            keptVoiceText = text
             client.insertText(text, replacementRange: textRangeNotFound)
             return
         }
@@ -1401,6 +1462,7 @@ final class InputAdapter {
         let marked = client.markedRange()
         if marked.length == NSNotFound { return }
         if marked.location == NSNotFound || marked.length == 0 {
+            keptVoiceText = shownVoiceText ?? ""  // counts only where it stands before the caret
             shownVoiceText = nil
             return
         }
@@ -1419,6 +1481,7 @@ final class InputAdapter {
         if client.isSecureInputActive {
             client.clearMarkedText()
         } else {
+            keptVoiceText = text
             client.insertText(text, replacementRange: textRangeNotFound)
         }
     }
@@ -1451,6 +1514,285 @@ final class InputAdapter {
         if voicePoll != nil, client.isSecureInputActive { _ = currentSession?.takeVoiceStatus() }
         stopVoicePoll(cancel: true)
         deleteVoiceText(client: client)
+    }
+
+    // MARK: 改错
+    // The Windows text service: tsf/src/text_service_correction.cpp. The engine decides what a key
+    // does and what the window shows; here the text is read and replaced (Correction.swift).
+
+    /// The window of 改错 is open for this adapter's session.
+    var isCorrecting: Bool { currentSession?.correctionOpen ?? false }
+
+    private func isCorrectionShortcut(_ key: KeyInput) -> Bool {
+        let current = settings()
+        guard current.correction.enabled, let shortcut = current.correctionShortcut,
+              !key.flags.contains(.command),
+              let virtualKey = KeyMap.virtualKey(forKeyCode: key.keyCode) else { return false }
+        return shortcut.matches(virtualKey, KeyMap.engineModifiers(for: key.flags))
+    }
+
+    /// A key down for 改错: its shortcut, or a key its open window takes. Any other key closes the
+    /// window and does its own work (false).
+    private func correctionTakesKey(_ key: KeyInput, client: TextClient) -> Bool {
+        let virtualKey = KeyMap.virtualKey(forKeyCode: key.keyCode)
+        // Enter held after it put the changes in must not go on to the application (a new line, a
+        // message sent), nor a held digit switch its change on and off. A held arrow goes on
+        // through the changes.
+        if let used = usedCorrectionKey {
+            let isArrow = used == VK.left || used == VK.right
+            if key.isRepeat, virtualKey == used, !(isArrow && isCorrecting) { return true }
+            usedCorrectionKey = nil
+        }
+        if isCorrectionShortcut(key) {
+            if !key.isRepeat { startCorrection(client: client) }
+            return true
+        }
+        keptVoiceText = ""
+        guard isCorrecting else { return false }
+        if correctionSaysBusy {
+            closeCorrection()
+            return false
+        }
+        // The changes are on their way: a second Enter is not a new line, and the window only waits.
+        if correctionCheck != nil, key.flags.isDisjoint(with: [.shift, .control, .option, .command]),
+           virtualKey == VK.returnKey || virtualKey == VK.escape {
+            usedCorrectionKey = virtualKey
+            if virtualKey == VK.escape { closeCorrection() }
+            return true
+        }
+        // The keys belong to what is typed.
+        if !isComposing, let virtualKey,
+           key.flags.isDisjoint(with: [.shift, .control, .option, .command]),
+           let asked = Self.correctionKey(for: virtualKey) {
+            let serial = callSerial
+            let moved = correctionTarget.map { !$0.isWhereItWas(in: client) } ?? false
+            guard callSerial == serial, !moved, let session = currentSession else {
+                closeCorrection()
+                return false
+            }
+            let answer = session.correctionKey(asked)
+            if answer != .none { keyPassedEngine = true }
+            switch answer {
+            case .none:
+                break
+            case .eaten:
+                usedCorrectionKey = virtualKey
+                return true
+            case .take:
+                usedCorrectionKey = virtualKey
+                applyCorrection(client: client)
+                return true
+            case .closed:
+                usedCorrectionKey = virtualKey
+                forgetCorrection()
+                return true
+            }
+        }
+        closeCorrection()
+        return false
+    }
+
+    /// The code the window knows a key by: a digit of the keypad is a digit there. nil: not one of
+    /// its keys.
+    static func correctionKey(for virtualKey: UInt32) -> UInt32? {
+        switch virtualKey {
+        case VK.returnKey, VK.escape, VK.left, VK.right, VK.space, 0x30...0x39: return virtualKey
+        case VK.numpad0...(VK.numpad0 + 9): return virtualKey - VK.numpad0 + 0x30
+        default: return nil
+        }
+    }
+
+    /// The shortcut: reads the text and opens the window. Pressed again it closes the window.
+    private func startCorrection(client: TextClient) {
+        if closeCorrection() { return }
+        keyPassedEngine = true
+        settleVoiceText(client: client)
+        commitVoiceText(client: client)
+        if isComposing || isVoiceActive { return tellCorrection(.busy, client: client) }
+        closeNextWords(hideWindow: true)
+        guard let session = ensureSession(client: client) else { return }
+        // The engine goes by the box it was last told of, and this key types nothing.
+        let serial = callSerial
+        let limits = settings().correction
+        sendContext(of: client, to: session, after: limits.afterChars)
+        let found = CorrectionTarget.find(in: client, limits: limits, voice: keptVoiceText,
+                                          startOfLastSentence: { session.startOfLastSentence(in: $0) })
+        guard callSerial == serial else { return }  // another key came while the application was asked
+        guard found.read == .text, let target = found.target else {
+            return tellCorrection(found.read, client: client)
+        }
+        let rect = client.textRect(of: target.range) ?? CaretLocator.rectAtSelection(client: client)
+        guard callSerial == serial else { return }
+        correctionTarget = target
+        session.beginCorrection(read: .text, text: target.text, textBefore: found.before,
+                                textRect: rect ?? lastCaretRect ?? .zero,
+                                clientWindowLevel: client.windowLevel)
+        watchCorrection()
+    }
+
+    /// The window with only the reason why there is nothing to correct.
+    private func tellCorrection(_ reason: CorrectionRead, client: TextClient) {
+        guard let session = ensureSession(client: client) else { return }
+        correctionTarget = nil
+        correctionSaysBusy = reason == .busy
+        // Not over the candidates of what is being typed.
+        var place = voiceAnchor(client: client)
+        if let candidates = window.shownFrame { place = place == .zero ? candidates : place.union(candidates) }
+        session.beginCorrection(read: reason, text: "", textBefore: "", textRect: place,
+                                clientWindowLevel: client.windowLevel)
+        watchCorrection()
+    }
+
+    /// Replace was clicked.
+    private func correctionApplyClicked() {
+        enterCall()
+        defer { leaveCall() }
+        guard registry.active === self, let client, !isComposing, isCorrecting, correctionCheck == nil
+        else { return }
+        applyCorrection(client: client)
+    }
+
+    /// Writes the changes that are on and says how it went: the window closes, or says that the text
+    /// has changed or that the application did not take them.
+    private func applyCorrection(client: TextClient) {
+        guard let session = currentSession, let target = correctionTarget else {
+            closeCorrection()
+            return
+        }
+        let edits = session.correctionEdits()
+        guard !edits.isEmpty else {
+            closeCorrection()
+            return
+        }
+        let bundle = client.bundleIdentifier
+        let serial = callSerial
+        isWritingCorrection = true
+        defer { isWritingCorrection = false }
+        let written = target.write(edits, in: client, takesRanges: takesRanges(bundle),
+                                   isOvertaken: { callSerial != serial })
+        guard currentSession === session else { return }
+        switch written {
+        case .overtaken:
+            closeCorrection()
+        case .refused(let result):
+            endCorrection(result)
+        case .sent(let check):
+            correctionTarget = nil
+            correctionCheck = check
+            let isDone = check.isDone(in: client)
+            guard correctionCheck != nil else { return }  // a key closed the window meanwhile
+            guard isDone else { return awaitCorrection() }
+            // Behind the text, as after typing it.
+            if bundle.map({ registry.caretMoves[$0] != false }) ?? false {
+                let caret = client.selectedRange()
+                guard correctionCheck != nil else { return }
+                if caret.length == 0, caret.location != check.end { _ = client.moveCaret(to: check.end) }
+            }
+            endCorrection(.done)
+        }
+    }
+
+    /// Whether the application follows a replacement range other than its selection; nil: not known.
+    /// Not to be told from `caretMoves` false, which an application that answers late gets too.
+    private func takesRanges(_ bundle: String?) -> Bool? {
+        guard let bundle else { return nil }
+        if registry.ignoresRanges.contains(bundle) { return false }
+        if let moves = registry.caretMoves[bundle] { return moves ? true : nil }
+        return Self.richTextBundleIdentifiers.contains(bundle) ? true : nil
+    }
+
+    /// Editors of formatted text made of the system's text views, which follow a replacement range.
+    static let richTextBundleIdentifiers: Set<String> = [
+        "com.apple.TextEdit", "com.apple.Notes", "com.apple.mail",
+    ]
+
+    /// Tells the window how the writing went: it closes, or says why until it is closed.
+    private func endCorrection(_ result: CorrectionWrite) {
+        correctionCheck = nil
+        correctionCheckTimer?.cancel()
+        correctionCheckTimer = nil
+        correctionTarget = nil
+        currentSession?.correctionWritten(result)
+        if result == .done { forgetCorrection() }
+    }
+
+    static let correctionLookInterval: TimeInterval = 0.05
+    static let correctionLooks = 20
+
+    /// Looks again for a second before it says that the application did not take the changes.
+    private func awaitCorrection() {
+        var looksLeft = Self.correctionLooks
+        correctionCheckTimer?.cancel()
+        correctionCheckTimer = watchTimers(Self.correctionLookInterval) { [weak self] in
+            guard let self, self.callDepth == 0, let check = self.correctionCheck else { return }
+            guard self.isCorrecting, self.registry.active === self, let client = self.client,
+                  !client.isSecureInputActive else {
+                self.closeCorrection()
+                return
+            }
+            looksLeft -= 1
+            let serial = self.callSerial
+            let isDone = check.isDone(in: client)
+            guard self.callSerial == serial else { return }
+            if isDone { return self.endCorrection(.done) }
+            guard looksLeft <= 0 else { return }
+            let isIgnored = check.wentToCaret(in: client)
+            if isIgnored, let bundle = client.bundleIdentifier { self.registry.ignoresRanges.insert(bundle) }
+            guard self.callSerial == serial else { return }
+            self.endCorrection(.failed)
+        }
+    }
+
+    /// Returns whether it was open.
+    @discardableResult
+    private func closeCorrection() -> Bool {
+        forgetCorrection()
+        guard let session = currentSession, session.correctionOpen else { return false }
+        return session.closeCorrection()
+    }
+
+    private func forgetCorrection() {
+        correctionTarget = nil
+        correctionSaysBusy = false
+        correctionCheck = nil
+        correctionCheckTimer?.cancel()
+        correctionCheckTimer = nil
+        correctionWatch?.cancel()
+        correctionWatch = nil
+        correctionSelectionMoved = false
+    }
+
+    /// The window belongs to one place in the text: while it is open the application is asked, as
+    /// for the candidate window, whether the selection is still there.
+    private func watchCorrection() {
+        correctionWatch?.cancel()
+        correctionSelectionMoved = false
+        correctionWatch = watchTimers(Self.correctionWatchInterval) { [weak self] in
+            self?.correctionWatchTick()
+        }
+    }
+
+    /// Not `watchInterval`: the candidate window may be watched at the same time.
+    static let correctionWatchInterval: TimeInterval = 0.12
+
+    private func correctionWatchTick() {
+        guard correctionWatch != nil, callDepth == 0 else { return }
+        guard isCorrecting else { return forgetCorrection() }  // closed by itself
+        guard registry.active === self, let client else {
+            closeCorrection()
+            return
+        }
+        if client.isSecureInputActive, correctionTarget != nil {
+            closeCorrection()
+            reportPrivateBox()
+            return
+        }
+        guard let target = correctionTarget else { return }
+        let serial = callSerial
+        let moved = !target.isWhereItWas(in: client)
+        guard callSerial == serial else { return }
+        // Two looks in a row, as `watchTick`.
+        if moved, correctionSelectionMoved { closeCorrection() } else { correctionSelectionMoved = moved }
     }
 
     // MARK: Next words
@@ -1543,6 +1885,7 @@ final class InputAdapter {
             return nil
         }
         fresh.candidatesDidChange = { [weak self] in self?.candidatesDidChange() }
+        fresh.correctionApplyRequested = { [weak self] in self?.correctionApplyClicked() }
         // Without a client the session stays as it starts: no plugin.
         if let asking = client ?? self.client { fresh.setPluginsAllowed(Self.allowsPlugins(asking)) }
         currentSession = fresh
@@ -1578,12 +1921,15 @@ final class InputAdapter {
         // The recording went with the session; text that was recognized is the user's.
         commitVoiceText(client: client)
         stopVoicePoll(cancel: false)
+        forgetCorrection()
         if let old = currentSession {
             old.candidatesDidChange = nil
+            old.correctionApplyRequested = nil
             old.end()
             currentSession = nil
         }
         reportedPrivateBox = false  // a new session has been told nothing
+        sentTextAfterCaret = false
         contextClientIdentifier = nil
         return ensureSession(client: client)
     }
@@ -2049,19 +2395,20 @@ final class InputAdapter {
 
     // MARK: The state indicator
 
-    /// Stores the switch states; when the language (Simplified, Traditional, English) or the Caps
-    /// Lock differs from the last state this adapter saw, shows "中" / "繁" / "英" / "大写" by the
-    /// caret. The first state seen after activation is only stored.
+    /// Stores the switch states; when the language (Simplified, Traditional, English, 混输 and its
+    /// script) or the Caps Lock differs from the last state this adapter saw, shows "中" / "繁" /
+    /// "英" / "混" ("混·英", "混·繁") / "大写" by the caret. The first state seen after activation is only stored.
     private func noteStatus(_ status: ImeStatus, client: TextClient) {
         let previous = lastImeStatus
         statusSerial &+= 1
         lastImeStatus = status
         guard let previous,
-              previous.language != status.language || previous.capsLock != status.capsLock
+              MenuBarIndicator.stateText(previous) != MenuBarIndicator.stateText(status)
+                || previous.capsLock != status.capsLock
         else { return }
         let chinese = settings().uiLanguageIsChinese
         let text = status.capsLock ? (chinese ? "大写" : "Caps")
-                                   : MenuBarIndicator.languageTitle(status)
+                                   : MenuBarIndicator.stateText(status)
         guard let rect = CaretLocator.rectAtSelection(client: client) ?? lastCaretRect else { return }
         indicator.show(text, caretRect: rect, clientWindowLevel: client.windowLevel)
     }
@@ -2079,31 +2426,56 @@ final class InputAdapter {
     @discardableResult
     private func readContextIfStarting(virtualKey: UInt32, modifiers: EngineModifiers,
                                        client: TextClient) -> ContextReader.Result? {
-        guard !isComposing, !isVoiceActive,
-              Self.startsTextInput(virtualKey: virtualKey, modifiers: modifiers) else { return nil }
         // The state the engine last answered; before any answer the engine's default (Chinese).
         let status = lastImeStatus ?? ImeStatus()
+        guard !isComposing, !isVoiceActive,
+              Self.startsTextInput(virtualKey: virtualKey, modifiers: modifiers,
+                                   mixed: status.mixedTyping) else { return nil }
         guard status.chineseMode || status.englishWords,
               let session = ensureSession(client: client) else { return nil }
         let result = sendContext(of: client, to: session)
         // With no units to read ContextReader answers an empty text without asking.
-        return settings().contextReadUnits > 0 ? result : nil
+        return contextUnits > 0 ? result : nil
+    }
+
+    /// How many units before the caret are read: 混输 has a number of its own.
+    private var contextUnits: Int {
+        lastImeStatus?.mixedTyping == true ? settings().mixedContextReadUnits : settings().contextReadUnits
     }
 
     /// The text before the caret to the engine, or that this is another input box whose text is
-    /// unknown. Nothing in secure input or a terminal (`ContextReader`). Returns what was read.
+    /// unknown; then the text after the caret, at least `after` units, when something wants it.
+    /// Nothing in secure input; a terminal is a box whose text is unknown, which is all that the
+    /// models on this computer need to hear (`ContextReader`). Returns what was read before it.
     @discardableResult
-    private func sendContext(of client: TextClient, to session: BridgeSession) -> ContextReader.Result {
+    private func sendContext(of client: TextClient, to session: BridgeSession, after: Int = 0)
+        -> ContextReader.Result {
+        let current = settings()
+        let afterUnits = max(after, lastImeStatus?.mixedTyping == true ? current.mixedAfterCaretUnits
+                                                                       : current.afterCaretUnits)
         let identifier = client.clientIdentifier ?? client.bundleIdentifier
         let newInputBox = identifier != contextClientIdentifier
-        let result = ContextReader.read(from: client, maximum: settings().contextReadUnits)
+        let result = ContextReader.read(from: client, maximum: contextUnits)
         switch result {
         case .skipped:
+            if client.isSecureInputActive { return result }
+            if newInputBox {
+                session.setContext("", textRead: false, newInputBox: true)
+                contextClientIdentifier = identifier
+            }
             return result
         case .text(let text):
             session.setContext(text, textRead: true, newInputBox: false)
+            sentTextAfterCaret = false
         case .unavailable:
             session.setContext("", textRead: false, newInputBox: newInputBox)
+            if newInputBox { sentTextAfterCaret = false }
+        }
+        // What was sent for another place is taken back when nothing takes its place.
+        let following = ContextReader.readAfter(from: client, maximum: afterUnits)
+        if !following.isEmpty || sentTextAfterCaret {
+            session.setTextAfterCaret(following)
+            sentTextAfterCaret = !following.isEmpty
         }
         contextClientIdentifier = identifier
         return result
@@ -2126,7 +2498,8 @@ final class InputAdapter {
 
     /// What is read around the caret for a key down: both neighbours for a key that types a symbol
     /// (auto pair), else the character before the caret for a letter that starts a composition
-    /// (a space before an English word). Nothing in secure input or a terminal.
+    /// (a space before an English word; in 混输 for every key that may start a line). Nothing in
+    /// secure input or a terminal.
     private func caretText(virtualKey: UInt32, modifiers: EngineModifiers,
                            contextRead: ContextReader.Result?, client: TextClient) -> CaretText {
         let current = settings()
@@ -2134,9 +2507,12 @@ final class InputAdapter {
         if current.autoPairWanted, Self.typesSymbol(virtualKey: virtualKey, modifiers: modifiers) {
             return caretNeighbours(client: client)
         }
-        guard current.caretBeforeWanted, !isComposing, (0x41...0x5A).contains(virtualKey),
-              modifiers.isDisjoint(with: [.control, .alt]),
-              (lastImeStatus ?? ImeStatus()).chineseMode else { return CaretText() }
+        let status = lastImeStatus ?? ImeStatus()
+        let starts = status.mixedTyping
+            ? Self.startsTextInput(virtualKey: virtualKey, modifiers: modifiers, mixed: true)
+            : (0x41...0x5A).contains(virtualKey) && modifiers.isDisjoint(with: [.control, .alt])
+        guard status.mixedTyping ? current.mixedCaretBeforeWanted : current.caretBeforeWanted,
+              !isComposing, starts, status.chineseMode else { return CaretText() }
         let before: UInt32?
         switch contextRead {
         case .text(let text)?:
@@ -2323,14 +2699,18 @@ final class InputAdapter {
 
     /// The keys that may start text input (Windows `can_start_text_input`): no Control or Option,
     /// and a letter, a main-row digit, Space or a punctuation key (VK_OEM_*). Keypad keys, Return,
-    /// Tab, the arrows and the function keys do not.
-    static func startsTextInput(virtualKey: UInt32, modifiers: EngineModifiers) -> Bool {
+    /// Tab, the arrows and the function keys do not. `mixed`: 混输 is typed, where the digits of the
+    /// keypad start a line too.
+    static func startsTextInput(virtualKey: UInt32, modifiers: EngineModifiers,
+                                mixed: Bool = false) -> Bool {
         guard modifiers.isDisjoint(with: [.control, .alt]) else { return false }
         switch virtualKey {
         case 0x41...0x5A, 0x30...0x39, VK.space,
              VK.oem1, VK.oemPlus, VK.oemComma, VK.oemMinus, VK.oemPeriod, VK.oem2, VK.oem3,
              VK.oem4, VK.oem5, VK.oem6, VK.oem7, Self.oem8, VK.oem102:
             return true
+        case VK.numpad0...(VK.numpad0 + 9):
+            return mixed
         default:
             return false
         }

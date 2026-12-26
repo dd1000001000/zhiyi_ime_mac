@@ -114,7 +114,7 @@ func formatCandidateComment(_ comment: String) -> String {
 /// line of the first font, and the row rectangles are also what the text is clipped to. A
 /// measurer that knows (`TextExtentMeasuring`) tells how far the drawn glyphs reach; the others
 /// give one line. All rows have the same height, so a page with an emoji is not uneven.
-private func rowHeight(_ m: RoundedMeasurer, font: FontSpec,
+func rowHeight(_ m: RoundedMeasurer, font: FontSpec,
                        texts: [(text: String, font: FontSpec)]) -> CGFloat {
     var height = m.lineHeight(font)
     guard let extents = m.base as? TextExtentMeasuring else { return height }

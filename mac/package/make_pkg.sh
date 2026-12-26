@@ -54,9 +54,12 @@
 # translator, of the voice models and of the Traditional n-gram always; ONNX Runtime's and llama.cpp's when LAYA_ORT_DIR and
 # ZHIYI_LLAMA_DIR say where theirs are, otherwise they are only required not to be empty),
 # a voice app that lacks a part of voice input, an executable that links an audio framework without
-# them, an executable that runs model plugins without Contents/Helpers/zhiyi-plugin-guard, an app with
+# them, an executable that runs model plugins without Contents/Helpers/zhiyi-plugin-guard, one that runs
+# llama-server (the advanced model) without Contents/Helpers/llama-server unless build_app.sh marked the
+# app as a test build (ZhiyiTestBuild in Info.plist; in the release channel its package is named
+# <PRODUCT_NAME>-v<version>-test.pkg), an app with
 # zhiyi-mcp whose data folder lacks what the input method answers it from or has other files than these
-# sources (mcp_checks.sh), a program made for the tests, code
+# sources (mcp_checks.sh) or lacks the word lists of mixed typing (data_checks.sh), a program made for the tests, code
 # without the hardened runtime or with other entitlements than signing.sh gives it, debug symbols
 # that are not those of the binaries, and in the release channel no SOURCE_URL, no debug symbols or an
 # app without all of the Traditional Chinese data (data_checks.sh zy_app_hant_missing; a developer
@@ -262,12 +265,28 @@ if /usr/bin/strings -a "$APP_COPY/Contents/MacOS/$PRODUCT_NAME" 2>/dev/null |
     [ -e "$APP_COPY/Contents/Helpers/zhiyi-plugin-guard" ] ||
         die "the app has no Contents/Helpers/zhiyi-plugin-guard: model plugins could not run"
 fi
-# zhiyi-mcp only passes questions on: without these files the input method answers none of them.
+# The advanced model runs llama-server: an app without it is a test build, and says so (build_app.sh
+# SERVER_MARKER, TEST_BUILD_KEY). (no grep -q: it would end the pipe early)
+test_build=$(/usr/bin/plutil -extract ZhiyiTestBuild raw "$APP_COPY/Contents/Info.plist" 2>/dev/null) || test_build=
+test_suffix=
+if [ -e "$APP_COPY/Contents/Helpers/llama-server" ]; then
+    [ -z "$test_build" ] || die "the app has Contents/Helpers/llama-server but is marked as a test build (ZhiyiTestBuild): build it again"
+elif [ "$test_build" = true ]; then
+    [ "$CHANNEL" != release ] || test_suffix=-test
+    warn "a TEST BUILD: the app has no Contents/Helpers/llama-server, so the advanced model cannot run"
+elif /usr/bin/strings -a "$APP_COPY/Contents/MacOS/$PRODUCT_NAME" 2>/dev/null |
+    /usr/bin/grep -F -- "/Contents/Helpers/llama-server" >/dev/null; then
+    die "the app has no Contents/Helpers/llama-server: the advanced model could not run"
+fi
+# zhiyi-mcp only passes questions on: without these files the input method answers none of them. An app
+# with it is a full build, so the word lists of mixed typing are looked for there too.
 said=$(zy_find_test_programs "$APP_COPY") ||
     die "the app holds a program that must not ship: $(printf '%s' "$said" | /usr/bin/tr '\n' ';')"
 if [ -e "$APP_COPY/Contents/Helpers/zhiyi-mcp" ]; then
     said=$(zy_mcp_data_wrong "$REPO_ROOT" "$APP_COPY/Contents/Resources/$DATA_SUBDIR") ||
         die "the data folder of the app: $(printf '%s' "$said" | /usr/bin/tr '\n' ';') (settings by AI apps need it; build the app again)"
+    said=$(zy_word_counts_wrong "${PYTHON:-/usr/bin/python3}" "$REPO_ROOT" "$APP_COPY/Contents/Resources/$DATA_SUBDIR") ||
+        die "the data folder of the app: $(printf '%s' "$said" | /usr/bin/tr '\n' ';') (mixed typing needs it; build the app again)"
 fi
 said=$(zy_check_signing "$APP_COPY") || die "signature: $said (build_app.sh signs it, --resign too)"
 echo "  hardened runtime: the app and every program in it"
@@ -445,13 +464,13 @@ render_template "$PKG_DIR/pkg/resources/conclusion.zh-Hant.html.in" "$RESOURCES/
     --identifier "$PKG_IDENTIFIER" --version "$VERSION" \
     --install-location "$INSTALL_DIR" --scripts "$SCRIPTS" "$WORK/component.pkg"
 
-OUT_PKG="$OUT_DIR/$PRODUCT_NAME-v$VERSION.pkg"
+OUT_PKG="$OUT_DIR/$PRODUCT_NAME-v$VERSION$test_suffix.pkg"
 product_args=(--quiet --distribution "$WORK/distribution.xml" --resources "$RESOURCES" --package-path "$WORK")
 [ -z "$INSTALLER_IDENTITY" ] || product_args+=(--sign "$INSTALLER_IDENTITY")
 /usr/bin/productbuild "${product_args[@]}" "$OUT_PKG"
 
 # The debug symbols next to the package (an older folder of this name goes either way).
-dsym_out="$OUT_DIR/$PRODUCT_NAME-v$VERSION.dSYMs"
+dsym_out="$OUT_DIR/$PRODUCT_NAME-v$VERSION$test_suffix.dSYMs"
 /bin/rm -rf -- "${dsym_out:?}"
 if [ -d "$DSYMS" ]; then
     /bin/mkdir -p "$dsym_out"

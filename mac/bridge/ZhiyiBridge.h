@@ -128,6 +128,12 @@ typedef NS_OPTIONS(uint64_t, ZYBClientCapabilities) {
     // English begun by Shift+letter, Zhuyin while its window is shut) and then shows no candidate
     // window while the marked text shows the typing. Without it the flag is never set.
     ZYBClientCapabilityCompositionOnly = 1ULL << 10,
+    // 混输: the shell takes a commit or a marked text of any length up to 1023 bytes of UTF-8. Without
+    // it the engine keeps a line of 混输 to 80 keys.
+    ZYBClientCapabilityLongText = 1ULL << 11,
+    // 改错: the shell reads the text (-beginCorrection...), asks with -correctionKey: and writes the
+    // edits, also when `correctionApplyRequested` is called.
+    ZYBClientCapabilityCorrection = 1ULL << 12,
 };
 
 // Issue #69: cxxime::ExpandedPanelAction, what the panel's button or the wheel on it asks.
@@ -251,6 +257,9 @@ typedef NS_ENUM(NSInteger, ZYBMenuCommand) {
     ZYBMenuCommandCangjie3 = 23,
     ZYBMenuCommandQuick3 = 24,
     ZYBMenuCommandArray30 = 25,
+    // 混输 (高级模型), a language: -setLanguage: with ZYBLanguageMixedTyping. Listed while
+    // ZYBImeStatus.mixedReady. Not ZYBInputModeMixed, an old Wubi + pinyin mode.
+    ZYBMenuCommandMixedTyping = 26,
 };
 
 // Issue #62: cxxime::LanguageCommand, what -setLanguage: asks for.
@@ -258,6 +267,7 @@ typedef NS_ENUM(uint32_t, ZYBLanguage) {
     ZYBLanguageSimplified = 0,
     ZYBLanguageEnglish = 1,
     ZYBLanguageTraditional = 2,
+    ZYBLanguageMixedTyping = 3,  // 混输
     // The next ticked language, as a tapped Shift.
     ZYBLanguageNext = 0xFF,
 };
@@ -320,6 +330,11 @@ NS_SWIFT_SENDABLE
 // Issue #76 S11: with inputMode Wubi, the table typed with (ZYBTableCount numbering, or
 // ZYBTableImported).
 @property (nonatomic, readonly) NSUInteger table;
+// 混输 is the language typed (chineseMode is YES too; `traditional` is its script); its lines are
+// 英文 (only with mixedTyping); it is ticked and can be used, so the menu lists it.
+@property (nonatomic, readonly) BOOL mixedTyping;
+@property (nonatomic, readonly) BOOL mixedEnglish;
+@property (nonatomic, readonly) BOOL mixedReady;
 @property (nonatomic, readonly) uint64_t revision;
 @property (nonatomic, readonly) uint32_t rawFlags;  // cxxime::ImeStatus::flags, for logs only
 - (instancetype)init NS_UNAVAILABLE;
@@ -431,6 +446,43 @@ NS_SWIFT_SENDABLE
 - (instancetype)init NS_UNAVAILABLE;
 @end
 
+// What the candidate window says about the line of 混输 (cxxime::MixedView::Hint, Notice).
+typedef NS_ENUM(NSInteger, ZYBMixedHint) {
+    ZYBMixedHintNone = 0,  // also while the word list is open
+    ZYBMixedHintConvert = 1,
+    ZYBMixedHintConverted = 2,
+    ZYBMixedHintCorrecting = 3,
+};
+typedef NS_ENUM(NSInteger, ZYBMixedNotice) {
+    ZYBMixedNoticeNone = 0,
+    ZYBMixedNoticeLoading = 1,  // the model is being loaded
+    ZYBMixedNoticeNotUsed = 2,  // the model's answer was not used
+};
+
+// 混输: what the candidate window shows of the line being typed, beside the page (the words of a
+// group). Every offset and range is in UTF-16 units of `keys` or `text`.
+NS_SWIFT_SENDABLE
+@interface ZYBMixedView : NSObject
+// ZYBKeyResult.candidateRevision when the view was made: drawn with the page of that revision.
+@property (nonatomic, readonly) uint64_t candidateRevision;
+@property (nonatomic, copy, readonly) NSString *keys;  // the upper grey line; @"" while nothing is converted
+@property (nonatomic, readonly) NSRange focusedKeys;   // light highlight in `keys`; length 0: none
+@property (nonatomic, readonly) NSInteger keysCaret;   // in `keys`, while they are corrected; -1: none
+// The main line: the letters, the sentence, or the sentence and new letters.
+@property (nonatomic, copy, readonly) NSString *text;
+@property (nonatomic, readonly) NSInteger caret;       // in `text`; -1: none (converted)
+@property (nonatomic, readonly) NSRange focus;         // the pill in `text`; length 0: none
+// Where a group begins in `text` (NSNumber): long lines break there first.
+@property (nonatomic, copy, readonly) NSArray<NSNumber *> *groups;
+// NSValue of NSRange in `text`: dotted line, solid line, brief wash.
+@property (nonatomic, copy, readonly) NSArray<NSValue *> *unsure;
+@property (nonatomic, copy, readonly) NSArray<NSValue *> *fixed;
+@property (nonatomic, copy, readonly) NSArray<NSValue *> *changed;
+@property (nonatomic, readonly) ZYBMixedHint hint;
+@property (nonatomic, readonly) ZYBMixedNotice notice;
+- (instancetype)init NS_UNAVAILABLE;
+@end
+
 // The answer to a key, a click on a candidate, and every other request that can change the
 // composition (the decoded cxxime::ProcessKeyResult, mac/core KeyDispatchOutput). Never nil:
 // a failure is a status other than OK with everything else empty and `eaten` NO.
@@ -483,6 +535,8 @@ NS_SWIFT_SENDABLE
 // session (style.expand_on_down off, the vertical layout, no ZYBClientCapabilityExpandedPanel)
 // or nothing is composed. Every answer carries it, for the window to draw with the page.
 @property (nonatomic, readonly, nullable) ZYBExpandedPanel *expandedPanel;
+// The open line of 混输 after this request; nil when none is open. Every answer carries it.
+@property (nonatomic, readonly, nullable) ZYBMixedView *mixedView;
 - (instancetype)init NS_UNAVAILABLE;
 @end
 
@@ -493,6 +547,142 @@ NS_SWIFT_SENDABLE
 @property (nonatomic, readonly) ZYBImeStatus *imeStatus;  // meaningful when status is OK
 - (instancetype)init NS_UNAVAILABLE;
 @end
+
+// ---- 改错 (高级模型): the text to correct, its window and the edits ----
+
+// What the shell found where the text should be (cxxime::CorrectionRead). Anything but Text only
+// shows a message. Busy: the shortcut came while something is typed or recorded.
+typedef NS_ENUM(uint32_t, ZYBCorrectionRead) {
+    ZYBCorrectionReadText = 0,
+    ZYBCorrectionReadPrivate = 1,
+    ZYBCorrectionReadUnreadable = 2,
+    ZYBCorrectionReadTooLong = 3,
+    ZYBCorrectionReadNothing = 4,
+    ZYBCorrectionReadBusy = 5,
+};
+// What a key did in the window (cxxime::CorrectionAnswer).
+typedef NS_ENUM(uint32_t, ZYBCorrectionAnswer) {
+    ZYBCorrectionAnswerNone = 0,    // the window did not use it, or none is open: the application's key
+    ZYBCorrectionAnswerEaten = 1,
+    ZYBCorrectionAnswerTake = 2,    // Enter: write -correctionEdits, then say how with -correctionWritten:
+    ZYBCorrectionAnswerClosed = 3,  // the window closed and the key is used up
+};
+// How writing the edits went (cxxime::CorrectionWrite).
+typedef NS_ENUM(uint32_t, ZYBCorrectionWrite) {
+    ZYBCorrectionWriteDone = 0,     // the window closes
+    ZYBCorrectionWriteChanged = 1,  // the text is another one now; nothing was written
+    ZYBCorrectionWriteFailed = 2,   // the application refused
+};
+
+// One replacement in the text given to -beginCorrection..., in UTF-16 units of that text. In order,
+// not overlapping: write the last one first, or make them one replacement.
+NS_SWIFT_SENDABLE
+@interface ZYBTextEdit : NSObject
+@property (nonatomic, readonly) NSRange range;
+@property (nonatomic, copy, readonly) NSString *text;
+- (instancetype)init NS_UNAVAILABLE;
+@end
+
+// Where the text to correct is, for its window.
+NS_SWIFT_SENDABLE
+@interface ZYBCorrectionPlace : NSObject
+@property (nonatomic, readonly) NSRect textRect;         // screen coordinates, y upward; NSZeroRect: unknown
+@property (nonatomic, readonly) NSInteger windowLevel;   // of the client's window
+- (instancetype)init NS_UNAVAILABLE;
+@end
+
+// CorrectionRun::Kind (server/src/correction_layout.h).
+typedef NS_ENUM(NSInteger, ZYBCorrectionRunKind) {
+    ZYBCorrectionRunPlain = 0,
+    ZYBCorrectionRunGrey = 1,       // not looked at yet
+    ZYBCorrectionRunNumber = 2,     // the superscript of a change that is on
+    ZYBCorrectionRunNumberOff = 3,  // of one that is off
+    ZYBCorrectionRunRemoved = 4,
+    ZYBCorrectionRunAdded = 5,
+};
+NS_SWIFT_SENDABLE
+@interface ZYBCorrectionRun : NSObject
+@property (nonatomic, readonly) NSRange range;  // UTF-16 units of ZYBCorrectionView.shownText
+@property (nonatomic, readonly) ZYBCorrectionRunKind kind;
+@property (nonatomic, readonly) NSInteger change;  // the change it belongs to (a click toggles it); -1: none
+- (instancetype)init NS_UNAVAILABLE;
+@end
+
+// CorrectionView::Notice.
+typedef NS_ENUM(NSInteger, ZYBCorrectionNotice) {
+    ZYBCorrectionNoticeNone = 0,
+    ZYBCorrectionNoticeWorking = 1,
+    ZYBCorrectionNoticeLoading = 2,
+    ZYBCorrectionNoticeNoChanges = 3,
+    ZYBCorrectionNoticePrivate = 4,
+    ZYBCorrectionNoticeUnreadable = 5,
+    ZYBCorrectionNoticeTooLong = 6,
+    ZYBCorrectionNoticeNothing = 7,
+    ZYBCorrectionNoticeBusy = 8,          // something is typed or recorded
+    ZYBCorrectionNoticeNoModel = 9,
+    ZYBCorrectionNoticeUnavailable = 10,
+    ZYBCorrectionNoticeFailed = 11,
+    ZYBCorrectionNoticeSomeFailed = 12,
+    ZYBCorrectionNoticeLost = 13,         // the text has changed
+    ZYBCorrectionNoticeNotWritten = 14,   // the application refused the edits
+};
+
+// The words of the window in the interface language (data/ui.<language>.json, correct.*).
+NS_SWIFT_SENDABLE
+@interface ZYBCorrectionLabels : NSObject
+@property (nonatomic, copy, readonly) NSString *apply;        // Enter
+@property (nonatomic, copy, readonly) NSString *cancel;       // Esc
+@property (nonatomic, copy, readonly) NSString *buttonCopy;    // the copy button (no key)
+@property (nonatomic, copy, readonly) NSString *skipOne;      // 1-N, of several changes
+@property (nonatomic, copy, readonly) NSString *skipThis;     // the only or current change, on
+@property (nonatomic, copy, readonly) NSString *restoreThis;  // the same, off
+@property (nonatomic, copy, readonly) NSString *select;       // the arrow keys
+@property (nonatomic, copy, readonly) NSString *space;        // the name of the space key
+@property (nonatomic, copy, readonly) NSString *language;     // "zh-CN", "zh-TW" or "en-US"
+- (instancetype)init NS_UNAVAILABLE;
+@end
+
+// What the window shows now.
+NS_SWIFT_SENDABLE
+@interface ZYBCorrectionView : NSObject
+// The text with every change as number, old text and new text. @"": only the notice, in a small box
+// that sends `closed` after messageSeconds.
+@property (nonatomic, copy, readonly) NSString *shownText;
+@property (nonatomic, copy, readonly) NSArray<ZYBCorrectionRun *> *runs;  // in order, all of shownText
+// One NSNumber (BOOL) for each change: whether it is on. The first nine have a number key.
+@property (nonatomic, copy, readonly) NSArray<NSNumber *> *changesOn;
+@property (nonatomic, readonly) NSInteger current;  // the change the arrow keys are at; -1: none
+@property (nonatomic, readonly) BOOL revealCurrent; // scroll it into sight
+@property (nonatomic, readonly) ZYBCorrectionNotice notice;
+@property (nonatomic, copy, readonly) NSString *noticeText;  // @"" for no notice
+@property (nonatomic, readonly) BOOL canApply;  // the Replace button
+@property (nonatomic, readonly) BOOL canCopy;   // the Copy button: puts correctedText on the pasteboard
+@property (nonatomic, copy, readonly) NSString *correctedText;  // the text with the changes that are on
+@property (nonatomic, readonly) NSTimeInterval messageSeconds;
+@property (nonatomic, readonly) ZYBCorrectionLabels *labels;
+- (instancetype)init NS_UNAVAILABLE;
+@end
+
+// The window of 改错, implemented by the shell (ZYBService.correctionPanel). Called on the main
+// queue, never from inside a call of a session or the service. It never becomes key: the
+// application keeps the focus and the selection. It answers with ZYBService's
+// -correctionPanelToggledChange:, -correctionPanelApply and -correctionPanelClosed.
+NS_SWIFT_UI_ACTOR
+@protocol ZYBCorrectionPanel <NSObject>
+// Another text: `show` follows. The window is placed again and scrolled to the top.
+- (void)openCorrectionAt:(ZYBCorrectionPlace *)place NS_SWIFT_NAME(openCorrection(at:));
+- (void)showCorrection:(ZYBCorrectionView *)view NS_SWIFT_NAME(showCorrection(_:));
+- (void)hideCorrection;
+@end
+
+// How much text the shell reads for 改错, in UTF-16 units (playground.uni.correct).
+typedef struct ZYBCorrectionLimits {
+    BOOL enabled;           // 高级模型 and 改错 are on: only then the shortcut is taken
+    NSInteger maxChars;     // the longest selection; a longer one is ZYBCorrectionReadTooLong
+    NSInteger sentenceChars;  // read before the caret when nothing is selected
+    NSInteger beforeChars;  // of the text before the text to correct
+    NSInteger afterChars;   // of the text after it (-setTextAfterCaret:)
+} ZYBCorrectionLimits;
 
 // One line of the input method's menu (ime_menu.h's kImeMenuItems, with the title in the
 // interface language and the check mark of the given status).
@@ -622,7 +812,9 @@ NS_SWIFT_UI_ACTOR
 - (ZYBKeyResult *)focusIn;
 // The input box lost the focus: the composition (and next words) end.
 - (ZYBKeyResult *)focusOut;
-// The session's composition and page now, no key (after `candidatesDidChange`).
+// The session's composition and page now, no key (after `candidatesDidChange`). The answer can
+// carry `commitText`: a line of 混输 that Enter or Space ended goes in when the model has answered. Insert it
+// as after a key.
 - (ZYBKeyResult *)refreshCandidates;
 
 // ---- Switch states (shared by every session; these are what the menu and the indicator use) ----
@@ -668,6 +860,10 @@ NS_SWIFT_UI_ACTOR
           textRead:(BOOL)textRead
        newInputBox:(BOOL)newInputBox
     NS_SWIFT_NAME(setContext(_:textRead:newInputBox:));
+// The text after the caret (or after the selection), for 高级模型: right after -setContext:, never
+// from a private box. At most 510 bytes of UTF-8 are used, cut on a character boundary. How much to
+// read: ZYBService's textAfterCaretUnits(mixedTyping:); for 改错 at least ZYBCorrectionLimits.afterChars.
+- (BOOL)setTextAfterCaret:(NSString *)text NS_SWIFT_NAME(setTextAfterCaret(_:));
 // The program and window title the input goes to (input collection only, which is off by
 // default; the shell sends the bundle identifier and an empty title, and only while
 // privacy.collect_input is on).
@@ -700,6 +896,38 @@ NS_SWIFT_UI_ACTOR
 - (void)setVoiceAnchor:(NSRect)caret
      clientWindowLevel:(NSInteger)level
     NS_SWIFT_NAME(setVoiceAnchor(_:clientWindowLevel:));
+
+// ---- 改错 ----
+// The shell reads the text, begins, and while `correctionOpen` asks -correctionKey: with every
+// Enter, Esc, 1-9, left, right and space without modifiers (numeric keypad digits as digits). Any
+// other key: -closeCorrection, and the key does its own work. -focusOut, -end and another session's
+// text close it too. Report the box (-setContext: or -setPrivateInput:) and the text after the
+// caret first: a box not reported counts as private.
+
+// Opens the window for `text` (the selection, or the last sentence before the caret; ignored unless
+// `read` is Text) with `textBefore`, what stands before it, for the model to look at only.
+// `textRect`: where the text is on the screen (y upward), NSZeroRect when unknown. Returns at once.
+- (void)beginCorrectionWithRead:(ZYBCorrectionRead)read
+                           text:(NSString *)text
+                     textBefore:(NSString *)textBefore
+                       textRect:(NSRect)textRect
+              clientWindowLevel:(NSInteger)level
+    NS_SWIFT_NAME(beginCorrection(read:text:textBefore:textRect:clientWindowLevel:));
+// Where the last sentence of the text before the caret begins, in UTF-16 units: what 改错 takes when
+// nothing is selected. The text's length: nothing is there (ZYBCorrectionReadNothing).
++ (NSInteger)startOfLastSentence:(NSString *)textBeforeCaret NS_SWIFT_NAME(startOfLastSentence(in:));
+// This session's window is open.
+@property (nonatomic, readonly) BOOL correctionOpen;
+// VK_RETURN, VK_ESCAPE, VK_LEFT, VK_RIGHT, VK_SPACE or '1'-'9'.
+- (ZYBCorrectionAnswer)correctionKey:(uint32_t)keyCode NS_SWIFT_NAME(correctionKey(_:));
+// The changes that are on; empty when there is nothing to write.
+- (NSArray<ZYBTextEdit *> *)correctionEdits;
+- (void)correctionWritten:(ZYBCorrectionWrite)result NS_SWIFT_NAME(correctionWritten(_:));
+// NO: this session had none open.
+- (BOOL)closeCorrection;
+// Replace was clicked in the window: do what ZYBCorrectionAnswerTake asks. Main queue, never from
+// inside a call of this class.
+@property (nonatomic, copy, nullable) void (^correctionApplyRequested)(void);
 
 // ---- End ----
 
@@ -938,6 +1166,14 @@ NS_SWIFT_UI_ACTOR
 @property (nonatomic, readonly) NSInteger contextReadUnits NS_SWIFT_NONISOLATED;
 @property (nonatomic, readonly) BOOL voicePluginChosen NS_SWIFT_NONISOLATED;
 @property (nonatomic, readonly) BOOL nextWordsWanted NS_SWIFT_NONISOLATED;
+// How many UTF-16 units after the caret to read with the text before it (-setTextAfterCaret:), for
+// 高级选词 and 高级联想 (uni_after_units); with `mixedTyping` (ZYBImeStatus) for 混输 as well. 0: none.
+- (NSInteger)textAfterCaretUnitsWithMixedTyping:(BOOL)mixedTyping
+    NS_SWIFT_NAME(textAfterCaretUnits(mixedTyping:)) NS_SWIFT_NONISOLATED;
+// The same of the text before the caret: contextReadUnits, and with `mixedTyping` what 混输 reads.
+- (NSInteger)contextReadUnitsWithMixedTyping:(BOOL)mixedTyping
+    NS_SWIFT_NAME(contextReadUnits(mixedTyping:)) NS_SWIFT_NONISOLATED;
+@property (nonatomic, readonly) ZYBCorrectionLimits correctionLimits NS_SWIFT_NONISOLATED;
 // Called on the main queue after new settings were applied (the settings writer applied a patch:
 // a style key, the menu, later the settings program), with the new runtime JSON; also after a data
 // folder move started the engine on another folder, with that folder's settings (they can differ:
@@ -949,6 +1185,15 @@ NS_SWIFT_UI_ACTOR
 // is called, on the main queue, when the question shown is not waiting any more: close it.
 @property (nonatomic, copy, nullable) void (^pluginQuestionHandler)(ZYBPluginQuestion *question, void (^answer)(BOOL yes));
 @property (nonatomic, copy, nullable) void (^pluginQuestionWithdrawn)(void);
+// ---- The window of 改错 ----
+// Set before or after the start; nil: 改错 shows nothing and its session calls do nothing useful.
+@property (nonatomic, weak, nullable) id<ZYBCorrectionPanel> correctionPanel;
+// From the window: a run of change `index` was clicked; Replace was clicked (the session's
+// correctionApplyRequested follows); a message's time is over, Copy or Close was clicked, or another
+// application came to the front.
+- (void)correctionPanelToggledChange:(NSInteger)index NS_SWIFT_NAME(correctionPanelToggled(change:));
+- (void)correctionPanelApply;
+- (void)correctionPanelClosed;
 // The system appearance (light / dark) changed. The service observes the system's notification
 // itself (AppleInterfaceThemeChangedNotification); a shell that learns of the change first may
 // call this too. When the skin in force was chosen by the appearance (skin_light / skin_dark, with

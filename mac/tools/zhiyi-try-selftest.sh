@@ -67,6 +67,11 @@ canned = {
                       page="2/3", highlighted=0, marked="ac", text="xacy", passed=["{left}"],
                       indicator=["中"]),
     "oops": dict(hidden, error="bad key"),
+    "mix": dict(hidden, window=True, page="1/1", marked="我们", text="我们",
+                mixed={"text": "我们", "keys": "wo men", "unsure": ["们"], "fixed": [], "changed": [],
+                       "groups": [0], "hint": "converted", "notice": "none"}),
+    "fix": dict(hidden, text="以经", correction={"text": "¹以经已经", "notice": "", "current": 0,
+                "changes": ["1: 以经 → 已经"], "row": ["Enter Replace", "1 Skip", "Esc Close"]}),
 }
 seen = []
 for case in cases:
@@ -82,6 +87,7 @@ for case in cases:
     row["line"] = case
     row["settings"] = settings
     row["env"] = dict(os.environ)
+    row["uni"] = os.path.isfile(os.path.join(home, "Library/Application Support/ZhiyiStandIn/uni/uni.json"))
     row["before"] = list(seen)
     seen.append(case)
     print(json.dumps(row, ensure_ascii=False, sort_keys=True))
@@ -260,6 +266,25 @@ check "a TMPDIR that does not exist: exit 1, no traceback" \
     "$?,$(/usr/bin/grep -c Traceback "$scratch/notmp.err")" "1,0"
 /usr/bin/grep -q 'cannot make a temporary folder' "$scratch/notmp.err" && ok "it says so" ||
     fail "no message for TMPDIR: $(/bin/cat "$scratch/notmp.err")"
+# The line of 混输 and the window of 改错.
+run mix --settings default --method mixed 'mix'
+check "the line of mixed typing" "$rc,$(/usr/bin/sed -n 3p "$out")" "0,  line: 我们   keys: wo men   unsure: 们   hint: converted"
+run fix --settings default 'fix'
+check "the correction window" "$(/usr/bin/sed -n '3,4p' "$out")" "  correction: 1: 以经 → 已经
+    keys: Enter Replace   1 Skip   Esc Close"
+
+# --uni: a copy of the folder, and the switches.
+/bin/mkdir -p "$scratch/uni"
+echo '{}' >"$scratch/uni/uni.json"
+run uni --json --settings default --uni "$scratch/uni" --set playground.uni.device=cpu 'vhgc/'
+check "--uni switches it on" "$rc,$(field "$out" 0 'r["settings"]')" \
+    '0,{"languages": {"cycle": ["zh_hans", "en", "mixed"]}, "playground": {"uni": {"correct": {"enable": true}, "device": "cpu", "enable": true}}}'
+run unidev --json --settings default --uni "$scratch/uni" 'vhgc/'
+check "--uni names a device when the settings have none" "$(field "$out" 0 'r["settings"]["playground"]["uni"]["device"]')" '"metal"'
+check "--uni gives the run a copy" "$(field "$out" 0 'r["uni"]')" true
+run nouni --settings default --uni mine 'vhgc/'
+check "--uni mine without a model: exit 1" "$rc" 1
+
 # Enough output to fill the pipe after head has gone.
 /usr/bin/python3 -I -c 'print("\n".join("vhgc/" for _ in range(20000)))' >"$scratch/many.txt"
 HOME=$home TMPDIR=$tmp "$try" --app "$app" --settings default <"$scratch/many.txt" 2>"$scratch/pipe.err" |

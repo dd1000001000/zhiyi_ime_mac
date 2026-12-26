@@ -687,10 +687,14 @@ void test_basic_requests() {
     // The numbers on the wire: Windows' next ones, and the Mac's own from 100 on.
     CHECK_EQ(static_cast<int>(ControlMessageType::kMcpRequest), 14);
     CHECK_EQ(static_cast<int>(ControlMessageType::kMcpResult), 15);
+    CHECK_EQ(static_cast<int>(ControlMessageType::kMemoryRequest), 16);
+    CHECK_EQ(static_cast<int>(ControlMessageType::kMemoryResult), 17);
     CHECK_EQ(static_cast<int>(ControlMessageType::kDataFolderRequest), 100);
     CHECK_EQ(static_cast<int>(ControlMessageType::kDataFolderResult), 101);
     CHECK_EQ(static_cast<int>(ControlMessageType::kPluginRequest), 102);
     CHECK_EQ(static_cast<int>(ControlMessageType::kPluginResult), 103);
+    CHECK_EQ(static_cast<int>(ControlMessageType::kUniRequest), 104);
+    CHECK_EQ(static_cast<int>(ControlMessageType::kUniResult), 105);
 
     // Every request kind reaches the request handler and comes back as its result kind.
     const std::pair<ControlMessageType, ControlMessageType> kinds[] = {
@@ -698,8 +702,10 @@ void test_basic_requests() {
         {ControlMessageType::kUserBackupRequest, ControlMessageType::kUserBackupResult},
         {ControlMessageType::kWordListRequest, ControlMessageType::kWordListResult},
         {ControlMessageType::kMcpRequest, ControlMessageType::kMcpResult},
+        {ControlMessageType::kMemoryRequest, ControlMessageType::kMemoryResult},
         {ControlMessageType::kDataFolderRequest, ControlMessageType::kDataFolderResult},
-        {ControlMessageType::kPluginRequest, ControlMessageType::kPluginResult}};
+        {ControlMessageType::kPluginRequest, ControlMessageType::kPluginResult},
+        {ControlMessageType::kUniRequest, ControlMessageType::kUniResult}};
     for (const auto& kind : kinds) {
         CHECK(send_control_request(kind.first, "hello", kind.second, &response, &error, 3000,
                                    f.dir.sock(), 0, &f.options));

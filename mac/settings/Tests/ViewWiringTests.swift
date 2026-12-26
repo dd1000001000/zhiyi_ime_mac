@@ -361,7 +361,8 @@ func registerViewWiringTests() {
             + ModelRole.allCases.map(\.pluginKey.description) + ModelRole.allCases.compactMap { $0.contextKey?.description },
                       "VoicePage": ["voice.model"],
                       "SkinPage": ["theme"],
-                      "PlaygroundPage": ConfigSchema.mcpMethods.map(\.key.description),
+                      // 高级模型: through AdvancedController (AdvancedTests).
+                      "PlaygroundPage": ConfigSchema.mcpMethods.map(\.key.description) + ConfigSchema.uniSpecs.map(\.key.description),
                       // Written through the page's rules (ConfigModel.writeInput) and, for the saved fuzzy
                       // presets, by "Save as preset" / "Delete preset" of InputPanels.swift.
                       "InputPage": ConfigSchema.inputPageKeys.map(\.description)]

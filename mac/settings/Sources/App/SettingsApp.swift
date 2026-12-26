@@ -285,6 +285,8 @@ struct ZhiyiSettingsApp: App {
                 // the data folder, and what is installed is read. Without an answer from the input
                 // method nothing happens; the Learning page tries again.
                 .task { await context.files.packs.load() }
+                // 混输's place in the lists depends on what 高级模型 has.
+                .task { await context.files.advanced.refresh() }
         }
         .defaultSize(width: 860, height: 600)
     }

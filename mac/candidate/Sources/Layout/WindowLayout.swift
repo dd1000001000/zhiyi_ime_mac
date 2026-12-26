@@ -3,7 +3,7 @@
 // The whole candidate window: preedit line, candidate rows (or the expanded panel), page buttons,
 // the panel's button and scroll bar, border and the window size, and what a point in it means
 // (hover, click). Port of CandidateWindow::update_content and rebuild_render_context in
-// ui/src/candidate_window.cc (Windows 1.8.3), without any window.
+// ui/src/candidate_window.cc (Windows 1.8.3; the line of 混输: 1.9.3), without any window.
 
 import CoreGraphics
 import Foundation
@@ -19,6 +19,8 @@ enum CandidateHit: Equatable {
     /// Issue #69: a click on a cell of the expanded panel after the page (its global index);
     /// `clickAction` only (the hover of such a cell is `.candidate` with its place in the rows).
     case globalCandidate(Int)
+    /// 混输: a group of the sentence (its place in `CandidateMixedView.groups`).
+    case mixedGroup(Int)
 }
 
 enum CandidatePageDirection: Equatable {
@@ -56,6 +58,11 @@ struct CandidateWindowInput {
     var expandedGridRows = 0
     var expandedFirstRow = -1
     var minExpandedGlossLines = 0
+    /// 混输: the line above the page, in place of the preedit; ignored unless it is open.
+    var mixed: CandidateMixedView?
+    var mixedTexts = CandidateMixedTexts()
+    /// The width the window keeps until the line ends (`CandidateWindowMemory`).
+    var minMixedWidth: CGFloat = 0
 
     init(page: CandidatePageInput, pageCurrent: Int = 1, pageTotal: Int = 1,
          preedit: PreeditInput? = nil, letterLabels: Bool = false, screenWidth: CGFloat = 0,
@@ -92,6 +99,8 @@ struct CandidateWindowLayout: Equatable {
     var preedit: PreeditGeometry?
     var preeditText: String = ""
     var preeditCursor = 0
+    /// 混输: the line above the rows; there is no `preedit` then.
+    var mixed: CandidateMixedLayout?
 
     var highlighted = -1
     /// The aux code matches nothing: the candidates are drawn greyed.
@@ -127,7 +136,7 @@ struct CandidateWindowLayout: Equatable {
     /// band.
     var glossLines = 0
 
-    var isEmpty: Bool { rows.isEmpty && preedit == nil }
+    var isEmpty: Bool { rows.isEmpty && preedit == nil && mixed == nil }
 
     var showsPageButtons: Bool { pageTotal > 1 && !rows.isEmpty }
 
@@ -138,14 +147,14 @@ struct CandidateWindowLayout: Equatable {
         if previousButtonRect.contains(point) { return .previousPage }
         if nextButtonRect.contains(point) { return .nextPage }
         for row in rows where row.highlightRect.contains(point) { return .candidate(row.index) }
-        return .none
+        return mixedGroup(at: point)
     }
 
     /// What a click at `point` does: the panel's button, a page button only when there is a page in
     /// that direction, then the candidate under the point (a cell of the panel after the page by its
     /// global index). `.none` when it does nothing.
     func clickAction(at point: CGPoint) -> CandidateHit {
-        if rows.isEmpty { return .none }
+        if rows.isEmpty { return mixedGroup(at: point) }
         if expandButtonRect.contains(point) { return .expandButton }
         if previousButtonRect.contains(point) && canPage(.previous) { return .previousPage }
         if nextButtonRect.contains(point) && canPage(.next) { return .nextPage }
@@ -153,7 +162,11 @@ struct CandidateWindowLayout: Equatable {
             if let global = row.globalIndex { return .globalCandidate(global) }
             return .candidate(row.index)
         }
-        return .none
+        return mixedGroup(at: point)
+    }
+
+    private func mixedGroup(at point: CGPoint) -> CandidateHit {
+        mixed?.group(at: point).map { .mixedGroup($0) } ?? .none
     }
 
     /// What a click on the panel's button asks for.
@@ -162,7 +175,7 @@ struct CandidateWindowLayout: Equatable {
     /// The rectangle to redraw when the hover changes from or to `hit`.
     func rect(for hit: CandidateHit) -> CGRect {
         switch hit {
-        case .none: return .zero
+        case .none, .mixedGroup: return .zero  // a group does not change under the pointer
         case .previousPage: return previousButtonRect
         case .nextPage: return nextButtonRect
         case .expandButton: return expandButtonRect
@@ -268,15 +281,8 @@ func calculateCandidateWindowLayout(_ input: CandidateWindowInput, style: Candid
         layout.scrollbarThumbRect = expanded.scrollbarThumbRect
     }
 
-    // The preedit line goes above the candidates.
-    if let preedit = input.preedit, !preedit.text.isEmpty {
-        let font = FontSpec(name: theme.fontName, typographicPoints: theme.preeditFontSize)
-        let textHeight = m.lineHeight(font)
-        let geometry = calculatePreeditGeometry(
-            preedit, config: cfg, rowHeight: lr.rowHeight, textHeight: textHeight,
-            currentWidth: lr.width, auxError: input.auxError, markAuxError: theme.highContrast,
-            icon: input.preeditIcon, measure: { m.width($0, font) })
-        let shift = geometry.contentHeight + cfg.spacing
+    // The list goes under the preedit or the line of 混输.
+    func moveListDown(_ shift: CGFloat) {
         lr.rows = lr.rows.map { row in
             var moved = row
             moved.labelRect = row.labelRect.shiftedDown(shift)
@@ -290,6 +296,41 @@ func calculateCandidateWindowLayout(_ input: CandidateWindowInput, style: Candid
         layout.expandButtonRect = layout.expandButtonRect.shiftedDown(shift)
         layout.scrollbarTrackRect = layout.scrollbarTrackRect.shiftedDown(shift)
         layout.scrollbarThumbRect = layout.scrollbarThumbRect.shiftedDown(shift)
+    }
+
+    let mixedView = input.mixed.flatMap { $0.open ? $0 : nil }
+    if let mixedView {
+        var request = CandidateMixedRequest(
+            view: mixedView, texts: input.mixedTexts, config: cfg,
+            font: FontSpec(name: style.fontName, typographicPoints: style.fontSize),
+            smallFont: FontSpec(name: theme.fontName, typographicPoints: theme.preeditFontSize))
+        var kept = input.minMixedWidth
+        if input.screenWidth > 0 { kept = min(kept, input.screenWidth - max(0, cfg.borderWidth) * 2) }
+        request.minWidth = max(lr.width, kept)
+        request.listBelow = !lr.rows.isEmpty
+        let mixed = calculateMixedLayout(request, measurer: base)
+        moveListDown(mixed.height)
+        // The panel's button and scroll bar stay at the right edge under a line wider than the panel.
+        let widened = mixed.width - lr.width
+        for part in [\CandidateWindowLayout.expandButtonRect, \.scrollbarTrackRect, \.scrollbarThumbRect]
+        where layout[keyPath: part] != .zero {
+            layout[keyPath: part] = layout[keyPath: part].shiftedRight(widened)
+        }
+        lr.width = mixed.width
+        lr.height = mixed.height + (request.listBelow ? lr.height : cfg.marginY * 2)
+        layout.mixed = mixed
+    }
+
+    // The preedit line goes above the candidates.
+    if mixedView == nil, let preedit = input.preedit, !preedit.text.isEmpty {
+        let font = FontSpec(name: theme.fontName, typographicPoints: theme.preeditFontSize)
+        let textHeight = m.lineHeight(font)
+        let geometry = calculatePreeditGeometry(
+            preedit, config: cfg, rowHeight: lr.rowHeight, textHeight: textHeight,
+            currentWidth: lr.width, auxError: input.auxError, markAuxError: theme.highContrast,
+            icon: input.preeditIcon, measure: { m.width($0, font) })
+        let shift = geometry.contentHeight + cfg.spacing
+        moveListDown(shift)
         lr.width = max(lr.width, geometry.requiredWidth)
         lr.rowHeight = lr.rowHeight > 0 ? lr.rowHeight : textHeight
         lr.height += shift
@@ -350,6 +391,8 @@ func calculateCandidateWindowLayout(_ input: CandidateWindowInput, style: Candid
         if navBottom > lr.height { lr.height = navBottom }
     }
 
+    layout.mixed?.setWidth(lr.width, margin: cfg.marginX)
+
     // The border widens the window; the content keeps its coordinates.
     let border = cfg.borderWidth > 0 ? cfg.borderWidth : 0
     layout.size = CGSize(width: lr.width + border * 2, height: lr.height + border * 2)
@@ -368,6 +411,8 @@ struct CandidateWindowMemory: Equatable {
     private(set) var gridRows = 0
     private(set) var firstRow = -1
     private(set) var row0Offset = -1
+    /// 混输: the window becomes no narrower until the line ends.
+    private(set) var mixedWidth: CGFloat = 0
 
     /// Puts what is kept into `input` before it is laid out. A panel that is closed, or open on
     /// another page, starts afresh.
@@ -386,12 +431,14 @@ struct CandidateWindowMemory: Equatable {
         input.expandedPanelWidth = panelWidth
         input.expandedGridRows = gridRows
         input.expandedFirstRow = firstRow
+        input.minMixedWidth = mixedWidth
     }
 
     /// Keeps what `layout` showed. When the panel has just opened, `fitGridRows` says how many grid
     /// rows fit by the caret (`fitExpandedPanel`); true when that differs from what was laid out, and
     /// the caller lays out again (after `prepare`). The panel's width stays from now on.
     mutating func record(_ layout: CandidateWindowLayout, fitGridRows: (CandidateWindowLayout) -> Int) -> Bool {
+        mixedWidth = layout.mixed?.width ?? 0
         // The panel's band lines stay with the panel; the bar keeps its own (closing the panel
         // shows the bar as tall as before).
         if layout.expandedOpen {
@@ -409,8 +456,9 @@ struct CandidateWindowMemory: Equatable {
         return false
     }
 
-    /// The window was hidden: the translations' lines start afresh.
+    /// The window was hidden: the translations' lines and the width of a line of 混输 start afresh.
     mutating func hidden() {
+        mixedWidth = 0
         keptGlossLines = 0
         keptExpandedGlossLines = 0
     }

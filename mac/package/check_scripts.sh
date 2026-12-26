@@ -60,7 +60,8 @@
 # It also checks the stamp of the prepared dictionaries (dictionary_inputs.sh) on a tree of small
 # files in the scratch folder: a change of any input gives another stamp, with mutants; the checks of
 # the data folder (data_checks.sh: no languages/methods/shape_tables in the bundled default.json,
-# nothing of rime-cantonese's ODbL place-name files, what the Traditional data needs) on small trees,
+# the word lists of mixed typing, nothing of rime-cantonese's ODbL place-name files, what the
+# Traditional data needs) on small trees,
 # with mutants; and that the full build asks for the Traditional data's sources before CMake runs
 # (stopping for the release channel, going on without it for a dev build), with a stand-in cmake.
 # And what an AI app needs to change settings (mcp_checks.sh): the files of the data folder, zhiyi-mcp's
@@ -75,7 +76,7 @@ trap '/bin/rm -rf -- "$scratch"' EXIT
 export HOME="$scratch/home" TMPDIR="$scratch/tmp" ZHIYI_HOME="$scratch/zhome"
 /bin/mkdir -p "$HOME" "$TMPDIR"
 unset SUDO_USER DESTDIR USER_HOME ZHIYI_INSTALL_USER_HOME ZHIYI_CHANNEL CHANNEL ZHIYI_CODESIGN ZHIYI_PKG_TEST_ROOT
-unset ZHIYI_LLAMA_SERVER ZHIYI_LLAMA_DIR ZHIYI_GLOSSARY_DIR ZHIYI_GLOSSARY_MANIFEST LAYA_ORT_DIR
+unset ZHIYI_LLAMA_SERVER ZHIYI_LLAMA_DIR ZHIYI_GLOSSARY_DIR ZHIYI_GLOSSARY_MANIFEST ZHIYI_TEST_BUILD LAYA_ORT_DIR
 
 # A copy of the scripts, so that the tests can edit product.env.
 pkg="$scratch/mac/package"
@@ -1121,11 +1122,62 @@ expect "build_app.sh looks for the maps in the whole app" /usr/bin/grep -q -F 's
 expect "build_app.sh checks the bundled default.json" /usr/bin/grep -q -F 'said=$(zy_check_default_config "$python" "$data_out/default.json" 2>&1) ||' "$pkg/build_app.sh"
 expect "build_app.sh verifies the Traditional data with --require-hant when it built it" \
     /usr/bin/grep -q -x -F 'if [ "$with_hant" = 1 ]; then verify_args=(--require-hant); fi' "$pkg/build_app.sh"
-expect "build_app.sh copies the OpenCC tables and the Zhuyin layouts" bash -c '
+expect "build_app.sh copies the OpenCC tables, the Zhuyin layouts and the word lists of mixed typing" bash -c '
     /usr/bin/grep -q -F "for name in \$ZY_OPENCC_TABLES; do cp \"\$root/data/opencc/\$name\" \"\$data_out/opencc/\$name\"; done" "$1" &&
-        /usr/bin/grep -q -F "for name in punctuation.json english.words.tsv uv_chars.tsv themes.json zhuyin_layouts.json; do" "$1"' _ "$pkg/build_app.sh"
+        /usr/bin/grep -q -F "for name in punctuation.json english.words.tsv uv_chars.tsv themes.json zhuyin_layouts.json \$ZY_WORD_COUNTS; do" "$1"' _ "$pkg/build_app.sh"
 opencc_listed() { [ "$(bash -c '. "$1"; echo $ZY_OPENCC_TABLES' _ "$pkg/data_checks.sh" | /usr/bin/tr ' ' '\n' | LC_ALL=C /usr/bin/sort | /usr/bin/tr '\n' ' ')" = "$(LC_ALL=C /bin/ls "$src_root/data/opencc" | /usr/bin/tr '\n' ' ')" ]; }
 expect "ZY_OPENCC_TABLES lists every file of data/opencc" opencc_listed
+# The word lists of mixed typing: the real ones, then small ones with one thing wrong at a time.
+expect "build_app.sh checks the word lists of the data folder" \
+    /usr/bin/grep -q -F 'said=$(zy_word_counts_wrong "$python" "$root" "$data_out") || die ' "$pkg/build_app.sh"
+word_lists=$(bash -c '. "$1"; echo $ZY_WORD_COUNTS' _ "$pkg/data_checks.sh")
+expect "every word list the engine opens is in ZY_WORD_COUNTS" test "$(/usr/bin/grep -h -o -E '"(mixed_english|words\.[A-Za-z-]+)\.tsv"' \
+    "$src_root/engine/src/mixed_keys.cc" "$src_root/engine/src/word_counts.cc" | /usr/bin/tr -d '"' | LC_ALL=C /usr/bin/sort -u | /usr/bin/tr '\n' ' ')" = \
+    "$(printf '%s\n' $word_lists | LC_ALL=C /usr/bin/sort | /usr/bin/tr '\n' ' ')"
+/bin/mkdir -p "$dc/real" "$dc/lists/data" "$dc/built"
+for word_list in $word_lists; do /bin/cp "$src_root/data/$word_list" "$dc/real/"; done
+expect "the word lists of data/ pass" data_check zy_word_counts_wrong /usr/bin/python3 "$src_root" "$dc/real"
+word_list_files() { # good lists, in the sources and in the built data folder
+    printf 'app\t30\nppt\t4\n' >"$dc/lists/data/mixed_english.tsv"
+    printf '# a comment\n#total\t60\n我\t50\n我们\t10\n' >"$dc/lists/data/words.zh-Hans.tsv"
+    printf '#total\t60\n我\t50\n我們\t10\n' >"$dc/lists/data/words.zh-Hant.tsv"
+    /bin/cp "$dc"/lists/data/*.tsv "$dc/built/"
+}
+word_list_files
+expect "control: the small lists pass" data_check zy_word_counts_wrong /usr/bin/python3 "$dc/lists" "$dc/built"
+for word_list in $word_lists; do
+    word_list_files
+    /bin/rm -f "$dc/built/$word_list"
+    said=$(data_check zy_word_counts_wrong /usr/bin/python3 "$dc/lists" "$dc/built")
+    expect "a data folder without $word_list is refused, naming it" test $? -ne 0 -a "$said" = "$word_list is missing"
+done
+word_list_files
+printf 'x\t1\n' >>"$dc/built/mixed_english.tsv"
+said=$(data_check zy_word_counts_wrong /usr/bin/python3 "$dc/lists" "$dc/built")
+expect "another mixed_english.tsv than the sources' is refused" test $? -ne 0 -a "$said" = "mixed_english.tsv is not the one of the sources"
+word_list_refused() { # description, file, its text (printf), message
+    word_list_files
+    printf "$3" >"$dc/lists/data/$2"
+    /bin/cp "$dc/lists/data/$2" "$dc/built/$2"
+    said=$(data_check zy_word_counts_wrong /usr/bin/python3 "$dc/lists" "$dc/built")
+    expect "$1" test $? -ne 0 -a "$said" = "$2 $4"
+}
+word_list_refused "words out of order are refused" words.zh-Hans.tsv '#total\t60\n我们\t10\n我\t50\n' "line 3 is out of order"
+word_list_refused "a word twice is refused" words.zh-Hant.tsv '#total\t60\n我\t50\n我\t50\n' "line 3 is out of order"
+word_list_refused "a list without its total is refused" words.zh-Hant.tsv '我\t50\n' "has no #total"
+word_list_refused "a line without a count is refused" mixed_english.tsv 'app\t30\nppt\n' "line 2 is not a word and a count"
+word_list_refused "a list with no words is refused" mixed_english.tsv '# nothing\n' "has no words"
+make_mutant data_checks.sh data_checks.nolists.sh -e 's#^ZY_WORD_COUNTS="mixed_english.tsv #ZY_WORD_COUNTS="#'
+word_list_files
+/bin/rm -f "$dc/built/mixed_english.tsv"
+dc_script=data_checks.nolists.sh expect "mutant (mixed_english.tsv not in the list): a folder without it passes, so the checks above can fail" \
+    data_check zy_word_counts_wrong /usr/bin/python3 "$dc/lists" "$dc/built"
+# correction_chars.inc is what its tool makes of the Unicode data here.
+/bin/mkdir -p "$dc/chars/data/tools" "$dc/chars/data/unicode/17.0" "$dc/chars/engine/src"
+/bin/cp "$src_root/data/tools/generate_correction_chars.py" "$dc/chars/data/tools/"
+/bin/cp "$src_root/data/unicode/17.0/UnicodeData.txt" "$dc/chars/data/unicode/17.0/"
+expect "generate_correction_chars.py writes engine/src/correction_chars.inc as it is" bash -c '
+    /usr/bin/python3 -I "$1/data/tools/generate_correction_chars.py" && /usr/bin/cmp -s "$1/engine/src/correction_chars.inc" "$2/engine/src/correction_chars.inc"' _ "$dc/chars" "$src_root"
 # What the Traditional data needs: all there gives nothing, a missing source is named.
 hant_tree() { # root, sources
     local name
@@ -2478,7 +2530,7 @@ hant_full() { # folder, env...: the full build in the scratch tree, with the sta
 before_cmake() { ! /usr/bin/grep -q -F 'stand-in cmake of check_scripts.sh' "$1"; }
 hant_full hf1 ZHIYI_TABLE_SOURCES="$hant_src"
 expect "a dev build without the sources goes on without the Traditional data, and says so" test "$hant_status" -ne 0 -a -n "$(/usr/bin/grep -F 'NO Traditional Chinese data in this dev build' "$scratch/hf1.txt")" -a -n "$(/usr/bin/grep -F 'stand-in cmake of check_scripts.sh' "$scratch/hf1.txt")"
-hant_full hf2 ZHIYI_TABLE_SOURCES="$hant_src" ZHIYI_CHANNEL=release
+hant_full hf2 ZHIYI_TABLE_SOURCES="$hant_src" ZHIYI_CHANNEL=release ZHIYI_TEST_BUILD=1
 expect "a release build without them stops before CMake, naming what is missing" test "$hant_status" -ne 0 -a -n "$(/usr/bin/grep -F 'the Traditional Chinese data cannot be built, and this build must have it (the release channel)' "$scratch/hf2.txt")" -a -n "$(/usr/bin/grep -F "$hant_src/rime-cangjie/cangjie5.base.dict.yaml" "$scratch/hf2.txt")" -a "$(before_cmake "$scratch/hf2.txt" && echo yes)" = yes
 hant_full hf3 ZHIYI_TABLE_SOURCES="$hant_src" ZHIYI_REQUIRE_HANT=1
 expect "so does a dev build with ZHIYI_REQUIRE_HANT=1" test "$hant_status" -ne 0 -a -n "$(/usr/bin/grep -F '(ZHIYI_REQUIRE_HANT=1)' "$scratch/hf3.txt")" -a "$(before_cmake "$scratch/hf3.txt" && echo yes)" = yes
@@ -2490,14 +2542,14 @@ hant_tree "$scratch/hant-root" "$hant_src"
 for hn in pinyin-hant.dict.db.zip pinyin-hant.regions.tsv jyutping.dict.db.zip yue_colloquial.txt zhuyin-tones.bin; do
     /bin/cp "$scratch/hant-root/data/$hn" "$scratch/data/$hn"
 done
-hant_full hf5 ZHIYI_TABLE_SOURCES="$hant_src" ZHIYI_CHANNEL=release
+hant_full hf5 ZHIYI_TABLE_SOURCES="$hant_src" ZHIYI_CHANNEL=release ZHIYI_TEST_BUILD=1
 expect "with every source, a release build goes on with the Traditional data" test -n "$(/usr/bin/grep -F 'the Traditional Chinese data is built' "$scratch/hf5.txt")" -a -n "$(/usr/bin/grep -F 'stand-in cmake of check_scripts.sh' "$scratch/hf5.txt")"
 hant_full hf6
 # The script writes the repository's path as cd and pwd give it (TMPDIR may end in '/').
 expect "the default sources folder is build-mac/release/cache/tables of the repository" test -n "$(/usr/bin/grep -F "$(cd "$scratch" && pwd)/build-mac/release/cache/tables/rime-cangjie" "$scratch/hf6.txt")"
 make_mutant build_app.sh build_app.nohantgate.sh -e 's#^if \[ "\$CHANNEL" = release \] || \[ "\${ZHIYI_REQUIRE_HANT:-0}" = 1 \]; then hant_required=1; fi$#:#'
 /bin/rm -f "$scratch/data/zhuyin-tones.bin"
-hant_script="$pkg/build_app.nohantgate.sh" hant_full hf7 ZHIYI_TABLE_SOURCES="$hant_src" ZHIYI_CHANNEL=release
+hant_script="$pkg/build_app.nohantgate.sh" hant_full hf7 ZHIYI_TABLE_SOURCES="$hant_src" ZHIYI_CHANNEL=release ZHIYI_TEST_BUILD=1
 expect "mutant (nothing required): a release build without a source goes on, so the check above can fail" test -n "$(/usr/bin/grep -F 'stand-in cmake of check_scripts.sh' "$scratch/hf7.txt")"
 for hn in pinyin-hant.dict.db.zip pinyin-hant.regions.tsv jyutping.dict.db.zip yue_colloquial.txt; do /bin/rm -f "$scratch/data/$hn"; done
 /bin/rm -rf "$hb" "$hant_src" "$scratch/hant-root" "$scratch"/hf? "$pkg/build_app.nohantgate.sh"
@@ -2629,18 +2681,19 @@ server_source() { # source file, strings it holds...
         printf '} return 0; }\n'
     } >"$tf/$out"
 }
-marks=(ZHIYI_PARENT_PID zhiyi.pos_head.layers shared_prefix)
+marks=(ZHIYI_PARENT_PID zhiyi.pos_head.layers shared_prefix zhiyi.shared_token_count)
 server_source server.c "${marks[@]}"
 server_source other.c "${marks[@]}" "another build of it"
 server_source stock.c "stock"
-server_source noparent.c zhiyi.pos_head.layers shared_prefix
-server_source noprefix.c ZHIYI_PARENT_PID zhiyi.pos_head.layers
+server_source noparent.c zhiyi.pos_head.layers shared_prefix zhiyi.shared_token_count
+server_source noprefix.c ZHIYI_PARENT_PID zhiyi.pos_head.layers zhiyi.shared_token_count
+server_source noscore.c ZHIYI_PARENT_PID zhiyi.pos_head.layers shared_prefix
 server_source builtpath.c "${marks[@]}" /private/tmp/zhiyi-check-build/llama.cpp/src/llama.cpp
 printf 'int zy_fake_extra(void) { return 0; }\n' >"$tf/extra.c"
-printf '#include <stdio.h>\nint zy_fake_extra(void);\nint main(int c, char **v) { (void)v; if (c > 5) { puts("ZHIYI_PARENT_PID"); puts("zhiyi.pos_head.layers"); puts("shared_prefix"); return zy_fake_extra(); } return 0; }\n' >"$tf/linked.c"
+printf '#include <stdio.h>\nint zy_fake_extra(void);\nint main(int c, char **v) { (void)v; if (c > 5) { puts("ZHIYI_PARENT_PID"); puts("zhiyi.pos_head.layers"); puts("shared_prefix"); puts("zhiyi.shared_token_count"); return zy_fake_extra(); } return 0; }\n' >"$tf/linked.c"
 tcc() { /usr/bin/cc "$@" 2>>"$tf/cc.txt"; }
 arm=(-arch arm64 -mmacosx-version-min="$min_macos")
-for f in server:server server.other:other stock:stock noparent:noparent noprefix:noprefix builtpath:builtpath; do
+for f in server:server server.other:other stock:stock noparent:noparent noprefix:noprefix noscore:noscore builtpath:builtpath; do
     tcc "${arm[@]}" -o "$tf/${f%%:*}" "$tf/${f#*:}.c"
 done
 tcc -arch x86_64 -mmacosx-version-min="$min_macos" -o "$tf/x86" "$tf/server.c"
@@ -2654,12 +2707,16 @@ tcc "${arm[@]}" -dynamiclib -o "$tf/dylib" "$tf/server.c"
 tcc "${arm[@]}" -dynamiclib -install_name /opt/zhiyi-check/libfake.dylib -o "$tf/libfake.dylib" "$tf/extra.c"
 tcc "${arm[@]}" -o "$tf/linked" "$tf/linked.c" "$tf/libfake.dylib"
 printf 'not a program\n' >"$tf/text"; /bin/chmod 755 "$tf/text"
-# The fake input methods: with or without the path the engine builds the server's name from.
-server_source exe-tr.c "/$server_rel"
-tcc "${arm[@]}" -o "$tf/exe-tr" "$tf/exe-tr.c"
-tcc "${arm[@]}" -o "$tf/exe-notr" "$tf/stock.c"
+# The fake input methods: every engine has the path of the server (the advanced model runs it), only one
+# built with ZHIYI_TRANSLATION the translator's marker.
+tr_marker=zhiyi-feature:offline-translation
+server_source exe-tr.c "/$server_rel" "$tr_marker"
+server_source exe-notr.c "/$server_rel"
+server_source exe-nopath.c "$tr_marker"
+for f in exe-tr exe-notr exe-nopath; do tcc "${arm[@]}" -o "$tf/$f" "$tf/$f.c"; done
+expect "the translator's marker is in the source only a build with ZHIYI_TRANSLATION compiles" test "$(cd "$src_root" && /usr/bin/grep -r -l -F -- "\"$tr_marker\"" engine server/src mac/bridge mac/ime/App mac/ime/Adapter mac/candidate/Sources)" = server/src/machine_translator.cc
 expect "the fake servers and executables compile$([ -s "$tf/cc.txt" ] && printf ' (%s)' "$(/usr/bin/head -n 2 "$tf/cc.txt" | /usr/bin/tr '\n' ' ')")" \
-    bash -c 'for f in "$@"; do [ -s "$f" ] || exit 1; done' _ "$tf/server" "$tf/server.other" "$tf/stock" "$tf/noparent" "$tf/noprefix" "$tf/builtpath" "$tf/x86" "$tf/fat" "$tf/newer" "$tf/rpath" "$tf/dylib" "$tf/linked" "$tf/exe-tr" "$tf/exe-notr"
+    bash -c 'for f in "$@"; do [ -s "$f" ] || exit 1; done' _ "$tf/server" "$tf/server.other" "$tf/stock" "$tf/noparent" "$tf/noprefix" "$tf/builtpath" "$tf/x86" "$tf/fat" "$tf/newer" "$tf/rpath" "$tf/dylib" "$tf/linked" "$tf/exe-tr" "$tf/exe-notr" "$tf/exe-nopath"
 
 # The fake llama.cpp: a LICENSE, and a text with the expected words where each licence is read.
 fake_llama() { # folder
@@ -2804,6 +2861,50 @@ expect "... the other licences stay and the app verifies" test -f "$tr_the_app/C
 translate "$build_sh" "$st/tr3" exe-notr
 expect "without the variables on a fresh app: exits 0 and none of it" test "$tr_status" -eq 0 -a "$(no_tr_files "$tr_the_app" && echo none)" = none -a -n "$(/usr/bin/grep -F 'translation: none' "$st/tr3.txt")"
 
+# An app without llama-server (the advanced model runs it too) is a test build and says so.
+test_mark() { plist_value "$1" ZhiyiTestBuild; }
+expect "an app without llama-server is marked as a test build, in Info.plist and in what is said" test "$(test_mark "$tr_the_app")" = true -a -n "$(/usr/bin/grep -F 'TEST BUILD' "$st/tr3.txt")"
+expect "an app with llama-server is not" test -z "$(test_mark "$tr1_app")" -a -z "$(/usr/bin/grep -F 'TEST BUILD' "$st/tr1.txt")"
+/usr/bin/ditto "$st/tr3" "$st/tr4"
+/bin/cp "$tf/exe-tr" "$st/tr4/$name.app/Contents/MacOS/$name"
+env "${no_tr_env[@]}" "${good_tr[@]}" "$build_sh" --embed-translation "$st/tr4/$name.app" >"$st/tr4.txt" 2>&1
+expect "a test build that gets llama-server is no longer marked" test $? -eq 0 -a -z "$(test_mark "$st/tr4/$name.app")"
+make_mutant build_app.sh build_app.nomark.sh -e 's/^        plutil -insert "\$TEST_BUILD_KEY" .*$/        :/'
+translate "$pkg/build_app.nomark.sh" "$st/trnm" exe-notr
+expect "mutant (a test build not marked): the script's own verification refuses it" test "$tr_status" -ne 0 -a -n "$(/usr/bin/grep -F 'does not say ZhiyiTestBuild' "$st/trnm.txt")"
+make_mutant build_app.sh build_app.keepmark.sh -e 's/^    plutil -remove "\$TEST_BUILD_KEY" .*$/    :/'
+add_test_mark() { /usr/bin/plutil -insert ZhiyiTestBuild -bool true "$1/Contents/Info.plist"; }
+tr_prep=add_test_mark
+translate "$pkg/build_app.keepmark.sh" "$st/trkm" exe-tr "${good_tr[@]}"
+expect "mutant (the mark kept on an app with llama-server): the script's own verification refuses it" test "$tr_status" -ne 0 -a -n "$(/usr/bin/grep -F 'but the app has llama-server' "$st/trkm.txt")"
+tr_prep=
+# The release channel: refused without llama-server, unless a test build is asked for.
+rel_translate() { # script, folder, exe, env...: --embed-translation on a fake release app; sets tr_status, tr_the_app
+    local script=$1 folder=$2 exe=$3 rel_id
+    shift 3
+    rel_id=$(ZHIYI_CHANNEL=release "$pkg/product_env.sh" get BUNDLE_ID)
+    make_app "$folder" "$rel_id" "$rel_name" 0.1.0
+    tr_the_app="$folder/$rel_name.app"
+    /bin/cp "$tf/$exe" "$tr_the_app/Contents/MacOS/$rel_name"
+    /bin/mkdir -p "$tr_the_app/Contents/Resources/$data_subdir"
+    printf '{}\n' >"$tr_the_app/Contents/Resources/$data_subdir/default.json"
+    seal "$tr_the_app" "$rel_id"
+    env "${no_tr_env[@]}" ZHIYI_CHANNEL=release "$@" "$script" --embed-translation "$tr_the_app" >"$folder.txt" 2>&1
+    tr_status=$?
+}
+rel_translate "$build_sh" "$st/trr1" exe-notr
+expect "release channel without llama-server: refused, and the app was not changed" test "$tr_status" -ne 0 -a -n "$(/usr/bin/grep -F 'a release app needs llama-server' "$st/trr1.txt")" -a -z "$(test_mark "$tr_the_app")" -a -z "$(/usr/bin/codesign --verify --deep --strict "$tr_the_app" 2>&1)"
+rel_translate "$build_sh" "$st/trr2" exe-notr ZHIYI_TEST_BUILD=1
+expect "release channel with ZHIYI_TEST_BUILD=1: a build marked as a test build" test "$tr_status" -eq 0 -a "$(test_mark "$tr_the_app")" = true
+rel_translate "$build_sh" "$st/trr3" exe-tr "${good_tr[@]}"
+expect "release channel with llama-server: exits 0, no mark" test "$tr_status" -eq 0 -a -z "$(test_mark "$tr_the_app")"
+make_mutant build_app.sh build_app.norelgate.sh -e 's/^        die "a release app needs llama-server .*$/        :/'
+rel_translate "$pkg/build_app.norelgate.sh" "$st/trr4" exe-notr
+expect "mutant (the release channel not asking for llama-server): it exits 0, so the refusal above can fail" test "$tr_status" -eq 0
+env "${no_tr_env[@]}" ZHIYI_CHANNEL=release ZHIYI_BUILD_DIR="$scratch/trfull/build" "$build_sh" "$st/trfull" >"$scratch/trfull.txt" 2>&1
+trfull_status=$?
+expect "the full release build without llama-server stops before CMake, with the message" test "$trfull_status" -ne 0 -a -n "$(/usr/bin/grep -F 'a release app needs llama-server' "$scratch/trfull.txt")" -a -z "$(/usr/bin/grep -F '(CMake)' "$scratch/trfull.txt")" -a ! -e "$scratch/trfull/build/CMakeCache.txt"
+
 # Refusals: a clear message, and the app is not changed (the inputs are checked before anything).
 tr_refused() { # description, message (fixed string), script folder exe env...
     local description=$1 message=$2
@@ -2831,6 +2932,7 @@ refuse_server "a server with a path of a build folder in it" "contains the path 
 refuse_server "llama-server without the patch" "lacks 'ZHIYI_PARENT_PID'" "$tf/stock"
 refuse_server "a server without the watch of its parent" "lacks 'ZHIYI_PARENT_PID'" "$tf/noparent"
 refuse_server "a server without the shared prefix" "lacks 'shared_prefix'" "$tf/noprefix"
+refuse_server "a server of 1.9.2, without the scores" "lacks 'zhiyi.shared_token_count'" "$tf/noscore"
 tr_refused "ZHIYI_LLAMA_SERVER alone: refused" "ZHIYI_LLAMA_SERVER is set but ZHIYI_LLAMA_DIR is not" "$build_sh" "$st/tra1" exe-tr ZHIYI_LLAMA_SERVER="$tf/server"
 tr_refused "no ZHIYI_GLOSSARY_DIR: refused" "ZHIYI_GLOSSARY_DIR is not" "$build_sh" "$st/tra2" exe-tr ZHIYI_LLAMA_SERVER="$tf/server" ZHIYI_LLAMA_DIR="$tf/llama" ZHIYI_GLOSSARY_MANIFEST="$tf/glossary.json"
 tr_refused "no ZHIYI_GLOSSARY_MANIFEST: refused" "ZHIYI_GLOSSARY_MANIFEST is not" "$build_sh" "$st/tra3" exe-tr ZHIYI_LLAMA_SERVER="$tf/server" ZHIYI_LLAMA_DIR="$tf/llama" ZHIYI_GLOSSARY_DIR="$tf/packs"
@@ -2892,6 +2994,7 @@ pack_case p-notjson; printf 'not json\n' >"$tf/p-notjson.json"
 tr_refused "a manifest that is not one: refused" "is not a glossary.json" "$build_sh" "$st/trp6" exe-tr "${with_tr[@]}"
 # The app itself.
 tr_refused "an engine built without translation: refused" "it was not built with ZHIYI_TRANSLATION" "$build_sh" "$st/trx1" exe-notr "${good_tr[@]}"
+tr_refused "an engine that does not look for the server: refused" "it does not look for the server there" "$build_sh" "$st/trx6" exe-nopath "${good_tr[@]}"
 tr_refused "no translator given, but an engine built with translation: refused" "but no translator was given" "$build_sh" "$st/trx2" exe-tr
 # ... and on an app that has its translator, before anything of it is touched.
 had_all() { # new folder: a copy of tr1, and the same again to compare with
@@ -2988,6 +3091,33 @@ seal "$st/trk/$name.app"
 expect "control: that server has another identifier and the app verifies" test "$(sig_id "$st/trk/$name.app/$server_rel")" = zy.check.other -a -z "$(/usr/bin/codesign --verify --deep --strict "$st/trk/$name.app" 2>&1)"
 tr_pkg make_pkg.sh "$st/tr1" "$scratch/trpk1"
 expect "make_pkg.sh packages the app with the translator: server 755 and $server_id, packs, signatures" test "$pkg_status" -eq 0 -a "$(pkgd_ok >/dev/null 2>&1 && echo ok)" = ok
+# An app without llama-server: packaged only when it is marked as a test build.
+tr_pkg make_pkg.sh "$st/tr3" "$scratch/trpk8"
+expect "make_pkg.sh packages a developer test build and says so" test "$pkg_status" -eq 0 -a -n "$(/usr/bin/grep -F 'TEST BUILD' "$scratch/trpk8.txt")"
+/usr/bin/ditto "$st/tr3" "$st/trunm"
+/usr/bin/plutil -remove ZhiyiTestBuild "$st/trunm/$name.app/Contents/Info.plist"
+seal "$st/trunm/$name.app"
+tr_pkg make_pkg.sh "$st/trunm" "$scratch/trpk9"
+expect "make_pkg.sh refuses an app without llama-server that is not marked, no package" test "$pkg_status" -ne 0 -a -n "$(/usr/bin/grep -F 'the advanced model could not run' "$scratch/trpk9.txt")" -a ! -e "$scratch/trpk9/$name-v3.0.0.pkg"
+make_mutant make_pkg.sh make_pkg.noserverrule.sh -e 's#^    die "the app has no Contents/Helpers/llama-server: .*$#    :#'
+tr_pkg make_pkg.noserverrule.sh "$st/trunm" "$scratch/trpk10"
+expect "mutant (llama-server not asked for): a package is made, so the refusal above can fail" test "$pkg_status" -eq 0
+/usr/bin/ditto "$st/tr1" "$st/trmk"
+add_test_mark "$st/trmk/$name.app"
+seal "$st/trmk/$name.app"
+tr_pkg make_pkg.sh "$st/trmk" "$scratch/trpk11"
+expect "make_pkg.sh refuses an app with llama-server that is marked as a test build" test "$pkg_status" -ne 0 -a -n "$(/usr/bin/grep -F 'is marked as a test build' "$scratch/trpk11.txt")"
+# In the release channel the package of a test build has another name.
+rel_test="$st/trr2/$rel_name.app"
+for hn in $(bash -c '. "$1"; zy_app_hant_missing /usr/bin/python3 "$2" "$3"' _ "$pkg/data_checks.sh" "$scratch" "$rel_test/Contents/Resources/$data_subdir"); do
+    /bin/mkdir -p "$(/usr/bin/dirname "$rel_test/Contents/Resources/$data_subdir/$hn")"
+    echo stand-in >"$rel_test/Contents/Resources/$data_subdir/$hn"
+done
+seal "$rel_test" "$(ZHIYI_CHANNEL=release "$pkg/product_env.sh" get BUNDLE_ID)"
+/bin/mkdir -p "$st/trr2/dSYMs"
+/usr/bin/xcrun dsymutil "$rel_test/Contents/MacOS/$rel_name" -o "$st/trr2/dSYMs/$rel_name.dSYM" >/dev/null 2>&1
+env ZHIYI_CHANNEL=release "$pkg/make_pkg.sh" --app "$rel_test" --out-dir "$scratch/trpk12" --version 3.0.0 >"$scratch/trpk12.txt" 2>&1
+expect "the package of a release test build is named -test and has no release name ($(/usr/bin/tail -n 1 "$scratch/trpk12.txt"))" test $? -eq 0 -a -f "$scratch/trpk12/$rel_name-v3.0.0-test.pkg" -a ! -e "$scratch/trpk12/$rel_name-v3.0.0.pkg"
 tr_pkg make_pkg.sh "$st/trk" "$scratch/trpk2" --resign
 expect "make_pkg.sh --resign signs llama-server as $server_id, whatever it was before" test "$pkg_status" -eq 0 -a "$(pkgd_ok >/dev/null 2>&1 && echo ok)" = ok
 tr_pkg make_pkg.sh "$st/trk" "$scratch/trpk3"
@@ -3613,7 +3743,7 @@ mcp_check() { bash -c '. "$1"; shift; "$@"' _ "$pkg/${mc_script:-mcp_checks.sh}"
 mcp_data() { # data folder: the files, as build_app.sh copies them (default.json: any)
     /bin/mkdir -p "$1"
     /bin/cp "$src_root/data/settings_catalog.json" "$src_root/data/themes.json" "$src_root/data/punctuation.json" \
-        "$src_root/data/default.json" "$src_root"/data/ui.*.json "$src_root"/mac/settings/Resources/ui.mac.*.json "$1/"
+        "$src_root/data/default.json" "$src_root/data/mixed_english.tsv" "$src_root"/data/words.zh-Han?.tsv "$src_root"/data/ui.*.json "$src_root"/mac/settings/Resources/ui.mac.*.json "$1/"
 }
 mcp_data "$mc/data"
 expect "the files McpService reads: a data folder with all of them passes" mcp_check zy_mcp_data_wrong "$src_root" "$mc/data"
@@ -3663,7 +3793,8 @@ nest_prep=mcp_test_option nest build_app.testprograms.sh "$st/mc5"
 expect "mutant (the tests' programs not looked for): it passes, so the refusals above can fail" test "$nest_status" -eq 0
 nest_prep=
 # make_pkg.sh takes the scratch folder for the repository: it needs the sources of those files.
-/bin/cp "$src_root/data/settings_catalog.json" "$src_root/data/themes.json" "$scratch/data/"
+/bin/cp "$src_root/data/settings_catalog.json" "$src_root/data/themes.json" "$src_root/data/mixed_english.tsv" \
+    "$src_root"/data/words.zh-Han?.tsv "$scratch/data/"
 tr_pkg make_pkg.sh "$st/mc1" "$scratch/mcpk1"
 expect "make_pkg.sh packages it: zhiyi-mcp in the package is $mcp_id, mode 755" test "$pkg_status" -eq 0 -a "$(sig_id "$pkgd_app/$mcp_rel")" = "$mcp_id" -a "$(/usr/bin/stat -f %Lp "$pkgd_app/$mcp_rel")" = 755
 mcp_variant() { # folder, command on the app...: a copy of mc1, changed and sealed again
@@ -3674,6 +3805,7 @@ mcp_variant() { # folder, command on the app...: a copy of mc1, changed and seal
     seal "$folder/$name.app"
 }
 no_catalog() { /bin/rm -f "$1/Contents/Resources/$data_subdir/settings_catalog.json"; }
+no_words() { /bin/rm -f "$1/Contents/Resources/$data_subdir/words.zh-Hans.tsv"; }
 no_mac_texts() { /bin/rm -f "$1/Contents/Resources/$data_subdir/ui.mac.zh-TW.json"; }
 other_id() { sign_as zy.check.other "$1/$mcp_rel"; }
 for_tests() { /bin/cp "$1/$mcp_rel" "$1/$mcp_rel-for-tests"; }
@@ -3685,6 +3817,8 @@ mcp_variant "$st/mcnc" no_catalog
 expect "make_pkg.sh refuses it without settings_catalog.json, no package" refused_pkg "$st/mcnc" "$scratch/mcpk2" "settings_catalog.json is missing"
 mcp_variant "$st/mcnt" no_mac_texts
 expect "... without ui.mac.zh-TW.json" refused_pkg "$st/mcnt" "$scratch/mcpk3" "ui.mac.zh-TW.json is missing"
+mcp_variant "$st/mcnw" no_words
+expect "... without words.zh-Hans.tsv" refused_pkg "$st/mcnw" "$scratch/mcpk8" "words.zh-Hans.tsv is missing"
 mcp_variant "$st/mcid" other_id
 expect "... with zhiyi-mcp under another identifier" refused_pkg "$st/mcid" "$scratch/mcpk4" "zhiyi-mcp is not signed with the identifier $mcp_id"
 mcp_variant "$st/mcft" for_tests

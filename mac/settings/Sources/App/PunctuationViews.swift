@@ -61,7 +61,7 @@ struct PunctuationSection: View {
 
     private var hintKey: String {
         switch language {
-        case .hans: return "input.punct_zh_hans_hint"
+        case .hans, .mixed: return "input.punct_zh_hans_hint"
         case .hant: return "input.punct_zh_hant_hint"
         case .english: return "input.punct_en_hint"
         }

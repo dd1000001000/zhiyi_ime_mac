@@ -136,7 +136,7 @@ UTF-8，不超过 64 KB。机器可读的格式定义：
   图片的画法（做图和调参时要知道）见下面的“图片的细节”。
 - `highlight_image`：`{ src, scale, slice }`，选中项的图；选中项同时是推荐项时也用这张图（推荐用图上的
   淡色底和星星表示）。
-- `preedit_icon`：`{ src, scale, width, height, gap }`，编码行左边的小图标（不超过 64 DIP）。
+- `preedit_icon`：`{ src, scale, width, height, gap }`，编码行左边的小图标（不超过 64 DIP）。混输的窗口没有编码行，不显示它。
 - `shadow`：`{ color, blur 0–32, offset [x, y]（±16） }`。
 - `decorations`：框周围的图片，最多 8 个（见下）。
 

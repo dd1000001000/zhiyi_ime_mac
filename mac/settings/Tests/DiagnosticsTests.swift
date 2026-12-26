@@ -275,8 +275,9 @@ func registerDiagnosticsTests() {
         let starts = ["the new settings are not valid JSON: ", "saving the settings failed: ", "cannot write ",
                       "cannot read the package settings ", "cannot read the themes ", "cannot load the spellings of ",
                       "dictionary files for ", "shuangpin scheme ", "cannot load the skin: ", "cannot save the user files of ",
-                      "settings_catalog.json: ", "ai_changes.json: ", "ai_changes.json cannot be written: "]
-        let pieces: Set<String> = [": ", " are missing or damaged: ", " cannot be loaded (", "); using ", " cannot be used: ", " changes cannot be read",
+                      "settings_catalog.json: ", "ai_changes.json: ", "ai_changes.json cannot be written: ",
+                      "notes.json: ", "notes.json cannot be read: ", "notes.json cannot be written: "]
+        let pieces: Set<String> = [": ", " are missing or damaged: ", " cannot be loaded (", "); using ", " cannot be used: ", " changes cannot be read", " entries cannot be read",
                                    "the changes made by hand in ", " cannot be read as settings"]
         var unknown: [String] = []
         for (file, literal) in literals
@@ -284,6 +285,13 @@ func registerDiagnosticsTests() {
             unknown.append("\(file): \(literal)")
         }
         TestKit.expectEqual(unknown, [], "add these to DiagnosticsFilters, after checking what they can quote")
+    }
+
+    TestKit.test("diagnostics: of the notes only a count and the system's error are kept") {
+        for (message, kept) in [("notes.json: 3 entries cannot be read", true), ("notes.json cannot be written: Permission denied (13)", true),
+                                ("notes.json: SECRET", false), ("notes.json cannot be read: \u{79D8}\u{5BC6}", false)] {
+            TestKit.expectEqual(DiagnosticsFilters.problemMessage(message, redactor: redactor()) == message, kept, message)
+        }
     }
 
     TestKit.test("diagnostics: the experience records keep their listed fields only") {

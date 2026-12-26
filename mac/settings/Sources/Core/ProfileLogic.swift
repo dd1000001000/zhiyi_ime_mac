@@ -629,7 +629,7 @@ struct ProfileText {
 
     static let methodKeys = [
         "full": "profile.m_full", "shuangpin": "profile.m_shuangpin", "zhuyin": "profile.m_zhuyin",
-        "jyutping": "profile.m_jyutping", "wubi": "profile.m_wubi", "english": "profile.m_english",
+        "jyutping": "profile.m_jyutping", "wubi": "profile.m_wubi", "english": "profile.m_english", "mixed": "profile.m_mixed",
         "voice": "profile.m_voice",
     ]
 

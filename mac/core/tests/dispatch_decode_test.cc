@@ -402,6 +402,57 @@ void test_field_sizes() {
     CHECK(out.status == cxxime::IPCStatus::ERR_ENGINE_PROCESS_FAILED && out.commit_text.empty());
 }
 
+// A session with kClientCapabilityLongText (a line of 混输): 1023 bytes, of a commit and of a preedit, both in one answer.
+void test_long_text() {
+    ProcessKeyResult r = composing_answer(std::string(1023, 'a'));
+    r.commit_text = std::string(1023, 'b');
+    CHECK(decode_process_key_result(r).status == cxxime::IPCStatus::ERR_ENGINE_PROCESS_FAILED);
+    r.long_text = true;
+    const KeyDispatchOutput out = decode_process_key_result(r);
+    CHECK(out.status == cxxime::IPCStatus::OK && out.composing);
+    CHECK(out.commit_text.size() == 1023 && out.preedit.size() == 1023);
+    r.preedit += 'a';
+    r.preedit_cursor = r.preedit.size();
+    CHECK(decode_process_key_result(r).status == cxxime::IPCStatus::ERR_ENGINE_PROCESS_FAILED);
+    r = composing_answer("a");
+    r.long_text = true;
+    r.commit_text = std::string(1024, 'b');
+    CHECK(decode_process_key_result(r).commit_text.empty());
+}
+
+// The line of 混输: every offset is on a character of its text, or the window gets none.
+void test_mixed_view() {
+    using cxxime::MixedView;
+    MixedView view;
+    CHECK(!zhiyi::mac::decode_mixed_view(view));  // none open
+    view.open = true;
+    view.keys = "ni hao";
+    view.text = "\xE4\xBD\xA0\xF0\x9F\x98\x80";  // 你😀
+    view.caret = std::string::npos;
+    view.focus = {0, 3};
+    view.focused_keys = {0, 2};
+    view.groups = {0, 3};
+    view.unsure = {{3, 7}};
+    const auto decoded = zhiyi::mac::decode_mixed_view(view);
+    CHECK(decoded && *decoded == view);
+    const auto refused = [&view](void (*spoil)(MixedView&)) {
+        MixedView bad = view;
+        spoil(bad);
+        return !zhiyi::mac::decode_mixed_view(bad);
+    };
+    CHECK(refused([](MixedView& bad) { bad.caret = 4; }));
+    CHECK(refused([](MixedView& bad) { bad.caret = 8; }));
+    CHECK(refused([](MixedView& bad) { bad.keys_caret = 7; }));
+    CHECK(refused([](MixedView& bad) { bad.focus = {3, 0}; }));
+    CHECK(refused([](MixedView& bad) { bad.focus = {0, 1}; }));
+    CHECK(refused([](MixedView& bad) { bad.focused_keys = {0, 9}; }));
+    CHECK(refused([](MixedView& bad) { bad.groups = {0, 2}; }));
+    CHECK(refused([](MixedView& bad) { bad.unsure = {{3, 5}}; }));
+    CHECK(refused([](MixedView& bad) { bad.fixed = {{3, 5}}; }));
+    CHECK(refused([](MixedView& bad) { bad.changed = {{3, 5}}; }));
+    CHECK(refused([](MixedView& bad) { bad.text += "\xE4"; }));
+}
+
 // Issue #64: the corrected keys in both preedits (the logical one through the boundaries that are
 // left out); a range that is not inside the active text before the aux suffix, or not on a
 // character, is dropped and the answer stays OK (ipc_response_builder.cc, engine_response.cpp).
@@ -645,6 +696,8 @@ int main() {
     test_caret_shift();
     test_expanded_view();
     test_composition_only();
+    test_long_text();
+    test_mixed_view();
     if (test_support::failures().load() != 0) {
         std::printf("%d check(s) failed\n", test_support::failures().load());
         return 1;

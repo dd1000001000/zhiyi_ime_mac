@@ -12,6 +12,8 @@ final class FakeCandidateWindow: CandidateWindow {
     let log: CallLog
 
     private(set) var isVisible = false
+    var frame: CGRect?
+    var shownFrame: CGRect? { isVisible ? frame : nil }
     private(set) var displayedCandidateCount = 0
     /// What the window says it can draw (issue #69); a test sets it.
     var supportsExpandedPanel = false

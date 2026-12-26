@@ -82,7 +82,7 @@ scheme="/Library/Input Methods/ZhiyiIME.app/Contents/Helpers/zhiyi-scheme"
 | `zero_initials` | 否 | 零声母音节 → 码或码的数组，逐条写；比 `zero_initial` 优先 |
 | `final_aliases_by_initial` | 否 | 某个声母后韵母换个写法再编码。不写时 j、q、x、y 后的 `u`、`uan`、`ue`、`un` 也能用 ü 的写法（`v`、`van`、`ve`、`vn`）；写 `{}` 表示不要 |
 | `syllables` | 否 | 例外音节 → 码或数组，整个替换算出来的码 |
-| `expected_collisions` | 否 | 码 → 音节数组，声明有意让几个音节共用一个码，如内置双拼的 `"lo": ["lo", "luo"]`（咯、落） |
+| `expected_collisions` | 否 | 码 → 音节数组，声明有意让几个音节共用一个码，如内置双拼的 `"lt": ["lue", "lve"]`。`lo`（咯）只在全拼里打，双拼不收，不用写 |
 | `example` | 否 | `{"text": "你好", "keys": "nihc"}`，检查时只核对每两个键是不是方案里有的码，不对就警告 |
 
 `zero_initial` 的写法：

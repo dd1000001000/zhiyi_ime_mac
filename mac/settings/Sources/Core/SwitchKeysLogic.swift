@@ -95,6 +95,7 @@ enum SwitchKeyText {
             return strings.format("keys.taken", [self.slot(other, strings)])
         case .activateShortcut: return strings("keys.conflict")
         case .notASwitchKey: return strings("keys.invalid")
+        case .needsCombination: return strings("keys.need_combo")
         }
     }
 
@@ -105,10 +106,11 @@ enum SwitchKeyText {
         return "mac.keys.voice_hold_combo"
     }
 
-    /// The question of Restore defaults: the Keys page's four boxes, or the Voice input page's voice
-    /// key and how it is pressed.
+    /// The question of Restore defaults: the Keys page's four boxes, the Voice input page's voice
+    /// key and how it is pressed, or 改错's key.
     static func restoreQuestion(_ page: SettingsPage, _ strings: UIStrings) -> String {
-        strings(page == .voice ? "voice.key_restore_confirm" : "keys.restore_confirm")
+        page == .playground ? strings("mac.keys.correct_restore_confirm")
+            : strings(page == .voice ? "voice.key_restore_confirm" : "keys.restore_confirm")
     }
 
     /// What a restore cleared on the other page (keys.voice_cleared on the Keys page,
@@ -167,7 +169,7 @@ final class SwitchKeysEditor: ObservableObject {
     func restoreDefaults(on page: SettingsPage, in model: ConfigModel) -> Bool {
         let keys = SwitchKeys(document: model.document)
         refused = nil
-        let restored = keys.restoringDefaults(slots: page == .voice ? [.voice] : SwitchSlot.keysPage)
+        let restored = keys.restoringDefaults(slots: SwitchSlot.boxes(on: page))
         guard write(restored.keys, over: keys, in: model) else { return false }
         cleared = restored.cleared
         if page == .voice { model.reset(VoiceKeys.keyMode) }

@@ -44,12 +44,46 @@ final class SystemMenuBarItem: NSObject, MenuBarItem {
         super.init()
     }
 
-    func show(title: String, tooltip: String) {
+    func show(title: String, lined: Bool, tooltip: String) {
         let item = self.item ?? makeItem()
-        item.button?.title = title
+        if lined {
+            item.button?.image = Self.linedImage(title)
+            item.button?.imagePosition = .imageOnly
+            item.button?.title = ""
+        } else {
+            item.button?.image = nil
+            item.button?.imagePosition = .noImage
+            item.button?.title = title
+        }
         item.button?.toolTip = tooltip
         item.isVisible = true
     }
+
+    /// `title` with a line beneath, as a template picture: the menu bar draws it in the colour it
+    /// gives the other items' text. The place of a plain title: the character is a little smaller.
+    static func linedImage(_ title: String) -> NSImage {
+        let font = NSFont.menuBarFont(ofSize: 0)
+        let plain = NSAttributedString(string: title, attributes: [.font: font])
+        let side = max(1, plain.size().width.rounded(.up))
+        let line = max(1, (side / 12).rounded())
+        let small = NSFont(descriptor: font.fontDescriptor, size: font.pointSize * linedScale) ?? font
+        let glyph = NSAttributedString(string: title, attributes: [.font: small, .foregroundColor: NSColor.black])
+        let image = NSImage(size: CGSize(width: side, height: side + 2 * line), flipped: false) { bounds in
+            // Without .usesLineFragmentOrigin both count from the baseline: the character's ink is put
+            // in the middle of the room above the line.
+            let box = glyph.boundingRect(with: .zero, options: [.usesDeviceMetrics])
+            let middle = (bounds.minY + line + bounds.maxY) / 2
+            glyph.draw(with: CGRect(x: bounds.midX - box.midX, y: middle - box.midY, width: 0, height: 0), options: [])
+            NSColor.black.setFill()
+            CGRect(x: 0, y: 0, width: bounds.width, height: line).fill()
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = title
+        return image
+    }
+
+    private static let linedScale: CGFloat = 0.84
 
     func hide() {
         openMenu?.cancelTracking()

@@ -80,7 +80,7 @@ Tests/alerts/   the real window, never shown, with its questions clicked
 | Files of the user | `UserFilesLogic` (backup, word lists), `StagingArea`, `MyWords*`, `RimeTables`, `ImportText`, `CustomPhrases`, `Phrase*`, `DataFolder` |
 | Downloads | `Pack*`, `LearningLogic`, `VoiceLogic`, `ModelTrials`, `TranslatorTrial`, `SpeechTrial`, `GlossaryReader` |
 | Models and plugins | `ModelsLogic`, `ModelRules`, `PluginClient` |
-| Playground, Profile, Privacy | `PlaygroundLogic`; `ProfileLogic`, `ProfileController`; `ExperienceRecords` |
+| Playground, Profile, Privacy | `PlaygroundLogic`, `AdvancedLogic`, `UniStore`, `UniService`, `MemoryClient`, `MemoryLogic`; `ProfileLogic`, `ProfileController`; `ExperienceRecords` |
 | Updates | `Update*` |
 | Guide, diagnostics | `SetupGuide`, `FirstRunLanguages`, `InputMethodHost`; `Diagnostics*`, `ZipWriter` |
 
@@ -222,7 +222,7 @@ box is one choice over `theme` and `theme_follow_system`, greyed while a skin is
 
 ### Switch keys
 
-The Keys page has four switches; the voice key is on the Voice input page. A box takes a combination, or Shift, Control or Option tapped alone.
+The Keys page has four switches, and the correction key while correction is on; the voice key is on the Voice input page. A box takes a combination, or Shift, Control or Option tapped alone.
 
 * **A patch that changes one switch carries all of them** (`SwitchKeys.completing`). The engine checks them as a set and goes back to all defaults when two clash, so
   an old value in the user's file could undo what the window shows.
@@ -295,13 +295,24 @@ Which model serves word choice, sentences, next words, translation and voice, an
 
 ### Playground
 
-What is still being tried. Now: letting an AI app see and change settings ([docs/settings-mcp.md](../../docs/settings-mcp.md)).
+What is still being tried: the advanced model, and letting an AI app see and change settings ([docs/settings-mcp.md](../../docs/settings-mcp.md)).
 
 * `playground.mcp.enable` is off by default; each method has a switch. **These keys must never get into `data/settings_catalog.json`**, or an AI app could reach the
   switches that hold it back.
 * The names and order of the methods are those of `settings/mcp_methods.cc`; a test compares them.
 * The connection texts name `Contents/Helpers/zhiyi-mcp` of the input method around this program. Outside one there is no command.
 * The list of changes is asked for with `kMcpRequest`, operation `history`. This program sends no other operation.
+
+**The advanced model** (`AdvancedController`, `playground.uni.*`) is one base model and a small file (LoRA) for each function: mixed typing, correction, memory, advanced
+choice and advanced predictions. The rules are those of `settings/web_api_uni.cc`.
+
+* Turning the model on downloads the base with mixed typing. A function without its file downloads that file when it is turned on. Cancelling turns off what asked for the
+  download; what came is kept, and the next download goes on from there.
+* The input method runs the program (`kUniRequest`, `UniService`): this program asks it to end the servers before files change, and to time the chosen device. A device
+  that does not work turns the model off. The processor is never chosen in its place.
+* The notes are asked for with `kMemoryRequest` (`ipc/include/cxxime/memory_control.h`). Their changes act at once and are not part of the settings document.
+* `playground.uni.*` stays out of `data/settings_catalog.json`, as the switches above. Three settings of mixed typing are in it: `methods.mixed.en`, `space` and
+  `expand_on_down`.
 
 ### Profile
 
@@ -333,7 +344,7 @@ nothing.
 
 ## Language packs and models
 
-The downloads of the Learning, Voice input and Models pages. `PackController` does the work; one per window.
+The downloads of the Learning, Voice input, Models and Playground pages. `PackController` does the work; one per window.
 
 **Trust.** The public key and the addresses are built in (`PackTrust.product`). A manifest's signature (ECDSA P-256 over its exact bytes) is checked before it is read, and
 each file's size and SHA-256 before it gets its name. Nothing from the environment or arguments changes this; the test key exists only in the test program
@@ -348,10 +359,11 @@ fails or is slow. The sizes and hashes are those of the signed manifest whicheve
 | `glossary/state.json` | built-in packs the user removed, so that they are not copied back |
 | `translator/translator.json`, `v<N>/` | the translation model |
 | `local/voice/`, `local/voice-qwen3-asr/` | SenseVoice, Qwen3-ASR |
+| `uni/uni.json`, `v<N>/` | the advanced model (`shared/include/cxxime/uni_files.h`) |
 
 * The data folder is asked for again before anything is put in place; a move meanwhile stops it. `isBusy` keeps the folder from being moved.
 * An unreadable `state.json` is not written over. An unfinished download is kept and offered for removal.
-* The translator manifest's `runtime` entry is the Windows program and is ignored.
+* The `runtime` entry of the translator's and the advanced model's manifests is the Windows program and is ignored.
 * When the window opens and "Check for updates when Settings opens" is on, the installed packs are checked once. Requests carry `Accept-Language: *`, not the system's
   languages.
 

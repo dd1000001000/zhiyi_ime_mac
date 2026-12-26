@@ -18,6 +18,8 @@ final class AppEnvironment {
     let registry = ActiveAdapterRegistry()
     let window: any ConfigurableCandidateWindow
     let indicator: any StatusIndicator
+    /// The window of 改错.
+    let correction: (any CorrectionWindow)?
     /// What the keyboard says is held, for a voice key whose release never came.
     private let modifierState: @MainActor () -> ModifierFlags
     private(set) var settings = AppSettings()
@@ -33,6 +35,7 @@ final class AppEnvironment {
     init(identity: ProductIdentity, host: ServiceHost,
          window: any ConfigurableCandidateWindow = PanelCandidateWindow(),
          indicator: any StatusIndicator = PanelStatusIndicator(),
+         correction: (any CorrectionWindow)? = CorrectionPanel(),
          modifierState: @escaping @MainActor () -> ModifierFlags = {
              ModifierFlags(rawValue: NSEvent.modifierFlags.rawValue)
          }) {
@@ -40,7 +43,9 @@ final class AppEnvironment {
         self.host = host
         self.window = window
         self.indicator = indicator
+        self.correction = correction
         self.modifierState = modifierState
+        host.setCorrectionWindow(correction)
     }
 
     /// The themes and the settings of a running service, applied to the window. Called after
@@ -52,6 +57,7 @@ final class AppEnvironment {
 
     func applyRuntimeConfig(_ json: String) {
         settings = host.appSettings(runtimeJSON: json)
+        window.setMixedTexts(settings.mixedTexts)
         window.configure(style: settings.style, catalog: themes.overlaid(with: settings.colorSchemes))
         for entry in adapters { entry.adapter?.settingsDidChange() }
         // The input style, the shuangpin scheme and the language of the button's words.
@@ -128,5 +134,6 @@ final class AppEnvironment {
         for adapter in open { adapter.close() }
         window.hide()
         indicator.hide()
+        correction?.hide()
     }
 }

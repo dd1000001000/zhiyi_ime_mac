@@ -12,6 +12,10 @@ struct AppSettings: Equatable {
     /// "resolved_color_schemes": the colour schemes as the engine has them (a skin's colours are in
     /// the scheme named by the theme). Empty when the configuration has none.
     var colorSchemes = ThemeCatalog()
+    /// Which data/ui.*.json the interface reads: "zh-CN", "zh-TW" or "en-US".
+    var uiTable = "en-US"
+    /// The words of the candidate window for 混输 (ServiceHost.appSettings).
+    var mixedTexts = CandidateMixedTexts()
 
     init() {}
 
@@ -19,6 +23,7 @@ struct AppSettings: Equatable {
     /// type keeps its default (as CandidateStyle(config:) does).
     init(runtimeJSON: String, uiLanguageIsChinese: Bool) {
         adapter.uiLanguageIsChinese = uiLanguageIsChinese
+        uiTable = uiLanguageIsChinese ? "zh-CN" : "en-US"
         let root = JSONValue.parse(runtimeJSON)
         guard let root, root.entries != nil else { return }
         style = CandidateStyle(config: root)
@@ -42,7 +47,32 @@ struct AppSettings: Equatable {
         // How much text before the caret is read is not decided here: the running engine says it
         // (ServiceHost.appSettings), which also knows the plugins and the translator.
         if case .bool(true)? = root["laya"]?["next_words"] { adapter.showsNextWords = true }
+        // The space between Chinese and English in 混输 is on unless it is switched off.
+        adapter.mixedCaretBeforeWanted = true
+        if case .bool(false)? = root["methods"]?["mixed"]?["space"] { adapter.mixedCaretBeforeWanted = false }
+        adapter.correctionShortcut = root["shortcuts"]?["correct"]?.stringValue.flatMap { KeyShortcut($0) }
+        uiTable = uiTableName(setting: root["ui"]?["language"]?.stringValue ?? "auto",
+                              system: Locale.preferredLanguages.first ?? "en-US")
     }
+}
+
+/// ime_ui_table (shared/include/cxxime/ui_language.h): the table of the setting, or of the system's
+/// language for "auto"; English for a language without one.
+func uiTableName(setting: String, system: String) -> String {
+    let language = setting.hasPrefix("zh") || setting.hasPrefix("en") ? setting : system
+    guard language == "zh" || language.hasPrefix("zh-") else { return "en-US" }
+    let traditional = ["zh-TW", "zh-HK", "zh-MO", "zh-Hant"].contains { language.hasPrefix($0) }
+    return traditional ? "zh-TW" : "zh-CN"
+}
+
+/// The "mixed.*" texts of data/ui.<table>.json; English when the file is missing or invalid.
+func loadMixedTexts(dataDirectory: URL, table: String) -> CandidateMixedTexts {
+    guard let data = try? Data(contentsOf: dataDirectory.appendingPathComponent("ui.\(table).json")),
+          let root = JSONValue.parse(data) else {
+        Log.error("the interface texts are missing or invalid")
+        return CandidateMixedTexts()
+    }
+    return CandidateMixedTexts(lookup: { root[$0]?.stringValue })
 }
 
 /// data/themes.json from the bundled data folder: what the colour schemes are before the engine's

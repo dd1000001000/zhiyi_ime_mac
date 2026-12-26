@@ -104,7 +104,7 @@ private func madeUserFile(_ rng: inout SeededGenerator) -> JSONValue {
         var order = langs
         if rng.below(2) == 0 { order.swapAt(0, rng.below(3)) }
         file = file.setting(["languages", "order"], to: .array(order.map(JSONValue.string)))
-        let cycle = [["zh_hans", "en"], ["zh_hant"], ["en"], ["zh_hans", "zh_hant"], []][rng.below(5)]
+        let cycle = [["zh_hans", "en"], ["zh_hant"], ["en"], ["zh_hans", "zh_hant"], [], ["mixed", "zh_hans"], ["mixed"]][rng.below(7)]
         file = file.setting(["languages", "cycle"], to: .array(cycle.map(JSONValue.string)))
         if rng.below(2) == 0 {
             file = file.setting(["languages", "zh_hans", "methods"], to: .array([.string(pick(["full", "wubi", "shuangpin"]))]))
@@ -141,6 +141,14 @@ private func madeUserFile(_ rng: inout SeededGenerator) -> JSONValue {
             let (language, method) = pick([("zh_hans", "full"), ("zh_hans", "shuangpin"), ("zh_hant", "full"),
                                            ("zh_hant", "shuangpin"), ("zh_hant", "jyutping")])
             file = file.setting(["methods", language, method, "tab_key"], to: .string(pick(["cycle", "lock", "x"])))
+        }
+        if rng.below(2) == 0 {
+            // 混输's own settings.
+            file = file.setting(["methods", "mixed", "hans"], to: .string(pick(["full", "shuangpin", "x"])))
+            file = file.setting(["methods", "mixed", "hant"], to: .string(pick(["full", "zhuyin", "jyutping", "x"])))
+            file = file.setting(["methods", "mixed", pick(["en", "space", "expand_on_down"])], to: .bool(rng.below(2) == 0))
+            file = file.setting(["languages", "mixed", "input_style"], to: .string(pick(["zh_hans", "zh_hant", "x"])))
+            file = file.setting(["style", "layout"], to: .string(pick(["horizontal", "vertical"])))
         }
         if rng.below(3) == 0 {
             file = file.setting(["methods", "zh_hans", "shuangpin", "shuangpin_scheme"], to: .string("ziranma_shuangpin"))
@@ -187,6 +195,8 @@ private func madeValues(_ path: String, _ current: JSONValue?, _ rng: inout Seed
     case "variant": out += [.string("tw"), .string("hk"), .string("auto")]
     case "input_style": out += [.string("full"), .string("shuangpin"), .string("wubi"), .string("zhuyin"), .string("jyutping"),
                                 .string("table:cangjie5"), .string("table:x")]
+    case "hans": out += [.string("full"), .string("shuangpin"), .string("zhuyin")]
+    case "hant": out += [.string("full"), .string("zhuyin"), .string("jyutping"), .string("shuangpin")]
     case "word_mode": out += [.bool(true), .bool(false)]
     case "max_code_len": out += [.int(5), .int(7), .double(4.5)]
     case "empty_code": out += [.string("keep"), .string("clear")]
@@ -496,20 +506,49 @@ func registerInputOracleTests(oracle: String) {
         // The method in use, from input_state.json as the input method writes it.
         let states: [JSONValue] = [.null, .object(["language": .string("zh_hant")]), .object(["language": .string("en")]),
                                    .object(["chinese_mode": .bool(false)]), .object(["chinese_mode": .bool(true)]),
-                                   .object(["language": .string("xx")]), .string("bad")]
+                                   .object(["language": .string("mixed")]), .object(["language": .string("xx")]), .string("bad")]
         var nowRequests: [JSONValue] = []
         for _ in 0..<20 {
             let user = madeUserFile(&rng)
-            for state in states { nowRequests.append(request(user, "now", hantReady: rng.below(3) != 0, ["state": state])) }
+            for state in states {
+                nowRequests.append(request(user, "now", hantReady: rng.below(3) != 0, ["state": state, "mixed_ready": .bool(rng.below(3) != 0)]))
+            }
         }
         let nows = inputOracle(oracle, nowRequests)
         TestKit.expectEqual(nows.count, nowRequests.count)
         for (request, answer) in zip(nowRequests, nows) {
             guard let runtime = answer.value(at: ["runtime"]) else { continue }
             let now = InputRules.now(InputState(document: runtime), saved: request.value(at: ["state"]),
-                                     hantReady: request.value(at: ["hant_ready"]) == .bool(true))
-            TestKit.expectEqual(JSONValue.object(["language": .string(now.language.id), "method": .string(now.method)]),
+                                     hantReady: request.value(at: ["hant_ready"]) == .bool(true),
+                                     mixedReady: request.value(at: ["mixed_ready"]) == .bool(true))
+            TestKit.expectEqual(JSONValue.object(["language": .string(now.language.id), "method": .string(now.method), "mixed": .bool(now.mixed)]),
                                 answer.value(at: ["now"]) ?? .null, request.serialized())
+        }
+    }
+
+    TestKit.test("input oracle: 混输 is ticked and unticked as the Windows program does") {
+        var rng = SeededGenerator(state: 193)
+        var requests: [JSONValue] = []
+        for _ in 0..<60 {
+            requests.append(request(madeUserFile(&rng), "tick_mixed", hantReady: rng.below(3) != 0, ["on": .bool(rng.below(2) == 0)]))
+        }
+        let answers = inputOracle(oracle, requests)
+        let loaded = inputOracle(oracle, requests.map { request($0.value(at: ["user"])!, "load", hantReady: true) })
+        TestKit.expectEqual(answers.count, requests.count)
+        TestKit.expectEqual(loaded.count, requests.count)
+        var saved: [JSONValue] = []
+        for (asked, start) in zip(requests, loaded) {
+            let runtime = start.value(at: ["runtime"]) ?? .object([:]), user = asked.value(at: ["user"])!
+            let before = InputState(document: runtime)
+            var after = before
+            InputRules.tickMixed(&after, asked.value(at: ["on"]) == .bool(true))
+            let file = patch(runtime, after.writing(to: runtime, comparedWith: before)).map { MergePatch.apply($0, to: user) } ?? user
+            saved.append(request(file, "load", hantReady: true))
+        }
+        let again = inputOracle(oracle, saved)
+        TestKit.expectEqual(again.count, answers.count)
+        for ((answer, reread), asked) in zip(zip(answers, again), requests) {
+            TestKit.expect(answer.value(at: ["runtime"]) == reread.value(at: ["runtime"]), asked.serialized())
         }
     }
 
@@ -520,12 +559,16 @@ func registerInputOracleTests(oracle: String) {
             TestKit.fail("the oracle did not read an empty file")
             return
         }
+        // The input method reports the numbers behind the advice of 高级模型 (AdvancedLogic.swift).
+        TestKit.expectEqual(runtime.value(at: AdvancedKeys.correctSlow.path), .int(1000))
+        TestKit.expectEqual(runtime.value(at: AdvancedKeys.choiceSlow.path), .int(400))
         let read = InputMethods(config: runtime)
         TestKit.expectEqual(InputMethods.packageDefaults.hansPinyin, read.hansPinyin)
         TestKit.expectEqual(InputMethods.packageDefaults.hantPinyin, read.hantPinyin)
         TestKit.expectEqual(InputMethods.packageDefaults.hansWubi, read.hansWubi)
         TestKit.expectEqual(InputMethods.packageDefaults.zhuyin, read.zhuyin)
         TestKit.expectEqual(InputMethods.packageDefaults.jyutping, read.jyutping)
+        TestKit.expectEqual(InputMethods.packageDefaults.mixed, read.mixed)
         TestKit.expectEqual(InputMethods.packageDefaults.wordsCorrection, read.wordsCorrection)
         TestKit.expectEqual(InputMethods.packageDefaults.wordsAutoSpace, read.wordsAutoSpace)
     }

@@ -77,12 +77,19 @@ struct ImeStatus: Equatable, Sendable {
     var jyutping = false
     /// Issue #76 S11: with `inputMode` .wubi, the table typed with (`TableNumber`).
     var table = 0
+    /// 混输 is typed (`chineseMode` is true too); its script is English when `mixedEnglish`,
+    /// Traditional when `traditional`, else Simplified.
+    var mixedTyping = false
+    var mixedEnglish = false
+    /// 混输 is ticked and can be used: the menu lists it.
+    var mixedReady = false
     var revision: UInt64 = 0
 
     init() {}
 
-    /// The language shown: Simplified, Traditional or English (ime_status_language).
+    /// The language shown: Simplified, Traditional, English or 混输 (ime_status_language).
     var language: Language {
+        if mixedTyping { return .mixedTyping }
         if !chineseMode { return .english }
         return traditional ? .traditional : .simplified
     }
@@ -93,6 +100,8 @@ enum Language: UInt32, Equatable, Sendable {
     case simplified = 0
     case english = 1
     case traditional = 2
+    /// 混输: Chinese and English in one line.
+    case mixedTyping = 3
     /// The next ticked language, as a tapped Shift.
     case next = 0xFF
 }
@@ -234,6 +243,8 @@ struct KeyOutput: Equatable, Sendable {
     /// draws, mac/candidate/Sources/Layout/ExpandedPanel.swift); nil when the panel is off for the
     /// session or nothing is composed.
     var expanded: ExpandedPanelInput?
+    /// The line of 混输 being typed, for the window; nil when none is open.
+    var mixed: CandidateMixedView?
 
     init() {}
 }
@@ -336,6 +347,7 @@ enum MenuCommand: Int, Equatable, Sendable {
     case cangjie3 = 23
     case quick3 = 24
     case array30 = 25
+    case mixedTyping = 26
 
     /// The table number of a table command (ime_menu_table_number); nil for the others.
     var tableNumber: Int? {
@@ -358,6 +370,7 @@ enum MenuCommand: Int, Equatable, Sendable {
         case .chinese: return status.language == .simplified
         case .english: return status.language == .english
         case .traditional: return status.language == .traditional
+        case .mixedTyping: return status.language == .mixedTyping
         case .pinyin: return pinyin && status.pinyinStyle == .full
         case .shuangpin: return pinyin && status.pinyinStyle == .shuangpin
         case .zhuyin: return status.zhuyin
@@ -429,6 +442,10 @@ protocol BridgeSession: AnyObject {
     /// input box that could not be read.
     @discardableResult
     func setContext(_ textBeforeCaret: String, textRead: Bool, newInputBox: Bool) -> Bool
+    /// The text after the caret or the selection, right after `setContext` (which forgets the one
+    /// before). Never from a private box.
+    @discardableResult
+    func setTextAfterCaret(_ text: String) -> Bool
     @discardableResult
     func setInputTarget(app: String, windowTitle: String) -> Bool
     /// True: the input box is private (a password field); false: another box that is not private
@@ -449,6 +466,26 @@ protocol BridgeSession: AnyObject {
     /// window, for the voice bar.
     func setVoiceAnchor(_ caret: CGRect, clientWindowLevel: Int)
 
+    /// 改错 (Correction.swift). Opens its window for `text`, or with why there is none. The box was
+    /// reported before: one that was not counts as private. `textRect`: zeros when unknown.
+    func beginCorrection(read: CorrectionRead, text: String, textBefore: String, textRect: CGRect,
+                         clientWindowLevel: Int)
+    /// Where the last sentence of the text before the caret begins (UTF-16 units); its length: there
+    /// is none.
+    func startOfLastSentence(in textBeforeCaret: String) -> Int
+    /// This session's window is open.
+    var correctionOpen: Bool { get }
+    /// VK_RETURN, VK_ESCAPE, VK_LEFT, VK_RIGHT, VK_SPACE or '1'...'9'.
+    func correctionKey(_ virtualKey: UInt32) -> CorrectionAnswer
+    /// The changes that are on, in order.
+    func correctionEdits() -> [CorrectionEdit]
+    func correctionWritten(_ result: CorrectionWrite)
+    /// False: none was open.
+    @discardableResult
+    func closeCorrection() -> Bool
+    /// Replace was clicked in the window (never called from inside a call of the session).
+    var correctionApplyRequested: (@MainActor () -> Void)? { get set }
+
     func end()
 }
 
@@ -457,6 +494,25 @@ extension BridgeSession {
     func takeVoiceStatus() -> VoiceStatus { VoiceStatus() }
     func cancelVoice() {}
     func setVoiceAnchor(_ caret: CGRect, clientWindowLevel: Int) {}
+}
+
+/// A session without 高级模型.
+extension BridgeSession {
+    @discardableResult
+    func setTextAfterCaret(_ text: String) -> Bool { false }
+    func beginCorrection(read: CorrectionRead, text: String, textBefore: String, textRect: CGRect,
+                         clientWindowLevel: Int) {}
+    func startOfLastSentence(in textBeforeCaret: String) -> Int { 0 }
+    var correctionOpen: Bool { false }
+    func correctionKey(_ virtualKey: UInt32) -> CorrectionAnswer { .none }
+    func correctionEdits() -> [CorrectionEdit] { [] }
+    func correctionWritten(_ result: CorrectionWrite) {}
+    @discardableResult
+    func closeCorrection() -> Bool { false }
+    var correctionApplyRequested: (@MainActor () -> Void)? {
+        get { nil }
+        set {}
+    }
 }
 
 /// Makes a session when the adapter needs one (the first key, or after `.invalidSession`). nil

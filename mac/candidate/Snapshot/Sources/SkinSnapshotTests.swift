@@ -147,6 +147,7 @@ struct SkinScene {
     var options = DisplayOptions()
     var scale = 2
     var aboveCaret = false
+    var mixed: SceneMixed?
 
     var name: String {
         var text = "skin-\(skin.rawValue)-\(orientation == .vertical ? "vertical" : "horizontal")"
@@ -158,6 +159,7 @@ struct SkinScene {
         if options.reduceTransparency { text += "-opaque" }
         if options.increaseContrast { text += "-contrast" }
         if aboveCaret { text += "-above" }
+        if let mixed { text += "-mixed-" + mixed.rawValue }
         if scale != 2 { text += "-\(scale)x" }
         return text
     }
@@ -214,7 +216,11 @@ struct RenderedSkin {
         if scene.recommended { items[0].recommended = true }
         var input = CandidateWindowInput(page: CandidatePageInput(items: items, highlighted: 1), screenWidth: 1280,
                                          auxError: scene.auxError, preeditIcon: pass.preeditIcon)
-        if scene.preedit {
+        if let mixed = scene.mixed {
+            input.mixed = SceneFactory.mixedView(mixed)
+            input.mixedTexts = SceneFactory.mixedTexts
+            input.page = CandidatePageInput(items: SceneFactory.mixedWords(mixed), highlighted: 0)
+        } else if scene.preedit {
             input.preedit = scene.auxError
                 ? PreeditInput(text: "nihao;zz", cursor: 8, focusedStart: 0, focusedEnd: 5, auxSuffixBytes: 3)
                 : PreeditInput(text: "nihao", cursor: 5, focusedStart: 0, focusedEnd: 5)
@@ -298,6 +304,12 @@ enum SkinScenes {
         scenes.append(SkinScene(skin: .figure, aboveCaret: true))
         scenes.append(SkinScene(skin: .rich, aboveCaret: true))
         scenes.append(SkinScene(skin: .rich, orientation: .horizontal, aboveCaret: true))
+        for skin in [SkinScene.Skin.basic, .figure, .rich] {
+            scenes.append(SkinScene(skin: skin, mixed: .converted))
+            scenes.append(SkinScene(skin: skin, orientation: .horizontal, mixed: .words))
+        }
+        scenes.append(SkinScene(skin: .rich, glass: true, mixed: .correcting))
+        scenes.append(SkinScene(skin: .rich, options: DisplayOptions(increaseContrast: true), mixed: .converted))
         return scenes
     }
 }
@@ -311,7 +323,7 @@ func registerSkinSnapshotTests() {
     T.test("skin: every scene draws its rows, keeps the box's pixels clickable and draws nothing twice") {
         for scene in SkinScenes.all() {
             let r = RenderedSkin(scene)
-            T.expect(r.layout.rows.count == 4, scene.name)
+            T.expectEqual(r.layout.rows.count, scene.mixed.map { SceneFactory.mixedWords($0).count } ?? 4, scene.name)
             let background = r.window.color(atX: r.layout.size.width - 8, y: r.layout.size.height - 8)
             for row in r.layout.rows {
                 let under = color(background.r, background.g, background.b)

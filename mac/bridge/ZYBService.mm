@@ -99,7 +99,9 @@ static_assert(static_cast<std::uint64_t>(ZYBClientCapabilityExpandedPanel) ==
               static_cast<std::uint64_t>(ZYBClientCapabilityNextWordKeys) ==
                   cxxime::kClientCapabilityNextWordKeys &&
               static_cast<std::uint64_t>(ZYBClientCapabilityCompositionOnly) ==
-                  cxxime::kClientCapabilityCompositionOnly,
+                  cxxime::kClientCapabilityCompositionOnly &&
+              static_cast<std::uint64_t>(ZYBClientCapabilityLongText) == cxxime::kClientCapabilityLongText &&
+              static_cast<std::uint64_t>(ZYBClientCapabilityCorrection) == cxxime::kClientCapabilityCorrection,
               "ZYBClientCapabilities follows ipc_protocol.h");
 // The menu commands, languages and tables are the engine's (ime_menu.h, ipc_protocol.h).
 static_assert(static_cast<std::uint32_t>(ZYBMenuCommandTraditional) ==
@@ -117,7 +119,9 @@ static_assert(static_cast<std::uint32_t>(ZYBMenuCommandTraditional) ==
                   static_cast<std::uint32_t>(ZYBMenuCommandQuick3) ==
                       static_cast<std::uint32_t>(cxxime::ImeMenuCommand::kQuick3) &&
                   static_cast<std::uint32_t>(ZYBMenuCommandArray30) ==
-                      static_cast<std::uint32_t>(cxxime::ImeMenuCommand::kArray30),
+                      static_cast<std::uint32_t>(cxxime::ImeMenuCommand::kArray30) &&
+                  static_cast<std::uint32_t>(ZYBMenuCommandMixedTyping) ==
+                      static_cast<std::uint32_t>(cxxime::ImeMenuCommand::kMixedTyping),
               "ZYBMenuCommand follows ime_menu.h");
 static_assert(static_cast<std::uint32_t>(ZYBLanguageSimplified) ==
                       static_cast<std::uint32_t>(cxxime::LanguageCommand::kSimplified) &&
@@ -125,6 +129,8 @@ static_assert(static_cast<std::uint32_t>(ZYBLanguageSimplified) ==
                       static_cast<std::uint32_t>(cxxime::LanguageCommand::kEnglish) &&
                   static_cast<std::uint32_t>(ZYBLanguageTraditional) ==
                       static_cast<std::uint32_t>(cxxime::LanguageCommand::kTraditional) &&
+                  static_cast<std::uint32_t>(ZYBLanguageMixedTyping) ==
+                      static_cast<std::uint32_t>(cxxime::LanguageCommand::kMixedTyping) &&
                   static_cast<std::uint32_t>(ZYBLanguageNext) ==
                       static_cast<std::uint32_t>(cxxime::LanguageCommand::kNext),
               "ZYBLanguage follows ipc_protocol.h");
@@ -138,6 +144,7 @@ static_assert(static_cast<std::uint32_t>(ZYBLanguageSimplified) ==
     BOOL (^_trashForTesting)(NSString*);
     BOOL (^_lightModeForTesting)(void);
     void (^_inputStateSavedForTesting)(void);
+    void (^_startParamsHookForTesting)(zyb::StartParams*);
 }
 
 @synthesize nextWordsSourceForTesting = _nextWordsSourceForTesting;
@@ -148,6 +155,7 @@ static_assert(static_cast<std::uint32_t>(ZYBLanguageSimplified) ==
 @synthesize trashForTesting = _trashForTesting;
 @synthesize lightModeForTesting = _lightModeForTesting;
 @synthesize inputStateSavedForTesting = _inputStateSavedForTesting;
+@synthesize startParamsHookForTesting = _startParamsHookForTesting;
 
 - (instancetype)init {
     self = [super init];
@@ -171,6 +179,7 @@ static_assert(static_cast<std::uint32_t>(ZYBLanguageSimplified) ==
 - (void)askPlugin:(const cxxime::plugin::Question&)question answer:(std::function<void(bool)>)answer from:(zyb::Core*)source;
 - (void)withdrawPluginQuestionFrom:(zyb::Core*)source;
 - (void)deliverCandidates:(std::uint32_t)sessionID from:(zyb::Core*)source;
+- (void)deliverCorrectionApply:(std::uint32_t)sessionID from:(zyb::Core*)source;
 - (void)runDataMove:(const zyb::datamove::Plan&)plan from:(zyb::Core*)source;
 - (void)finishDataMoveCopy:(std::shared_ptr<MoveRun>)run;
 - (void)failDataMove:(std::shared_ptr<MoveRun>)run error:(const std::string&)error undo:(BOOL)undo;
@@ -305,6 +314,7 @@ static_assert(static_cast<std::uint32_t>(ZYBLanguageSimplified) ==
         }
 
         if (ZYBVoiceDevices* devices = configuration.voiceDevices) params.voice = [devices factory];
+        if (void (^hook)(zyb::StartParams*) = configuration.startParamsHookForTesting) hook(&params);
 
         zyb::StartFailure failure;
         if (![self startCoreWithParams:params failure:&failure]) {
@@ -379,6 +389,12 @@ static_assert(static_cast<std::uint32_t>(ZYBLanguageSimplified) ==
     core->on_plugin_question_withdrawn = [weak_self, raw_core] {
         dispatch_async(dispatch_get_main_queue(), ^{
           [weak_self withdrawPluginQuestionFrom:raw_core];
+        });
+    };
+    core->correction_panel = [weak_self]() -> id<ZYBCorrectionPanel> { return weak_self.correctionPanel; };
+    core->on_correction_apply = [weak_self, raw_core](std::uint32_t session_id) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+          [weak_self deliverCorrectionApply:session_id from:raw_core];
         });
     };
     if (!core->start(params, failure)) return NO;
@@ -690,6 +706,43 @@ static_assert(static_cast<std::uint32_t>(ZYBLanguageSimplified) ==
     [[_sessions objectForKey:@(sessionID)] deliverCandidatesChanged];
 }
 
+- (void)deliverCorrectionApply:(std::uint32_t)sessionID from:(zyb::Core*)source {
+    std::shared_ptr<zyb::Core> core = [self currentCore];
+    if (!core || core.get() != source || !core->running()) return;
+    [[_sessions objectForKey:@(sessionID)] deliverCorrectionApply];
+}
+
+// ---- The window of 改错 (ZYBCorrection.mm) ----
+
+- (void)withCorrectionWindow:(void (^)(zyb::CorrectionWindow* window))call {
+    std::shared_ptr<zyb::Core> core = [self currentCore];
+    if (!core || !core->running() || !core->correction_window()) return;
+    try {
+        call(core->correction_window());
+    } catch (...) {
+        zyb::log_error("an event of the correction window failed: exception");
+    }
+}
+
+- (void)correctionPanelToggledChange:(NSInteger)index {
+    if (index < 0) return;
+    [self withCorrectionWindow:^(zyb::CorrectionWindow* window) {
+      window->toggled(static_cast<std::size_t>(index));
+    }];
+}
+
+- (void)correctionPanelApply {
+    [self withCorrectionWindow:^(zyb::CorrectionWindow* window) {
+      window->apply();
+    }];
+}
+
+- (void)correctionPanelClosed {
+    [self withCorrectionWindow:^(zyb::CorrectionWindow* window) {
+      window->closed();
+    }];
+}
+
 // ---- Settings ----
 
 - (NSString*)runtimeConfigJSON {
@@ -707,6 +760,32 @@ static_assert(static_cast<std::uint32_t>(ZYBLanguageSimplified) ==
 - (NSInteger)contextReadUnits {
     const std::shared_ptr<const cxxime::Config> config = [self runningConfig];
     return config ? cxxime::context_read_units(*config) : 0;
+}
+
+- (NSInteger)contextReadUnitsWithMixedTyping:(BOOL)mixedTyping {
+    const std::shared_ptr<const cxxime::Config> config = [self runningConfig];
+    if (!config) return 0;
+    const int units = cxxime::context_read_units(*config);
+    return mixedTyping ? std::max(units, config->mixed.before_chars) : units;
+}
+
+- (NSInteger)textAfterCaretUnitsWithMixedTyping:(BOOL)mixedTyping {
+    const std::shared_ptr<const cxxime::Config> config = [self runningConfig];
+    if (!config) return 0;
+    const int units = cxxime::uni_after_units(*config);
+    return mixedTyping ? std::max(units, config->mixed.after_chars) : units;
+}
+
+- (ZYBCorrectionLimits)correctionLimits {
+    ZYBCorrectionLimits limits = {};
+    const std::shared_ptr<const cxxime::Config> config = [self runningConfig];
+    if (!config) return limits;
+    limits.enabled = config->uni.enable && config->uni.correct.enable;
+    limits.maxChars = config->uni.correct.max_chars;
+    limits.sentenceChars = config->uni.correct.sentence_chars;
+    limits.beforeChars = config->uni.correct.before_chars;
+    limits.afterChars = config->uni.correct.after_chars;
+    return limits;
 }
 
 - (BOOL)nextWordsWanted {

@@ -58,6 +58,8 @@
 - **[皮肤](docs/skins.md)**：换候选框的颜色、字体和图片，和 Windows 版用同一种皮肤包。
 - **[模型插件](docs/model-plugins.md)**（默认不用）：选词、组句、联想、翻译、语音可以换成你自己装的程序。插件会收到你打的字、光标前的文字或录音，
   不在沙盒里运行，只装你信任的。
+- **[高级模型](docs/settings-guide.md#高级模型)**（默认关）：在“实验室”页下载后，在本机运行。拼音、英文、数字混着打再转成整句，改错别字，
+  更准的选词和联想，还可以记下名字、工作这类内容让它参考。
 - **[让 AI 调设置](docs/settings-mcp.md)**（默认关）：支持 MCP 的 AI 软件可以查看和修改知意的设置，能用哪些方法由你选。
 - **备份**：设置、词库、学习记录、方案、码表、皮肤和插件导出成一个文件，在另一台电脑上导入。
 - **个人主页**：打字热力图、打字数和连续天数，只按天记数字，可以关掉。
@@ -65,7 +67,7 @@
 
 ## 隐私
 
-打字、推荐、翻译和语音识别都在本机进行；输入法自己不上传你打的内容。设置程序会联网检查更新和下载模型，自动检查可以关掉。
+打字、推荐、翻译、语音识别和高级模型都在本机进行；输入法自己不上传你打的内容。设置程序会联网检查更新和下载模型，自动检查可以关掉。
 用户体验改进计划默认关闭，打开后记录也只存在本机。你自己装的模型插件和连上的 AI 软件可能联网。详见[隐私说明](docs/privacy.md)。
 
 ## 交流群
@@ -96,13 +98,15 @@ Windows 版在 [dd1000001000/zhiyi_ime](https://github.com/dd1000001000/zhiyi_im
 
 知意输入法基于 [CxxIME](https://github.com/deanxyuan/cxx-ime) 修改而来（Apache License 2.0），中文拼音词库和英文词表来自
 [rime-ice（雾凇拼音）](https://github.com/iDvel/rime-ice)（GPL-3.0）。模型推理用 [ONNX Runtime](https://github.com/microsoft/onnxruntime)（MIT），
-离线翻译用 [llama.cpp](https://github.com/ggml-org/llama.cpp)（MIT）。上文推荐、离线翻译和语音识别用到的模型与训练数据，
+离线翻译和高级模型用 [llama.cpp](https://github.com/ggml-org/llama.cpp)（MIT）；高级模型由知意在
+[Qwen2.5-0.5B](https://huggingface.co/Qwen/Qwen2.5-0.5B)（Apache-2.0）上微调。上文推荐、离线翻译和语音识别用到的模型与训练数据，
 它们的来源和许可见上面列出的各份声明；知意自己训练的模型见 [Hugging Face](https://huggingface.co/zhiyi-ime) 和 [zhiyi_models](https://github.com/dd1000001000/zhiyi_models)，
 学习模式的语言包词表在 [zhiyi-glossary](https://github.com/dd1000001000/zhiyi-glossary)。
 繁体中文的数据来自 [OpenCC](https://github.com/BYVoid/OpenCC)、[rime-luna-pinyin](https://github.com/rime/rime-luna-pinyin)、
 [libchewing-data](https://github.com/chewing/libchewing-data)、[rime-cantonese](https://github.com/rime/rime-cantonese)（CC BY 4.0）、
 [words.hk](https://words.hk)、[rime-cangjie](https://github.com/rime/rime-cangjie)、[ibus-table-chinese](https://github.com/mike-fabian/ibus-table-chinese)
 和 [rime-array](https://github.com/rime/rime-array)，各自的许可见 [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt)。
+混输分词用的词表来自 [jieba](https://github.com/fxsjy/jieba) 和 [jieba-tw](https://github.com/APCLab/jieba-tw)（MIT），粤语词来自 rime-cantonese。
 
 感谢为 macOS 版贡献代码的朋友：
 

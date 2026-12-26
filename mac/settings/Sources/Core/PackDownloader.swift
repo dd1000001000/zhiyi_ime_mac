@@ -112,6 +112,15 @@ struct PackDownloader: Sendable {
         return found.value
     }
 
+    /// A source that still has a version older than `oldest` counts as one without an answer.
+    func checkUni(atLeast oldest: UInt32 = 0) async throws -> UniManifest {
+        var found = try await manifest("advanced/" + UniManifest.fileName) { data in
+            PackManifests.uni(data).flatMap { $0.version >= oldest ? $0 : nil }
+        }
+        found.value.checkedFrom = found.source
+        return found.value
+    }
+
     /// A small file of GitHub's releases.
     func fetch(_ path: String, limit: Int) async throws -> Data {
         guard let url = trust.url(path) else { throw PackError.invalid }

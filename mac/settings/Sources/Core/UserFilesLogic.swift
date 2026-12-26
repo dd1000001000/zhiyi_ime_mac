@@ -812,7 +812,8 @@ final class WordListsController: ObservableObject {
         }
         do {
             let list = try await requester.previewWordList(path: item.path)
-            if list.added == 0 {
+            // Words the dictionary has count too: they become the user's own.
+            if list.added + list.existing == 0 {
                 staging.discard(item)
                 prompt = .notice(UserFileMessages.nothingNew(list))
                 return
@@ -1028,6 +1029,9 @@ final class UserFiles {
     let profile: ProfileController
     /// The Playground page (Core/PlaygroundLogic.swift): zhiyi-mcp and the changes AI made.
     let playground: PlaygroundController
+    /// 高级模型 on that page (Core/AdvancedLogic.swift) and its notes (Core/MemoryLogic.swift).
+    let advanced: AdvancedController
+    let memory: MemoryController
 
     /// `phraseFolder` nil: a requester that can say where the data is (the control socket) is
     /// asked; any other (the fake backend) gets a folder of its own, never the user's.
@@ -1078,10 +1082,14 @@ final class UserFiles {
                                systemIsDark: { SkinRules.systemIsDark() })
         search = SearchController(readings: packApplication.characterReadings)
         // An import brings skins, schemes and plugins too: their pages read them again.
-        backup.afterImport = { [skins, schemes, models] in
+        advanced = AdvancedController(model: model, packs: packs, input: input, service: .control(requester),
+                                      available: hasTranslator, appVersion: appVersion)
+        memory = MemoryController(requester: requester)
+        backup.afterImport = { [skins, schemes, models, advanced] in
             await skins.load()
             await schemes.load()
             await models.refresh()
+            await advanced.imported()
         }
         playground = PlaygroundController(requester: requester, model: model, program: mcpProgram)
         if phraseFolder == nil && asked == nil {

@@ -32,10 +32,12 @@ NAME = "zhiyi-try"
 INSTALLED = "/Library/Input Methods/ZhiyiIME.app"
 # The data folder of the installed input method: "--settings mine" reads its default.json.
 MINE = "Library/Application Support/ZhiyiIME/default.json"
+# "--uni mine": its downloaded 高级模型.
+MINE_UNI = "Library/Application Support/ZhiyiIME/uni"
 # The names {menu:NAME} accepts (menuCommands in HeadlessTyping.swift).
 METHODS = ["pinyin", "wubi", "shuangpin", "chinese", "english", "englishwords", "cpunct",
            "epunct", "full", "half", "traditional", "englishletters", "zhuyin", "jyutping",
-           "cangjie5", "cangjie3", "quick3", "array30"]
+           "cangjie5", "cangjie3", "quick3", "array30", "mixed"]
 
 HELP = """usage: zhiyi-try [options] [--] [CASE ...]
 
@@ -45,6 +47,8 @@ a fake text field, and prints the field and the candidate window after the last 
 syntax is that of mac/ime/App/HeadlessTyping.swift: printable ASCII is typed as on a US keyboard,
 other keys in braces: {space} {enter} {bs} {esc} {kp/} {kp1} {shift+tab} {option+left} {select:2} {menu:shuangpin} ...
 Every case starts in full pinyin, whatever the settings say: use --method or {menu:NAME}.
+混输: --uni mine --method mixed 'nihao{tab}{wait:mixed}'.
+改错: '{text:TEXT}{ctrl+alt+g}{wait:correct}', then {enter}, 1, {esc}, {click:replace} ...
 
 options:
   --app PATH.app      the app to run (default: the installed """ + INSTALLED + """)
@@ -61,6 +65,9 @@ options:
                       With the model on and an app that has it, a few keys that commit nothing
                       run first (about 1 s), so that the model, which loads in the background, is
                       there for the first case; their lines are not printed
+  --uni WHICH         mine or a folder: the run gets a copy of this 高级模型 (~/""" + MINE_UNI + """),
+                      and 高级模型, 改错 and 混输 (languages.cycle) are switched on, on Metal unless the
+                      settings name a device; --set comes after it
   --json              prints the app's JSON line of each case as it is
   --fresh             runs each case in its own process with its own folder. Without it every
                       case runs in one process: each starts with a new adapter and field, but what
@@ -106,7 +113,7 @@ def apply_set(settings, assignment):
 
 
 def parse_args(argv):
-    opts = {"app": INSTALLED, "settings": None, "sets": [], "method": None, "model": None,
+    opts = {"app": INSTALLED, "settings": None, "sets": [], "method": None, "model": None, "uni": None,
             "json": False, "fresh": False, "timeout": 120.0, "cases": []}
     i = 0
 
@@ -124,7 +131,7 @@ def parse_args(argv):
             sys.stdout.write(HELP)
             sys.exit(0)
         if "=" in arg and arg.startswith("--") and arg.split("=", 1)[0] in (
-                "--app", "--settings", "--set", "--method", "--model", "--timeout"):
+                "--app", "--settings", "--set", "--method", "--model", "--uni", "--timeout"):
             option, given = arg.split("=", 1)
             argv = argv[:i] + [option, given] + argv[i + 1:]
             arg = option
@@ -142,6 +149,8 @@ def parse_args(argv):
             opts["model"] = value(arg)
             if opts["model"] != "off":
                 raise Usage("--model takes only: off")
+        elif arg == "--uni":
+            opts["uni"] = value(arg)
         elif arg == "--timeout":
             try:
                 opts["timeout"] = float(value(arg))
@@ -214,6 +223,19 @@ def load_settings(opts):
         if not isinstance(laya, dict):
             raise Failure("laya in the settings is not an object")
         laya.update(rank=False, compose=False, next_words=False)
+    if opts["uni"]:
+        settings = settings or {}
+        for assignment in ("playground.uni.enable=true", "playground.uni.correct.enable=true"):
+            apply_set(settings, assignment)
+        # A copy of the user's settings may name the device; nothing runs without one.
+        if settings["playground"]["uni"].get("device") not in ("metal", "cpu"):
+            settings["playground"]["uni"]["device"] = "metal"
+        languages = settings.setdefault("languages", {})
+        if not isinstance(languages, dict):
+            raise Failure("languages in the settings is not an object")
+        cycle = languages.get("cycle")
+        cycle = cycle if isinstance(cycle, list) else ["zh_hans", "en"]
+        languages["cycle"] = cycle + ([] if "mixed" in cycle else ["mixed"])
     for assignment in opts["sets"]:
         if settings is None:
             settings = {}
@@ -232,13 +254,28 @@ def has_model(app):
     return os.path.isdir(os.path.join(os.path.abspath(app), "Contents", "Resources", "laya"))
 
 
-def run_app(exe, support, settings, cases, folder, timeout, warmup=()):
+def uni_folder(opts):
+    """The folder of 高级模型 to copy, or None."""
+    if not opts["uni"]:
+        return None
+    folder = os.path.join(os.path.expanduser("~"), MINE_UNI) if opts["uni"] == "mine" else os.path.abspath(opts["uni"])
+    if not os.path.isfile(os.path.join(folder, "uni.json")):
+        raise Failure("no 高级模型 in %s" % folder)
+    return folder
+
+
+def run_app(exe, support, settings, cases, folder, timeout, warmup=(), uni=None):
     """Runs the app over CASES in FOLDER (its HOME), after the WARMUP lines; returns the JSON
     lines of CASES."""
     warmup = list(warmup)
     cases = warmup + list(cases)
     data = os.path.join(folder, "Library", "Application Support", support)
     os.makedirs(data)
+    if uni:
+        # A clone where the file system has them: the model is large.
+        copied = subprocess.run(["/bin/cp", "-Rc", uni, os.path.join(data, "uni")], stderr=subprocess.PIPE)
+        if copied.returncode != 0:
+            raise Failure("cannot copy %s: %s" % (uni, copied.stderr.decode("utf-8", "replace").strip()))
     if settings is not None:
         with open(os.path.join(data, "default.json"), "w", encoding="utf-8") as f:
             json.dump(settings, f, ensure_ascii=False, indent=1)
@@ -292,6 +329,7 @@ def format_row(case, row):
     if shown and shown != marked:
         head.append("window preedit: " + shown)
     visible = row.get("window", False)
+    mixed = row.get("mixed")
     if visible:
         if row.get("page"):
             head.append("page " + row["page"])
@@ -315,6 +353,17 @@ def format_row(case, row):
         lines.append("  " + "  ".join(items))
     elif visible:
         lines.append("  (no candidates)")
+    if mixed:
+        words = ["  line: " + mixed.get("text", "")]
+        if mixed.get("keys"):
+            words.append("keys: " + mixed["keys"])
+        for name in ("unsure", "fixed", "changed"):
+            if mixed.get(name):
+                words.append(name + ": " + " ".join(mixed[name]))
+        for name in ("hint", "notice"):
+            if mixed.get(name, "none") != "none":
+                words.append(name + ": " + mixed[name])
+        lines.append("   ".join(words))
     text = committed(row)
     if text:
         lines.append("  committed: " + text)
@@ -324,6 +373,12 @@ def format_row(case, row):
         lines.append("  indicator: " + " ".join(row["indicator"]))
     if "panel" in row:
         lines.append("  panel: " + row["panel"])
+    correction = row.get("correction")
+    if correction is not None:
+        shown = [correction.get("notice", "")] + correction.get("changes", [])
+        lines.append("  correction: " + "   ".join(s for s in shown if s))
+        if correction.get("row"):
+            lines.append("    keys: " + "   ".join(correction["row"]))
     if row.get("error"):
         lines.append("  error: " + str(row["error"]))
     return "\n".join(lines)
@@ -351,6 +406,7 @@ def main(argv):
         raise Usage("no case (empty lines and lines starting with # are skipped)")
     exe, support = read_app(opts["app"])
     settings = load_settings(opts)
+    uni = uni_folder(opts)
     prefix = "{menu:%s}" % opts["method"] if opts["method"] else ""
     typed = [prefix + c for c in cases]
     warmup = WARMUP if opts["model"] != "off" and has_model(opts["app"]) else []
@@ -366,10 +422,10 @@ def main(argv):
         if opts["fresh"]:
             for n, case in enumerate(typed):
                 rows += run_app(exe, support, settings, [case], os.path.join(folder, "c%d" % n),
-                                opts["timeout"], warmup)
+                                opts["timeout"], warmup, uni)
         else:
             rows = run_app(exe, support, settings, typed, os.path.join(folder, "run"),
-                           opts["timeout"], warmup)
+                           opts["timeout"], warmup, uni)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 

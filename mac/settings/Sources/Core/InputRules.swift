@@ -9,6 +9,8 @@
 //   languages.zh_hant.input_style
 //   languages.zh_hant.variant                          Traditional's glyph forms
 //   methods.<l>.<m>.<field>                            one method's settings
+//   methods.mixed.hans / .en / .hant / .space /        混输's own, shown on the Playground page
+//   .expand_on_down
 //
 // At least one language and one method of each language stay ticked; a language's method in use is
 // always ticked (unticking it moves "in use" to the first ticked method, choosing an unticked one
@@ -29,11 +31,14 @@ struct InputState: Equatable, Sendable {
     /// engine.input_style as the configuration has it ("full", "shuangpin", "wubi", "table:<id>").
     var hansStyle: String
     var wordMode: Bool
+    /// style.layout is horizontal: the vertical layout has no panel for 混输's down key.
+    let horizontal: Bool
 
     init(document: JSONValue) {
         methods = InputMethods(config: document)
         hansStyle = document.value(at: ["engine", "input_style"])?.stringValue ?? "full"
         wordMode = document.value(at: ["english", "word_mode"])?.boolValue ?? true
+        horizontal = document.value(at: ["style", "layout"])?.stringValue ?? "horizontal" == "horizontal"
     }
 
     /// `document` with this state written in: the methods (InputMethods.writing) when they differ
@@ -54,7 +59,9 @@ enum InputMethodKind: Equatable, Sendable {
     case none, pinyin, shuangpin, table, words, zhuyin, jyutping
 
     init(_ language: InputLanguage, _ method: String) {
-        if language == .english {
+        if language == .mixed {
+            self = .none
+        } else if language == .english {
             self = method == "words" ? .words : .none
         } else if method == "full" {
             self = .pinyin
@@ -165,7 +172,7 @@ enum InputRules {
 
     /// "languages.<l>.order" / ".methods": the language and whether it is the ticked list.
     static func splitListPath(_ path: String) -> (InputLanguage, ticked: Bool)? {
-        for language in InputLanguage.allCases {
+        for language in InputLanguage.withMethods {
             if path == "languages.\(language.id).order" { return (language, false) }
             if path == "languages.\(language.id).methods" { return (language, true) }
         }
@@ -175,6 +182,11 @@ enum InputRules {
     static func methodPath(_ language: InputLanguage, _ method: String, _ field: String) -> String {
         "methods.\(language.id).\(method).\(field)"
     }
+
+    /// 混输's settings, in the order of its page.
+    static let mixedHans = "methods.mixed.hans", mixedEnglish = "methods.mixed.en", mixedHant = "methods.mixed.hant"
+    static let mixedSpace = "methods.mixed.space", mixedExpand = "methods.mixed.expand_on_down"
+    static let mixedPaths = [mixedHans, mixedEnglish, mixedHant, mixedSpace, mixedExpand]
 
     /// Every path of the page; Traditional's only when hantReady.
     static func paths(_ state: InputState, hantReady: Bool) -> [String] {
@@ -189,7 +201,7 @@ enum InputRules {
                 for field in fields(InputMethodKind(language, method)) { out.append(methodPath(language, method, field.name)) }
             }
         }
-        return out
+        return out + mixedPaths.filter { $0 != mixedHant || hantReady }
     }
 
     // MARK: Values
@@ -264,12 +276,14 @@ enum InputRules {
             // settings_view_model.cc input_style_of: a table (input_mode 1) reads as "wubi".
             if InputMethods.isTableMethod(state.hansStyle) { return "wubi" }
             return state.hansStyle == "shuangpin" ? "shuangpin" : "full"
+        case .mixed: return ""
         }
     }
 
     /// The languages a switch key cycles through: the ticked ones that can be used; none: Simplified.
+    /// Without 混输, which the page does not list.
     static func usableCycle(_ m: InputMethods, hantReady: Bool) -> [InputLanguage] {
-        let usable = m.languageCycle.filter { $0 != .hant || hantReady }
+        let usable = m.languageCycle.filter { $0 != .mixed && ($0 != .hant || hantReady) }
         return usable.isEmpty ? [.hans] : usable
     }
 
@@ -294,6 +308,11 @@ enum InputRules {
         case "english.word_mode": return .bool(state.wordMode)
         case "languages.zh_hant.input_style": return .string(m.hantInputStyle)
         case "languages.zh_hant.variant": return .string(m.hantVariant)
+        case mixedHans: return .string(m.mixed.hans)
+        case mixedEnglish: return .bool(m.mixed.english)
+        case mixedHant: return .string(m.mixed.hant)
+        case mixedSpace: return .bool(m.mixed.space)
+        case mixedExpand: return .bool(m.mixed.expandOnDown)
         default: break
         }
         if let (language, method, field) = splitMethodPath(path) { return methodValues(m, language, method)[field] }
@@ -305,6 +324,7 @@ enum InputRules {
 
     /// A method's aux code options need its aux codes on, its fuzzy pairs its fuzzy pinyin on, ...
     static func enabled(_ state: InputState, _ path: String) -> Bool {
+        if path == mixedExpand { return state.horizontal }
         guard let (language, method, field) = splitMethodPath(path) else { return true }
         let values = methodValues(state.methods, language, method)
         if field == "fuzzy_groups" { return values["fuzzy_pinyin"] == .bool(true) }
@@ -361,6 +381,7 @@ enum InputRules {
             if !(method == "wubi" && InputMethods.isTableMethod(state.hansStyle)) { state.hansStyle = method }
         case .english: state.wordMode = method == "words"
         case .hant: state.methods.hantInputStyle = method
+        case .mixed: break
         }
     }
 
@@ -594,6 +615,35 @@ enum InputRules {
         return nil
     }
 
+    private static func setMixed(_ mixed: inout MixedMethodSettings, _ path: String, _ value: JSONValue) -> InputSetError? {
+        if [mixedEnglish, mixedSpace, mixedExpand].contains(path) {
+            guard let on = value.boolValue else { return .wrongType }
+            if path == mixedEnglish { mixed.english = on } else if path == mixedSpace { mixed.space = on } else { mixed.expandOnDown = on }
+            return nil
+        }
+        guard let method = value.stringValue else { return .wrongType }
+        let hans = path == mixedHans
+        guard (hans ? MixedMethodSettings.hansMethods : MixedMethodSettings.hantMethods).contains(method) else { return .badValue }
+        if hans { mixed.hans = method } else { mixed.hant = method }
+        return nil
+    }
+
+    // MARK: 混输's switch
+
+    static func mixedTicked(_ m: InputMethods) -> Bool { m.languageCycle.contains(.mixed) }
+
+    /// "mixed" in languages.cycle; the other languages and those in use stay.
+    static func tickMixed(_ state: inout InputState, _ on: Bool) {
+        guard mixedTicked(state.methods) != on else { return }
+        if on {
+            state.methods.languageCycle.append(.mixed)
+        } else {
+            state.methods.languageCycle.removeAll { $0 == .mixed }
+            if state.methods.languageCycle.isEmpty { state.methods.languageCycle = [.hans] }
+        }
+        state.methods.inUserFile = true
+    }
+
     /// Sets `path` when `value` is good for it (and the rules above); else `state` is unchanged.
     @discardableResult
     static func set(_ state: inout InputState, _ path: String, _ value: JSONValue, context: SetContext) -> InputSetError? {
@@ -614,6 +664,9 @@ enum InputRules {
             error = nil
         } else if path == "languages.order" || path == "languages.cycle" || splitListPath(path) != nil {
             error = setList(&changed, path, value, hantReady: context.hantReady)
+        } else if mixedPaths.contains(path) {
+            guard enabled(state, path) else { return .disabled }
+            error = setMixed(&changed.methods.mixed, path, value)
         } else if let (language, method, field) = splitMethodPath(path) {
             error = setMethodPath(&changed, language, method, field, value, context)
         } else {
@@ -723,8 +776,9 @@ enum InputRules {
 
     /// The language and method in use. `state`: input_state.json as the input method writes it
     /// ({"language": "zh_hans"} or, before 1.9, {"chinese_mode": true}); a language not ticked or not
-    /// usable reads as the first ticked one.
-    static func now(_ input: InputState, saved: JSONValue?, hantReady: Bool) -> (language: InputLanguage, method: String) {
+    /// usable reads as the first ticked one. mixed: 混输 is in use, so none of the page's languages is.
+    static func now(_ input: InputState, saved: JSONValue?, hantReady: Bool,
+                    mixedReady: Bool = false) -> (language: InputLanguage, method: String, mixed: Bool) {
         let cycle = usableCycle(input.methods, hantReady: hantReady)
         var language = cycle[0]
         var stored: InputLanguage?
@@ -734,10 +788,11 @@ enum InputRules {
             stored = chinese ? .hans : .english
         }
         if let stored, cycle.contains(stored) { language = stored }
+        let mixed = stored == .mixed && mixedReady && mixedTicked(input.methods)
         var method = currentMethod(input, language)
         let list = input.methods.list(language)
         if !list.methods.contains(method) { method = list.methods[0] }
-        return (language, method)
+        return (language, method, mixed)
     }
 }
 

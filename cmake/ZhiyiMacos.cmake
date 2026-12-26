@@ -142,6 +142,7 @@ add_subdirectory(data)
 add_library(cxxime-ipc-protocol STATIC
     ipc/src/context_wire.cc
     ipc/src/control_protocol.cc
+    ipc/src/correction_wire.cc
     ipc/src/lexicon_control.cc
     ipc/src/user_backup_control.cc
     ipc/src/word_list_control.cc
@@ -179,6 +180,17 @@ add_library(cxxime-session STATIC
     server/src/plugin_text.cc
     # what the settings program asks about model plugins (the consent is asked for here)
     server/src/plugin_admin.cc
+    # 高级模型 (engine/include/cxxime/uni_model.h): its queue, 混输, 高级选词 and 高级联想, 改错 and 记忆
+    server/src/uni_queue.cc
+    server/src/uni_scorer.cc
+    server/src/steady_notes.cc
+    server/src/next_words_scored.cc
+    server/src/mixed_session.cc
+    server/src/correction_layout.cc
+    server/src/correction_panel_text.cc
+    server/src/correction_service.cc
+    server/src/memory_store.cc
+    server/src/memory_worker.cc
 )
 # settings/models_util.h: the parts of the Windows models page that need no window.
 target_include_directories(cxxime-session PRIVATE ${CMAKE_SOURCE_DIR}/settings)
@@ -198,8 +210,8 @@ else()
     target_sources(cxxime-session PRIVATE server/src/machine_translator_stub.cc)
 endif()
 
-# The portable units of the Laya engine that need no ONNX Runtime (zhiyi-laya-core: linked into the
-# engine only with ZHIYI_LAYA). Its own file; needs the engine, platform and nlohmann targets
+# The portable units of the Laya engine that need no ONNX Runtime (zhiyi-laya-core: always linked
+# into the engine). Its own file; needs the engine, platform and nlohmann targets
 # above.
 if(EXISTS "${CMAKE_SOURCE_DIR}/cmake/ZhiyiLayaCore.cmake")
     include(cmake/ZhiyiLayaCore.cmake)

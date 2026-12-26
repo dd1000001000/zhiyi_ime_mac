@@ -107,4 +107,23 @@ protocol TextClient: AnyObject {
     /// asks the selection again: true only when the application then reports the caret there.
     /// IMKTextInput has no call that only sets the selection; see IMKTextClient for how it is done.
     func moveCaret(to location: Int) -> Bool
+    /// Where the text of `range` is, all its lines, in screen coordinates (y up); nil when the
+    /// application does not tell.
+    func textRect(of range: NSRange) -> CGRect?
+}
+
+extension TextClient {
+    func textRect(of range: NSRange) -> CGRect? { nil }
+}
+
+/// What `firstRect(forCharacterRange:actualRange:)` of InputMethodKit answered for `asked`; nil when
+/// it is no answer. With a Chromium application (Edge, Chrome, Electron) the question never reaches
+/// the application: InputMethodKit gives memory it did not set, a rectangle of height -1 near the
+/// corner of the screen for an actual range of length 0. `CGRect.height` is never negative, so it is
+/// `size.height` that tells.
+func checkedTextRect(_ rect: CGRect, of asked: NSRange, actual: NSRange) -> CGRect? {
+    let numbers = [rect.origin.x, rect.origin.y, rect.size.width, rect.size.height]
+    guard numbers.allSatisfy(\.isFinite), rect.size.height > 0, rect.size.width >= 0,
+          actual.location != NSNotFound, NSIntersectionRange(asked, actual).length > 0 else { return nil }
+    return rect
 }

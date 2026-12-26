@@ -174,12 +174,15 @@ enum TapSide: CaseIterable, Sendable { case either, left, right }
 
 /// A switch, in the box order of the Windows page.
 enum SwitchSlot: Int, CaseIterable, Sendable, Identifiable {
-    case chineseEnglish, inputStyle, punctuation, width, voice
+    case chineseEnglish, inputStyle, punctuation, width, voice, correct
 
     var id: Int { rawValue }
 
     /// The page the box is on (slot_page of basic_view_model.cc).
-    var page: SettingsPage { self == .voice ? .voice : .keys }
+    var page: SettingsPage { self == .voice ? .voice : self == .correct ? .playground : .keys }
+
+    /// The boxes a page shows and restores.
+    static func boxes(on page: SettingsPage) -> [SwitchSlot] { allCases.filter { $0.page == page } }
 
     /// The boxes of the Keys page.
     static let keysPage: [SwitchSlot] = [.chineseEnglish, .inputStyle, .punctuation, .width]
@@ -192,6 +195,7 @@ enum SwitchSlot: Int, CaseIterable, Sendable, Identifiable {
         case .punctuation: return "punct_toggle"
         case .width: return "shape_toggle"
         case .voice: return "voice_input"
+        case .correct: return "correct"
         }
     }
 
@@ -204,6 +208,7 @@ enum SwitchSlot: Int, CaseIterable, Sendable, Identifiable {
         case .punctuation: return "toggle_punct"
         case .width: return "toggle_shape"
         case .voice: return "toggle_voice"
+        case .correct: return "toggle_correct"  // never written: 改错 has combinations only
         }
     }
 
@@ -214,6 +219,7 @@ enum SwitchSlot: Int, CaseIterable, Sendable, Identifiable {
         case .punctuation: return "keys.punct"
         case .width: return "keys.shape"
         case .voice: return "keys.voice"
+        case .correct: return "keys.correct"
         }
     }
 
@@ -222,7 +228,7 @@ enum SwitchSlot: Int, CaseIterable, Sendable, Identifiable {
         case .chineseEnglish: return "keys.switch_hint"
         case .inputStyle: return "keys.style_hint"
         case .voice: return "mac.keys.voice_hint"
-        case .punctuation, .width: return nil
+        case .punctuation, .width, .correct: return nil
         }
     }
 
@@ -233,6 +239,7 @@ enum SwitchSlot: Int, CaseIterable, Sendable, Identifiable {
         case .inputStyle: return KeyShortcut(modifiers: KeyShortcut.control, virtualKey: 0xBA)
         case .punctuation: return KeyShortcut(modifiers: KeyShortcut.control, virtualKey: 0xBE)
         case .width: return KeyShortcut(modifiers: KeyShortcut.shift, virtualKey: KeyShortcut.space)
+        case .correct: return KeyShortcut(modifiers: KeyShortcut.control | KeyShortcut.option, virtualKey: KeyShortcut.letter("G"))
         case .chineseEnglish, .voice: return .disabled
         }
     }
@@ -280,6 +287,8 @@ struct SwitchKeys: Equatable, Sendable {
     private(set) var tapActions: [String: String]
     /// shortcuts.activate_ime (Windows only; a switch key equal to it is refused by the engine).
     let activateIME: KeyShortcut
+    /// 改错 or 高级模型 is off: its key, even the default one, is in nobody's way.
+    let correctResting: Bool
 
     init(document: JSONValue) {
         var texts: [SwitchSlot: String] = [:]
@@ -295,7 +304,11 @@ struct SwitchKeys: Equatable, Sendable {
         }
         activateIME = (document.value(at: Self.shortcutsPath + ["activate_ime"])?.stringValue)
             .flatMap(KeyShortcut.parse) ?? .disabled
+        correctResting = !(document.value(at: AdvancedKeys.enable.path)?.boolValue == true
+            && document.value(at: AdvancedKeys.correct.path)?.boolValue == true)
     }
+
+    private func resting(_ slot: SwitchSlot) -> Bool { slot == .correct && correctResting }
 
     // MARK: Reading (switch_key_choice)
 
@@ -315,7 +328,7 @@ struct SwitchKeys: Equatable, Sendable {
         return .none
     }
 
-    /// The choices of the five boxes.
+    /// The choices of the boxes.
     var choices: [KeyChoice] { SwitchSlot.allCases.map(choice) }
 
     // MARK: Changing
@@ -327,6 +340,8 @@ struct SwitchKeys: Equatable, Sendable {
         case activateShortcut
         /// Not a key a switch may have.
         case notASwitchKey
+        /// 改错 has no key tapped alone.
+        case needsCombination
     }
 
     /// Why `slot` may not have `choice` (nil: it may). Taking a key away is always allowed.
@@ -335,6 +350,7 @@ struct SwitchKeys: Equatable, Sendable {
         case .none: return nil
         case .unknown: return .notASwitchKey
         case let .tap(family, _):
+            if slot == .correct { return .needsCombination }
             for other in SwitchSlot.allCases where other != slot && choice.clashes(with: self.choice(other)) {
                 return .takenBy(other)
             }
@@ -350,7 +366,7 @@ struct SwitchKeys: Equatable, Sendable {
             }
         case let .combo(shortcut):
             if !shortcut.isEnabled || !shortcut.isValidSwitchKey { return .notASwitchKey }
-            for other in SwitchSlot.allCases where other != slot && choice.clashes(with: self.choice(other)) {
+            for other in SwitchSlot.allCases where other != slot && !resting(other) && choice.clashes(with: self.choice(other)) {
                 return .takenBy(other)
             }
             if shortcut == activateIME { return .activateShortcut }
@@ -380,6 +396,18 @@ struct SwitchKeys: Equatable, Sendable {
         let actions = Set(had.compactMap { tapActions[$0] })
         let action = actions.count == 1 ? actions.first! : slot.tapAction
         for name in wanted where !had.contains(name) { result.tapActions[name] = action }
+        return result.givingWay()
+    }
+
+    /// 改错's key gives way to another switch's and to the activate key (config.cc
+    /// drop_taken_correct_shortcut): the keys as the input method then has them. Also what turning 改错
+    /// or 高级模型 on does.
+    func givingWay() -> SwitchKeys {
+        guard let mine = shortcuts[.correct].flatMap(KeyShortcut.parse), mine.isEnabled else { return self }
+        let others = SwitchSlot.allCases.filter { $0 != .correct }.compactMap { shortcuts[$0].flatMap(KeyShortcut.parse) }
+        guard others.contains(mine) || mine == activateIME else { return self }
+        var result = self
+        result.shortcuts[.correct] = "disabled"
         return result
     }
 
@@ -418,11 +446,12 @@ struct SwitchKeys: Equatable, Sendable {
 
     // MARK: Restore defaults (reset_switch_keys)
 
-    /// Every switch at its default (reset_switch_keys): the voice key has none. The pages restore
+    /// Every switch at its default (reset_switch_keys): the voice key has none, 改错 keeps its key
+    /// unless another switch has it now. The pages restore
     /// only their own boxes (`restoringDefaults(slots:)`), from this.
     func restoringDefaults() -> SwitchKeys {
         var result = self
-        for slot in SwitchSlot.allCases {
+        for slot in SwitchSlot.allCases where slot != .correct {
             let shortcut = slot.defaultShortcut
             result.shortcuts[slot] = shortcut == activateIME ? "disabled" : shortcut.configString
         }
@@ -430,7 +459,7 @@ struct SwitchKeys: Equatable, Sendable {
             let isShift = name == ModifierFamily.shift.leftName || name == ModifierFamily.shift.rightName
             result.tapActions[name] = isShift ? SwitchSlot.chineseEnglish.tapAction : "noop"
         }
-        return result
+        return result.givingWay()
     }
 
     /// Only the boxes `slots` at their defaults (restore_defaults of basic_view_model.cc, Windows
@@ -439,10 +468,16 @@ struct SwitchKeys: Equatable, Sendable {
     /// in box order. The other boxes keep their keys and any hand-written action stays where it is
     /// (`setting`).
     func restoringDefaults(slots: [SwitchSlot]) -> (keys: SwitchKeys, cleared: [SwitchSlot]) {
+        // 改错 alone: its default key, or none when another switch has it.
+        if slots == [.correct] {
+            var result = self
+            result.shortcuts[.correct] = SwitchSlot.correct.defaultShortcut.configString
+            return (result.givingWay(), [])
+        }
         let defaults = restoringDefaults()
         var cleared: [SwitchSlot] = []
         var result = self
-        for other in SwitchSlot.allCases where !slots.contains(other) {
+        for other in SwitchSlot.allCases where !slots.contains(other) && !resting(other) {
             let kept = choice(other)
             if kept != .none && slots.contains(where: { kept.clashes(with: defaults.choice($0)) }) {
                 result = result.setting(other, to: .none)
@@ -454,7 +489,7 @@ struct SwitchKeys: Equatable, Sendable {
             // cannot read is written over).
             result = result.setting(slot, to: .none).setting(slot, to: defaults.choice(slot))
         }
-        return (result, cleared)
+        return (result.givingWay(), cleared)
     }
 
     // MARK: Writing

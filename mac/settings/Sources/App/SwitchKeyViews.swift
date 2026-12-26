@@ -6,7 +6,7 @@
 
 import SwiftUI
 
-/// The switch keys of one page (Windows 1.8.2): the Keys page's four; or the Voice input page's voice key, with how it is pressed (`voiceMode`,
+/// The switch keys of one page (Windows 1.8.2): the Keys page's four; 改错's on its sub-page; or the Voice input page's voice key, with how it is pressed (`voiceMode`,
 /// given by that page). Each page restores only its own boxes.
 struct SwitchKeysCard<VoiceMode: View>: View {
     @EnvironmentObject var model: ConfigModel
@@ -34,7 +34,13 @@ struct SwitchKeysCard<VoiceMode: View>: View {
             }
             .searchAnchor(slot.searchAnchor)
         }
-        if page == .keys { HintText(text.tr("keys.capture_hint")) }
+        if page == .keys {
+            // 改错's too while it is on; its place, with Restore defaults, is under 改错 (AdvancedViews.swift).
+            if !SwitchKeys(document: model.document).correctResting {
+                SwitchKeyRow(slot: .correct, editor: editor, recorder: recorder) {}
+            }
+            HintText(text.tr("keys.capture_hint"))
+        }
         if editor.notKept {
             Label(text.tr("mac.keys.not_kept"), systemImage: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange)

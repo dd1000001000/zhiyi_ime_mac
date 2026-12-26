@@ -39,6 +39,9 @@
 #    from the llama.cpp sources), and the notices of the translation model and of the packs
 #    (translation/). The model itself is never in the app: it is downloaded. Without these variables:
 #    -DZHIYI_TRANSLATION=OFF and none of it. Checked both ways (verify_translation).
+#    The advanced model (always in the engine) runs the same llama-server. An app without it is a
+#    test build: Info.plist has ZhiyiTestBuild, and the release channel makes one only when
+#    ZHIYI_TEST_BUILD=1 asks for it (make_pkg.sh names its package -test).
 # 3d. Voice input, when ZHIYI_VOICE=1 (needs LAYA_ORT_DIR, with or without the Laya model): CMake
 #    builds with -DZHIYI_LAYA=ON -DZHIYI_VOICE=ON, the app is compiled with the Swift files of the
 #    voice bar (mac/voice/overlay) and links AVFoundation and AVFAudio, the recognizer process goes
@@ -165,6 +168,7 @@
 #   not the system's, has an rpath or a path of this machine in it, or lacks the patch; a pack that is
 #   missing or is not the one the manifest lists; or a missing licence stops the build before
 #   anything is built.
+#   ZHIYI_TEST_BUILD=1   lets the release channel build without llama-server, for tests (step 3c).
 #
 # The Swift compilers get a module cache (-module-cache-path) and a TMPDIR inside the build
 # directory, so neither the per-user cache under /var/folders nor TMPDIR gets their files.
@@ -702,10 +706,15 @@ print(switches.pop() if len(switches) == 1 and "enable" not in laya else "mixed"
 SERVER_REL=Contents/Helpers/llama-server
 SERVER_ID="$BUNDLE_ID.llama-server"
 # Strings only the patch of scripts/llama_server_pos puts into llama-server: the watch of the input
-# method's process (without it a server can outlive it), the part-of-speech head, the shared prefix.
-SERVER_MARKERS="ZHIYI_PARENT_PID zhiyi.pos_head.layers shared_prefix"
-# A string the engine has only when it was built with ZHIYI_TRANSLATION.
-TRANSLATION_MARKER="/$SERVER_REL"
+# method's process (without it a server can outlive it), the part-of-speech head, the shared prefix,
+# and the scores of the advanced model (POST /score; a server built for 1.9.2 or older has none).
+SERVER_MARKERS="ZHIYI_PARENT_PID zhiyi.pos_head.layers shared_prefix zhiyi.shared_token_count"
+# A string the executable has only when it was built with ZHIYI_TRANSLATION (server/src/machine_translator.cc).
+TRANSLATION_MARKER="zhiyi-feature:offline-translation"
+# The path of the server, which every engine has: the advanced model runs it too (make_pkg.sh looks for it).
+SERVER_MARKER="/$SERVER_REL"
+# In Info.plist, true: an app without llama-server, in which the advanced model cannot run.
+TEST_BUILD_KEY=ZhiyiTestBuild
 GLOSS_IDS="zh-en en-zh"
 GLOSS_REL="Resources/$DATA_SUBDIR/glossary"  # under Contents/
 TRANSLATION_NOTICES="zhiyi-mt-NOTICE.txt glossary-NOTICE.txt"  # from mac/package/translation/
@@ -786,10 +795,14 @@ if [ "$mode" = translation ] && [ "$translation_embed" = 0 ] && [ -f "$contents/
 fi
 # Said only by the modes that add or remove it: the other two keep what the app has.
 if [ "$mode" = full ] || [ "$mode" = translation ]; then
+    if [ "$translation_embed" = 0 ] && [ "$CHANNEL" = release ] && [ "${ZHIYI_TEST_BUILD:-0}" != 1 ]; then
+        die "a release app needs llama-server (the advanced model and the translator run it): set ZHIYI_LLAMA_SERVER and the three variables with it, or ZHIYI_TEST_BUILD=1 for a test build without it (nothing was changed)"
+    fi
     if [ "$translation_embed" = 1 ]; then
         echo "translate  llama-server and the language packs are embedded"
     else
         echo "translate  no offline translation (ZHIYI_LLAMA_SERVER is not set)"
+        echo "           TEST BUILD: without llama-server the advanced model cannot run either"
     fi
 fi
 
@@ -802,7 +815,11 @@ embed_translation() {
     rm -rf "${contents:?}/${GLOSS_REL:?}"
     rmdir "$contents/Helpers" 2>/dev/null || true
     for name in $TRANSLATION_LICENSES; do rm -f "$licenses/$name"; done
-    [ "$translation_embed" = 1 ] || return 0
+    plutil -remove "$TEST_BUILD_KEY" "$contents/Info.plist" >/dev/null 2>&1 || true
+    if [ "$translation_embed" = 0 ]; then
+        plutil -insert "$TEST_BUILD_KEY" -bool true "$contents/Info.plist" || die "Info.plist cannot be marked as a test build"
+        return 0
+    fi
     mkdir -p "$contents/Helpers" "$contents/$GLOSS_REL" "$licenses"
     cp "$llama_server" "$app/$SERVER_REL"
     chmod 755 "$app/$SERVER_REL"
@@ -850,14 +867,18 @@ verify_translation() {
     local exe="$contents/MacOS/$PRODUCT_NAME" licenses="$contents/Resources/licenses"
     local store="$root/mac/settings/Sources/Core/PackStore.swift"
     local host="$root/mac/settings/Sources/Core/InputMethodHost.swift"
-    local has_marker=0 name id file size models tmp same_server=0 same_notices=0
+    local has_marker=0 test_build name id file size models tmp same_server=0 same_notices=0
     [ -x "$exe" ] || die "no executable Contents/MacOS/$PRODUCT_NAME"
     if /usr/bin/strings -a "$exe" | grep -x -F -- "$TRANSLATION_MARKER" >/dev/null; then has_marker=1; fi
+    test_build=$(plutil -extract "$TEST_BUILD_KEY" raw "$contents/Info.plist" 2>/dev/null) || test_build=
     models=$(find "$app" -iname '*.gguf')
     [ -z "$models" ] || die "the app holds a translation model (it is downloaded, never shipped): $(basename "${models%%$'\n'*}")"
     if [ "$translation_embed" = 1 ]; then
         [ "$has_marker" = 1 ] ||
-            die "the executable has no $TRANSLATION_MARKER: it was not built with ZHIYI_TRANSLATION (the server would never run)"
+            die "the executable has no $TRANSLATION_MARKER: it was not built with ZHIYI_TRANSLATION (the translator would never run)"
+        /usr/bin/strings -a "$exe" | grep -x -F -- "$SERVER_MARKER" >/dev/null ||
+            die "the executable has no $SERVER_MARKER: it does not look for the server there"
+        [ -z "$test_build" ] || die "Info.plist has $TEST_BUILD_KEY, but the app has llama-server"
         [ -f "$app/$SERVER_REL" ] || die "the app has no $SERVER_REL"
         verify_llama_server
         tmp=$(mktemp -d "$swift_tmp/server.XXXXXX")
@@ -915,7 +936,8 @@ verify_translation() {
         for name in $TRANSLATION_LICENSES; do
             [ ! -e "$licenses/$name" ] || die "the app has licenses/$name, but no translator was given"
         done
-        echo "translation: none (no llama-server, no language packs, no model)"
+        [ "$test_build" = true ] || die "the app has no llama-server, but Info.plist does not say $TEST_BUILD_KEY"
+        echo "translation: none (no llama-server, no language packs, no model); marked as a test build ($TEST_BUILD_KEY)"
     fi
 }
 
@@ -1505,7 +1527,7 @@ else
 fi
 mkdir -p "$data_out"
 (cd "$data_cache" && tar -cf - --exclude .complete .) | (cd "$data_out" && tar -xf -)
-for name in punctuation.json english.words.tsv uv_chars.tsv themes.json zhuyin_layouts.json; do
+for name in punctuation.json english.words.tsv uv_chars.tsv themes.json zhuyin_layouts.json $ZY_WORD_COUNTS; do
     cp "$root/data/$name" "$data_out/$name"
 done
 # OpenCC's tables (Simplified <-> Traditional, the Taiwan and Hong Kong forms), as they are.
@@ -1738,6 +1760,8 @@ done
 [ "$(LC_ALL=C ls "$data_out/opencc" | tr '\n' ' ')" = "$(printf '%s\n' $ZY_OPENCC_TABLES | LC_ALL=C sort | tr '\n' ' ')" ] ||
     die "the data folder's opencc/ holds other files than $ZY_OPENCC_TABLES"
 said=$(zy_check_default_config "$python" "$data_out/default.json" 2>&1) || die "the app's $said"
+# What mixed typing reads (without it the engine goes on, only worse, and says nothing).
+said=$(zy_word_counts_wrong "$python" "$root" "$data_out") || die "the data folder: $(printf '%s' "$said" | tr '\n' ';') (mixed typing needs it)"
 # What the input method answers zhiyi-mcp and the Playground page from.
 said=$(zy_mcp_data_wrong "$root" "$data_out") || die "the data folder: $(printf '%s' "$said" | tr '\n' ';') (settings by AI apps need it)"
 # Nothing of rime-cantonese's place-name files (ODbL), anywhere in the app.
@@ -1812,4 +1836,4 @@ if [ "${SKIP_SELFTEST:-0}" != 1 ]; then
 fi
 
 echo
-echo "built $app ($(du -sk "$app" | cut -f1) KB$([ "$laya_embed" = 1 ] && echo ", with the Laya model")$([ "$translation_embed" = 1 ] && echo ", with offline translation")$([ "$voice" = 1 ] && echo ", with voice input"))"
+echo "built $app ($(du -sk "$app" | cut -f1) KB$([ "$laya_embed" = 1 ] && echo ", with the Laya model")$([ "$translation_embed" = 1 ] && echo ", with offline translation")$([ "$voice" = 1 ] && echo ", with voice input")$([ "$translation_embed" = 1 ] || echo ", TEST BUILD without llama-server"))"

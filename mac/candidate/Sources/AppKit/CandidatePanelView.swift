@@ -62,6 +62,8 @@ final class CandidatePanelView: NSView {
     var onExpandedPanelAction: ((ExpandedPanelAction) -> Void)?
     /// A page button was clicked.
     var onPageRequested: ((CandidatePageDirection) -> Void)?
+    /// 混输: a group of the sentence was clicked (its place in `CandidateMixedView.groups`).
+    var onMixedGroupClicked: ((Int) -> Void)?
     /// The pointer moved onto a candidate (its index) or off all candidates (nil).
     var onHoverChanged: ((Int?) -> Void)?
 
@@ -179,6 +181,7 @@ final class CandidatePanelView: NSView {
         case .expandButton: onExpandedPanelAction?(layout.expandButtonAction)
         case .previousPage: onPageRequested?(.previous)
         case .nextPage: onPageRequested?(.next)
+        case .mixedGroup(let group): onMixedGroupClicked?(group)
         case .none: break
         }
     }
@@ -236,6 +239,7 @@ final class CandidatePanelView: NSView {
         if let preedit = layout.preedit, !layout.preeditText.isEmpty {
             drawPreedit(preedit)
         }
+        if let mixed = layout.mixed { drawMixed(mixed) }
         for row in layout.rows {
             drawRow(row, font: candidateFont, glossFont: glossFont)
         }
@@ -433,6 +437,32 @@ final class CandidatePanelView: NSView {
         line.lineWidth = 1
         theme.preeditDivider.nsColor.setStroke()
         line.stroke()
+    }
+
+    /// 混输: the shapes and texts as they are placed.
+    private func drawMixed(_ mixed: CandidateMixedLayout) {
+        func draw(_ shape: CandidateMixedShape) {
+            let color = theme.mixedColor(shape.paint).nsColor
+            if shape.paint == .keyBox {
+                let box = NSBezierPath(roundedRect: shape.rect.insetBy(dx: 0.5, dy: 0.5),
+                                       xRadius: shape.radius, yRadius: shape.radius)
+                box.lineWidth = 1
+                color.setStroke()
+                box.stroke()
+                return
+            }
+            color.setFill()
+            NSBezierPath(roundedRect: shape.rect, xRadius: shape.radius, yRadius: shape.radius).fill()
+        }
+        let fonts = CandidateFontCache.shared
+        let font = fonts.font(for: mixed.font), smallFont = fonts.font(for: mixed.smallFont)
+        mixed.behind.forEach(draw)
+        for text in mixed.texts {
+            // Glyphs may reach a little over their advance.
+            drawText(text.text, in: text.rect.settingRight(text.rect.right + 2),
+                     font: text.smallFont ? smallFont : font, color: theme.mixedColor(text.paint))
+        }
+        mixed.over.forEach(draw)
     }
 
     /// The colour of corrected keys (issue #64): `color` at half its alpha.

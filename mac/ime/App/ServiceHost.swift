@@ -37,10 +37,12 @@ final class ServiceHost {
     /// The two voice bits are added with voice devices (`capabilities`). The expanded panel of the
     /// horizontal layout (issue #69): the candidate window draws it and sends its clicks, button
     /// and wheel steps (PanelCandidateWindow.supportsExpandedPanel). PR #88: the composition-only
-    /// answers (Shift+letter English, Zhuyin's shut list) show no window (MarkedTextBuilder).
+    /// answers (Shift+letter English, Zhuyin's shut list) show no window (MarkedTextBuilder). The long
+    /// text of a line of 混输, and 改错 (InputAdapter, CorrectionPanel).
     static let clientCapabilities: ZYBClientCapabilities = [
         .segmentedSelection, .segmentedPreeditPresentation, .candidateRefresh, .nextWords,
         .auxCode, .longContext, .expandedPanel, .nextWordKeys, .compositionOnly,
+        .longText, .correction,
     ]
 
     let identity: ProductIdentity
@@ -71,9 +73,19 @@ final class ServiceHost {
     /// sets the system's (main.swift through LaunchOptions): the self-tests and headless runs
     /// must never reach a microphone or show the voice bar.
     var voiceDevices: ZYBVoiceDevices?
+    /// Changes the configuration of a start before it is used: test programs only.
+    var configureForTesting: ((ZYBServiceConfiguration) -> Void)?
 
     /// The window in which a model plugin is allowed to run; the engine asks through the bridge.
     let pluginConfirmation = PluginConfirmation()
+
+    /// Shows 改错 in `window` (nil: nowhere, and 改错 does nothing). Before or after `start`.
+    func setCorrectionWindow(_ window: (any CorrectionWindow)?) {
+        correctionPanel = window.map { BridgeCorrectionPanel(window: $0, service: service) }
+        service.correctionPanel = correctionPanel
+    }
+    /// The service holds it weakly.
+    private var correctionPanel: BridgeCorrectionPanel?
 
     /// What this host's sessions are created with.
     var capabilities: ZYBClientCapabilities {
@@ -132,6 +144,7 @@ final class ServiceHost {
         // laya.compose and laya.next_words off (the default of a package without the model) they
         // compute nothing.
         configuration.backgroundRefresh = backgroundRefresh
+        configureForTesting?(configuration)
         lastConfiguration = configuration
         do {
             try service.start(configuration: configuration)
@@ -254,8 +267,23 @@ final class ServiceHost {
             settings.adapter.showsNextWords = service.nextWordsWanted
             settings.adapter.autoPairWanted = service.autoPairWanted
             settings.adapter.caretBeforeWanted = service.caretBeforeWanted
+            settings.adapter.mixedContextReadUnits = service.contextReadUnits(mixedTyping: true)
+            settings.adapter.afterCaretUnits = service.textAfterCaretUnits(mixedTyping: false)
+            settings.adapter.mixedAfterCaretUnits = service.textAfterCaretUnits(mixedTyping: true)
+            settings.adapter.correction = CorrectionLimits(service.correctionLimits)
+            settings.mixedTexts = mixedTexts(settings.uiTable)
         }
         return settings
+    }
+
+    private var loadedTexts: (table: String, texts: CandidateMixedTexts)?
+
+    /// The words of the candidate window for 混输, from data/ui.<table>.json.
+    private func mixedTexts(_ table: String) -> CandidateMixedTexts {
+        if let loadedTexts, loadedTexts.table == table { return loadedTexts.texts }
+        let texts = loadMixedTexts(dataDirectory: dataDirectory, table: table)
+        loadedTexts = (table, texts)
+        return texts
     }
 
     func menuItems(for status: ZYBImeStatus, includeSettings: Bool = false) -> [ZYBMenuItem] {

@@ -95,6 +95,20 @@ final class IMKTextClient: TextClient {
         return rect
     }
 
+    /// The first line of the range and the line of its last character: all of a text of two lines,
+    /// the left end and both edges of a longer one. Nothing in a Chromium application (`checkedTextRect`).
+    func textRect(of range: NSRange) -> CGRect? {
+        guard Self.isCharacterIndex(range.location), range.length > 0 else { return nil }
+        func rect(_ part: NSRange) -> CGRect? {
+            var actual = textRangeNotFound
+            let rect = input.firstRect(forCharacterRange: part, actualRange: &actual)
+            return checkedTextRect(rect, of: part, actual: actual)
+        }
+        guard let first = rect(range) else { return nil }
+        guard let last = rect(NSRange(location: NSMaxRange(range) - 1, length: 1)) else { return first }
+        return first.union(last)
+    }
+
     /// IMKTextInput's length(): NSNotFound or a negative value is "does not tell".
     var documentLength: Int? {
         let length = input.length()

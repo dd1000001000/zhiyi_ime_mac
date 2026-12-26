@@ -3,6 +3,10 @@
 #include <zhiyi/unicode.h>
 
 #include <CoreFoundation/CoreFoundation.h>
+#include <wctype.h>
+#include <xlocale.h>
+
+#include <algorithm>
 
 static_assert(sizeof(wchar_t) == 4, "this implementation expects a UTF-32 wchar_t");
 
@@ -304,6 +308,41 @@ std::u16string utf16_from_bytes(const char* data, std::size_t size, bool big_end
     }
     return out;
 }
+
+namespace {
+
+std::string normalized(const std::string& utf8, CFStringNormalizationForm form) {
+    if (std::all_of(utf8.begin(), utf8.end(), [](unsigned char c) { return c < 0x80; })) return utf8;
+    std::u16string units;
+    if (!utf8_to_utf16_strict(utf8, &units)) return utf8;
+    CFMutableStringRef text = CFStringCreateMutable(nullptr, 0);
+    if (!text) return utf8;
+    CFStringAppendCharacters(text, reinterpret_cast<const UniChar*>(units.data()), static_cast<CFIndex>(units.size()));
+    CFStringNormalize(text, form);
+    std::u16string out(static_cast<std::size_t>(CFStringGetLength(text)), u'\0');
+    CFStringGetCharacters(text, CFRangeMake(0, CFStringGetLength(text)), reinterpret_cast<UniChar*>(&out[0]));
+    CFRelease(text);
+    return utf16_to_utf8(out);
+}
+
+// The character tables of Unicode, whatever the process's locale is.
+locale_t unicode_locale() {
+    static const locale_t locale = newlocale(LC_CTYPE_MASK, "UTF-8", nullptr);
+    return locale;  // nullptr stands for the "C" locale in the calls below
+}
+
+} // namespace
+
+std::string composed_form(const std::string& utf8) { return normalized(utf8, kCFStringNormalizationFormC); }
+
+std::string compatibility_form(const std::string& utf8) { return normalized(utf8, kCFStringNormalizationFormKC); }
+
+char32_t lower_character(char32_t c) {
+    if (c < 0x80) return c >= U'A' && c <= U'Z' ? c + 0x20 : c;
+    return static_cast<char32_t>(towlower_l(static_cast<wint_t>(c), unicode_locale()));
+}
+
+bool is_letter_or_digit(char32_t c) { return iswalnum_l(static_cast<wint_t>(c), unicode_locale()) != 0; }
 
 bool decode_gbk_strict(std::string_view bytes, std::string* utf8) {
     return decode_cp936(bytes, true, utf8);

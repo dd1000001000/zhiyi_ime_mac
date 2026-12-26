@@ -96,6 +96,19 @@ func registerPackSourceTests() {
         for status in [301, 302, 401, 403] { TestKit.expectEqual(what(status), .badSource) }
     }
 
+    TestKit.test("pack sources: a source with an older advanced model does not answer for the other") {
+        let r = Mirrored()
+        defer { r.stop() }
+        r.publish(UniRelease(version: 1).manifest(), at: "advanced/advanced-mac.json", github: false)
+        TestKit.expectEqual(try? await r.downloader().checkUni().version, 1)
+        TestKit.expectEqual(await packError { _ = try await r.downloader().checkUni(atLeast: 2) }, .network)
+        r.publish(UniRelease(version: 2).manifest(), at: "advanced/advanced-mac.json", mirrored: false)
+        for _ in 0..<5 {
+            let found = try? await r.downloader().checkUni(atLeast: 2)
+            TestKit.expect(found?.version == 2 && found?.checkedFrom == .gitHub)
+        }
+    }
+
     TestKit.test("pack sources: the order, and a source that is too slow") {
         let a = URL(string: "https://a.example/f")!, b = URL(string: "https://b.example/f")!
         func order(_ last: PackSource?, _ checked: PackSource?, mirror: URL? = b) -> [PackSource] {

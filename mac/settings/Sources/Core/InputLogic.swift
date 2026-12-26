@@ -73,6 +73,7 @@ enum InputNames {
         case .hans: return "input.lang_zh_hans"
         case .english: return "input.lang_en"
         case .hant: return "input.lang_zh_hant"
+        case .mixed: return "playground.uni.mixed"
         }
     }
 
@@ -97,6 +98,7 @@ enum InputNames {
         case .hans: return "input.badge_zh_hans"
         case .english: return "input.badge_en"
         case .hant: return "input.badge_zh_hant"
+        case .mixed: return "playground.uni.mixed"
         }
     }
 
@@ -136,6 +138,7 @@ enum InputNames {
         case .hans: return "engine.input_style"
         case .english: return "english.word_mode"
         case .hant: return "languages.zh_hant.input_style"
+        case .mixed: return "languages.mixed.input_style"
         }
     }
 
@@ -269,6 +272,9 @@ final class InputController: ObservableObject {
     /// data/zhuyin_layouts.json as read (nil: none, or not read yet), for the Zhuyin panel's keyboard.
     @Published private(set) var zhuyinLayouts: JSONValue?
 
+    /// 混输 can be typed: the advanced model and its files are there (AdvancedController tells it).
+    @Published var mixedReady = false
+
     private let readAvailability: @Sendable () -> InputDataAvailability
     private let zhuyinLayoutsFile: URL?
     private let locator: (any PhraseFolderLocator)?
@@ -317,8 +323,8 @@ final class InputController: ObservableObject {
             .compactMap { $0.stringValue.flatMap(InputLanguage.init(rawValue:)) }
     }
 
-    func now(_ state: InputState) -> (language: InputLanguage, method: String) {
-        InputRules.now(state, saved: savedState, hantReady: availability.hantReady)
+    func now(_ state: InputState) -> (language: InputLanguage, method: String, mixed: Bool) {
+        InputRules.now(state, saved: savedState, hantReady: availability.hantReady, mixedReady: mixedReady)
     }
 
     // MARK: Reading

@@ -55,6 +55,25 @@ set_tests_properties(zhiyi_bridge_control_test PROPERTIES
     TIMEOUT 900
     SKIP_RETURN_CODE 77)
 
+# zhiyi_bridge_uni_test: 高级模型 over fakes the test answers for: 混输, the text after the caret, 改错
+# with its window, 记忆, the speed test, the exit sequence and a second start.
+set_source_files_properties(zhiyi_bridge_uni_test.mm PROPERTIES
+    LANGUAGE CXX
+    COMPILE_FLAGS "-x objective-c++ -fobjc-arc")
+add_executable(zhiyi_bridge_uni_test zhiyi_bridge_uni_test.mm)
+target_link_libraries(zhiyi_bridge_uni_test PRIVATE zhiyi-bridge "-framework Foundation"
+                                                    "-framework CoreFoundation")
+target_include_directories(zhiyi_bridge_uni_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+target_compile_options(zhiyi_bridge_uni_test PRIVATE -Wall -Wextra -Werror
+                       -Wno-unused-lambda-capture -Wno-unused-parameter
+                       -Wno-missing-field-initializers)
+add_test(NAME zhiyi_bridge_uni_test COMMAND zhiyi_bridge_uni_test)
+set_tests_properties(zhiyi_bridge_uni_test PROPERTIES
+    FIXTURES_REQUIRED mac_core_data
+    ENVIRONMENT "ZHIYI_TEST_DATA_DIR=${ZHIYI_TEST_DATA_DIR}"
+    TIMEOUT 600
+    SKIP_RETURN_CODE 77)
+
 # zhiyi_bridge_skin_test: a user skin through zhiyi-skin, the control socket, the engine's loader,
 # the runtime JSON ("skin_look") and the crash guard.
 set_source_files_properties(zhiyi_bridge_skin_test.mm PROPERTIES

@@ -263,6 +263,7 @@ extension Theme {
         result.dark = skin.dark
         // What is computed from other colours is computed from the opaque ones.
         result.hoverFill = c["hover_background"] ?? hoverBack
+        result.skinHover = c["hover_background"]
         result.dividerFill = c["divider"] ?? preeditDivider
         // Text colours with alpha lie on what is under them.
         if let color = c["preedit_separator"] { result.preeditSeparator = color.flattened(on: background) }

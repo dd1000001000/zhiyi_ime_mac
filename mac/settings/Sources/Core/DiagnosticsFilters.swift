@@ -51,6 +51,9 @@ enum DiagnosticsFilters {
         // The changes AI made (server/src/mcp_service.cc, Windows 1.9.3).
         "cannot read the package's settings",
         "ai_changes.json cannot be read; the record starts again",
+        // The notes of the advanced model (server/src/memory_store.cc).
+        "notes.json is damaged; kept as another file",
+        "notes.json is damaged and cannot be renamed",
     ]
 
     /// A system's error text ("Permission denied (13)").
@@ -101,6 +104,9 @@ enum DiagnosticsFilters {
         if message.hasPrefix("settings_catalog.json: ") { return "settings_catalog.json: (details left out)" }
         if fullMatch("ai_changes\\.json: [0-9]{1,6} changes cannot be read", message) != nil { return message }
         if fullMatch("ai_changes\\.json cannot be written: " + errorText, message) != nil { return message }
+        // The notes: a count or the system's error, never a note.
+        if fullMatch("notes\\.json: [0-9]{1,6} entries cannot be read", message) != nil { return message }
+        if fullMatch("notes\\.json cannot be (?:read|written): " + errorText, message) != nil { return message }
         return messageLeftOut
     }
 

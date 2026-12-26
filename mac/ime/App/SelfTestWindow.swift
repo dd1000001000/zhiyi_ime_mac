@@ -130,9 +130,115 @@ enum SelfTestWindow {
         check(changes.count == 7, "a stopped observer says nothing")
 
         checkMenuBar(check)
+        checkCorrection(check)
 
         print(failures == 0 ? "selftest-window: PASSED" : "selftest-window: FAILED (\(failures))")
         return failures == 0 ? 0 : 1
+    }
+
+    /// The window of 改错, laid out and clicked without being ordered front.
+    private static func checkCorrection(_ check: (Bool, String) -> Void) {
+        final class Look {
+            var options = DisplayOptions(reduceTransparency: true, increaseContrast: false)
+            var theme = Theme()
+        }
+        let look = Look()
+        let panel = CorrectionPanel(look: { look.theme }, displayOptions: { look.options }, ordersFront: false)
+        var toggled: [Int] = []
+        var applied = 0
+        var closed = 0
+        panel.onToggle = { toggled.append($0) }
+        panel.onApply = { applied += 1 }
+        panel.onClose = { closed += 1 }
+        let labels = CorrectionLabels(apply: "Replace", cancel: "Close", copy: "Copy", skipOne: "Skip one",
+                                      skipThis: "Skip", restoreThis: "Restore", select: "Select", space: "Space")
+        var content = CorrectionContent()
+        content.shownText = "我¹在再家,²他得的书"
+        content.runs = [
+            CorrectionRun(range: NSRange(location: 0, length: 1), kind: .plain, change: -1),
+            CorrectionRun(range: NSRange(location: 1, length: 1), kind: .number, change: 0),
+            CorrectionRun(range: NSRange(location: 2, length: 1), kind: .removed, change: 0),
+            CorrectionRun(range: NSRange(location: 3, length: 1), kind: .added, change: 0),
+            CorrectionRun(range: NSRange(location: 4, length: 2), kind: .plain, change: -1),
+            CorrectionRun(range: NSRange(location: 6, length: 1), kind: .numberOff, change: 1),
+            CorrectionRun(range: NSRange(location: 7, length: 1), kind: .plain, change: -1),
+            CorrectionRun(range: NSRange(location: 8, length: 1), kind: .removed, change: 1),
+            CorrectionRun(range: NSRange(location: 9, length: 1), kind: .added, change: 1),
+            CorrectionRun(range: NSRange(location: 10, length: 1), kind: .plain, change: -1),
+        ]
+        content.changesOn = [true, false]
+        content.canApply = true
+        content.labels = labels
+        content.correctedText = "我再家,他得书"
+        let area = NSScreen.main?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1024, height: 768)
+        let text = CGRect(x: area.midX.rounded(), y: area.midY.rounded(), width: 100, height: 18)
+        panel.open(at: text, windowLevel: 0)
+        panel.show(content)
+        check(!panel.canTakeFocus, "correction: the window never takes the focus")
+        check(panel.frame.maxY == text.minY - CorrectionLayout.textGap && panel.frame.minX == text.minX,
+              "correction: it is below its text")
+        let view = panel.view
+        func middle(_ hit: CorrectionPanelView.Hit) -> CGPoint? {
+            view.rect(of: hit).map { CGPoint(x: $0.midX, y: $0.midY) }
+        }
+        for hit: CorrectionPanelView.Hit in [.change(0), .change(1), .button(.apply), .button(.cancel)] {
+            check(middle(hit).flatMap { view.hit(at: $0) } == hit, "correction: \(hit) is found where it is drawn")
+        }
+        check(view.hit(at: CGPoint(x: 1, y: 1)) == nil, "correction: nothing at the edge")
+        let elements = (view.accessibilityChildren() ?? []).compactMap { $0 as? NSAccessibilityElement }
+        check(elements.contains { $0.accessibilityLabel() == "1: 在 → 再" && $0.accessibilityRole() == .checkBox },
+              "correction: a change has its words for a screen reader")
+        for element in elements where [.button, .checkBox].contains(element.accessibilityRole()) {
+            _ = element.accessibilityPerformPress()
+        }
+        check(toggled == [0, 1] && applied == 1 && closed == 1, "correction: every control does its own work")
+
+        // Every look draws: light, dark, glass, more contrast.
+        content.current = 0
+        func picture() -> Data? {
+            guard let image = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
+            view.cacheDisplay(in: view.bounds, to: image)
+            return image.tiffRepresentation
+        }
+        panel.show(content)
+        let light = picture()
+        look.theme.background = RGBColor(red: 30, green: 30, blue: 30)
+        look.theme.text = RGBColor(red: 240, green: 240, blue: 240)
+        panel.show(content)
+        let dark = picture()
+        look.options.increaseContrast = true
+        panel.show(content)
+        let contrast = picture()
+        check(light != nil && dark != nil && light != dark && dark != contrast, "correction: light, dark and high contrast")
+
+        // A long text is scrolled, and the present change is brought into sight.
+        let line = String(repeating: "很长的一行字", count: 400)
+        let length = line.utf16.count
+        content.shownText = line + "¹在再"
+        content.runs = [
+            CorrectionRun(range: NSRange(location: 0, length: length), kind: .plain, change: -1),
+            CorrectionRun(range: NSRange(location: length, length: 1), kind: .number, change: 0),
+            CorrectionRun(range: NSRange(location: length + 1, length: 1), kind: .removed, change: 0),
+            CorrectionRun(range: NSRange(location: length + 2, length: 1), kind: .added, change: 0),
+        ]
+        content.changesOn = [true]
+        panel.open(at: text, windowLevel: 0)
+        panel.show(content)
+        check(panel.frame.height <= area.height * CorrectionLayout.maxHeightShare + 1 && area.contains(panel.frame),
+              "correction: a long text stays inside the screen")
+        check(view.scroll == 0, "correction: another text begins at its top")
+        content.revealCurrent = true
+        panel.show(content)
+        check(view.scroll > 0 && middle(.change(0)).flatMap { view.hit(at: $0) } == .change(0),
+              "correction: the present change is scrolled into sight")
+        view.scrollText(by: -100_000)
+        check(view.scroll == 0, "correction: scrolling ends at the top")
+        panel.hide()
+        check(!panel.isVisible && view.shown.shownText.isEmpty, "correction: a hidden window keeps no text")
+
+        let lined = SystemMenuBarItem.linedImage("英")
+        check(lined.isTemplate && lined.size.width > 0 && lined.accessibilityDescription == "英",
+              "menu bar: the character with a line is a template picture")
     }
 
     /// The parts of the menu bar button that need no status item.

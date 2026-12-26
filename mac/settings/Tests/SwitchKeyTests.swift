@@ -17,7 +17,7 @@ private func object(_ members: [String: String]) -> JSONValue {
 /// A document as the input method reports it.
 private func reported(shortcuts: [String: String] = [:], taps: [String: String] = [:]) -> JSONValue {
     var keys = ["activate_ime": "disabled", "ascii_toggle": "disabled", "english_style": "Ctrl+;",
-                "punct_toggle": "Ctrl+.", "shape_toggle": "Shift+Space", "voice_input": "disabled"]
+                "punct_toggle": "Ctrl+.", "shape_toggle": "Shift+Space", "voice_input": "disabled", "correct": "Ctrl+Alt+G"]
     keys.merge(shortcuts) { _, new in new }
     var switchKey = ["Shift_L": "code", "Shift_R": "code", "Control_L": "noop", "Control_R": "noop", "Caps_Lock": "clear"]
     switchKey.merge(taps) { _, new in new }
@@ -28,7 +28,7 @@ private func keys(shortcuts: [String: String] = [:], taps: [String: String] = [:
     SwitchKeys(document: reported(shortcuts: shortcuts, taps: taps))
 }
 
-private let defaultChoices: [KeyChoice] = [.tap(.shift, .either), combo("Ctrl+;"), combo("Ctrl+."), combo("Shift+Space"), .none]
+private let defaultChoices: [KeyChoice] = [.tap(.shift, .either), combo("Ctrl+;"), combo("Ctrl+."), combo("Shift+Space"), .none, combo("Ctrl+Alt+G")]
 
 @MainActor
 func registerSwitchKeyTests() {
@@ -126,7 +126,7 @@ func registerSwitchKeyTests() {
         let patch = SwitchKeys.completing(MergePatch.diff(from: document, to: written)!, from: written)
         TestKit.expectEqual(patch, .object([
             "shortcuts": object(["ascii_toggle": "disabled", "english_style": "Ctrl+;", "punct_toggle": "Ctrl+,",
-                                 "shape_toggle": "Shift+Space", "voice_input": "disabled"]),
+                                 "shape_toggle": "Shift+Space", "voice_input": "disabled", "correct": "Ctrl+Alt+G"]),
             "ascii_composer": .object(["switch_key": object(["Shift_L": "code", "Shift_R": "code", "Control_L": "noop",
                                                              "Control_R": "noop"])]),
         ]), "the voice key as it is reported, not Caps Lock, not activate_ime")
@@ -135,7 +135,7 @@ func registerSwitchKeyTests() {
         // A document without switch_key gets it whole: one member alone would silence the others.
         let bare = SwitchKeys(document: .object([:])).setting(.punctuation, to: .tap(.control, .either))
         TestKit.expectEqual(SwitchKeys(document: bare.writing(to: .object([:]))).choices,
-                            [.tap(.shift, .either), combo("Ctrl+;"), .tap(.control, .either), combo("Shift+Space"), .none])
+                            [.tap(.shift, .either), combo("Ctrl+;"), .tap(.control, .either), combo("Shift+Space"), .none, combo("Ctrl+Alt+G")])
     }
 
     TestKit.test("switch keys: the voice key's box takes all its keys with it") {
@@ -398,6 +398,29 @@ func registerSwitchKeyTests() {
         TestKit.expectEqual(KeyRecording.virtualKeys[KeyRecording.escapeKeyCode], nil)
         TestKit.expectEqual(table[KeyRecording.escapeKeyCode], 0x1B)
         TestKit.expectEqual(Set(KeyRecording.virtualKeys.values).count, 26 + 10 + 11 + 11 + 1, "letters, digits, punctuation, F1-F11, Space")
+    }
+
+    TestKit.test("switch keys: 改错 has combinations only, and gives way to the others") {
+        func with(_ on: Bool, _ shortcuts: [String: String] = [:]) -> SwitchKeys {
+            SwitchKeys(document: reported(shortcuts: shortcuts).setting(AdvancedKeys.enable.path, to: .bool(on))
+                .setting(AdvancedKeys.correct.path, to: .bool(true)))
+        }
+        TestKit.expectEqual(with(true).refusal(.correct, .tap(.control, .either)), .needsCombination)
+        TestKit.expectEqual(with(true).refusal(.correct, combo("Ctrl+;")), .takenBy(.inputStyle))
+        TestKit.expectEqual(with(true).refusal(.correct, combo("Ctrl+V")), .notASwitchKey)
+        TestKit.expectEqual(with(true).setting(.correct, to: combo("Ctrl+Alt+K")).shortcuts[.correct], "Ctrl+Alt+K")
+        // While it works its key is its own; while it is off, any switch may take the key.
+        TestKit.expectEqual(with(true).refusal(.punctuation, combo("Ctrl+Alt+G")), .takenBy(.correct))
+        TestKit.expectEqual(with(false).refusal(.punctuation, combo("Ctrl+Alt+G")), nil)
+        let taken = with(false).setting(.punctuation, to: combo("Ctrl+Alt+G"))
+        TestKit.expectEqual([taken.choice(.punctuation), taken.choice(.correct)], [combo("Ctrl+Alt+G"), .none])
+        TestKit.expectEqual(with(true, ["activate_ime": "Ctrl+Alt+G"]).givingWay().choice(.correct), .none)
+        // Its own restore; the Keys page's leaves it.
+        let own = with(true, ["correct": "Ctrl+Alt+K"])
+        TestKit.expectEqual(own.restoringDefaults(slots: [.correct]).keys.choice(.correct), combo("Ctrl+Alt+G"))
+        TestKit.expectEqual(own.restoringDefaults(slots: SwitchSlot.keysPage).keys.choice(.correct), combo("Ctrl+Alt+K"))
+        TestKit.expectEqual(with(true, ["correct": "disabled", "punct_toggle": "Ctrl+Alt+G"])
+            .restoringDefaults(slots: [.correct]).keys.choice(.correct), .none, "the default key is taken")
     }
 
     TestKit.test("switch keys: notes for the shortcuts macOS and its programs use, none for the defaults") {

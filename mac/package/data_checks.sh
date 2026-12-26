@@ -12,6 +12,56 @@
 ZY_OPENCC_TABLES="STPhrases.txt STCharacters.txt TSPhrases.txt TSCharacters.txt TWVariants.txt HKVariants.txt"
 ZY_HANT_COPIED="zhuyin_layouts.json ui.zh-TW.json"
 
+# What mixed typing reads (engine mixed_keys.cc, word_counts.cc): how often an English word is written
+# inside Chinese text, and the Chinese words a sentence is cut into. In every app.
+ZY_WORD_COUNTS="mixed_english.tsv words.zh-Hans.tsv words.zh-Hant.tsv"
+
+# Prints what is wrong with ZY_WORD_COUNTS in DATA (the data folder of an app built from ROOT), one a
+# line, and returns 1; silent and 0 when each is there, is the one of ROOT/data and can be read. The
+# engine drops a list it cannot read without a word: every line is "word<TAB>count", and words.*.tsv
+# have "#total<TAB>number" and their words in the order of their bytes, each once.
+zy_word_counts_wrong() { # python root data
+    # shellcheck disable=SC2086 # (names without spaces)
+    "$1" -I - "$2" "$3" $ZY_WORD_COUNTS <<'PY'
+import os, sys
+root, data = sys.argv[1:3]
+
+def wrong(name):
+    path = os.path.join(data, name)
+    if not os.path.isfile(path) or os.path.islink(path):
+        return "is missing"
+    with open(path, "rb") as f:
+        content = f.read()
+    with open(os.path.join(root, "data", name), "rb") as f:
+        if f.read() != content:
+            return "is not the one of the sources"
+    total, before, words = 0, b"", 0
+    chinese = name.startswith("words.")
+    for number, line in enumerate(content.split(b"\n"), 1):
+        if line.startswith(b"#total\t"):
+            total = int(line[7:]) if line[7:].isdigit() else 0
+        if not line or line.startswith(b"#"):
+            continue
+        word, tab, count = line.partition(b"\t")
+        if not word or not tab or not count.isdigit():
+            return f"line {number} is not a word and a count"
+        if chinese and word <= before:
+            return f"line {number} is out of order"
+        before = word
+        words += 1
+    if not words:
+        return "has no words"
+    if chinese and total < 1:
+        return "has no #total"
+    return None
+
+problems = [f"{name} {said}" for name in sys.argv[3:] if (said := wrong(name))]
+for line in problems:
+    print(line)
+sys.exit(1 if problems else 0)
+PY
+}
+
 # Prints what the Traditional data needs and SOURCES (the shape tables' sources, --table-sources)
 # or ROOT/data lacks, one path a line; nothing when all is there. Fails when it cannot tell.
 zy_hant_missing() { # python root sources

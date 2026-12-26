@@ -32,10 +32,23 @@ enum PackSubject: Hashable, Sendable {
 /// Windows 1.8.2).
 enum PackImportPlace: String, Sendable {
     case glossary, translator, voice, learning
+    /// 高级模型: imported by its own controller (AdvancedLogic.swift).
+    case uni
 
     /// Whether a package of `kind` is imported here.
     func takes(_ kind: PackImportPlace) -> Bool {
         self == kind || (self == .learning && (kind == .glossary || kind == .translator))
+    }
+}
+
+extension PackageKind {
+    var place: PackImportPlace {
+        switch self {
+        case .glossary: return .glossary
+        case .translator: return .translator
+        case .voice: return .voice
+        case .uni: return .uni
+        }
     }
 }
 
@@ -232,6 +245,9 @@ final class PackController: ObservableObject {
     /// The data folder `refresh` last read (the preview reads the pack in it); nil while not ready.
     @Published private(set) var dataFolder: URL?
 
+    /// The files of 高级模型 are being changed (AdvancedController sets it).
+    @Published var otherBusy = false
+
     var events: (@MainActor (PackEvent) -> Void)?
     var downloader: PackDownloader
     let application: PackApplication
@@ -274,7 +290,7 @@ final class PackController: ObservableObject {
     /// asks the server (`checkPacks`, `checkModel`: they are not even given the folder), so a move
     /// does not wait for one, as on Windows.
     var isBusy: Bool {
-        seeding != nil || !importing.isEmpty || tasks.keys.contains { !onlyChecking.contains($0) }
+        otherBusy || seeding != nil || !importing.isEmpty || tasks.keys.contains { !onlyChecking.contains($0) }
     }
 
     func row(_ id: String) -> PackRow? { rows.first { $0.id == id } }
@@ -397,7 +413,7 @@ final class PackController: ObservableObject {
         }
     }
 
-    private func folder() async throws -> URL {
+    func folder() async throws -> URL {
         let url: URL
         do { url = try await locator.dataFolder() }
         catch PhraseError.moving { throw PackError.moving }
@@ -406,7 +422,7 @@ final class PackController: ObservableObject {
     }
 
     /// Throws when the data folder is no longer `used`.
-    private func sameFolder(_ used: URL) -> @Sendable () async throws -> Void {
+    func sameFolder(_ used: URL) -> @Sendable () async throws -> Void {
         let locator = self.locator
         let path = used.standardizedFileURL.path
         return {
@@ -441,6 +457,7 @@ final class PackController: ObservableObject {
         case let .stateUnreadable(path): return .key("mac.packs.state_unreadable", args: [path])
         case .unreadable: return .key("offline.unreadable")
         case .ambiguous: return .key("mac.packs.pick_manifest")
+        case .otherSystem: return .key("mac.packs.not_for_mac")
         }
     }
 
@@ -942,6 +959,7 @@ final class PackController: ObservableObject {
         case .glossary: return true
         case .translator: return isIdle(.translator)
         case .voice: return VoiceModelKind.allCases.allSatisfy { isIdle(.voice($0)) }
+        case .uni: return false
         // A language pack can always be imported; the translator says it is busy when it is.
         case .learning: return !importing.contains(.glossary) && !importing.contains(.translator)
         }
@@ -971,7 +989,13 @@ final class PackController: ObservableObject {
         case .glossary, .learning: return .key("offline.place_glossary")
         case .translator: return .key("offline.place_translator_web", named: ["0": .key("nav.learning")])
         case .voice: return .key("offline.place_voice_web", named: ["0": .key("nav.voice")])
+        case .uni: return .key("offline.place_uni_web", named: ["0": .key("nav.playground")])
         }
+    }
+
+    /// The package in `package` is imported in another place than `place`.
+    static func wrongKind(_ found: PackImportPlace) -> LocalText {
+        .key("offline.wrong_kind", named: ["0": .key("offline.kind_" + found.rawValue), "1": place(of: found)])
     }
 
     private func runImport(_ url: URL, from place: PackImportPlace) async {
@@ -983,19 +1007,13 @@ final class PackController: ObservableObject {
             return say(.key("offline.unreadable"))
         } catch PackError.ambiguous {
             return say(.key("mac.packs.pick_manifest"))
+        } catch PackError.otherSystem {
+            return say(.key("mac.packs.not_for_mac"))
         } catch {
             return say(.key("offline.invalid"))
         }
-        let found: PackImportPlace
-        switch package.kind {
-        case .glossary: found = .glossary
-        case .translator: found = .translator
-        case .voice: found = .voice
-        }
-        guard place.takes(found) else {
-            return say(.key("offline.wrong_kind", named: ["0": .key("offline.kind_" + found.rawValue),
-                                                          "1": Self.place(of: found)]))
-        }
+        let found = package.kind.place
+        guard place.takes(found) else { return say(Self.wrongKind(found)) }
         if case .glossary = package.kind { return await importGlossaries(package) }
 
         let subject: PackSubject

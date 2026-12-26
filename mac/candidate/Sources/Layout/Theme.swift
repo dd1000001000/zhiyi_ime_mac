@@ -59,6 +59,8 @@ struct Theme: Equatable {
     var border = RGBColor(red: 200, green: 200, blue: 200)
     var prevPage = RGBColor(red: 128, green: 128, blue: 128)
     var nextPage = RGBColor(red: 128, green: 128, blue: 128)
+    /// 混输: the dotted line under a word the model is not sure of.
+    var unsure = Theme.unsureOnLight
     /// Typographic points of the candidate text (settings: 8-72).
     var fontSize = 14
     /// Typographic points of the text of the in-window preedit.
@@ -88,12 +90,23 @@ struct Theme: Equatable {
     /// In place of the computed `hoverBack` and `preeditDivider`.
     var hoverFill: RGBColor?
     var dividerFill: RGBColor?
+    /// The skin's own colour under the pointer; nil when it has none.
+    var skinHover: RGBColor?
     /// The candidates while the aux code matches nothing; nil: the comment colour.
     var greyedText: RGBColor?
     /// The aux suffix that matches nothing (kAuxErrorColor).
     var auxErrorText = RGBColor(red: 196, green: 43, blue: 28)
     /// The reranking mark's colours; nil: the ones the Mac window always had.
     var recommendation: RecommendationColors?
+
+    static let unsureOnLight = RGBColor(red: 176, green: 96, blue: 0)
+    static let unsureOnDark = RGBColor(red: 255, green: 184, blue: 77)
+
+    /// The dotted line's colour for the background (is_dark, ui/src/theme.cc).
+    private mutating func chooseUnsure() {
+        let light = Int(background.red) * 299 + Int(background.green) * 587 + Int(background.blue) * 114
+        unsure = light < 128_000 ? Theme.unsureOnDark : Theme.unsureOnLight
+    }
 
     var typeScale: TypeScale { builtIn ? .builtIn : TypeScale() }
     /// The selected row of a glass window is a veil that keeps the text colour. The built-in look
@@ -194,6 +207,8 @@ extension Theme {
         result.selectedAnnotationText = nil
         result.hoverFill = nil
         result.dividerFill = nil
+        result.skinHover = nil
+        result.unsure = palette.windowText
         result.greyedText = nil
         result.auxErrorText = palette.windowText
         result.recommendation = nil
@@ -432,6 +447,7 @@ extension Theme {
         if !style.skinApplied && (requested == "moon_light" || requested == "moon_dark") {
             t.useBuiltInLook(dark: requested == "moon_dark")
         }
+        t.chooseUnsure()
         self = t
     }
 
@@ -466,6 +482,7 @@ extension Theme {
         t.fontSize = style.fontSize
         t.preeditFontSize = style.preeditFontSize
         t.fontName = style.fontName
+        t.chooseUnsure()
         return t
     }
 }

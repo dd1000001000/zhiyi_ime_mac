@@ -5,12 +5,19 @@
 
 #import "ZYBInternal.h"
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <functional>
 #include <memory>
+#include <string>
+#include <thread>
+#include <utility>
 
 #include <cxxime/data_path.h>
 
 #include "service_world.h"
+#include "uni_queue.h"
 #include "voice_feature.h"
 
 namespace {
@@ -38,6 +45,42 @@ public:
 
 void turn() { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, true); }
 
+namespace uni = cxxime::uni;
+
+// What the made-up model writes: the words of a few inputs of 混输, the text with a few wrong words
+// put right for 改错, and for anything else what it was given.
+std::string answer_text(const uni::Prompt& prompt) {
+    std::string text = prompt.input;
+    if (prompt.tag == uni::kTagPinyin) {
+        text.erase(std::remove(text.begin(), text.end(), ' '), text.end());
+        for (const auto& [keys, words] : {std::pair("womenyonggithub", "我们用github"), std::pair("nihao", "你好"),
+                                          std::pair("jintian", "今天")}) {
+            if (text == keys) return words;
+        }
+    } else if (prompt.tag == uni::kTagCorrectHans) {
+        for (const auto& [wrong, right] : {std::pair("公圆", "公园"), std::pair("以经", "已经")}) {
+            for (std::size_t at = 0; (at = text.find(wrong, at)) != std::string::npos;) {
+                text.replace(at, std::string(wrong).size(), right);
+            }
+        }
+    }
+    return text;
+}
+
+UniQueue::Ticket write_answer(const uni::Prompt& prompt, std::function<void(uni::Written)> done) {
+    static std::atomic<UniQueue::Ticket> tickets{0};
+    uni::Written written;
+    written.status = uni::Status::kOk;
+    written.text = answer_text(prompt);
+    written.tokens = {{written.text, 0.9f}};
+    written.ended = true;
+    std::thread([written = std::move(written), done = std::move(done)] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        done(written);
+    }).detach();
+    return ++tickets;
+}
+
 bool wait_open() {
     const auto deadline = Clock::now() + std::chrono::seconds(5);
     while (!g_mic.is_open()) {
@@ -55,6 +98,25 @@ bool wait_open() {
     return [[ZYBVoiceDevices alloc]
         initWithFactory:zyb::make_voice_factory([] { return std::make_shared<Environment>(); },
                                                 g_mic.factory())];
+}
+
++ (void)prepare:(ZYBServiceConfiguration*)configuration {
+    configuration.startParamsHookForTesting = ^(zyb::StartParams* params) {
+      params->mixed_model_for_testing = {
+          [](const cxxime::Config& config) { return config.uni.enable; }, [] { return true; },
+          [](const UniQueue::Options&, UniQueue::Priority, uni::Lora, uni::Prompt prompt, int, int,
+             std::function<void(uni::Written)> done) { return write_answer(prompt, std::move(done)); },
+          [](UniQueue::Ticket) {}};
+      CorrectionModel correction;
+      correction.usable = [](const cxxime::Config& config, UniQueue::Options*) {
+          return config.uni.enable && config.uni.correct.enable;
+      };
+      correction.loaded = [] { return true; };
+      correction.write = [](const UniQueue::Options&, uni::Prompt prompt, int, int,
+                            std::function<void(uni::Written)> done) { return write_answer(prompt, std::move(done)); };
+      correction.cancel = [](UniQueue::Ticket) {};
+      params->correction_model_for_testing = std::move(correction);
+    };
 }
 
 + (void)installModels {

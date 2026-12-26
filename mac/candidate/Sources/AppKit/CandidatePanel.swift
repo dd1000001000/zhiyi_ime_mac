@@ -28,6 +28,10 @@ final class CandidatePanel: NSPanel {
     /// panel (step next / previous).
     var onExpandedPanelAction: ((ExpandedPanelAction) -> Void)?
 
+    /// 混输: a group of the sentence was clicked (its place in `CandidateMixedView.groups`). Without a
+    /// handler a click on the sentence does nothing.
+    var onMixedGroupSelected: ((Int) -> Void)?
+
     private let panelView = CandidatePanelView(frame: .zero)
     /// The content view of the window: the material behind `panelView`, made once.
     private let backdrop: PanelBackdrop
@@ -63,6 +67,9 @@ final class CandidatePanel: NSPanel {
     private var layoutScreenWidthUsed: CGFloat = 0
     private var emphasisGeneration = 0
     private var previousPreedit: PreeditInput?
+    /// 混输: the marks of changed words, and which of their timers counts.
+    private var mixedMarks = CandidateMixedMarks()
+    private var mixedMarksGeneration = 0
 
     private init() {
         backdrop = PanelBackdrop(content: panelView)
@@ -90,6 +97,7 @@ final class CandidatePanel: NSPanel {
         panelView.onPageRequested = { [weak self] direction in self?.onPageRequested?(direction) }
         panelView.onGlobalCandidateClicked = { [weak self] index in self?.onGlobalCandidateSelected?(index) }
         panelView.onExpandedPanelAction = { [weak self] action in self?.onExpandedPanelAction?(action) }
+        panelView.onMixedGroupClicked = { [weak self] group in self?.onMixedGroupSelected?(group) }
         panelView.onHoverChanged = { [weak self] index in self?.onCandidateHovered?(index) }
         // "Reduce transparency" and "Increase contrast" change the window while it shows, without a restart.
         displayObserver = DisplayOptionsObserver { [weak self] _ in self?.relayout() }
@@ -136,9 +144,12 @@ final class CandidatePanel: NSPanel {
     ///
     /// `pageCurrent` / `pageTotal` are the page numbers of the engine (1 and 1 when unknown).
     /// `expanded`: the expanded panel as the engine describes it (issue #69); nil without one.
+    /// `mixed`: the line of 混输 (`page` holds the words of its group, or nothing); while it is open
+    /// `preedit` is not drawn. `mixedTexts`: the words of its hint row.
     func update(page: CandidatePageInput, pageCurrent: Int = 1, pageTotal: Int = 1,
                 preedit: PreeditInput? = nil, letterLabels: Bool = false, auxError: Bool = false,
-                expanded: ExpandedPanelInput? = nil) {
+                expanded: ExpandedPanelInput? = nil, mixed: CandidateMixedView? = nil,
+                mixedTexts: CandidateMixedTexts = CandidateMixedTexts()) {
         // A cursor that moved inside an unchanged preedit shows in its accent colour for a moment.
         if let preedit, let previous = previousPreedit, previous.text == preedit.text,
            previous.cursor != preedit.cursor {
@@ -153,7 +164,30 @@ final class CandidatePanel: NSPanel {
         input = CandidateWindowInput(page: page, pageCurrent: pageCurrent, pageTotal: pageTotal,
                                      preedit: preedit, letterLabels: letterLabels, auxError: auxError,
                                      expanded: expanded)
+        input.mixed = markChangedWords(mixed.flatMap { $0.open ? $0 : nil })
+        input.mixedTexts = mixedTexts
         relayout()
+    }
+
+    /// The changed words are marked for a moment.
+    private func markChangedWords(_ view: CandidateMixedView?) -> CandidateMixedView? {
+        let (shown, restart) = mixedMarks.show(view)
+        guard restart else { return shown }
+        mixedMarksGeneration += 1
+        guard let shown, !shown.changed.isEmpty else { return shown }
+        let generation = mixedMarksGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(style.mixedChangedMilliseconds)) { [weak self] in
+            guard let self, self.mixedMarksGeneration == generation else { return }
+            self.mixedMarks.expire()
+            self.input.mixed?.changed = []
+            self.relayout()
+        }
+        return shown
+    }
+
+    /// Screen readers: the window's name is the sentence of 混输.
+    private func nameWindow(_ name: String?) {
+        if accessibilityLabel() != name { setAccessibilityLabel(name) }
     }
 
     private func emphasizeCursor() {
@@ -203,6 +237,8 @@ final class CandidatePanel: NSPanel {
         panelView.surface = surface
         panelView.apply(layout: layout, theme: theme, style: style, skin: drawnSkin, pictures: skinPictures)
 
+        nameWindow(layout.mixed?.sentence)
+
         let size = layout.size
         if isVisible, let caret = lastCaretRect, let origin = placementOrigin(for: caret, size: size) {
             setFrame(CGRect(origin: origin, size: size), display: true)
@@ -244,6 +280,7 @@ final class CandidatePanel: NSPanel {
         if let origin = placementOrigin(for: caretRect, size: layout.size) {
             setFrame(CGRect(origin: origin, size: layout.size), display: false)
         }
+        nameWindow(layout.mixed?.sentence)
         orderFrontRegardless()
         panelView.needsDisplay = true
         updateSkinOverlays()
@@ -263,6 +300,8 @@ final class CandidatePanel: NSPanel {
         skinOverlays.hide()
         orderOut(nil)
         memory.hidden()
+        _ = markChangedWords(nil)
+        nameWindow(nil)
     }
 
     /// Forgets above / below, for a new input context. Hiding the window does not do this: the

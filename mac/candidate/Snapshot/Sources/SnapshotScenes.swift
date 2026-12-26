@@ -90,6 +90,24 @@ enum ScenePanel: String, CaseIterable {
     case learning
 }
 
+/// 混输: the state of the line.
+enum SceneMixed: String, CaseIterable {
+    /// Letters, the caret after them.
+    case letters
+    /// Tab was pressed and the model is loading.
+    case waiting
+    /// A sentence with all its marks and a focused group.
+    case converted
+    /// The words of the focused group under the sentence.
+    case words
+    /// The caret in the letters.
+    case correcting
+    /// A sentence of several rows, the focus in one of them.
+    case long
+    /// A sentence with glyphs of fallback fonts, all of it unsure.
+    case emoji
+}
+
 extension RGBColor {
     var cgColor: CGColor { CGColor(srgbRed: CGFloat(red) / 255, green: CGFloat(green) / 255, blue: CGFloat(blue) / 255, alpha: CGFloat(alpha) / 255) }
 }
@@ -117,6 +135,8 @@ struct SnapshotScene {
     var auxError = false
     var preedit = ScenePreedit.plain
     var panel: ScenePanel?
+    /// The line of 混输 above the page; only `.words` has candidates.
+    var mixed: SceneMixed?
 
     var name: String {
         var text = "\(orientation == .vertical ? "vertical" : "horizontal")-\(theme.rawValue)-\(content.rawValue)"
@@ -124,6 +144,7 @@ struct SnapshotScene {
         if auxSuffix { text += auxError ? "-auxerror" : "-aux" }
         if preedit != .plain { text += "-" + preedit.rawValue }
         if let panel { text += "-panel-" + panel.rawValue }
+        if let mixed { text += "-mixed-" + mixed.rawValue }
         if let backdrop { text += "-glass-" + backdrop.rawValue }
         if content == .pages && pageCurrent != 1 { text += "-page\(pageCurrent)" }
         if scale != 2 { text += "-\(scale)x" }
@@ -193,7 +214,7 @@ enum SceneFactory {
     }
 
     static func build(_ scene: SnapshotScene, style: CandidateStyle, theme: Theme) -> BuiltScene {
-        let list = scene.items ?? items(for: scene.content)
+        let list = scene.items ?? (scene.mixed.map(mixedWords) ?? items(for: scene.content))
         var page = CandidatePageInput(items: list, highlighted: scene.highlighted ?? min(1, list.count - 1))
         let paged = scene.content == .pages
         page.extent = CandidateExtent(knownCount: list.count + (paged ? 10 : 0),
@@ -213,6 +234,10 @@ enum SceneFactory {
                 input.preedit = PreeditInput(text: text, cursor: text.utf8.count, hasSyllableBoundaries: true)
             }
         }
+        if let mixed = scene.mixed {
+            input.mixed = mixedView(mixed)
+            input.mixedTexts = mixedTexts
+        }
         if let panel = scene.panel { input.expanded = panelView(panel, page: list) }
         if scene.auxSuffix {
             input.preedit = PreeditInput(text: "nihao;ab", cursor: 8, focusedStart: 0, focusedEnd: 5,
@@ -226,6 +251,90 @@ enum SceneFactory {
         let layout = calculateCandidateWindowLayout(input, style: style, theme: theme,
                                                     measurer: AppKitTextMeasurer())
         return BuiltScene(scene: scene, layout: layout, theme: theme, style: style, items: list)
+    }
+
+    static let mixedTexts: CandidateMixedTexts = {
+        let url = URL(fileURLWithPath: TestKit.repositoryRoot).appendingPathComponent("data/ui.zh-CN.json")
+        guard let data = try? Data(contentsOf: url), let table = JSONValue.parse(data) else {
+            fatalError("cannot read data/ui.zh-CN.json")
+        }
+        return CandidateMixedTexts { table[$0]?.stringValue }
+    }()
+
+    static func mixedWords(_ state: SceneMixed) -> [CandidateItem] {
+        state == .words ? ["例会", "立会", "理会", "离会", "lihui"].map { CandidateItem(text: $0) } : []
+    }
+
+    static func mixedView(_ state: SceneMixed) -> CandidateMixedView {
+        var view = CandidateMixedView()
+        view.open = true
+        func span(_ part: String, _ text: String) -> CandidateMixedView.Span {
+            guard let range = text.range(of: part) else { return CandidateMixedView.Span() }
+            return CandidateMixedView.Span(range.lowerBound.utf16Offset(in: text), range.upperBound.utf16Offset(in: text))
+        }
+        switch state {
+        case .letters, .waiting:
+            view.text = "mingtian de lihui gaidao 3 dian"
+            view.caret = state == .letters ? view.text.utf16.count : 14
+            view.hint = .convert
+            if state == .waiting { view.notice = .loading }
+        case .converted, .words, .correcting:
+            view.keys = "mingtian de lihui gaidao 3 dian, fa wo slides"
+            view.text = "明天的例会改到 3 点，发我 slides"
+            view.groups = ["明天", "的", "例会", "改到", "3", "点", "，", "发", "我", "slides"].map { span($0, view.text).begin }
+            view.focus = span("例会", view.text)
+            view.focusedKeys = span("lihui", view.keys)
+            view.fixed = [span("明天", view.text)]
+            view.unsure = [span("改到", view.text), span("slides", view.text)]
+            view.changed = [span("发", view.text)]
+            view.hint = state == .converted ? .converted : state == .words ? .none : .correcting
+            if state == .correcting { view.keysCaret = view.focusedKeys.end }
+        case .long:
+            let words = ["明天", "上午的", "例会", "改到", "三点", "，", "你先", "把", " slides ", "发给", "我", "，", "我再",
+                         "看一下", " budget ", "那一页", "，", "没有", "问题", "就", "发给", "大家"]
+            let all = words + ["。"] + words
+            view.text = all.joined()
+            var at = 0
+            for word in all { view.groups.append(at); at += word.utf16.count }
+            view.keys = String(repeating: "mingtian shangwu de lihui gaidao san dian, ni xian ba slides fa gei wo ", count: 2)
+            view.focus = span("看一下", view.text)
+            view.focusedKeys = span("shangwu", view.keys)
+            view.unsure = [span(" budget ", view.text), span("没有", view.text)]
+            view.hint = .converted
+            view.notice = .notUsed
+        case .emoji:
+            view.keys = "hao kaixin"
+            view.text = "好开心😀∑㊣မြန်မာ的一天"
+            view.unsure = [CandidateMixedView.Span(0, view.text.utf16.count)]
+            view.hint = .converted
+        }
+        return view
+    }
+
+    /// The line of 混输: each state in the three themes and both layouts, glass, the
+    /// expanded panel under it, a narrow screen, other sizes and the 1x scale.
+    static func mixedScenes() -> [SnapshotScene] {
+        var scenes: [SnapshotScene] = []
+        func add(_ state: SceneMixed, _ theme: SceneTheme = .moonLight, _ orientation: CandidateOrientation = .horizontal,
+                 _ change: (inout SnapshotScene) -> Void = { _ in }) {
+            var scene = SnapshotScene(orientation: orientation, theme: theme, content: .plain)
+            scene.mixed = state
+            scene.highlighted = 0
+            change(&scene)
+            scenes.append(scene)
+        }
+        for theme in SceneTheme.allCases {
+            for state in SceneMixed.allCases { add(state, theme) }
+            add(.words, theme, .vertical)
+            add(.words, theme) { $0.panel = .open }
+        }
+        for (theme, backdrop) in [(SceneTheme.moonDark, SceneBackdrop.blue), (.moonLight, .white)] {
+            for state in [SceneMixed.converted, .correcting, .words] { add(state, theme) { $0.backdrop = backdrop } }
+        }
+        add(.long) { $0.screenWidth = 420; $0.variant = "narrow" }
+        add(.converted) { $0.scale = 1 }
+        add(.correcting) { $0.fontSize = 25 }
+        return scenes
     }
 
     /// The words of the expanded panel after the page, some long enough to take two or three cells.

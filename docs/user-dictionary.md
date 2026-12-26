@@ -9,7 +9,7 @@
 | 候选偏好 | 自学习记下的：在什么编码下选过哪个词 | `CandidatePreference` |
 | 手动候选顺序 | 某个编码下固定的候选 | `ManualCandidateOrder` |
 | 隐藏的系统词 | 不再出现的系统词 | `DisabledSystemLexicon` |
-| 自定义词表 | 导入的词库和“我的词表” | `ExtensionLexicon`、`WordListService` |
+| 自定义词表 | 导入的词库和“我的词表” | `ExtensionLexicon`、`ListedWords`、`WordListService` |
 
 macOS 的设置里能管理自定义词表，能开关自学习、清除学习记录。用户词库、手动候选顺序和隐藏系统词没有编辑界面：文件里有
 （例如从 Windows 的备份导入）就照常生效。
@@ -109,7 +109,7 @@ Big5；个别坏行单独跳过。
 
 ### 对照系统词典
 
-- 每个音节都要在系统音节表里，音节数等于字数（标点不算），总共不超过 64 个字母。系统已有的同音同字的词不重复存。
+- 每个音节都要在系统音节表里，音节数等于字数（标点不算），总共不超过 64 个字母。系统已有的同音同字的词留在词表里，但不再进候选。
 - 只有五笔编码的词库，从系统词典推出读音；多音字只取一个，设置里能看到哪些是推出来的。
 - 没有五笔编码的词，按五笔 86 的组词规则算出编码。
 - 文件里的拼音不能用、词却留下来时，预览写出个数和例子（`unused_pinyin`）。略过的行按原因计数，各留一个例子，所以
@@ -119,7 +119,7 @@ Big5；个别坏行单独跳过。
 ### 保存
 
 - `wordlists/index.json` 是目录：编号、名称、来源、格式、语言、是否启用、各项计数。`<编号>.tsv` 是词，中文每行
-  `词<TAB>音节<TAB>五笔<TAB>词频<TAB>g`（最后一列表示读音是推出来的，可以没有），英文每行 `词<TAB>分数`。“我的词表”是 `my-zh.tsv` 和 `my-en.tsv`。
+  `词<TAB>音节<TAB>五笔<TAB>词频<TAB>g`（`g` 表示读音是推出来的，可以没有）；系统词典已有这个读音时，最后再加一列 `known 读音`。1.9.2 及以前的版本会跳过只有这种读音的词。英文每行 `词<TAB>分数`。“我的词表”是 `my-zh.tsv` 和 `my-en.tsv`。
 - 中文、英文各最多 64 份。同一个文件不导入第二次。
 - 目录坏了时按现有的词表文件重建，坏的改名为 `index.json.damaged`；重建后也写不进去就报错，不做改动。
 - 停用词表后，只属于它的词不再出现，学过的也不出现；删除词表时，这些学习记录一起删掉。
@@ -134,11 +134,23 @@ Big5；个别坏行单独跳过。
 - 五笔词按编码排，排在同组的系统词之后。
 - 隐藏系统词的列表同样过滤扩展词典。
 
+## 告诉高级模型的词
+
+[高级模型](settings-guide.md#高级模型)会参考你自己的词，改错也不改它们。算你自己的词的有：
+
+- 启用的自定义词表里的词，系统词典已有的也算（`ListedWords`）；
+- 你加的、造的和学到的新词，而且系统词典里没有这个词，不管读音和编码。
+
+“我的词表”里的词都算。导入的词表里，系统词频到 `playground.uni.common_word`（默认 5000）的词是常用词，不算，否则普通句子会被带偏，改错也改不动。
+
+`Dict::is_own_word()` 判断一个候选是不是；混输用 `Dict::own_words_read_as()` 按音节取；改错用 `SessionManager::is_user_word()`，用户加的词不管系统词典里有没有。
+系统词典按文字的索引只在打开高级模型时建。
+
 ## 缓存与并发
 
 - 每种数据有自己的版本号，改变后查询页缓存和五笔快照里的旧结果不再命中。Top-N 索引只含系统词，不受影响。
 - 查询拿共享锁，修改和写文件各自排队。词典重载与会话的创建、结束互斥。退出时先停止接受新记录，再写盘。
 
 代码在 `engine/src/user_lexicon*.cc`、`candidate_preference.cc`、`manual_candidate_order.cc`、`disabled_system_lexicon.cc`、
-`word_list_*.cc`、`extension_lexicon.cc` 和 `server/src/word_list_service.cc`。测试见
+`word_list_*.cc`、`extension_lexicon.cc`、`listed_words.cc` 和 `server/src/word_list_service.cc`。测试见
 [`mac/core/tests/README.md`](../mac/core/tests/README.md) 的 `lexicon_control_test`、`text_encoding_test`、`imports_test`。

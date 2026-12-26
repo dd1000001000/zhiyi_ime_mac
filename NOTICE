@@ -19,8 +19,8 @@ Changes made for macOS (2026-12):
 - A settings program of its own (mac/settings/), talking to the input method over a local
   socket (ipc/).
 - The Laya recommendation model run by ONNX Runtime on the CPU only (engine/src/laya/).
-- Offline translation with a llama-server built from llama.cpp for Metal, which also ends when
-  the input method does (scripts/llama_server_pos/).
+- Offline translation and the advanced model with a llama-server built from llama.cpp for Metal,
+  which also ends when the input method does (scripts/llama_server_pos/).
 - Voice input with the recognition in a process of its own (mac/voice/).
 - The application, the installer package and the release scripts (mac/package/, mac/release/).
 

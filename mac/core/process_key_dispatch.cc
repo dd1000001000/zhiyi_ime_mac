@@ -10,6 +10,7 @@
 #include <zhiyi/vk_codes.h>
 
 #include <cxxime/candidate.h>
+#include <cxxime/correction_wire.h>
 #include <cxxime/experience_log.h>
 #include <cxxime/input_limits.h>
 
@@ -22,6 +23,12 @@ namespace {
 // too, so that the same answers fail on both systems.
 constexpr std::size_t kCommitFieldSize = sizeof(cxxime::IPCResponse::commit_text);
 constexpr std::size_t kPreeditFieldSize = sizeof(cxxime::IPCResponse::preedit);
+static_assert(kCommitFieldSize == kPreeditFieldSize);
+
+// A session with kClientCapabilityLongText reads a commit and a preedit of up to 1023 bytes (a line of 混输).
+std::size_t text_field_size(const ProcessKeyResult& result) {
+    return result.long_text ? sizeof(cxxime::IPCResponse::long_text) : kCommitFieldSize;
+}
 
 // Valid UTF-8 without a NUL: the check of ipc_response_builder.cc (is_valid_utf8_field), which on
 // Windows is MultiByteToWideChar with MB_ERR_INVALID_CHARS.
@@ -82,7 +89,7 @@ bool decode_presentation(const ProcessKeyResult& result, DecodedPresentation* ou
         cxxime::preedit_presentation_flag(cxxime::PreeditPresentationFlag::CompositionOnly);
     if (result.converted_prefix_bytes > result.preedit_cursor || focused_start > focused_end ||
         focused_start < result.converted_prefix_bytes || focused_end > preedit.size() ||
-        !valid_text(preedit) || preedit.size() >= kPreeditFieldSize ||
+        !valid_text(preedit) || preedit.size() >= text_field_size(result) ||
         (result.preedit_presentation_flags &
          ~(kSyllableBoundaryFlag | kLetterLabelsFlag | kAuxSuffixFlag | kAuxErrorFlag |
            kNoHighlightFlag | kCompositionOnlyFlag)) != 0) {
@@ -270,6 +277,10 @@ KeyDispatchOutput with_expanded(SessionManager& sessions, uint32_t session_id,
     if (sessions.expanded_candidate_view(session_id, &view)) {
         out.expanded = decode_expanded_view(view);
     }
+    cxxime::MixedView mixed;
+    if (out.composing && sessions.mixed_view(session_id, &mixed)) {
+        out.mixed = decode_mixed_view(mixed);
+    }
     return out;
 }
 
@@ -329,6 +340,52 @@ std::optional<cxxime::ExpandedCandidateView> decode_expanded_view(
     return out;
 }
 
+std::optional<cxxime::MixedView> decode_mixed_view(const cxxime::MixedView& view) {
+    if (!view.open || !valid_text(view.text) || !valid_text(view.keys)) return std::nullopt;
+    const auto in = [](const std::string& text, const cxxime::MixedView::Span& span) {
+        return span.begin <= span.end && is_offset(text, span.begin) && is_offset(text, span.end);
+    };
+    const auto all_in_text = [&](const std::vector<cxxime::MixedView::Span>& spans) {
+        return std::all_of(spans.begin(), spans.end(),
+                           [&](const cxxime::MixedView::Span& span) { return in(view.text, span); });
+    };
+    if ((view.caret != std::string::npos && !is_offset(view.text, view.caret)) ||
+        (view.keys_caret != std::string::npos && !is_offset(view.keys, view.keys_caret)) ||
+        !in(view.keys, view.focused_keys) || !in(view.text, view.focus) || !all_in_text(view.unsure) ||
+        !all_in_text(view.fixed) || !all_in_text(view.changed) ||
+        !std::all_of(view.groups.begin(), view.groups.end(),
+                     [&](std::size_t begin) { return is_offset(view.text, begin); })) {
+        return std::nullopt;
+    }
+    return view;
+}
+
+std::optional<std::vector<TextChange>> decode_correction_edits(const std::string& encoded,
+                                                               const std::string& text) {
+    std::vector<cxxime::TextEdit> edits;
+    std::u16string units;
+    if (!cxxime::decode_text_edits(encoded, &edits) || !platform::utf8_to_utf16_strict(text, &units)) {
+        return std::nullopt;
+    }
+    // Where each character begins, and the end.
+    std::vector<std::size_t> starts;
+    for (std::size_t at = 0; at < units.size(); ++at) {
+        if (units[at] < 0xDC00 || units[at] > 0xDFFF) starts.push_back(at);
+    }
+    starts.push_back(units.size());
+    std::vector<TextChange> changes;
+    for (const cxxime::TextEdit& edit : edits) {
+        const std::size_t end = std::size_t{edit.start} + edit.length;
+        TextChange change;
+        if (end >= starts.size() || !valid_text(edit.text)) return std::nullopt;
+        change.start = starts[edit.start];
+        change.length = starts[end] - change.start;
+        change.text = platform::utf8_to_utf16(edit.text);
+        changes.push_back(std::move(change));
+    }
+    return changes;
+}
+
 KeyDispatchOutput decode_process_key_result(const ProcessKeyResult& result, bool key_handled,
                                             bool was_composing) {
     KeyDispatchOutput out;
@@ -352,7 +409,7 @@ KeyDispatchOutput decode_process_key_result(const ProcessKeyResult& result, bool
     };
 
     if (!result.commit_text.empty()) {
-        if (!valid_text(result.commit_text) || result.commit_text.size() >= kCommitFieldSize) {
+        if (!valid_text(result.commit_text) || result.commit_text.size() >= text_field_size(result)) {
             out.status = cxxime::IPCStatus::ERR_ENGINE_PROCESS_FAILED;
             return finish();
         }
@@ -527,6 +584,12 @@ KeyDispatchOutput dispatch_set_language(SessionManager& sessions, uint32_t sessi
                                         cxxime::LanguageCommand language) {
     return with_expanded(sessions, session_id,
                          decode_process_key_result(sessions.set_language(session_id, language)));
+}
+
+cxxime::IPCStatus dispatch_set_text_after_caret(SessionManager& sessions, uint32_t session_id,
+                                                const std::string& text) {
+    return sessions.set_text_after_caret(session_id, text) ? cxxime::IPCStatus::OK
+                                                           : cxxime::IPCStatus::ERR_INVALID_SESSION;
 }
 
 StatusOutput dispatch_get_status(SessionManager& sessions, uint32_t session_id) {

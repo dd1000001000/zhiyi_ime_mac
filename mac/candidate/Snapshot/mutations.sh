@@ -87,6 +87,12 @@ panel-button-not-flipped|Sources/AppKit/CandidatePanelView.swift|s/let up = layo
 panel-thumb-stays-top|Sources/Layout/ExpandedLayout.swift|s/\(trackHeight - thumbHeight\) \* CGFloat\(first\)/(trackHeight - thumbHeight) * CGFloat(0)/
 panel-no-button|Sources/AppKit/CandidatePanelView.swift|s/chevron\.stroke\(\)/_ = chevron/
 panel-thumb-fills-track|Sources/AppKit/CandidatePanelView.swift|s/let thumb = layout\.scrollbarThumbRect/let thumb = layout.scrollbarTrackRect/
+mixed-no-pill|Sources/AppKit/CandidatePanelView.swift|s/mixed\.behind\.forEach\(draw\)/_ = mixed.behind/
+mixed-no-marks|Sources/AppKit/CandidatePanelView.swift|s/mixed\.over\.forEach\(draw\)/_ = mixed.over/
+mixed-pill-text-colour|Sources/Layout/MixedLayout.swift|s/case \.pillText: return hilitedText/case .pillText: return text/
+mixed-low-glyphs-cut|Sources/Layout/MixedLayout.swift|s/let height = rowHeight\(measurer, font: font, texts: \[.*?\]\)/let height = measurer.lineHeight(font)/
+mixed-marks-stay|Sources/AppKit/CandidatePanel.swift|s/self\.input\.mixed\?\.changed = \[\]/_ = self.input/
+mixed-window-not-named|Sources/AppKit/CandidatePanel.swift|s/if accessibilityLabel\(\) != name \{ setAccessibilityLabel\(name\) \}/_ = name/
 MUTATIONS
 
 run_one() {

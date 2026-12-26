@@ -20,6 +20,8 @@
 | `jyutping.dict.db.zip`、`yue_colloquial.txt` | 粤拼，粤语口语表 | `build_jyutping_dictionary.py` |
 | `zhuyin-tones.bin` | 注音字调表 | `build_zhuyin_tones.py` |
 | `english.words.tsv`、`english/` | 英文单词和词频，以及它的词表来源 | `build_english_dictionary.py` |
+| `mixed_english.tsv` | 英文词在中文句子里出现的次数，混输用它判断一段字母是英文还是拼音。每行“词、制表符、次数”，词是小写 | —（不要手改） |
+| `words.zh-Hans.tsv`、`words.zh-Hant.tsv` | 混输把句子分成词用的词和次数，简体、繁体各一份 | `build_word_lists.py` |
 | `uv_chars.tsv` | U 模式的笔画和拆字 | `build_uv_data.py` |
 | `symbol_catalog.json` | 符号分类清单 | 手工 |
 | `symbols.json` | `/` 符号输入和跟随候选的数据 | `generate_symbols.py` |
@@ -41,7 +43,7 @@
 | `licenses/` | 第三方许可证全文 |
 
 各来源固定的 commit 和 SHA-256 写在脚本里或 `mac/release/inputs.pins` 里；繁体、粤拼的来源下载到不提交的
-`tools-cache/hant-sources/`、`tools-cache/jyutping-sources/`。
+`tools-cache/hant-sources/`、`tools-cache/jyutping-sources/`，混输词表的下载到 `tools-cache/word-list-sources/`。
 
 ## 各词典怎么来的
 
@@ -50,8 +52,8 @@
 打包时在临时副本上：加入补充词和字母词（已有的词只在权重更高时提权）；`repair_pinyin_dictionary.py` 修正音节、给没有注音的词注音；
 去掉纯符号；保留全部单字和权重不低于 100 的词（约 146 万条）。
 
-补充词可能带来新的音节，例如“咯”的 `lo`。双拼里它和 `luo` 是同样的键，所以六个内置方案的 `expected_collisions` 都写了 `lo`。
-增减音节时，词典和这六个 `scheme.json` 要一起改，否则内置双拼编译不过。
+补充词可能带来新的音节，例如“咯”的 `lo`。多数双拼方案里它和 `luo` 是同样的键，所以 `engine/src/shuangpin_compiler.cc` 的 `ignored_set()`
+不让它进双拼，只在全拼里用。增减别的音节时，如果和已有音节同键，词典和六个内置方案的 `expected_collisions` 要一起改，否则内置双拼编译不过。
 
 字母词的每个字母是一个单独的音节，写成小写（U盘 = `u:pan`）。
 
@@ -89,6 +91,14 @@
 繁体、注音、粤拼的数据都随 app 安装，不另外下载。清单里它们是可选的，发布时用
 `verify_dictionary_bundle.py --require-hant` 确认齐全。
 
+### 混输的词表
+
+`words.*.tsv` 的词和次数来自 jieba 和 jieba-tw，补上自己拼音词库里的新词，繁体的再加粤语词；要补的词和门槛都写在脚本里。拼音词库改了以后要重新生成。
+`#total` 一行是总次数，词按 UTF-8 字节排序；没有总数或顺序不对时，引擎不用这份词表。`mixed_english.tsv` 从 FineWeb-2（cmn_Hani）、CSL、LCCC 和
+WildChat-1M 数出来，里面没有原文。
+
+少了这三个文件，混输不会报错，只是分词变差，所以打包时会检查它们（`mac/package/data_checks.sh`）。
+
 ## 数据授权
 
 - **拼音词典**和**字母词**派生自 [rime-ice](https://github.com/iDvel/rime-ice)，按 GPL-3.0-only 发布（`licenses/rime-ice-GPL-3.0.txt`）。
@@ -106,6 +116,8 @@
   [ibus-table-chinese](https://github.com/mike-fabian/ibus-table-chinese)（文件头写“Freely redistributable without restriction”，出自 chinesecj.com）；
   行列 30 来自 [rime-array](https://github.com/rime/rime-array)（GPL-3.0），以及发明人廖明德的 Array Input Method Public License
   （`licenses/Array-Input-Method-Public-License.txt`）。
+- **混输的词表**来自 [jieba](https://github.com/fxsjy/jieba)、[jieba-tw](https://github.com/APCLab/jieba-tw)（MIT，`licenses/jieba-MIT.txt`）和
+  rime-cantonese（CC BY 4.0，已修改），补了自己拼音词库里的词，整份按 GPL-3.0-only 发布。`mixed_english.tsv` 的来源和署名见 `THIRD_PARTY_NOTICES.txt`。
 - **英文词表**来自 rime-ice（GPL-3.0-only），词频来自 [wordfreq](https://github.com/rspeer/wordfreq)（数据 CC BY-SA 4.0，只在生成时使用）。
 - **`uv_chars.tsv`**：笔画来自 rime-stroke（LGPL-3.0），拆字来自 chaizi（CC BY 3.0），读音来自 pinyin-data（MIT）。
 - **`opencc/`** 是 OpenCC 1.4.2 的原文件（Apache-2.0）。
@@ -128,6 +140,7 @@
 | `build_hant_wubi.py`、`build_builtin_tables.py` | 繁体五笔和内置码表，打包时运行 |
 | `check_hant_dictionary.py`、`check_jyutping_dictionary.py` | 检查生成的词库 |
 | `generate_symbols.py`、`generate_emoji_classification.py`、`generate_symbol_ranges.py` | 符号和 emoji 数据 |
+| `generate_correction_chars.py` | 从 Unicode 17.0 数据生成改错用的字符类别 `engine/src/correction_chars.inc` |
 | `letter_units.py` | 字母词的规则，和 `engine/include/cxxime/letter_units.h` 一致 |
 
 `data/tools/dict_builder/` 是这些脚本共用的模块，写各种文件格式和五笔排序。

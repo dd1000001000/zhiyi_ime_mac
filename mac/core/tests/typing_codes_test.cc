@@ -281,6 +281,19 @@ void test_codes_inside_shuangpin() {
     CHECK(!d.now().composing);
 }
 
+// lo (咯) is for full pinyin: the keys l o are luo alone, so a sentence with 络 comes out whole.
+void test_shuangpin_lo_is_luo() {
+    Desk d(Setup{true, false});
+    CHECK_TEXT(d.first_of("whlo"), "网络");
+    CHECK_TEXT(d.first_of("whlojiuuzixy"), "网络技术咨询");
+    d.type("lo");
+    CHECK(!d.now().presentation.candidates.items.empty() && !d.lists("咯"));
+    d.escape();
+    Desk full(Setup{false, false});
+    full.type("lo");
+    CHECK(full.lists("咯"));
+}
+
 // tabumianzaixiang: 他不免在想 -> the cursor after "ta", ` and the code of 她.
 void test_one_character_is_corrected() {
     Desk d(Setup{});
@@ -565,6 +578,7 @@ int main() {
             {"codes inside full pinyin", test_codes_inside_full_pinyin},
             {"a code no character has", test_a_code_no_character_has},
             {"codes inside shuangpin", test_codes_inside_shuangpin},
+            {"shuangpin lo is luo", test_shuangpin_lo_is_luo},
             {"one character is corrected", test_one_character_is_corrected},
             {"the cursor moves by characters", test_the_cursor_moves_by_characters},
             {"Tab locks", test_tab_locks},

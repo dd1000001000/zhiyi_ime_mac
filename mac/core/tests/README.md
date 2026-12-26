@@ -41,6 +41,8 @@ Sub-folders with a README of their own:
 * [laya](laya/README.md): the parts of the context model that need no model;
 * [laya_model](laya_model/README.md): the real model;
 * [translation](translation/README.md): the offline translator;
+* [uni_model](uni_model/README.md): 高级模型 and the `llama-server` process;
+* [uni_functions](uni_functions/README.md): the functions of 高级模型 with a made-up model;
 * [corpus](corpus/README.md): the same keys typed into two builds.
 
 ## Things to know before changing a test

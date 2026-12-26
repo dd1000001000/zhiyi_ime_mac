@@ -456,6 +456,7 @@ done
 cp "$ZHIYI_LLAMA_SERVER" "$app/Helpers/llama-server"
 /usr/bin/plutil -create xml1 "$app/Info.plist"
 /usr/bin/plutil -insert CFBundleVersion -string 7 "$app/Info.plist"
+[ -z "${FAKE_TEST_BUILD:-}" ] || /usr/bin/plutil -insert ZhiyiTestBuild -bool true "$app/Info.plist"
 FAKE
 stand_in "$rel/mac/ime/Tests/headless/check.sh" <<'FAKE'
 echo "check.sh: laya smoke set passed (stand-in)"
@@ -539,6 +540,10 @@ for part in Contents/Resources/ngram/zh-Hant.ngram Contents/Resources/data/pinyi
     left_out() { FAKE_LEAVE_OUT=${1#Contents/} channel_run "c-left-$(basename "$1")" && return 1; grep -q -F -- "the app lacks $1" "$scratch/rel.log"; }
     expect "an app without $part is refused" left_out "$part"
 done
+test_build_run() { FAKE_TEST_BUILD=1 channel_run c-testbuild && return 1; grep -q -F -- "the app is marked as a test build" "$scratch/rel.log"; }
+expect "an app marked as a test build is refused" test_build_run
+asked_test_build() { ZHIYI_TEST_BUILD=1 channel_run c-asktest && ! grep -q "^ZHIYI_TEST_BUILD=" "$rel/build-mac/c-asktest/stage.env"; }
+expect "ZHIYI_TEST_BUILD in the environment does not reach the build" asked_test_build
 printf 'a made-up certificate' >"$scratch/cert.der"
 printf 'another made-up certificate' >"$scratch/odd.der"
 cert_sha=$(shasum -a 256 <"$scratch/cert.der" | cut -d' ' -f1)

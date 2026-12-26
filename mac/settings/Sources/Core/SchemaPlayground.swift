@@ -2,7 +2,8 @@
 //
 // The Playground page's keys (Windows 1.9.3, settings/web_api_playground.cc): the switch of zhiyi-mcp,
 // through which an AI app may see and change settings, and one switch per method. An AI app must not
-// reach them, so they are in no table of the shared settings catalog. See ConfigSchema.swift.
+// reach them, so they are in no table of the shared settings catalog. 高级模型's keys, on the same
+// page, are SchemaUni.swift. See ConfigSchema.swift.
 
 import Foundation
 
@@ -54,4 +55,5 @@ extension ConfigSchema {
     static let playgroundSpecs: [ConfigKeySpec] =
         [.init(McpKeys.enable.description, .bool, default: .bool(false), from: .defaultsFile)]
         + mcpMethods.map { .init($0.key.description, .bool, default: .bool($0.onByDefault), from: .defaultsFile) }
+        + uniSpecs
 }

@@ -574,8 +574,8 @@ bool has_replaceable_data(const std::string& dir) {
         if (lstat(path.c_str(), &info) != 0) continue;
         const std::string name = base_name(relative);
         if (S_ISREG(info.st_mode)) {
-            for (const wchar_t* start : {L"default.json", L"profile_stats.json", L"user_", L"learning_", L"words_",
-                                         L"disabled_", L"candidate_order_"}) {
+            for (const wchar_t* start : {L"default.json", L"notes.json", L"profile_stats.json", L"user_",
+                                         L"learning_", L"words_", L"disabled_", L"candidate_order_"}) {
                 if (cxxime::ascii_starts_with(name, start)) return true;
             }
             continue;

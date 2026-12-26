@@ -35,6 +35,8 @@ enum class ControlMessageType : std::uint16_t {
     kWordListResult = 13,
     kMcpRequest = 14,
     kMcpResult = 15,
+    kMemoryRequest = 16,
+    kMemoryResult = 17,
 #ifndef _WIN32
     // Numbers from 100 on are the Mac's own: those below are the Windows program's, which adds to
     // them. The settings program has the same numbers (mac/settings/Sources/Core/ControlWire.swift).
@@ -49,6 +51,10 @@ enum class ControlMessageType : std::uint16_t {
     // settings program does this on the files itself).
     kPluginRequest = 102,
     kPluginResult = 103,
+    // 高级模型 in the macOS input method: whether its server runs, ending it, and the speed test (JSON
+    // both ways; mac/bridge/ZYBUni.mm). The Windows settings program does this itself.
+    kUniRequest = 104,
+    kUniResult = 105,
 #endif
 };
 

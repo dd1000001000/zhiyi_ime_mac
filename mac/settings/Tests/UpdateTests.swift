@@ -319,8 +319,12 @@ func registerUpdateTests() {
                        "a developer build asks for no update")
         TestKit.expect(script.contains(#"@NAME@|${product}Settings|"#), "CFBundleName is <product>Settings")
         TestKit.expect(readText(root + "/mac/package/build_app.sh").contains(#"@NAME@|${PRODUCT_NAME}Settings|"#))
-        TestKit.expect(readText(root + "/mac/package/make_pkg.sh").contains(#"OUT_PKG="$OUT_DIR/$PRODUCT_NAME-v$VERSION.pkg""#),
+        // Only a test build, which has no llama-server, gets another name (-test).
+        let packer = readText(root + "/mac/package/make_pkg.sh").split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        TestKit.expect(packer.contains(#"OUT_PKG="$OUT_DIR/$PRODUCT_NAME-v$VERSION$test_suffix.pkg""#),
                        "the package has another name than the manifest may list")
+        TestKit.expectEqual(packer.filter { $0.contains("test_suffix=") },
+                            ["test_suffix=", #"[ "$CHANNEL" != release ] || test_suffix=-test"#])
         TestKit.expectEqual(UpdateRelease.fileName(product: "P", version: "1.2.3"), "P-v1.2.3.pkg")
         // Never Windows' manifest.
         TestKit.expectEqual(SignedUpdateFeed.manifestPath, "mac/latest-mac.json")

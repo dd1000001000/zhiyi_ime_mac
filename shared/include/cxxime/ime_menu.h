@@ -54,6 +54,7 @@ enum class ImeMenuCommand : uint32_t {
     kCangjie3 = 23,
     kQuick3 = 24,
     kArray30 = 25,
+    kMixedTyping = 26,  // 混输 (kMixed is an old Wubi + pinyin mode)
 };
 
 struct ImeMenuItem {
@@ -68,6 +69,7 @@ inline constexpr ImeMenuItem kImeMenuItems[] = {
     {ImeMenuCommand::kChinese, L"中文", L"Chinese", false},
     {ImeMenuCommand::kEnglish, L"英文", L"English", false},
     {ImeMenuCommand::kTraditional, L"繁體中文", L"Traditional Chinese", false},
+    {ImeMenuCommand::kMixedTyping, L"混输", L"Mixed", false},
     {ImeMenuCommand::kPinyin, L"全拼", L"Full pinyin", true},
     {ImeMenuCommand::kWubi, L"五笔", L"Wubi", false},
     {ImeMenuCommand::kShuangpin, L"双拼", L"Shuangpin", false},
@@ -88,9 +90,10 @@ inline constexpr ImeMenuItem kImeMenuItems[] = {
     {ImeMenuCommand::kExit, L"退出", L"Exit", true},
 };
 
-// The language the status shows: kChinese, kEnglish or kTraditional.
+// The language the status shows: kChinese, kEnglish, kTraditional or kMixedTyping.
 inline ImeMenuCommand ime_status_language(const ImeStatus& status) {
     if (!status.chinese_mode()) return ImeMenuCommand::kEnglish;
+    if (status.mixed_typing()) return ImeMenuCommand::kMixedTyping;
     return status.traditional() ? ImeMenuCommand::kTraditional : ImeMenuCommand::kChinese;
 }
 
@@ -157,7 +160,8 @@ inline bool ime_menu_command_checked(ImeMenuCommand command, const ImeStatus& st
     switch (command) {
     case ImeMenuCommand::kChinese:
     case ImeMenuCommand::kEnglish:
-    case ImeMenuCommand::kTraditional: return ime_status_language(status) == command;
+    case ImeMenuCommand::kTraditional:
+    case ImeMenuCommand::kMixedTyping: return ime_status_language(status) == command;
     case ImeMenuCommand::kPinyin: return pinyin && status.pinyin_style() == PinyinStyle::kFull;
     case ImeMenuCommand::kZhuyin: return status.zhuyin();
     case ImeMenuCommand::kJyutping: return status.jyutping();
@@ -181,13 +185,22 @@ inline bool ime_menu_command_checked(ImeMenuCommand command, const ImeStatus& st
 
 // The tooltip of the indicator: every state at a glance, e.g. "中文 · 全拼 · 半角 · 中文标点"
 // or "中文 · 双拼（小鹤） · ...". In Traditional (issue #62) the Chinese words are
-// Traditional: "繁體中文 · 全拼 · 半形 · 中文標點".
+// Traditional: "繁體中文 · 全拼 · 半形 · 中文標點". 混输 names its script and the method in it:
+// "混输（简） · 全拼 · ...", "混输（英） · 半角 · 英文标点".
 inline std::wstring ime_status_summary(const ImeStatus& status, bool chinese,
                                        std::wstring_view imported_name = {}) {
     const bool hant = chinese && status.chinese_mode() && status.traditional();
     std::wstring text;
     if (status.caps_lock()) {
         text = chinese ? L"大写锁定" : L"Caps Lock";
+    } else if (status.mixed_typing()) {
+        if (status.mixed_english()) {
+            text = chinese ? L"混输（英）" : L"Mixed (English)";
+        } else if (status.traditional()) {
+            text = chinese ? L"混輸（繁）" : L"Mixed (Traditional)";
+        } else {
+            text = chinese ? L"混输（简）" : L"Mixed (Simplified)";
+        }
     } else if (status.chinese_mode()) {
         if (status.traditional()) {
             text = chinese ? L"繁體中文" : L"Traditional Chinese";
@@ -199,7 +212,9 @@ inline std::wstring ime_status_summary(const ImeStatus& status, bool chinese,
                                       : (chinese ? L"英文（逐字母）" : L"English (letters)");
     }
     text += L" · ";
-    if (status.input_mode == InputMode::WUBI) {
+    if (status.mixed_english()) {
+        // No method: its letters are English.
+    } else if (status.input_mode == InputMode::WUBI) {
         // The table's own name (issue #76 S11); an imported one: 碼表 / 码表.
         static constexpr const wchar_t* kTables[][3] = {{L"五笔", L"五筆", L"Wubi"},
                                                         {L"倉頡五代", L"倉頡五代", L"Cangjie 5"},
@@ -220,7 +235,7 @@ inline std::wstring ime_status_summary(const ImeStatus& status, bool chinese,
     } else {
         text += chinese ? L"全拼" : L"Full pinyin";
     }
-    text += L" · ";
+    if (!status.mixed_english()) text += L" · ";
     if (hant) {
         text += status.full_shape() ? L"全形" : L"半形";
         text += L" · ";
@@ -245,7 +260,7 @@ inline const ImeMenuItem* find_ime_menu_item(uint32_t command_id) {
 }
 
 // Issue #62: what the menu offers. languages: kChinese / kEnglish / kTraditional in the switch
-// order; each language's ticked methods in its list order (kPinyin / kWubi / kShuangpin, in
+// order, then kMixedTyping (listed while the status has MIXED_READY); each language's ticked methods in its list order (kPinyin / kWubi / kShuangpin, in
 // Traditional kZhuyin / kJyutping and the built-in tables too, and kEnglishWords / kEnglishLetters). The defaults are the menu before 1.9.
 struct ImeMenuChoices {
     std::vector<ImeMenuCommand> languages = {ImeMenuCommand::kChinese, ImeMenuCommand::kEnglish};
@@ -277,6 +292,7 @@ inline std::vector<ImeMenuItem> ime_menu_items(const ImeMenuChoices& choices,
         traditional_shown = traditional_shown || command == ImeMenuCommand::kTraditional;
     }
     for (ImeMenuCommand command : choices.languages) {
+        if (command == ImeMenuCommand::kMixedTyping && !status.mixed_ready()) continue;
         add(command, false);  // the first group: no separator above it
         if (command == ImeMenuCommand::kChinese && traditional_shown) {
             items.back().label = L"简体中文";
@@ -284,8 +300,11 @@ inline std::vector<ImeMenuItem> ime_menu_items(const ImeMenuChoices& choices,
         }
     }
     const ImeMenuCommand language = ime_status_language(status);
+    // 混输's scripts are not in the menu (Ctrl+Space and Settings switch them).
+    static const std::vector<ImeMenuCommand> kNoMethods;
     const std::vector<ImeMenuCommand>& methods =
-        language == ImeMenuCommand::kEnglish       ? choices.english_methods
+        language == ImeMenuCommand::kMixedTyping   ? kNoMethods
+        : language == ImeMenuCommand::kEnglish     ? choices.english_methods
         : language == ImeMenuCommand::kTraditional ? choices.hant_methods
                                                    : choices.hans_methods;
     for (std::size_t i = 0; i < methods.size(); ++i) add(methods[i], i == 0);

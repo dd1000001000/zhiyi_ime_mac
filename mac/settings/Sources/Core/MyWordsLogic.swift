@@ -32,6 +32,8 @@ enum MyWordsText {
     static func status(_ line: MyWordLine) -> LocalText {
         switch line.status {
         case "added":
+            // Nothing new to type, but added: the user's own word (Dict::is_own_word).
+            if line.pinyinKnown && (line.wubiKnown || line.wubi.isEmpty) { return .key("words.status_existing") }
             // Half known: only the Wubi code (or only the reading) goes in.
             if line.pinyinKnown { return .key("words.status_added_wubi") }
             if line.wubiKnown { return .key("words.status_added_pinyin") }

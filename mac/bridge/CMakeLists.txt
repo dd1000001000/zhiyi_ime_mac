@@ -89,15 +89,11 @@ endif()
 # itself. System libraries and frameworks are not archives and are not in it: the Swift link line
 # names -lc++ and the frameworks (mac/ime/README.md).
 set(ZHIYI_BRIDGE_BUNDLE "${CMAKE_BINARY_DIR}/libzhiyi-bridge-bundle.a")
-# With ZHIYI_LAYA the engine also links the portable Laya units (zhiyi-laya-core,
-# cmake/ZhiyiLayaCore.cmake), so their archive is part of the closure. ONNX Runtime is not: the
-# engine opens it with dlopen (mac/core/tests/laya_model/README.md).
-set(ZHIYI_BRIDGE_LAYA_ARCHIVES)
-set(ZHIYI_BRIDGE_LAYA_DEPENDS)
-if(ZHIYI_LAYA)
-    set(ZHIYI_BRIDGE_LAYA_ARCHIVES "$<TARGET_FILE:zhiyi-laya-core>")
-    set(ZHIYI_BRIDGE_LAYA_DEPENDS zhiyi-laya-core)
-endif()
+# The engine also links the portable Laya units (zhiyi-laya-core, cmake/ZhiyiLayaCore.cmake), with
+# and without ZHIYI_LAYA, so their archive is part of the closure. ONNX Runtime is not: the engine
+# opens it with dlopen (mac/core/tests/laya_model/README.md).
+set(ZHIYI_BRIDGE_LAYA_ARCHIVES "$<TARGET_FILE:zhiyi-laya-core>")
+set(ZHIYI_BRIDGE_LAYA_DEPENDS zhiyi-laya-core)
 # Everything under the bridge but voice input.
 set(ZHIYI_BRIDGE_BASE_ARCHIVES
     "$<TARGET_FILE:zhiyi-bridge>"

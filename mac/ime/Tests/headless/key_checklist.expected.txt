@@ -333,14 +333,14 @@
 {"composing": false, "indicator": [], "line": "luo{space}", "marked": "", "passed": [], "text": "落"}
 {"composing": false, "indicator": [], "line": "l{space}", "marked": "", "passed": [], "text": "来"}
 {"composing": false, "config": {"engine": {"shuangpin_scheme": "microsoft_shuangpin"}}, "indicator": [], "line": "{menu:shuangpin}lo{space}", "marked": "", "passed": [], "text": "落"}
-{"composing": false, "config": {"engine": {"shuangpin_scheme": "microsoft_shuangpin"}}, "indicator": [], "line": "{menu:shuangpin}lllo{space}", "marked": "", "passed": [], "text": "来咯"}
+{"composing": false, "config": {"engine": {"shuangpin_scheme": "microsoft_shuangpin"}}, "indicator": [], "line": "{menu:shuangpin}lllo{space}", "marked": "", "passed": [], "text": "来落"}
 {"composing": false, "config": {"engine": {"shuangpin_scheme": "xiaohe_shuangpin"}}, "indicator": [], "line": "{menu:shuangpin}lo{space}", "marked": "", "passed": [], "text": "落"}
-{"composing": false, "config": {"engine": {"shuangpin_scheme": "xiaohe_shuangpin"}}, "indicator": [], "line": "{menu:shuangpin}ldlo{space}", "marked": "", "passed": [], "text": "来咯"}
+{"composing": false, "config": {"engine": {"shuangpin_scheme": "xiaohe_shuangpin"}}, "indicator": [], "line": "{menu:shuangpin}ldlo{space}", "marked": "", "passed": [], "text": "来落"}
 {"composing": false, "config": {"engine": {"shuangpin_scheme": "ziranma_shuangpin"}}, "indicator": [], "line": "{menu:shuangpin}lo{space}", "marked": "", "passed": [], "text": "落"}
-{"composing": false, "config": {"engine": {"shuangpin_scheme": "ziranma_shuangpin"}}, "indicator": [], "line": "{menu:shuangpin}lllo{space}", "marked": "", "passed": [], "text": "来咯"}
+{"composing": false, "config": {"engine": {"shuangpin_scheme": "ziranma_shuangpin"}}, "indicator": [], "line": "{menu:shuangpin}lllo{space}", "marked": "", "passed": [], "text": "来落"}
 {"composing": false, "config": {"engine": {"shuangpin_scheme": "sogou_shuangpin"}}, "indicator": [], "line": "{menu:shuangpin}lo{space}", "marked": "", "passed": [], "text": "落"}
-{"composing": false, "config": {"engine": {"shuangpin_scheme": "sogou_shuangpin"}}, "indicator": [], "line": "{menu:shuangpin}lllo{space}", "marked": "", "passed": [], "text": "来咯"}
+{"composing": false, "config": {"engine": {"shuangpin_scheme": "sogou_shuangpin"}}, "indicator": [], "line": "{menu:shuangpin}lllo{space}", "marked": "", "passed": [], "text": "来落"}
 {"composing": false, "config": {"engine": {"shuangpin_scheme": "abc_shuangpin"}}, "indicator": [], "line": "{menu:shuangpin}lo{space}", "marked": "", "passed": [], "text": "落"}
-{"composing": false, "config": {"engine": {"shuangpin_scheme": "abc_shuangpin"}}, "indicator": [], "line": "{menu:shuangpin}lllo{space}", "marked": "", "passed": [], "text": "来咯"}
+{"composing": false, "config": {"engine": {"shuangpin_scheme": "abc_shuangpin"}}, "indicator": [], "line": "{menu:shuangpin}lllo{space}", "marked": "", "passed": [], "text": "来落"}
 {"composing": false, "config": {"engine": {"shuangpin_scheme": "shoudao_shuangpin"}}, "indicator": [], "line": "{menu:shuangpin}lo{space}", "marked": "", "passed": [], "text": "落"}
-{"composing": false, "config": {"engine": {"shuangpin_scheme": "shoudao_shuangpin"}}, "indicator": [], "line": "{menu:shuangpin}lllo{space}", "marked": "", "passed": [], "text": "来咯"}
+{"composing": false, "config": {"engine": {"shuangpin_scheme": "shoudao_shuangpin"}}, "indicator": [], "line": "{menu:shuangpin}lllo{space}", "marked": "", "passed": [], "text": "来落"}

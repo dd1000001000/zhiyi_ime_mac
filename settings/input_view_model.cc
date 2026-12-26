@@ -17,13 +17,21 @@ namespace {
 
 constexpr std::uint16_t kFuzzyMask = (1u << 10) - 1;  // the ten pairs (basic::kFuzzyGroupCount)
 
+// The languages this page lists; 混输 is not one of them (its switch is on the page 高级模型).
 const std::vector<Language> kAllLanguages = {Language::kHans, Language::kEnglish, Language::kHant};
+
+constexpr char kMixedHans[] = "methods.mixed.hans";
+constexpr char kMixedEn[] = "methods.mixed.en";
+constexpr char kMixedHant[] = "methods.mixed.hant";
+constexpr char kMixedSpace[] = "methods.mixed.space";
+constexpr char kMixedExpand[] = "methods.mixed.expand_on_down";
 
 // What kind of settings a method has.
 enum class MethodKind { kNone, kPinyin, kShuangpin, kTable, kWords, kZhuyin, kJyutping };
 
 MethodKind method_kind(Language language, const std::string& method) {
     if (language == Language::kEnglish) return method == "words" ? MethodKind::kWords : MethodKind::kNone;
+    if (language == Language::kMixed) return MethodKind::kNone;
     if (method == "full") return MethodKind::kPinyin;
     if (method == "shuangpin") return MethodKind::kShuangpin;
     if (language == Language::kHant && method == "zhuyin") return MethodKind::kZhuyin;
@@ -464,6 +472,22 @@ general::SetError set_current(Config& config, Language language, const std::stri
     return general::SetError::kNone;
 }
 
+general::SetError set_mixed(MixedSettings& mixed, const std::string& path, const nlohmann::json& value) {
+    if (path == kMixedEn || path == kMixedSpace || path == kMixedExpand) {
+        if (!value.is_boolean()) return general::SetError::kWrongType;
+        (path == kMixedEn ? mixed.en : path == kMixedSpace ? mixed.space : mixed.expand_on_down) = value.get<bool>();
+        return general::SetError::kNone;
+    }
+    if (!value.is_string()) return general::SetError::kWrongType;
+    const std::string method = value.get<std::string>();
+    const bool hans = path == kMixedHans;
+    const std::vector<std::string> methods = hans ? std::vector<std::string>{"full", "shuangpin"}
+                                                  : std::vector<std::string>{"full", "zhuyin", "jyutping"};
+    if (!contains(methods, method)) return general::SetError::kBadValue;
+    (hans ? mixed.hans : mixed.hant) = method;
+    return general::SetError::kNone;
+}
+
 general::SetError set_method_path(Config& config, Language language, const std::string& method,
                                   const std::string& name, const nlohmann::json& value, const SetContext& context) {
     const Field* field = find_field(method_kind(language, method), name);
@@ -582,6 +606,11 @@ std::vector<std::string> paths(const Config& config, bool hant_ready) {
             }
         }
     }
+    out.push_back(kMixedHans);
+    out.push_back(kMixedEn);
+    if (hant_ready) out.push_back(kMixedHant);
+    out.push_back(kMixedSpace);
+    out.push_back(kMixedExpand);
     return out;
 }
 
@@ -612,6 +641,11 @@ nlohmann::json value(const Config& config, const std::string& path, bool hant_re
     if (path == "languages.zh_hant.input_style") return m.hant_input_style;
     if (path == "languages.zh_hant.variant") return m.hant_variant;
     std::string method, field;
+    if (path == kMixedHans) return m.mixed_settings.hans;
+    if (path == kMixedEn) return m.mixed_settings.en;
+    if (path == kMixedHant) return m.mixed_settings.hant;
+    if (path == kMixedSpace) return m.mixed_settings.space;
+    if (path == kMixedExpand) return m.mixed_settings.expand_on_down;
     if (split_method_path(path, &language, &method, &field)) return method_values(m, language, method)[field];
     return nullptr;
 }
@@ -619,6 +653,8 @@ nlohmann::json value(const Config& config, const std::string& path, bool hant_re
 bool enabled(const Config& config, const std::string& path) {
     Language language = Language::kHans;
     std::string method, field;
+    // As style.expand_on_down: the vertical layout has no panel.
+    if (path == kMixedExpand) return config.layout == "horizontal";
     if (!split_method_path(path, &language, &method, &field)) return true;
     const nlohmann::json values = method_values(config.input_methods, language, method);
     if (field == "fuzzy_groups") return values.value("fuzzy_pinyin", false);
@@ -667,6 +703,9 @@ general::SetError set(Config& config, const std::string& path, const nlohmann::j
     } else if (path == "languages.order" || path == "languages.cycle" ||
                split_list_path(path, &language, &ticked)) {
         error = set_list(changed, path, value, context.hant_ready);
+    } else if (path == kMixedHans || path == kMixedEn || path == kMixedHant || path == kMixedSpace || path == kMixedExpand) {
+        if (!enabled(config, path)) return general::SetError::kDisabled;
+        error = set_mixed(changed.input_methods.mixed_settings, path, value);
     } else if (split_method_path(path, &language, &method, &field)) {
         error = set_method_path(changed, language, method, field, value, context);
     } else {
@@ -681,6 +720,25 @@ general::SetError set(Config& config, const std::string& path, const nlohmann::j
     }
     config = std::move(changed);
     return general::SetError::kNone;
+}
+
+bool mixed_ticked(const Config& config) {
+    const std::vector<Language>& cycle = config.input_methods.language_cycle;
+    return std::find(cycle.begin(), cycle.end(), Language::kMixed) != cycle.end();
+}
+
+void tick_mixed(Config& config, bool on) {
+    if (mixed_ticked(config) == on) return;
+    InputMethodsConfig& m = config.input_methods;
+    if (on) {
+        m.language_cycle.push_back(Language::kMixed);  // always the last (normalize_languages)
+    } else {
+        m.language_cycle.erase(std::remove(m.language_cycle.begin(), m.language_cycle.end(), Language::kMixed),
+                               m.language_cycle.end());
+        if (m.language_cycle.empty()) m.language_cycle.push_back(Language::kHans);
+    }
+    m.in_user_file = true;
+    flat_from_input_methods(config);
 }
 
 std::string current_method(const Config& config, Language language) {
@@ -829,7 +887,7 @@ nlohmann::json scheme_patch(const Config& saved, SchemeKind kind, const std::str
     return patch;
 }
 
-nlohmann::json now_json(const Config& saved, const nlohmann::json& state, bool hant_ready) {
+nlohmann::json now_json(const Config& saved, const nlohmann::json& state, bool hant_ready, bool mixed_ready) {
     const std::vector<Language> cycle = usable_cycle(saved, hant_ready);
     Language language = cycle.front();
     std::optional<Language> stored;
@@ -842,7 +900,8 @@ nlohmann::json now_json(const Config& saved, const nlohmann::json& state, bool h
     std::string method = current_method(saved, language);
     const LanguageList& list = list_of(saved.input_methods, language);
     if (!contains(list.methods, method)) method = list.methods.front();  // as zhiyi-server types
-    return {{"language", id(language)}, {"method", method}};
+    const bool mixed = stored == Language::kMixed && mixed_ready && mixed_ticked(saved);
+    return {{"language", id(language)}, {"method", method}, {"mixed", mixed}};
 }
 
 nlohmann::json zhuyin_keyboard(const std::string& layouts_json, const std::string& layout) {

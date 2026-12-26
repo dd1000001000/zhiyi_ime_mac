@@ -88,6 +88,8 @@ struct CandidateStyle: Equatable {
     /// horizontal layout then keeps a line for the translations from the start, as Windows does
     /// (it looks at the configuration only, not at whether a translation came).
     var learningMode = false
+    /// 混输: how long a word the model changed stays marked (playground.uni.mixed.changed_ms).
+    var mixedChangedMilliseconds = 1200
 
     init() {}
 
@@ -132,6 +134,9 @@ struct CandidateStyle: Equatable {
             let chinese = learning["chinese_target"]?.stringValue ?? ""
             let english = learning["english_target"]?.stringValue ?? ""
             learningMode = !chinese.isEmpty || !english.isEmpty
+        }
+        if let value = root["playground"]?["uni"]?["mixed"]?["changed_ms"]?.int32Value {
+            mixedChangedMilliseconds = min(10_000, max(0, Int(value)))
         }
         if let name = root["theme"]?.stringValue { themeName = name }
         func flag(_ key: String) -> Bool {

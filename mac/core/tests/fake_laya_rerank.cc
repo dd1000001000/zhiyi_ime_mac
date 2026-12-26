@@ -250,7 +250,7 @@ bool LayaRerank::prepare_sentences(const Config&, const std::string&, const std:
 }
 
 bool LayaRerank::apply_english(const Config&, const std::string&, const std::string&,
-                               std::vector<EnglishWord>&, bool) {
+                               std::vector<EnglishWord>&, bool, const SecondScores&) {
     return false;
 }
 
@@ -307,7 +307,8 @@ bool LayaRerank::compute_continuation(const Config&, const ContinuationWork& wor
 void LayaRerank::set_capture(CaptureFn) {}
 
 std::vector<std::string> LayaRerank::next_words(const Config&, const std::string& context,
-                                                const std::string& lang, size_t k, bool) {
+                                                const std::string& lang, size_t k, bool,
+                                                std::vector<ProposedWord>* pool, int) {
     auto& s = fake_laya::state();
     std::function<void(const std::string&, const std::string&)> hook;
     {
@@ -320,6 +321,7 @@ std::vector<std::string> LayaRerank::next_words(const Config&, const std::string
     std::lock_guard<std::mutex> lock(s.mutex);
     ++s.counters.next_words_finished;
     std::vector<std::string> words = lang == "en" ? s.english : s.chinese;
+    if (pool) pool->clear();  // no opinion of its own: 高级联想 is tested without this fake
     if (words.size() > k) words.resize(k);
     return words;
 }

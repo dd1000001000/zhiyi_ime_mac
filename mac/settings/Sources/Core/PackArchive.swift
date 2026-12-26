@@ -17,14 +17,16 @@ enum PackageKind: Equatable, Sendable {
     case translator
     case voice(VoiceModelKind)
     case glossary
+    case uni
 
-    static let all: [PackageKind] = [.translator, .voice(.senseVoice), .voice(.qwen), .glossary]
+    static let all: [PackageKind] = [.translator, .voice(.senseVoice), .voice(.qwen), .glossary, .uni]
 
     var manifestName: String {
         switch self {
         case .translator: return "translator.json"
         case let .voice(kind): return kind.manifestName
         case .glossary: return "glossary.json"
+        case .uni: return UniManifest.fileName
         }
     }
 }
@@ -37,10 +39,12 @@ struct OfflinePackage: Sendable {
     var translator: TranslatorManifest?
     var voice: VoiceManifest?
     var glossaries: [GlossaryPackInfo] = []  // those the package holds
+    var uni: UniManifest?
 
     /// Opens a package: a .zip, a manifest file with its .sig and files beside it, or a folder with
     /// the manifest of one part. `.invalid`: not a package, a bad signature or a listed file that is
-    /// missing or of another size (a glossary package may hold some of its packs); `.unreadable`:
+    /// missing or of another size (a glossary package may hold some of its packs); `.otherSystem`: the
+    /// advanced model's package for Windows, known by its manifest's name; `.unreadable`:
     /// the chosen file cannot be read.
     static func open(_ url: URL, trust: PackTrust) throws -> OfflinePackage {
         var package = OfflinePackage(kind: .translator, location: url, isZip: false)
@@ -49,7 +53,9 @@ struct OfflinePackage: Sendable {
         if PackFiles.isDirectory(url) {
             let found = PackageKind.all.filter { PackFiles.exists(url.appendingPathComponent($0.manifestName)) }
             guard found.count <= 1 else { throw PackError.ambiguous }
-            guard let only = found.first else { throw PackError.invalid }
+            guard let only = found.first else {
+                throw PackFiles.exists(url.appendingPathComponent(UniManifest.windowsFileName)) ? PackError.otherSystem : .invalid
+            }
             kind = only
         } else {
             guard let descriptor = PackFiles.openRegular(url) else { throw PackError.unreadable }
@@ -57,13 +63,16 @@ struct OfflinePackage: Sendable {
             if url.pathExtension.lowercased() == "zip" {
                 let reader = try ZipReader(url)
                 let found = PackageKind.all.filter { reader.entry($0.manifestName) != nil }
+                if found.isEmpty, reader.entry(UniManifest.windowsFileName) != nil { throw PackError.otherSystem }
                 guard found.count == 1 else { throw PackError.invalid }  // one manifest a package
                 kind = found[0]
                 zip = reader
                 package.isZip = true
             } else {
                 let name = url.lastPathComponent.lowercased()
-                guard let named = PackageKind.all.first(where: { $0.manifestName == name }) else { throw PackError.invalid }
+                guard let named = PackageKind.all.first(where: { $0.manifestName == name }) else {
+                    throw name == UniManifest.windowsFileName ? PackError.otherSystem : .invalid
+                }
                 kind = named
                 package.location = url.deletingLastPathComponent()
             }
@@ -101,6 +110,10 @@ struct OfflinePackage: Sendable {
             guard let parsed = PackManifests.glossary(manifest) else { throw PackError.invalid }
             package.glossaries = parsed.filter { has($0.packFile) }
             if package.glossaries.isEmpty { throw PackError.invalid }
+        case .uni:
+            guard let parsed = PackManifests.uni(manifest),
+                  ([parsed.base] + parsed.loras.map(\.file) + parsed.licenses).allSatisfy(has) else { throw PackError.invalid }
+            package.uni = parsed
         }
         return package
     }

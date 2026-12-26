@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
-// What machine_translation.cc needs from the system outside Windows (macOS): llama-server as a
+// What machine_translation.cc and llama_process.cc need from the system outside Windows (macOS): llama-server as a
 // child process, and HTTP to it on 127.0.0.1. The counterparts of the Windows build's job object,
 // CreateProcessW and WinHTTP.
 #ifndef CXXIME_MACHINE_TRANSLATION_POSIX_H_
@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -53,11 +54,14 @@ public:
     // is set.
     bool start(const std::string& program, const std::vector<std::string>& arguments,
                const std::vector<std::string>& environment, const CancelSignal& cancel,
-               std::string* error);
+               std::string* error, const std::string& working_folder = {});
     bool running();   // reaps a child that has exited
     void kill_now();  // SIGKILL without waiting (cancel)
     void stop();      // SIGKILL and reap
     int pid();        // 0 when there is none
+    // The last child ended by itself with an error: not through this object, not with exit code 0
+    // and not by SIGTERM (how the settings program ends a model server before it changes files).
+    bool crashed();
 
     // Whose is the other end of our connection from 127.0.0.1:client_port to
     // 127.0.0.1:server_port? kChild: the child holds the accepted socket. kNotYet: the child
@@ -71,6 +75,8 @@ private:
 
     std::mutex mutex_;
     pid_t pid_ = 0;
+    bool killed_ = false;   // by kill_now() or stop()
+    bool crashed_ = false;
 };
 
 // A port nobody listens on now (the system picks it); 0 on failure.
@@ -90,8 +96,20 @@ public:
     std::atomic<bool> foreign{false};         // another process answered on the port
 
     // POST (or GET when body is null); the response body, or empty with *status 0 on failure.
-    // The whole exchange takes at most timeout_ms.
-    std::string request(const char* path, const std::string* body, int timeout_ms, int* status);
+    // The whole exchange takes at most timeout_ms; it ends early when *stop is set.
+    std::string request(const char* path, const std::string* body, int timeout_ms, int* status,
+                        const std::atomic<bool>* stop = nullptr);
+
+    // POST with the answer's body handed over line by line (without its line end) as it comes.
+    // Ends early when *stop is set, after timeout_ms in all, or when on_line returns false; the
+    // connection is then closed. *status is 0 when no answer began.
+    void stream(const char* path, const std::string& body, int timeout_ms, const std::atomic<bool>* stop,
+                const std::function<bool(const std::string& line)>& on_line, int* status);
+
+private:
+    // A connection the child holds the other end of, with the request sent; -1 on failure.
+    int open_and_send(const char* path, const std::string* body, std::int64_t deadline_ns,
+                      const std::atomic<bool>* stop);
 };
 
 }  // namespace posix

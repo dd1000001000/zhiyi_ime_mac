@@ -277,6 +277,11 @@ if(CXXIME_BUILD_TESTS)
         add_subdirectory(tests/translation)
     endif()
 
+    # 高级模型 and the llama-server process, against a fake one (mac/core/tests/uni_model).
+    add_subdirectory(tests/uni_model)
+    # Its functions (改错, 混输, 高级选词, 高级联想, 记忆) with a made-up model (mac/core/tests/uni_functions).
+    add_subdirectory(tests/uni_functions)
+
     # The model plugin host and what it accepts, with made-up plugins (mac/core/tests/plugins).
     add_subdirectory(tests/plugins)
     # User skins: management, pictures, loader, the shell's look, zhiyi-skin (mac/core/tests/skins).

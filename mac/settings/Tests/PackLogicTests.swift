@@ -565,6 +565,7 @@ func registerPackLogicTests() {
         let pack = bench.controller
         await pack.load()
         for place in [PackImportPlace.glossary, .translator, .voice, .learning] { TestKit.expect(pack.canImport(place), place.rawValue) }
+        TestKit.expect(!pack.canImport(.uni), "高级模型 has its own button (AdvancedController)")
         let files = voiceFiles(.qwen, size: 2000)
         bench.release.publish(voiceManifest(version: 1, files: files.map { packFile($0.0, $0.1) }), at: "voice/voice-qwen3-asr.json")
         for (name, data) in files { bench.release.server.put("voice/" + name, ServedFile(body: data, stallAfter: 50)) }

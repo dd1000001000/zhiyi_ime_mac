@@ -6,6 +6,9 @@
 //                                      llama.cpp) is not read here: llama-server is part of the
 //                                      macOS application (mac/core/tests/translation/README.md)
 //   voice.json, voice-qwen3-asr.json   voice input's two models
+//   advanced-mac.json                  高级模型: the base, a LoRA for each function, the licenses. The
+//                                      macOS application's own, with its own versions: Windows'
+//                                      advanced.json is not read
 // and the version order of the program (installer/src/installer_version.cc), for "min_app".
 // A manifest with anything unsafe or missing is refused as a whole.
 
@@ -75,6 +78,36 @@ struct VoiceManifest: Equatable, Sendable {
     var checkedFrom: PackSource? = nil
 
     var totalSize: UInt64 { files.reduce(0) { $0 &+ $1.size } }
+}
+
+/// The LoRA of one function of 高级模型 (engine/include/cxxime/uni_model.h).
+struct UniLora: Equatable, Sendable {
+    var id: String
+    var file: PackFile
+    /// What this file learned that the first of its kind had not.
+    var can: [String] = []
+}
+
+struct UniManifest: Equatable, Sendable {
+    /// In the release "advanced", beside Windows' advanced.json.
+    static let fileName = "advanced-mac.json"
+    static let windowsFileName = "advanced.json"
+
+    var version: UInt32
+    var minApp: String
+    var baseVersion: String
+    var base: PackFile
+    /// Those this program knows.
+    var loras: [UniLora]
+    var licenses: [PackFile]
+    var checkedFrom: PackSource? = nil
+
+    /// lora_id() of uni_model.h.
+    static let knownLoras = ["choice", "predict", "compose", "correct", "memory"]
+
+    func refusal(appVersion: String) -> PackError? {
+        !minApp.isEmpty && ReleaseVersion.isNewerRelease(minApp, than: appVersion) ? .needsApp(minApp) : nil
+    }
 }
 
 /// The packs there are (engine/include/cxxime/glossary.h).
@@ -235,6 +268,37 @@ enum PackManifests {
         if name.utf8.count > 32 { name = "" }
         return TranslatorManifest(version: version, name: name, minApp: oldest,
                                   prompt: members["prompt"]?.stringValue ?? "", model: model)
+    }
+
+    /// parse_uni_manifest without "runtime": llama-server is part of the application.
+    static func uni(_ data: Data) -> UniManifest? {
+        guard let members = object(data), let version = unsigned32(members["version"]), version != 0,
+              let oldest = minApp(members), let baseItem = members["base"]?.objectValue,
+              let loraItems = members["loras"]?.arrayValue, loraItems.count <= 16,
+              let licenseItems = members["licenses"]?.arrayValue, licenseItems.count <= 16 else { return nil }
+        var names: Set<String> = []
+        func read(_ item: JSONValue?, _ ending: String) -> PackFile? {
+            guard let entry = file(item), isSafeName(entry.file), entry.file.hasSuffix(ending),
+                  entry.file.utf8.count > ending.utf8.count, names.insert(entry.file.lowercased()).inserted else { return nil }
+            return entry
+        }
+        guard let base = read(members["base"], ".gguf"), let baseVersion = baseItem["version"]?.stringValue,
+              !baseVersion.isEmpty else { return nil }
+        var ids: Set<String> = []
+        var loras: [UniLora] = []
+        for item in loraItems {
+            guard let entry = read(item, ".gguf"), let id = item.objectValue?["id"]?.stringValue, !id.isEmpty,
+                  ids.insert(id).inserted, item.objectValue?["base"]?.stringValue == baseVersion else { return nil }
+            guard UniManifest.knownLoras.contains(id) else { continue }
+            let can = (item.objectValue?["can"]?.arrayValue ?? []).compactMap(\.stringValue)
+            loras.append(UniLora(id: id, file: entry, can: can))
+        }
+        var licenses: [PackFile] = []
+        for item in licenseItems {
+            guard let entry = read(item, ".txt"), entry.file.hasPrefix("LICENSE-") else { return nil }
+            licenses.append(entry)
+        }
+        return UniManifest(version: version, minApp: oldest, baseVersion: baseVersion, base: base, loras: loras, licenses: licenses)
     }
 
     /// The model's files by name, and licenses: nothing else.

@@ -58,7 +58,7 @@ unset ZHIYI_CHANNEL ZHIYI_APP_DIR ZHIYI_BUILD_DIR ZHIYI_OVERLAY ZHIYI_PRODUCT_EN
 unset ZHIYI_PRODUCT_ENV
 unset ZHIYI_SWIFT_WERROR SKIP_SELFTEST SKIP_MENU_TESTS REBUILD_DATA ZHIYI_VOICE
 unset LAYA_ORT_DIR ZHIYI_LAYA_MODEL_DIR ZHIYI_NGRAM_PATH ZHIYI_NGRAM_HANT_PATH ZHIYI_TABLE_SOURCES ZHIYI_REQUIRE_HANT
-unset ZHIYI_LLAMA_SERVER ZHIYI_LLAMA_DIR ZHIYI_GLOSSARY_DIR ZHIYI_GLOSSARY_MANIFEST
+unset ZHIYI_LLAMA_SERVER ZHIYI_LLAMA_DIR ZHIYI_GLOSSARY_DIR ZHIYI_GLOSSARY_MANIFEST ZHIYI_TEST_BUILD
 unset ZHIYI_TRANSLATOR_SERVER ZHIYI_TRANSLATOR_MODEL LAYA_SMOKE_CASES ZHIYI_PINS ZHIYI_CURL
 unset CFLAGS CXXFLAGS CPPFLAGS LDFLAGS OBJCFLAGS OBJCXXFLAGS SDKROOT DESTDIR BASH_ENV
 export LC_ALL=en_US.UTF-8
@@ -207,6 +207,7 @@ for part in Contents/Resources/laya/laya.feather.onnx Contents/Resources/ngram/z
     Contents/Helpers/ZhiyiSettings.app; do
     [ -e "$app/$part" ] || die "the app lacks $part"
 done
+! plutil -extract ZhiyiTestBuild raw "$app/Contents/Info.plist" >/dev/null 2>&1 || die "the app is marked as a test build"
 
 step "4. checks without a screen"
 # The stand-in translation server of the translator's tests (no model).

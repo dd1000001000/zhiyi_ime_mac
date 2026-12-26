@@ -1785,6 +1785,20 @@ void test_users_files_stay() {
     CHECK([done[@"last_move"][@"other"] isKindOfClass:[NSArray class]]);
 }
 
+// 高级模型 and the notes of 记忆, with those a damaged notes.json was put aside as: moved, and nothing of
+// them is left or taken for the user's.
+void test_model_and_notes_move() {
+    dm::set_test_hooks(base_hooks());
+    Folders f(dm::Mode::kCopy);
+    const char* const kNames[] = {"uni/uni.json", "uni/v1/base.gguf", "uni/download/ab/base.gguf",
+                                  "notes.json", "notes.broken.json", "notes.broken.2.json"};
+    for (const char* name : kNames) write_text(f.from + name, name);
+    CHECK(f.copy());
+    for (const char* name : kNames) CHECK(read_text(f.plan.to + name) == name);
+    const dm::Removed removed = dm::remove_data(f.from);
+    CHECK(removed.left == 0 && removed.other.empty() && !exists(f.from));
+}
+
 // Which folders are named, and what does not keep a folder: Finder's files.
 void test_remove_data() {
     dm::set_test_hooks(base_hooks());
@@ -1942,7 +1956,7 @@ void test_some_data_is_existing_data() {
     for (const char* name : {"user_wubi.tsv", "words_wubi.tsv", "disabled_pinyin.tsv", "candidate_order_wubi.tsv",
                              "learning_typo.txt", "phrases/phrases.ini", "wordlists/a.txt", "skins/red/skin.json",
                              "auxcode/mine.txt", "glossary/p.tsv", "local/plugin-data/p/notes.db",
-                             "local/voice/voice.json", "local/translator/m.gguf"}) {
+                             "local/voice/voice.json", "local/translator/m.gguf", "uni/uni.json", "notes.json"}) {
         Folders f(dm::Mode::kCopy);
         write_text(f.plan.to + name, "theirs");
         const dm::Check asked = dm::check(f.context, f.chosen, false, dm::Mode::kNone);
@@ -2085,6 +2099,7 @@ const Test kTests[] = {
     {"new_user_files_are_data", test_new_user_files_are_data},
     {"data_file_names", test_data_file_names},
     {"users_files_stay", test_users_files_stay},
+    {"model_and_notes_move", test_model_and_notes_move},
     {"remove_data", test_remove_data},
     {"links_are_not_followed", test_links_are_not_followed},
     {"undo_leaves_the_target_as_it_was", test_undo_leaves_the_target_as_it_was},

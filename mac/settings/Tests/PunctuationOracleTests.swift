@@ -147,7 +147,7 @@ func registerPunctuationOracleTests(oracle: String) {
                 .hans: one.hans ?? [], .english: one.english ?? [],
                 .hant: one.hantObject || one.hant != nil ? one.hant ?? [] : one.hans ?? [],
             ]
-            for language in InputLanguage.allCases {
+            for language in InputLanguage.withMethods {
                 let items = lists[language] ?? []
                 let langs = answer.value(at: ["langs", language.id])
                 let keys = JSONValue.array(punctEngineKeys(items)).serialized()

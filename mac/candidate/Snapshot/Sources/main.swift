@@ -30,6 +30,13 @@ MainActor.assumeIsolated {
         removeSkinFixtures()
         exit(problems.isEmpty ? 0 : 1)
     }
+    if args.contains("--mixed-window-check") {
+        // Run by a test of 混输 in a child process, as above.
+        let problems = mixedWindowProblems()
+        problems.forEach { print("mixed window: \($0)") }
+        print(problems.isEmpty ? "mixed window: ok" : "mixed window: FAILED")
+        exit(problems.isEmpty ? 0 : 1)
+    }
     var pngDir: String?
     if let i = args.firstIndex(of: "--png-dir"), i + 1 < args.count { pngDir = args[i + 1] }
     SnapshotRun.pngDirectory = pngDir
@@ -51,6 +58,7 @@ MainActor.assumeIsolated {
         // Before the test that says no application and no window exists: the glass container tests make views only.
         registerGlassSnapshotTests()
         registerSnapshotTests()
+        registerMixedSnapshotTests()
         registerSkinSnapshotTests()
         registerSkinWindowTests()
         registerGoldenTests()

@@ -36,8 +36,9 @@ enum MenuBarClick: Equatable, Sendable {
 @MainActor
 protocol MenuBarItem: AnyObject {
     var clicked: (@MainActor (MenuBarClick) -> Void)? { get set }
-    /// Puts the item in the menu bar, or changes what it shows.
-    func show(title: String, tooltip: String)
+    /// Puts the item in the menu bar, or changes what it shows. `lined`: the character has a line
+    /// beneath it (混输 with one script).
+    func show(title: String, lined: Bool, tooltip: String)
     /// Takes it out of the menu bar; an open menu of it closes.
     func hide()
     /// Takes it away for good: the process ends.
@@ -91,6 +92,7 @@ final class MenuBarIndicator {
 
     private struct Face: Equatable {
         var title: String
+        var lined = false
         var tooltip: String
     }
 
@@ -146,7 +148,7 @@ final class MenuBarIndicator {
         if next != face || needsRedraw {
             face = next
             needsRedraw = false
-            item.show(title: next.title, tooltip: next.tooltip)
+            item.show(title: next.title, lined: next.lined, tooltip: next.tooltip)
         }
         if isAsleep || isSwitchedOut {
             stopPoll()
@@ -252,7 +254,7 @@ final class MenuBarIndicator {
     }
 
     /// The icon as `CLangBarItemButton::GetIcon` picks it (caps, else English, else Traditional
-    /// 繁 or Simplified 中: issue #62), the tooltip as `GetTooltipString` words it.
+    /// 繁 or Simplified 中: issue #62; in 混输 混, or 英 or 繁 with a line beneath), the tooltip as `GetTooltipString` words it.
     private func currentFace() -> Face {
         let chinese = engine.uiLanguageIsChinese
         let name = chinese ? "知意 - " : "Zhiyi - "
@@ -261,17 +263,26 @@ final class MenuBarIndicator {
                         tooltip: name + (chinese ? "引擎未运行" : "the engine is not running"))
         }
         let title = status.capsLock ? "A" : Self.languageTitle(status)
-        return Face(title: title, tooltip: name + engine.summary())
+        let lined = !status.capsLock && status.mixedTyping && title != "混"
+        return Face(title: title, lined: lined, tooltip: name + engine.summary())
     }
 
-    /// The language as one character: 繁 (Traditional), 中 (Simplified) or 英 (English). The same
-    /// glyphs whatever the interface language, as the Windows icons.
+    /// The language as one character: 繁 (Traditional), 中 (Simplified) or 英 (English); in 混输 its
+    /// script: 混 (Simplified), 繁 or 英. The same glyphs whatever the interface language, as the
+    /// Windows icons.
     static func languageTitle(_ status: ImeStatus) -> String {
         switch status.language {
+        case .mixedTyping: return status.mixedEnglish ? "英" : status.traditional ? "繁" : "混"
         case .traditional: return "繁"
         case .english: return "英"
         default: return "中"
         }
+    }
+
+    /// The same for the word by the caret, which has no line beneath: "混·英", "混·繁".
+    static func stateText(_ status: ImeStatus) -> String {
+        let title = languageTitle(status)
+        return status.mixedTyping && title != "混" ? "混·" + title : title
     }
 
     /// Without an engine there are no states to switch: the way to the settings and out. The titles

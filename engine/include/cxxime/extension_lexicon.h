@@ -46,6 +46,7 @@ public:
 
     std::size_t size() const { return words_.size(); }
     bool empty() const { return words_.empty(); }
+    const std::vector<Word>& words() const { return words_; }
 
     // ── Pinyin, by the system dictionary's syllable ids ──
     bool has_prefix(const std::uint32_t* ids, std::size_t count) const;
@@ -73,6 +74,7 @@ public:
 
 private:
     ExtensionLexicon() = default;
+    void build_text_index();
     void build_key_index();
     bool reads_as_syllables(const std::string& key) const;
     // Whether a key reads as whole syllables: worked out once, and only when a score needs it.
@@ -92,6 +94,7 @@ private:
     bool pinyin_ = true;
     std::vector<Word> words_;  // pinyin: by syllable ids, then frequency; Wubi: by code
     std::vector<std::uint32_t> ids_;
+    std::vector<std::uint32_t> by_text_;     // indexes by text
     std::vector<std::uint32_t> by_code_;     // pinyin: indexes by code (syllables)
     std::vector<std::uint32_t> by_compact_;  // pinyin: indexes by compact code
     std::unordered_set<std::string> syllables_;  // pinyin: the system syllables

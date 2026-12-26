@@ -233,6 +233,7 @@ final class FakeBridgeSession: BridgeSession {
             if wanted == .next { wanted = ime.language == .simplified ? .english
                                      : ime.language == .english ? .traditional : .simplified }
             guard wanted != ime.language else { return unchanged() }
+            ime.mixedTyping = wanted == .mixedTyping
             ime.chineseMode = wanted != .english
             ime.traditional = wanted == .traditional
             imeStatus = ime
@@ -335,8 +336,60 @@ final class FakeBridgeSession: BridgeSession {
         record(.setVoiceAnchor(caret, clientWindowLevel))
     }
 
+    @discardableResult
+    func setTextAfterCaret(_ text: String) -> Bool {
+        record(.setTextAfterCaret(text))
+        return !(isDead || ended)
+    }
+
+    // MARK: 改错
+
+    var correctionApplyRequested: (@MainActor () -> Void)?
+    private(set) var correctionOpen = false
+    private(set) var correctionRect: CGRect?
+    /// What the window's keys answer; the rest is `.closed`, which closes it.
+    var correctionAnswers: [UInt32: CorrectionAnswer] = [:]
+    var edits: [CorrectionEdit] = []
+
+    func beginCorrection(read: CorrectionRead, text: String, textBefore: String, textRect: CGRect,
+                         clientWindowLevel: Int) {
+        record(.beginCorrection(read, text: text, before: textBefore))
+        correctionRect = textRect
+        correctionOpen = true
+    }
+
+    /// Behind the last "。" that is not the end.
+    func startOfLastSentence(in textBeforeCaret: String) -> Int {
+        let units = Array(textBeforeCaret.utf16)
+        let stop = "。".utf16.first!
+        return (units.dropLast().lastIndex(of: stop) ?? -1) + 1
+    }
+
+    func correctionKey(_ virtualKey: UInt32) -> CorrectionAnswer {
+        record(.correctionKey(virtualKey))
+        guard correctionOpen else { return .none }
+        let answer = correctionAnswers[virtualKey] ?? .closed
+        if answer == .closed || answer == .none { correctionOpen = false }
+        return answer
+    }
+
+    func correctionEdits() -> [CorrectionEdit] { edits }
+
+    func correctionWritten(_ result: CorrectionWrite) {
+        record(.correctionWritten(result))
+        if result == .done { correctionOpen = false }
+    }
+
+    @discardableResult
+    func closeCorrection() -> Bool {
+        record(.closeCorrection)
+        defer { correctionOpen = false }
+        return correctionOpen
+    }
+
     func end() {
         record(.end)
+        correctionOpen = false
         ended = true
     }
 }

@@ -52,6 +52,10 @@ enum ControlMessageType: UInt16, Sendable, CaseIterable {
     /// (ipc/include/cxxime/mcp_control.h).
     case mcpRequest = 14
     case mcpResult = 15
+    /// The user's notes of 高级模型 (记忆): one JSON request per operation
+    /// (ipc/include/cxxime/memory_control.h).
+    case memoryRequest = 16
+    case memoryResult = 17
     // Numbers from 100 on are the Mac's own; those below are the Windows program's
     // (ipc/include/cxxime/control_protocol.h).
     /// The user data folder of the input method (macOS only): query, check, move. JSON both ways
@@ -62,6 +66,10 @@ enum ControlMessageType: UInt16, Sendable, CaseIterable {
     /// plugins"; the client is PluginClient.swift).
     case pluginRequest = 102
     case pluginResult = 103
+    /// 高级模型 (macOS only): ending its server and the speed test (mac/bridge/ZYBUni.mm; the client
+    /// is UniService.swift).
+    case uniRequest = 104
+    case uniResult = 105
 }
 
 struct ControlGeneration: Equatable, Hashable, Sendable, CustomStringConvertible {

@@ -177,6 +177,9 @@ enum MarkedTextBuilder {
     /// window then either, under the same condition that the marked text shows the text. That case
     /// is a deliberate Mac difference: the Windows window shows the locked text once more.
     ///
+    /// 混输 is "composition" as well, and the window is always there while its line is open: it shows
+    /// the line, where the letters became words and the hints, with or without candidates.
+    ///
     /// Line breaks (phrases of several lines) are shown as spaces; the commit keeps them.
     ///
     /// Zhuyin forced to "composition" in the preview style is a deliberate Mac difference: the
@@ -190,7 +193,9 @@ enum MarkedTextBuilder {
         output.logicalPreedit = withoutLineBreaks(output.logicalPreedit)
         output.displayPreedit = withoutLineBreaks(output.displayPreedit)
         let items = output.page.input.items
+        let line = output.mixed.flatMap { $0.open ? $0 : nil }
         let preview = preeditType == "preview" && !output.imeStatus.zhuyin
+            && !output.imeStatus.mixedTyping && line == nil
 
         let markedText: MarkedText
         if preview, output.auxError {
@@ -218,6 +223,16 @@ enum MarkedTextBuilder {
                                                                   : placeholder()
         } else {
             markedText = marked(from: output.displayPreedit, auxError: output.auxError)
+        }
+        if let line {
+            return Presentation(
+                marked: markedText,
+                window: CandidateWindowContent(page: output.page.input,
+                                               pageCurrent: output.page.pageCurrent,
+                                               pageTotal: output.page.pageTotal,
+                                               letterLabels: output.page.letterLabels,
+                                               auxError: output.auxError,
+                                               expanded: panel(of: output), mixed: line))
         }
         // Where the application shows the typing itself, a composition-only answer has no window, nor
         // has text that is converted to its end with no candidates (locked with Tab).

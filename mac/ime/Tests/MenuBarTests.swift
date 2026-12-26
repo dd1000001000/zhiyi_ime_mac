@@ -132,18 +132,18 @@ func registerMenuBarTests() {
         T.expectEqual(bar.item.title, "英")
     }
 
-    T.test("menu bar: a left click switches the mode and leaves what is typed as it is") {
+    T.test("menu bar: a left click is the language key: the next language, what is typed is committed") {
         let bar = MenuBarRig()
         let r = bar.inputBox()
         r.startComposition("ni")
         bar.button.refresh()
         let calls = r.session.calls.count
         bar.item.clicked?(.toggle)
-        T.expectEqual(Array(r.session.calls.dropFirst(calls)), [.toggleChinese],
-                      "the Windows button's toggle_chinese and nothing else")
-        T.expectEqual(r.client.markedString, "ni")
-        T.expectEqual(r.client.insertedTexts, [])
-        T.expect(r.adapter.isComposing && r.window.isVisible)
+        T.expectEqual(Array(r.session.calls.dropFirst(calls)), [.setLanguage(.next)],
+                      "the Windows button's SET_LANGUAGE and nothing else")
+        T.expectNil(r.client.markedString)
+        T.expectEqual(r.client.insertedTexts, ["ni"])
+        T.expect(!r.adapter.isComposing && !r.window.isVisible)
         T.expectEqual(r.adapter.lastImeStatus?.chineseMode, false)
         T.expectEqual(bar.detached.count, 0)
     }
@@ -169,7 +169,7 @@ func registerMenuBarTests() {
         bar.item.clicked?(.toggle)
         T.expect(!r.adapter.isPredicting && !r.window.isVisible)
         T.expectEqual(r.session.count(of: .clearComposition), 1)
-        T.expect(r.session.has(.toggleChinese))
+        T.expect(r.session.has(.setLanguage(.next)))
     }
 
     T.test("menu bar: a left click with no input box switches through a session of its own") {
@@ -177,7 +177,7 @@ func registerMenuBarTests() {
         bar.button.refresh()
         bar.item.clicked?(.toggle)
         T.expectEqual(bar.detached.count, 1)
-        T.expectEqual(bar.detached.first?.session.calls, [.toggleChinese, .end])
+        T.expectEqual(bar.detached.first?.session.calls, [.setLanguage(.next), .end])
     }
 
     T.test("menu bar: a left click in a password field puts nothing there") {
@@ -189,7 +189,7 @@ func registerMenuBarTests() {
         bar.item.clicked?(.toggle)
         T.expectEqual(r.client.insertedTexts, [])
         T.expect(!r.adapter.isComposing && !r.window.isVisible)
-        T.expect(r.session.has(.toggleChinese))
+        T.expect(r.session.has(.setLanguage(.next)))
     }
 
     T.test("menu bar: a session the engine forgot is made again at a click") {
@@ -200,7 +200,7 @@ func registerMenuBarTests() {
         r.session.isDead = true
         bar.item.clicked?(.toggle)
         T.expectEqual(r.sessions.count, 2)
-        T.expect(r.session.has(.toggleChinese))
+        T.expect(r.session.has(.setLanguage(.next)))
     }
 
     T.test("menu bar: right or Control click opens the menu, any other click toggles") {

@@ -8,11 +8,12 @@
 //
 // Both files are records of a 32-bit little-endian length and that many bytes. Each input is
 // {"user": <user settings file>, "hant_ready": bool, "schemes": {"shuangpin": [ids], "aux": [ids]},
-//  "op": "load" | "set" | "copy" | "reset" | "now", ...}:
+//  "op": "load" | "set" | "copy" | "reset" | "now" | "tick_mixed", ...}:
 //   set:   "path", "value"                      input::set
 //   copy:  "language", "method", "from_language", "from_method"
 //   reset: "language", "method"                 input::reset with <default.json> alone
-//   now:   "state" (input_state.json)
+//   now:   "state" (input_state.json), "mixed_ready"
+//   tick_mixed: "on"
 //   zhuyin_keys: "layouts" (the text of zhuyin_layouts.json), "layout"   input::zhuyin_keyboard
 // Each output is {"ok": false} (the user file does not load) or {"ok": true, "error": "none" | ...,
 // "changed": bool, "runtime": <to_runtime_json>, "values": {path: value}, "enabled": {path: bool},
@@ -173,7 +174,10 @@ std::string answer(const std::string& defaults_path, const std::string& bytes) {
                                     defaults)
                            ? "none" : "refused";
     } else if (op == "now") {
-        out["now"] = input::now_json(config, request.value("state", nlohmann::json()), hant_ready);
+        out["now"] = input::now_json(config, request.value("state", nlohmann::json()), hant_ready,
+                                     request.value("mixed_ready", false));
+    } else if (op == "tick_mixed") {
+        input::tick_mixed(config, request.value("on", false));
     } else if (op == "zhuyin_keys") {
         out["zhuyin"] = input::zhuyin_keyboard(request.value("layouts", std::string()), request.value("layout", std::string()));
     } else if (op != "load") {

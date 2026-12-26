@@ -70,7 +70,10 @@
 #include <cxxime/user_backup_control.h>
 #include <cxxime/word_list_control.h>
 
+#include <json.hpp>
+
 #include "lexicon_control_handler.h"
+#include "memory_store.h"
 #include "phrase_service.h"
 #include "user_backup_service.h"
 #include "word_list_service.h"
@@ -2753,6 +2756,54 @@ void test_tables_are_opened_off_the_calling_thread() {
     }
 }
 
+// 记忆: notes.json goes into the archive as state/notes.json and its notes join those of the other computer. The list of
+// what 自动记忆 changed stays behind; notes that cannot be read are named instead of being left out in silence.
+void test_notes() {
+    MemoryStore& store = MemoryStore::instance();
+    const auto begin = [&store](const World& world) {
+        store.stop();
+        store.begin_new_run();
+        store.configure(*world.config());
+        store.load(world.user_dir() + "/notes.json");
+    };
+    const auto add = [&store](const char* text) {
+        std::string answer;
+        CHECK(store.handle_request(nlohmann::json{{"operation", "add"}, {"text", text}, {"global", false}}.dump(), &answer));
+        CHECK(nlohmann::json::parse(answer).value("ok", false));
+    };
+    const std::string first = "\xE6\x88\x91\xE4\xBD\x8F\xE5\x9C\xA8\xE6\x9D\xAD\xE5\xB7\x9E";  // 我住在杭州
+    const std::string path = temp_name("notes") + ".zip";
+    {
+        Rig rig;
+        begin(rig.world);
+        add(first.c_str());
+        CHECK(file_exists(rig.world.user_dir() + "/notes.json"));
+        CHECK(export_to(rig.service, path).result.succeeded);
+        bool found = false;
+        for (const ZipEntry& part : parse_zip(read_file(path))) found = found || part.name == "state/notes.json";
+        CHECK(found);
+        if (::geteuid() != 0) {  // root reads every file
+            ::chmod((rig.world.user_dir() + "/notes.json").c_str(), 0);
+            begin(rig.world);
+            const Out without = export_to(rig.service, temp_name("notes") + ".zip");
+            CHECK(!without.result.problems.empty());
+            ::chmod((rig.world.user_dir() + "/notes.json").c_str(), 0600);
+        }
+    }
+    {
+        Rig rig;
+        begin(rig.world);
+        add("another one");
+        CHECK(import_from(rig.service, path).result.succeeded);
+        CHECK(store.notes().size() == 2);
+        CHECK(read_file(rig.world.user_dir() + "/notes.json").find(first) != std::string::npos);
+        CHECK(import_from(rig.service, path).result.succeeded);
+        CHECK(store.notes().size() == 2);  // not twice
+    }
+    store.stop();
+    store.begin_new_run();
+}
+
 void test_every_code_is_in_the_table() {
     CHECK(!table_codes().empty());
     for (const std::uint32_t code : seen_codes()) {
@@ -2811,6 +2862,7 @@ int main() {
         {"folder imports at the same time", test_folder_imports_at_the_same_time},
         {"export temporary file", test_export_temporary_file},
         {"tables opened off the calling thread", test_tables_are_opened_off_the_calling_thread},
+        {"notes of the memory", test_notes},
         {"every code is in the table", test_every_code_is_in_the_table},
     };
     const char* only = std::getenv("ZHIYI_TEST_ONLY");

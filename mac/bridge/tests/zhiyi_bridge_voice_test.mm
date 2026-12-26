@@ -226,7 +226,7 @@ void test_without_devices() {
     g_exit_steps.clear();
     [service stop];
     CHECK(joined_exit_steps().find("voice") == std::string::npos);
-    CHECK(joined_exit_steps().rfind("control plugins translator ", 0) == 0);
+    CHECK(joined_exit_steps().rfind("control plugins correction memory translator uni ", 0) == 0);
 }
 
 void test_voice() {
@@ -364,7 +364,7 @@ void test_voice() {
         CHECK(box.listen());
         g_exit_steps.clear();
         [service stop];
-        CHECK(joined_exit_steps().rfind("control plugins voice translator ", 0) == 0);
+        CHECK(joined_exit_steps().rfind("control plugins voice correction memory translator uni ", 0) == 0);
         CHECK(!g_mic.is_open());
         CHECK(fake::overlay().stopped == 1 && fake::overlay().dead_calls == 0);
         CHECK([box.session takeVoiceStatus].state == ZYBVoiceStateIdle);

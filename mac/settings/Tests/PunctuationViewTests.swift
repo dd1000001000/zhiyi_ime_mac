@@ -59,7 +59,7 @@ func registerPunctuationViewTests() {
     // Windows 1.9.0: each language's panel of the Languages & input page has its own punctuation.
     TestKit.test("views: the Languages & input page has the punctuation card and its dialogs") {
         let panels = source("InputPanels.swift")
-        TestKit.expect(panels.contains("case .hans:\n            PunctuationSection(language: .hans)"))
+        TestKit.expect(panels.contains("case .hans, .mixed:\n            PunctuationSection(language: .hans)"))
         TestKit.expect(panels.contains("PunctuationSection(language: .hant)"))
         TestKit.expect(panels.contains("case .english:\n            PunctuationSection(language: .english)"))
         TestKit.expect(!panels.contains("mac.input.punct_later"), "no placeholder is left")

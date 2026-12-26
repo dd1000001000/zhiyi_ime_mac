@@ -14,6 +14,12 @@ import ZhiyiBridge
 @MainActor
 protocol ConfigurableCandidateWindow: CandidateWindow {
     func configure(style: CandidateStyle, catalog: ThemeCatalog)
+    /// The words of the line of 混输 in the language of the interface.
+    func setMixedTexts(_ texts: CandidateMixedTexts)
+}
+
+extension ConfigurableCandidateWindow {
+    func setMixedTexts(_ texts: CandidateMixedTexts) {}
 }
 
 @MainActor
@@ -21,6 +27,7 @@ final class PanelCandidateWindow: ConfigurableCandidateWindow {
     private let panel: CandidatePanel
     private weak var handlerOwner: AnyObject?
     private var shownCount = 0
+    private var mixedTexts = CandidateMixedTexts()
 
     init(panel: CandidatePanel = .shared) {
         self.panel = panel
@@ -36,7 +43,11 @@ final class PanelCandidateWindow: ConfigurableCandidateWindow {
         shownCount = panel.layout.row0Count
     }
 
+    func setMixedTexts(_ texts: CandidateMixedTexts) { mixedTexts = texts }
+
     var isVisible: Bool { panel.isVisible }
+
+    var shownFrame: CGRect? { panel.isVisible ? panel.frame : nil }
 
     /// What the last `update` put on the window: the candidates of the page's row the layout kept
     /// (a horizontal layout can drop candidates that do not fit). With the expanded panel open it
@@ -50,7 +61,7 @@ final class PanelCandidateWindow: ConfigurableCandidateWindow {
         panel.update(page: content.page, pageCurrent: content.pageCurrent,
                      pageTotal: content.pageTotal, preedit: content.preedit,
                      letterLabels: content.letterLabels, auxError: content.auxError,
-                     expanded: content.expanded)
+                     expanded: content.expanded, mixed: content.mixed, mixedTexts: mixedTexts)
         shownCount = panel.layout.row0Count
     }
 

@@ -16,7 +16,8 @@
 # both when two runs started together, and every test that read the bundle then failed at its next
 # open of a dictionary.
 
-set(COPIED_FILES default.json punctuation.json english.words.tsv uv_chars.tsv themes.json zhuyin_layouts.json)
+set(COPIED_FILES default.json punctuation.json english.words.tsv uv_chars.tsv themes.json zhuyin_layouts.json
+    words.zh-Hans.tsv words.zh-Hant.tsv mixed_english.tsv ui.en-US.json ui.zh-CN.json ui.zh-TW.json)
 # The Traditional data that is made from files of the repository alone (issue #62; session_test's
 # Traditional, Zhuyin and 粵拼 cases): pinyin-hant, zhuyin's tones, 粵拼 and the OpenCC tables of the
 # 字形. Not the built-in shape tables (Cangjie, Quick, Array): their sources are downloaded

@@ -12,6 +12,8 @@
 //   kMcpRequest         {"operation":"history","skip":S,"limit":L}   the changes AI made, for the
 //                       Playground page (server/src/mcp_service.cc). The other operations of it are
 //                       zhiyi-mcp's: this program never sends them.
+//   kMemoryRequest      the notes of 高级模型: MemoryClient.swift
+//   kUniRequest         its server and the speed test: UniService.swift
 //
 // A backend that can carry them is a `ControlRequester` (SocketBackend over the socket, FakeBackend
 // in memory); the operations themselves are written once, in the extension below, so the window

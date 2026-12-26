@@ -1,0 +1,60 @@
+# Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
+#
+# 高级模型: 混输 (mac/ime/README.md "混输") and 改错 ("改错"), typed through the test program of
+# mac/ime/Tests/voice: check.sh --set uni. Its model is made up and knows the few inputs of
+# voice_world.mm; steps such as {wait:mixed}: mac/ime/App/HeadlessTyping.swift.
+@config {"laya":{"rank":false,"compose":false,"next_words":false},"languages":{"cycle":["zh_hans","en","mixed"]},"ui":{"language":"en-US"},"voice":{"enable":true,"auto_stop_ms":0},"shortcuts":{"voice_input":"F8"},"playground":{"uni":{"enable":true,"device":"cpu","correct":{"enable":true}}}}
+
+# U1. 混输: the letters, the words, taken with Enter; Shift+Enter keeps the letters; Esc.
+{menu:mixed}womenyonggithub
+{menu:mixed}womenyonggithub{tab}{wait:mixed}
+{menu:mixed}womenyonggithub{tab}{wait:mixed}{enter}
+{menu:mixed}nihao{shift+enter}
+{menu:mixed}nihao{tab}{wait:mixed}{esc}
+{menu:mixed}nihao{esc}
+# The keypad's digits start a line too, Tab stays with an open line and goes on without one.
+{menu:mixed}{kp1}{kp2}
+{menu:mixed}{tab}
+{menu:mixed}ni{tab}{shift+tab}
+# The line emptied by Backspace.
+{menu:mixed}ni{bs*2}
+# Leaving the field, a switch of the language, a password field.
+{menu:mixed}nihao{tab}{wait:mixed}{blur}
+{menu:mixed}nihao{menu:english}
+{menu:mixed}nihao{secure:on}a
+# After other text.
+{text:昨天}{menu:mixed}jintian{tab}{wait:mixed}{enter}
+
+# U2. 改错: the last sentence, the selection, one replacement.
+{text:你好。我们以经到公圆了。}{ctrl+alt+g}{wait:correct}
+{text:你好。我们以经到公圆了。}{ctrl+alt+g}{wait:correct}{enter}
+{text:你好。我们以经到公圆了。}{ctrl+alt+g}{wait:correct}1{enter}
+{text:你好。我们以经到公圆了。}{ctrl+alt+g}{wait:correct}{kp2}{enter}
+{text:你好。我们以经到公圆了。}{ctrl+alt+g}{wait:correct}{change:1}{click:replace}
+{text:你好。我们以经到公圆了。}{ctrl+alt+g}{wait:correct}9{space}{left}
+{text:公圆以经}{selectleft:2}{ctrl+alt+g}{wait:correct}{enter}
+{text:公圆以经}{selectleft:4}{ctrl+alt+g}{wait:correct}{enter}
+{text:你好。}{ctrl+alt+g}{wait:correct}
+# Closed by Esc, a click, the shortcut again, and any other key, which does its own work.
+{text:以经}{ctrl+alt+g}{wait:correct}{esc}
+{text:以经}{ctrl+alt+g}{wait:correct}{click:close}
+{text:以经}{ctrl+alt+g}{wait:correct}{ctrl+alt+g}
+{text:以经}{ctrl+alt+g}{wait:correct}ni
+{text:以经}{ctrl+alt+g}{wait:correct}{cmd+c}
+# Keys while the model works stay in the window.
+{text:以经}{selectleft:2}{ctrl+alt+g}1{space}{left}{enter}{wait:correct}
+
+# U3. 改错: why there is nothing.
+{ctrl+alt+g}{wait:correct}
+{text:以经}{field:unreadable}{ctrl+alt+g}{wait:correct}
+{text:以经}{field:terminal}{ctrl+alt+g}{wait:correct}
+{text:以经}{field:readonly}{ctrl+alt+g}{wait:correct}{enter}{idle:1500}{wait:correct}
+{text:以经}{secure:on}{ctrl+alt+g}{wait:correct}
+ni{ctrl+alt+g}{wait:correct}
+{f8}{voice:speak}{ctrl+alt+g}{wait:correct}
+# All of what voice input has just put in.
+{text:好。}{f8}{voice:speak}{f8}{wait:voice}{ctrl+alt+g}{wait:correct}
+
+# U4. Off: the shortcut is an ordinary key.
+@config {"laya":{"rank":false,"compose":false,"next_words":false}}
+{text:以经}{ctrl+alt+g}

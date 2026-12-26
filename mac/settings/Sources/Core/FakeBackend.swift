@@ -39,6 +39,8 @@ actor FakeBackend: SettingsBackend {
     private var nextListNumber = 0
     /// Model plugins (FakePlugins.swift).
     var pluginStore = FakePluginStore()
+    /// The notes of 高级模型 (FakeMemory.swift).
+    var memoryStore = FakeMemoryStore()
 
     init(config: JSONValue = ConfigSchema.defaultDocument()) {
         self.config = config
@@ -160,6 +162,8 @@ extension FakeBackend: ControlRequester {
         case .lexicon: return .object(["operation": .string(operation), "succeeded": .bool(true), "error_code": .int(0)])
         case .plugin: return pluginAnswer(value)
         case .mcp: return mcpAnswer(operation, request: value)
+        case .memory: return memoryStore.answer(value)
+        case .uni: return uniAnswer(value)
         }
     }
 

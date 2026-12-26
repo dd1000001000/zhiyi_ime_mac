@@ -406,8 +406,10 @@ private:
             case ControlMessageType::kUserBackupRequest:
             case ControlMessageType::kWordListRequest:
             case ControlMessageType::kMcpRequest:
+            case ControlMessageType::kMemoryRequest:
             case ControlMessageType::kDataFolderRequest:
-            case ControlMessageType::kPluginRequest: {
+            case ControlMessageType::kPluginRequest:
+            case ControlMessageType::kUniRequest: {
                 const ControlMessageType expected_response =
                     message.type == ControlMessageType::kLexiconRequest
                         ? ControlMessageType::kLexiconResult
@@ -415,10 +417,14 @@ private:
                         ? ControlMessageType::kUserBackupResult
                     : message.type == ControlMessageType::kMcpRequest
                         ? ControlMessageType::kMcpResult
+                    : message.type == ControlMessageType::kMemoryRequest
+                        ? ControlMessageType::kMemoryResult
                     : message.type == ControlMessageType::kDataFolderRequest
                         ? ControlMessageType::kDataFolderResult
                     : message.type == ControlMessageType::kPluginRequest
                         ? ControlMessageType::kPluginResult
+                    : message.type == ControlMessageType::kUniRequest
+                        ? ControlMessageType::kUniResult
                         : ControlMessageType::kWordListResult;
                 ControlMessageType response_type = expected_response;
                 std::string response_payload;

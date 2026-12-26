@@ -360,6 +360,66 @@ enum SettingsSearch {
             options: ConfigSchema.mcpMethods.map(\.titleKey), "权限 工具 MCP AI permission tools"),
         row(.playground, "mcp-changes", "playground.mcp.tab_changes", "AI 改过什么 记录 历史 MCP history log"),
 
+        // 高级模型 and its sub-pages (AdvancedPlace).
+        row(.playground, "uni-enable", "playground.uni.title", desc: "playground.uni.desc",
+            path: "playground.uni.enable",
+            "大模型 本地模型 本机 人工智能 实验 local model llm ai experiment"),
+        row(.playground, "uni-model", "playground.uni.model",
+            options: ["learning.download", "learning.check", "learning.remove", "mac.uni.licenses"],
+            "高级模型 下载 更新 卸载 advanced model download update remove"),
+        row(.playground, "uni-offline", "offline.link",
+            options: ["offline.import"],
+            "高级模型 离线包 离线 导入 下载 魔搭 offline package import modelscope"),
+        row(.playground, "uni-device", "learning.translator_device",
+            path: "playground.uni.device",
+            "高级模型 GPU CPU 设备 速度 device speed"),
+        row(.playground, "uni-threads", "mac.uni.threads", desc: "mac.uni.threads_hint",
+            path: "playground.uni.cpu_threads", "高级模型 线程 CPU threads"),
+        row(.playground, "uni-idle", "mac.uni.idle", desc: "mac.uni.idle_hint",
+            path: "playground.uni.idle_seconds", "高级模型 空闲 内存 卸载 idle unload memory"),
+        row(.playground, "uni-mixed", "playground.uni.mixed", desc: "playground.uni.mixed_desc",
+            path: "playground.uni.mixed",
+            "高级模型 拼音 英文 数字 整句 混合 中英混输 advanced model mixed pinyin english tab"),
+        row(.playground, "uni-mixed-hans", "mcp.short_zh_hans",
+            options: ["input.m_full", "input.m_shuangpin"],
+            path: "methods.mixed.hans",
+            "混输 简体 mixed typing simplified"),
+        row(.playground, "uni-mixed-en", "mcp.short_en",
+            path: "methods.mixed.en",
+            "混输 混輸 英文 代码 公式 mixed typing english code"),
+        row(.playground, "uni-mixed-hant", "mcp.short_zh_hant",
+            options: ["input.m_pinyin", "input.m_zhuyin", "input.m_jyutping"],
+            path: "methods.mixed.hant",
+            "混输 繁體 混輸 mixed typing traditional"),
+        row(.playground, "uni-mixed-space", "playground.uni.mixed_space",
+            path: "methods.mixed.space",
+            "混输 空格 中英 mixed typing space between"),
+        row(.playground, "uni-mixed-expand", "playground.uni.mixed_expand",
+            path: "methods.mixed.expand_on_down",
+            "混输 混輸 展开 展開 下箭头 方向键 横排 mixed typing expand down arrow horizontal"),
+        row(.playground, "uni-correct", "playground.uni.correct", desc: "playground.uni.correct_desc",
+            path: "playground.uni.correct.enable",
+            "高级模型 改错 错字 错别字 润色 校对 整理 語病 correct proofread typo polish"),
+        row(.playground, "uni-correct-key", "playground.uni.correct_key",
+            path: "shortcuts.correct",
+            "高级模型 改错 快捷键 按键 correct key hotkey shortcut"),
+        row(.playground, "uni-memory", "playground.uni.memory", desc: "playground.uni.memory_desc",
+            path: "playground.uni.memory.enable",
+            "高级模型 记忆 记住 个人信息 名字 advanced model memory notes"),
+        row(.playground, "uni-memory-auto", "playground.uni.memory_auto", desc: "playground.uni.memory_auto_desc",
+            options: ["playground.uni.memory_can_read", "playground.uni.memory_can_add", "playground.uni.memory_can_edit"],
+            path: "playground.uni.memory.model_access",
+            "高级模型 记忆 记住 自动 权限 memory notes automatic permission"),
+        row(.playground, "uni-memory-list", "playground.uni.memory_global",
+            options: ["playground.uni.memory_add", "playground.uni.memory_others", "playground.uni.memory_changes", "playground.uni.memory_clear"],
+            "高级模型 记忆 记住 个人信息 名字 memory notes"),
+        row(.playground, "uni-choice", "playground.uni.choice", desc: "playground.uni.choice_desc",
+            path: "playground.uni.choice.enable",
+            "高级模型 选词 候选 排序 advanced model word choice ranking"),
+        row(.playground, "uni-predict", "playground.uni.predict", desc: "playground.uni.predict_desc",
+            path: "playground.uni.predict.enable",
+            "高级模型 联想 下一个词 advanced model next words"),
+
         // The Profile page (profile.js search).
         row(.profile, "profile-totals", "profile.typed",
             options: ["profile.peak", "profile.helped", "profile.longest", "profile.current", "profile.range"],
@@ -409,7 +469,8 @@ enum SettingsSearch {
 }
 
 extension SwitchSlot {
-    /// The switch's row: on the Keys page, the voice key's on the Voice input page (keys.js, voice.js).
+    /// The switch's row: on the Keys page, the voice key's on the Voice input page (keys.js, voice.js),
+    /// 改错's on the Playground page.
     var searchAnchor: String {
         switch self {
         case .chineseEnglish: return "switch-ascii"
@@ -417,6 +478,7 @@ extension SwitchSlot {
         case .punctuation: return "switch-punct"
         case .width: return "switch-shape"
         case .voice: return "voice-key"
+        case .correct: return "uni-correct-key"
         }
     }
 }

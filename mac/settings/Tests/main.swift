@@ -45,6 +45,8 @@ registerPackArchiveTests()
 registerPackStoreTests()
 registerPackLogicTests()
 registerLearningTests()
+registerAdvancedTests()
+registerMemoryTests()
 registerVoiceTests()
 registerModelsTests()
 registerSkinTests()
@@ -119,6 +121,13 @@ if let oracle = ProcessInfo.processInfo.environment["ZHIYI_INPUT_ORACLE"], !orac
     registerInputOracleTests(oracle: oracle)
 } else {
     print("input oracle: SKIPPED (ZHIYI_INPUT_ORACLE is not set: the C++ side was not built)")
+}
+
+// The advanced model as installed here, found by the engine (Tests/interop/uni_oracle.cc).
+if let oracle = ProcessInfo.processInfo.environment["ZHIYI_UNI_ORACLE"], !oracle.isEmpty {
+    registerUniOracleTests(oracle: oracle)
+} else {
+    print("advanced model oracle: SKIPPED (ZHIYI_UNI_ORACLE is not set: the C++ side was not built)")
 }
 
 // zhiyi-table itself, which build_settings.sh builds (tools/zhiyi_table).

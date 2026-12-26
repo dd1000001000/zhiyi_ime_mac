@@ -244,8 +244,10 @@ enum FirstRunLanguages {
         var m = state.methods
         m.inUserFile = true
         let order = choice.hantFirst && withHant ? ["zh_hant", "en", "zh_hans"] : languageOrder
-        m.languageOrder = order.compactMap(InputLanguage.init(rawValue:))
-        m.languageCycle = inOrder(order, choice.languages).compactMap(InputLanguage.init(rawValue:))
+        // 混输 is not the guide's: it stays last, and ticked when it was.
+        let mixed: [InputLanguage] = InputRules.mixedTicked(m) ? [.mixed] : []
+        m.languageOrder = order.compactMap(InputLanguage.init(rawValue:)) + [.mixed]
+        m.languageCycle = inOrder(order, choice.languages).compactMap(InputLanguage.init(rawValue:)) + mixed
         // A language's list: the guide's methods in its order and ticked as chosen, then the others
         // as they are (normalize_list appends a known method the list lacks, after the given ones).
         func setList(_ language: InputLanguage, _ guide: [String], _ ticked: Set<String>) {

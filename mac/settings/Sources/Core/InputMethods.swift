@@ -5,9 +5,11 @@
 // InputMethodsConfig and of load_input_methods / write_input_methods / normalize_languages):
 //
 //   "languages": {"order", "cycle", "zh_hans": {"order", "methods"}, "en": {...},
-//                 "zh_hant": {"order", "methods", "input_style", "variant", "auto_variant"}}
+//                 "zh_hant": {"order", "methods", "input_style", "variant", "auto_variant"},
+//                 "mixed": {"input_style"}}
 //   "methods":   {"zh_hans": {"full", "shuangpin", "wubi", "table:<id>"}, "en": {"words"},
-//                 "zh_hant": {"full", "shuangpin", "zhuyin", "jyutping", "wubi", "table:<id>"}}
+//                 "zh_hant": {"full", "shuangpin", "zhuyin", "jyutping", "wubi", "table:<id>"},
+//                 "mixed": {"hans", "hant", "en", "space", "expand_on_down"}}
 //   "shape_tables": [...]
 //
 // The window reads the input method's effective configuration. It has "languages" and "methods"
@@ -28,8 +30,14 @@ enum InputLanguage: String, CaseIterable, Sendable {
     case hans = "zh_hans"
     case english = "en"
     case hant = "zh_hant"
+    /// 混输, the advanced model's: Chinese of the ticked scripts and English in one input. Always the
+    /// last; its tick is the switch on its own page (Core/AdvancedLogic.swift).
+    case mixed
 
     var id: String { rawValue }
+
+    /// The languages that have methods and a row on the Languages & input page.
+    static let withMethods: [InputLanguage] = [.hans, .english, .hant]
 }
 
 /// A pinyin method's settings (full pinyin and shuangpin of both Chinese languages).
@@ -103,6 +111,21 @@ struct TableMethodOptions: Equatable, Sendable {
     var mixPinyin = false
 }
 
+/// 混输's own settings (methods.mixed).
+struct MixedMethodSettings: Equatable, Sendable {
+    /// How Simplified and Traditional are typed in it.
+    var hans = "full"
+    var hant = "zhuyin"
+    var english = true
+    /// A space between Chinese and English.
+    var space = true
+    /// The down key opens all candidates in the horizontal layout.
+    var expandOnDown = true
+
+    static let hansMethods = ["full", "shuangpin"]
+    static let hantMethods = ["full", "zhuyin", "jyutping"]
+}
+
 /// A language's methods: the list order (all of them) and the ticked ones, in that order.
 struct LanguageMethodList: Equatable, Sendable {
     var order: [String]
@@ -116,7 +139,7 @@ struct InputMethods: Equatable, Sendable {
                               "table:cangjie5", "table:cangjie3", "table:quick3", "table:array30"]
     static let builtinTableIDs = ["cangjie5", "cangjie3", "quick3", "array30"]
 
-    var languageOrder: [InputLanguage] = [.hans, .english, .hant]
+    var languageOrder: [InputLanguage] = [.hans, .english, .hant, .mixed]
     var languageCycle: [InputLanguage] = [.hans, .english]
     var hans = LanguageMethodList(order: hansBuiltin, methods: hansBuiltin)
     var english = LanguageMethodList(order: englishBuiltin, methods: englishBuiltin)
@@ -124,6 +147,9 @@ struct InputMethods: Equatable, Sendable {
     var hantInputStyle = "full"
     var hantVariant = "auto"
     var hantAutoVariant = "generic"
+    /// languages.mixed.input_style: the language typed first in 混输 (the input method's own).
+    var mixedInputStyle = "zh_hans"
+    var mixed = MixedMethodSettings()
     var hansPinyin: [String: PinyinMethodSettings] = ["full": PinyinMethodSettings(), "shuangpin": PinyinMethodSettings()]
     var hantPinyin: [String: PinyinMethodSettings] = ["full": PinyinMethodSettings(), "shuangpin": PinyinMethodSettings()]
     var zhuyin = ZhuyinMethodSettings()
@@ -158,6 +184,7 @@ struct InputMethods: Equatable, Sendable {
         case .hans: return hansBuiltin
         case .english: return englishBuiltin
         case .hant: return hantBuiltin
+        case .mixed: return []
         }
     }
 
@@ -166,6 +193,7 @@ struct InputMethods: Equatable, Sendable {
         case .hans: return hans
         case .english: return english
         case .hant: return hant
+        case .mixed: return LanguageMethodList(order: [], methods: [])
         }
     }
 
@@ -174,6 +202,7 @@ struct InputMethods: Equatable, Sendable {
         case .hans: hans = list
         case .english: english = list
         case .hant: hant = list
+        case .mixed: break
         }
     }
 
@@ -211,6 +240,7 @@ struct InputMethods: Equatable, Sendable {
                 Self.read(hantObject["variant"], into: &hantVariant)
                 Self.read(hantObject["auto_variant"], into: &hantAutoVariant)
             }
+            Self.read(languages["mixed"]?.value(at: ["input_style"]), into: &mixedInputStyle)
         }
         copyFromFlat(config)
         if let methods {
@@ -222,6 +252,13 @@ struct InputMethods: Equatable, Sendable {
             if let words = methods["en"]?.value(at: ["words"])?.objectValue {
                 Self.read(words["correction"], into: &wordsCorrection)
                 Self.read(words["auto_space"], into: &wordsAutoSpace)
+            }
+            if let object = methods["mixed"]?.objectValue {
+                Self.read(object["hans"], into: &mixed.hans)
+                Self.read(object["hant"], into: &mixed.hant)
+                Self.read(object["en"], into: &mixed.english)
+                Self.read(object["space"], into: &mixed.space)
+                Self.read(object["expand_on_down"], into: &mixed.expandOnDown)
             }
         }
         if let hantObject = methods?["zh_hant"]?.objectValue {
@@ -439,7 +476,7 @@ struct InputMethods: Equatable, Sendable {
     /// One "shape_tables" entry's id and language, nil when the engine skips it (a Chinese language's only).
     private static func readShapeTable(_ item: JSONValue) -> (id: String, lang: InputLanguage)? {
         guard item.isObject, let lang = item.value(at: ["lang"])?.stringValue.flatMap(InputLanguage.init(rawValue:)),
-              lang != .english else { return nil }
+              lang == .hans || lang == .hant else { return nil }
         return (item.value(at: ["id"])?.stringValue ?? "", lang)
     }
 
@@ -465,6 +502,8 @@ struct InputMethods: Equatable, Sendable {
         var order: [InputLanguage] = []
         for language in languageOrder where !order.contains(language) { order.append(language) }
         for language in InputLanguage.allCases where !order.contains(language) { order.append(language) }
+        // 混输 is always the last: no list shows it to be moved.
+        order = order.filter { $0 != .mixed } + [.mixed]
         var cycle = order.filter(languageCycle.contains)
         if cycle.isEmpty { cycle = [.hans] }
         languageOrder = order
@@ -492,6 +531,9 @@ struct InputMethods: Equatable, Sendable {
         Self.normalizeList(&english, known: Self.englishBuiltin)
         Self.normalizeList(&hant, known: hantKnown)
         if !hantKnown.contains(hantInputStyle) { hantInputStyle = hantKnown[0] }
+        Self.keep(&mixedInputStyle, oneOf: InputLanguage.withMethods.map(\.id))
+        Self.keep(&mixed.hans, oneOf: ["full", "shuangpin"])
+        Self.keep(&mixed.hant, oneOf: ["zhuyin", "full", "jyutping"])
         Self.keep(&hantVariant, oneOf: ["auto", "generic", "tw", "hk"])
         Self.keep(&hantAutoVariant, oneOf: ["generic", "tw", "hk"])
         Self.normalizeZhuyin(&zhuyin)
@@ -569,6 +611,7 @@ struct InputMethods: Equatable, Sendable {
             "zh_hans": .object(Self.listJSON(hans)),
             "en": .object(Self.listJSON(english)),
             "zh_hant": .object(hantList),
+            "mixed": .object(["input_style": .string(mixedInputStyle)]),
         ])
         var hansJSON: [String: JSONValue] = [
             "full": Self.pinyinJSON(hansPinyin["full"] ?? PinyinMethodSettings(), shuangpin: false),
@@ -587,6 +630,8 @@ struct InputMethods: Equatable, Sendable {
             "zh_hans": .object(hansJSON),
             "en": .object(["words": .object(["correction": .bool(wordsCorrection), "auto_space": .bool(wordsAutoSpace)])]),
             "zh_hant": .object(hantJSON),
+            "mixed": .object(["hans": .string(mixed.hans), "hant": .string(mixed.hant), "en": .bool(mixed.english),
+                              "space": .bool(mixed.space), "expand_on_down": .bool(mixed.expandOnDown)]),
         ])
         return ["languages": languages, "methods": methods, "shape_tables": .array(shapeTables)]
     }

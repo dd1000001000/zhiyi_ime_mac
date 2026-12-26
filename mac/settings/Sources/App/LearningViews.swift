@@ -259,7 +259,7 @@ struct OfflinePackagesLink: View {
 
 /// "Import from file…": a .zip or a manifest, files only as on Windows (editor_offline.cc).
 @MainActor
-func chooseOfflinePackage(_ place: PackImportPlace, for packs: PackController, title: String) {
+func chooseOfflinePackage(title: String, _ take: (URL) -> Void) {
     let panel = NSOpenPanel()
     panel.message = title
     panel.canChooseFiles = true
@@ -267,7 +267,12 @@ func chooseOfflinePackage(_ place: PackImportPlace, for packs: PackController, t
     panel.allowsMultipleSelection = false
     panel.allowedContentTypes = [.zip, .json]
     guard panel.runModal() == .OK, let url = panel.url else { return }
-    packs.importPackage(url, from: place)
+    take(url)
+}
+
+@MainActor
+func chooseOfflinePackage(_ place: PackImportPlace, for packs: PackController, title: String) {
+    chooseOfflinePackage(title: title) { packs.importPackage($0, from: place) }
 }
 
 /// The two directions over one list of seven languages.

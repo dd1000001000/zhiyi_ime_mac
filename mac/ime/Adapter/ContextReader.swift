@@ -32,7 +32,7 @@ enum ContextReader {
     ]
 
     enum Result: Equatable {
-        /// Do not read and do not tell the engine anything (secure input, a terminal).
+        /// Do not read (secure input, a terminal).
         case skipped
         /// The application did not give the text.
         case unavailable
@@ -68,6 +68,28 @@ enum ContextReader {
             text = String(text[index...])
         }
         return .text(text)
+    }
+
+    /// At most `maximum` units after the caret, or after the selection. "" when there is none, the
+    /// application does not give it, and where the text before the caret is not read either.
+    @MainActor
+    static func readAfter(from client: TextClient, maximum: Int) -> String {
+        guard maximum > 0, !client.isSecureInputActive else { return "" }
+        if let bundle = client.bundleIdentifier, terminalBundleIdentifiers.contains(bundle) {
+            return ""
+        }
+        let selection = client.selectedRange()
+        guard selection.location != NSNotFound, selection.length != NSNotFound,
+              selection.location >= 0, selection.length >= 0 else { return "" }
+        let start = selection.location + selection.length
+        var count = maximum
+        if let length = client.documentLength { count = min(count, length - start) }
+        guard count > 0,
+              let text = client.text(in: NSRange(location: start, length: count)) else { return "" }
+        // No half of a pair at either end, no object and no NUL.
+        let units = text.utf16.prefix(maximum)
+        return String(String.UnicodeScalarView(String(decoding: units, as: UTF16.self).unicodeScalars
+            .filter { $0 != "\u{FFFD}" && $0 != "\u{FFFC}" && $0 != "\u{0}" }))
     }
 }
 

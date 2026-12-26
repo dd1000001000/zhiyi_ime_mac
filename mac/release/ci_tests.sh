@@ -15,7 +15,8 @@
 #            the same for the release identity of product.env (what is published), and that the app
 #            and the package carry it; signed ad-hoc (no certificate here). With the Traditional data:
 #            its table sources are fetched (pinned, about 5 MB) and the build checks all of it
-#            (verify_dictionary_bundle.py --require-hant), as a release must
+#            (verify_dictionary_bundle.py --require-hant), as a release must. A test build
+#            (ZHIYI_TEST_BUILD=1): llama-server is not built here, and the package is named -test
 #   scripts  the checks of the scripts (packaging, release, headless runner, zhiyi-try,
 #            zhiyi-livekeys, llama-server build)
 #
@@ -92,7 +93,8 @@ app_and_package() {
     step "the $channel app without the optional parts"
     # The stage and build folders are fixed: inside the repository they must be under build-mac/.
     # The Traditional data is built when $work/cache/tables has its sources (part_release_app).
-    ZHIYI_CHANNEL="$channel" ZHIYI_APP_DIR="$folder/stage" ZHIYI_BUILD_DIR="$work/app/build" \
+    # Without llama-server: a test build, which the release channel makes only when asked for.
+    ZHIYI_TEST_BUILD=1 ZHIYI_CHANNEL="$channel" ZHIYI_APP_DIR="$folder/stage" ZHIYI_BUILD_DIR="$work/app/build" \
         ZHIYI_TABLE_SOURCES="$work/cache/tables" "$root/mac/package/build_app.sh"
     step "key checklists ($channel)"
     # A shell that cannot parse check.sh can end with status 0 without running a case, so the run
@@ -132,9 +134,11 @@ part_release_app() {
     for file in pinyin-hant.dict.bin tables/array30.dict.bin jyutping.dict.bin zhuyin-tones.bin opencc/TWVariants.txt; do
         [ -s "$data/$file" ] || die "the release app lacks the Traditional data's $file"
     done
+    [ "$(plist "$app" ZhiyiTestBuild)" = true ] || die "the app without llama-server is not marked as a test build"
     version=$(plist "$app" CFBundleShortVersionString)
+    [ ! -e "$out/pkg/$name-v$version.pkg" ] || die "the package of a test build has the name of a release"
     rm -rf -- "${out:?}/expanded"
-    pkgutil --expand "$out/pkg/$name-v$version.pkg" "$out/expanded"
+    pkgutil --expand "$out/pkg/$name-v$version-test.pkg" "$out/expanded"
     grep -q -F "id=\"$(release_value PKG_IDENTIFIER)\"" "$out/expanded/Distribution" ||
         die "the package has another identifier"
     grep -q -F "$(release_value SOURCE_URL)" "$out/expanded/Resources/en.lproj/conclusion.html" ||

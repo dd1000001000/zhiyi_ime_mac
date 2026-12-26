@@ -37,6 +37,11 @@ enum SessionCall: Equatable {
     case takeVoiceStatus
     case cancelVoice
     case setVoiceAnchor(CGRect, Int)
+    case setTextAfterCaret(String)
+    case beginCorrection(CorrectionRead, text: String, before: String)
+    case correctionKey(UInt32)
+    case correctionWritten(CorrectionWrite)
+    case closeCorrection
     case end
 }
 

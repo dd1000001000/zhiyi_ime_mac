@@ -1,10 +1,10 @@
 #!/bin/sh
 # Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 #
-# The key checklist of voice input: builds a test program of the input method (its own sources, the
+# The key checklists of voice input and of 高级模型 (混输, 改错): builds a test program of the input method (its own sources, the
 # real adapter, bridge and engine; a made-up microphone, permission, speech detector, recognizers and
-# voice bar), checks what AppEnvironment wires (wiring.swift) and types
-# ../headless/key_checklist_voice.txt through it.
+# voice bar, a made-up 高级模型), checks what AppEnvironment wires (wiring.swift) and types
+# ../headless/key_checklist_voice.txt and key_checklist_uni.txt through it.
 #
 #   mac/ime/Tests/voice/build_and_check.sh CMAKE-BUILD-DIR [OUT-DIR] [-- check.sh arguments]
 #
@@ -97,3 +97,4 @@ rm -rf "$home"
 [ "$wired" -eq 0 ] || exit 1
 
 /bin/sh "$here/../headless/check.sh" "$out/ZhiyiVoiceTest.app" --set voice "$@"
+/bin/sh "$here/../headless/check.sh" "$out/ZhiyiVoiceTest.app" --set uni "$@"

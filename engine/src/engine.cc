@@ -548,6 +548,15 @@ std::string tail_chars(const std::string& text, std::size_t max_chars) {
     return text.substr(begin);
 }
 
+std::string head_chars(const std::string& text, std::size_t max_chars) {
+    std::size_t end = 0;
+    for (; end < text.size(); ++end) {
+        const bool starts_character = (static_cast<unsigned char>(text[end]) & 0xC0) != 0x80;
+        if (starts_character && max_chars-- == 0) break;
+    }
+    return text.substr(0, end);
+}
+
 // F4 (context_budget.h, design 3.3): the history keeps the last kMaxContextChars (1024) characters (code
 // points), the most any role's number asks for. It is cut back to them only once it holds more than 1280, so
 // a commit does not copy the whole history every time.
@@ -980,6 +989,7 @@ void Engine::set_private_input(bool on) {
         clear_laya_context();
         rank_plugin_ = {};
         compose_plugin_ = {};
+        choice_page_ = {};
     }
 }
 
@@ -992,14 +1002,26 @@ void Engine::set_text_before_caret(const std::string& text) {
         clear_laya_context();
         return;
     }
+    text_after_caret_.clear();
     laya_history_.clear();
     append_bounded(laya_history_, with_plain_line_breaks(text));  // F4: its last 1024 characters, no longer 512 bytes
     laya_history_read_ = true;
     laya_history_time_ = std::chrono::steady_clock::now();
 }
 
+void Engine::set_text_after_caret(const std::string& text) {
+    text_after_caret_ = private_input_ ? std::string() : with_plain_line_breaks(text);
+    // Many programs end every text with a line break: that is nothing to read.
+    if (text_after_caret_.find_first_not_of(" \t\n") == std::string::npos) text_after_caret_.clear();
+}
+
+std::string Engine::text_after_caret(int max_chars) const {
+    return head_chars(text_after_caret_, static_cast<std::size_t>((std::max)(max_chars, 0)));
+}
+
 void Engine::clear_laya_context() {
     end_table_run(false);  // a new input box
+    text_after_caret_.clear();
     laya_history_.clear();
     laya_history_read_ = false;
 }
@@ -1025,6 +1047,10 @@ std::string Engine::laya_context(const CompositionState& state) const {
     std::string context = tail_chars(live_laya_history(), chars);
     for (const auto& segment : state.converted_segments()) context += segment.text;
     return context;
+}
+
+std::string Engine::text_before(const CompositionState& state, std::size_t max_chars) const {
+    return tail_chars(laya_context(state), max_chars);
 }
 
 std::string Engine::continuation_key(const CompositionState& state) const {
@@ -2417,6 +2443,7 @@ void Engine::clear_composition() {
 void Engine::reset_composition_state() {
     rank_plugin_ = {};
     compose_plugin_ = {};
+    choice_page_ = {};
     context_.reset();
     ascii_composer_.finish_temporary_ascii();
 }
@@ -2953,7 +2980,8 @@ TranslationResult Engine::translate_composition(const CompositionState& state,
     // A first page someone ranks fetches laya_candidate_count() candidates (2 * page_size by default) for
     // them to compare, and keeps page_size after the ranking (the rest: set_aside). Wubi's auto-commit is
     // unchanged: a unique four-key code is one candidate however many are fetched.
-    const bool fetch_wide = first_page && (builtin_rank || builtin_compose || plugin_on || compose_on);
+    const bool choice_alone = first_page && !plugin_on && choice_ranks_alone(request.scheme);
+    const bool fetch_wide = first_page && (builtin_rank || builtin_compose || plugin_on || compose_on || choice_alone);
     if (fetch_wide) {
         request.page_size = (std::max)(page_size, runtime_->config().laya_candidate_count());
     }
@@ -2963,6 +2991,8 @@ TranslationResult Engine::translate_composition(const CompositionState& state,
         if (!compose_on) compose_plugin_.forget_shown();
         rank_plugin_.forget_work();
         compose_plugin_.forget_work();
+        // Not by the pieces of a zhuyin sentence: they are translated after the page, whose question it is.
+        if (!zhuyin_span_text_) choice_page_.forget_work();
     }
     request.policy = translation_policy_;
     request.trace = trace_enabled_ ? &trace_ : nullptr;
@@ -3127,6 +3157,8 @@ TranslationResult Engine::translate_composition(const CompositionState& state,
         // Issue #93's own pass keeps its page as it was: the model once started runs to its end there.
         if (direct_aux_pass_ && runtime_->config().advanced.aux_direct_sentence) options.deadline = deadline;
         options.profile = may_record() && !direct_aux_pass_;  // issue #78
+        options.second_scores =
+            choice_for_page(state, result, typed.text, model_pinyin(request.input, result, ModelReading::kSyllables));
         // Shuangpin, the full-pinyin bridge: what the stages add learns by its syllables (below).
         std::unordered_set<std::string> bridge_codes;
         if (method.full_pinyin_bridge) bridge_codes = shuangpin_bridge_codes(result);
@@ -3150,7 +3182,8 @@ TranslationResult Engine::translate_composition(const CompositionState& state,
         if (sentence_limits.tail_letters != 0 && runtime_->config().unfinished_prefix_sentence) {
             align_finished_part(request.input, sentence_limits.tail_letters, result);
         }
-        if (plugin_on) rank_with_plugin(state, result, spells_exactly);
+        if (plugin_on) rank_with_plugin(state, result, spells_exactly, options.second_scores);
+        if (choice_alone && options.second_scores) rank_with_choice(state, result, options.second_scores);
         result.plugin_ordered =
             (compose_on && !compose_plugin_.shown_key.empty()) || (plugin_on && !rank_plugin_.shown_key.empty());
         shuangpin_bridge_learning_keys(bridge_codes, result);
@@ -3368,7 +3401,8 @@ std::function<bool(const Candidate&)> Engine::exact_spelling(const std::string& 
 }
 
 void Engine::rank_with_plugin(const CompositionState& state, TranslationResult& result,
-                              const std::function<bool(const Candidate&)>& spells_exactly) {
+                              const std::function<bool(const Candidate&)>& spells_exactly,
+                              const SecondScores& second_scores) {
     const Config& config = runtime_->config();
     const std::string& input = state.active().input;
     const std::vector<std::size_t> compared = plugin_rank_entries(
@@ -3387,15 +3421,32 @@ void Engine::rank_with_plugin(const CompositionState& state, TranslationResult& 
     if (compared.size() < 2) return;
 
     std::shared_ptr<PluginRankQuery> query = make_plugin_query(state, result, compared, ContextRole::kRank);
-    const std::optional<PluginRankAnswer> answer = plugin_ranker_->cached(*query);
+    std::optional<PluginRankAnswer> answer = plugin_ranker_->cached(*query);
+    std::vector<Score> second;  // 高级选词
+    if (second_scores) {
+        std::vector<std::string> texts;
+        for (const std::size_t i : compared) texts.push_back(result.entries[i].candidate.text);
+        second = second_scores(texts);
+    }
     if (!answer) {
         rank_plugin_.work = std::move(query);
         rank_plugin_.work_key = key;
+    }
+    const bool plugin_scored = answer && answer->scores.size() == compared.size();
+    const std::vector<Score> plugin_scores = plugin_scored ? answer->scores : std::vector<Score>();
+    // Alone while the plugin has no answer, or no opinion on the page: then a word the 0.5B was not asked about (the
+    // longer words of a table) keeps the first place, as in rank_with_choice.
+    if (second.size() == compared.size() && (plugin_scored || second.front() || config.laya.promote_position == 2)) {
+        if (!answer) answer.emplace();
+        if (!plugin_scored) answer->scores.assign(compared.size(), std::nullopt);
+        answer->scores = average_scores(answer->scores, second, config.uni.choice.weight);
+    }
+    if (!answer) {
         for (const std::size_t i : compared) {
             if (!previous.empty() && result.entries[i].candidate.text == previous) {
                 rank_plugin_.shown_key = key;
                 rank_plugin_.shown = {previous};
-                put_plugin_pick_first(config, result, compared, i, RecommendedBy::kPluginRank, spells_exactly);
+                put_plugin_pick_first(config, result, compared, i, rank_plugin_.shown_by, spells_exactly);
                 break;
             }
         }
@@ -3410,7 +3461,8 @@ void Engine::rank_with_plugin(const CompositionState& state, TranslationResult& 
     if (!pick) return;
     rank_plugin_.shown_key = key;
     rank_plugin_.shown = {result.entries[compared[*pick]].candidate.text};
-    put_plugin_pick_first(config, result, compared, compared[*pick], RecommendedBy::kPluginRank, spells_exactly);
+    rank_plugin_.shown_by = picked_by(plugin_scores, *pick);
+    put_plugin_pick_first(config, result, compared, compared[*pick], rank_plugin_.shown_by, spells_exactly);
 }
 
 std::shared_ptr<PluginRankQuery> Engine::make_plugin_query(const CompositionState& state,
@@ -3749,14 +3801,14 @@ char english_letter(const KeyEvent& event) {
 
 }  // namespace
 
-bool Engine::rank_english_with_plugin(const CompositionState& state, const std::string& typed,
-                                      std::vector<EnglishWord>& words) {
+RecommendedBy Engine::rank_english_with_plugin(const CompositionState& state, const std::string& typed,
+                                               std::vector<EnglishWord>& words) {
     // The words the built-in model would compare (LayaRerank::apply_english): at least two, and typed
     // letters. The privacy and host gates are the rank stage's (chosen, a ranker the session may use,
     // not a private box, the host usable).
     if (words.size() < 2 || typed.empty() ||
         !stage_active(ModelScenario::kRank, /*plugin=*/true, state.active().scheme)) {
-        return false;
+        return RecommendedBy::kNone;
     }
     const Config& config = runtime_->config();
     auto query = std::make_shared<PluginRankQuery>();
@@ -3766,26 +3818,39 @@ bool Engine::rank_english_with_plugin(const CompositionState& state, const std::
     const int chars = role_chars(config, ContextRole::kRank);
     query->context = tail_chars(laya_context(state), static_cast<std::size_t>(chars));
     for (const EnglishWord& word : words) query->candidates.push_back({word.text, false});
-    const std::optional<PluginRankAnswer> answer = plugin_ranker_->cached(*query);
+    std::optional<PluginRankAnswer> answer = plugin_ranker_->cached(*query);
     if (!answer) {
-        // No answer yet: the dictionary order stays, and the question waits for the refresh path.
+        // No answer yet: the question waits for the refresh path.
         rank_plugin_.work = std::move(query);
         rank_plugin_.work_key = continuation_key(state);
-        return false;
     }
+    const std::vector<Score> plugin_scores =
+        answer && answer->scores.size() == words.size() ? answer->scores : std::vector<Score>();
+    if (const SecondScores second_scores = choice_for_english(state, typed)) {  // 高级选词, as in rank_with_plugin
+        std::vector<std::string> texts;
+        for (const EnglishWord& word : words) texts.push_back(word.text);
+        const std::vector<Score> second = second_scores(texts);
+        if (second.size() == words.size()) {
+            if (!answer) answer.emplace();
+            if (answer->scores.size() != words.size()) answer->scores.assign(words.size(), std::nullopt);
+            answer->scores = average_scores(answer->scores, second, config.uni.choice.weight);
+        }
+    }
+    if (!answer) return RecommendedBy::kNone;  // the dictionary order stays
     const std::vector<std::size_t> order = order_plugin_english(*answer, words.size());
-    if (order.empty()) return false;  // no opinion
+    if (order.empty()) return RecommendedBy::kNone;  // no opinion
     std::vector<EnglishWord> ordered;
     ordered.reserve(words.size());
     for (const std::size_t i : order) ordered.push_back(std::move(words[i]));
     words = std::move(ordered);
-    return true;
+    return picked_by(plugin_scores, order.front());
 }
 
 void Engine::refresh_english_candidates() {
     const std::string typed = context_.composition().active().input;
     const auto& ec = runtime_->config().english;
     rank_plugin_.forget_work();  // a question of an earlier word is not asked
+    choice_page_.forget_work();
     // Two pages at least, as many as the model compares in pinyin (laya_candidate_count).
     const int count = (std::max)(2 * (std::max)(1, runtime_->config().page_size),
                                  runtime_->config().laya_candidate_count());
@@ -3832,18 +3897,17 @@ void Engine::refresh_english_candidates() {
         // model is not asked), else the built-in model.
         const bool plugin_serves = plugin_chosen(runtime_->config(), ModelScenario::kRank);
         const std::string first_before = words.empty() ? std::string() : words.front().text;
-        bool plugin_ranked = false;
-        bool recommended = false;
-        if (plugin_serves) {
-            recommended = plugin_ranked = rank_english_with_plugin(context_.composition(), typed, words);
-        } else {
-            recommended = LayaRerank::instance().apply_english(
-                runtime_->config(), laya_context(context_.composition()), typed, words, may_record());
-        }
         // Issue #78: whose recommendation it is, and whether the model moved it first.
-        RecommendedBy by = !recommended ? RecommendedBy::kNone
-                           : plugin_ranked ? RecommendedBy::kPluginRank
-                                           : RecommendedBy::kLayaWord;
+        RecommendedBy by = RecommendedBy::kNone;
+        if (plugin_serves) {
+            by = rank_english_with_plugin(context_.composition(), typed, words);
+        } else if (LayaRerank::instance().apply_english(
+                       runtime_->config(), laya_context(context_.composition()), typed, words, may_record(),
+                       choice_for_english(context_.composition(), typed))) {
+            by = RecommendedBy::kLayaWord;
+        }
+        bool recommended = by != RecommendedBy::kNone;
+        bool plugin_ranked = by == RecommendedBy::kPluginRank;
         bool promoted = recommended && !words.empty() && words.front().text != first_before;
         if (!recommended && !words.empty() && words.front().corrected) {
             recommended = true;  // only corrections: the best one is the recommendation
@@ -4494,117 +4558,49 @@ void Engine::fill_expanded_cells(int row) {
     // view gives the window the same ones.
     std::vector<std::string> hints = shown_hints(cells);
     for (std::size_t i = 0; i < cells.size(); ++i) cells[i].hint = std::move(hints[i]);
-    const int read_end = start + static_cast<int>(cells.size());
-    if (read_end >= known_end) {
-        // New candidates: their spans, and the rows again (the earlier ones do not move).
-        for (int i = known_end - start; i < static_cast<int>(cells.size()); ++i) {
-            const CandidateEntry& entry = cells[static_cast<std::size_t>(i)];
-            const int units = expanded_candidate_units(entry.candidate.text, entry.hint,
-                                                       entry.candidate.recommended);
-            panel.spans.push_back(expanded_span(units, panel.columns));
-        }
-        // Read to the end of the known ones: whether more come is known again (none new and
-        // ended: the list ends there).
-        panel.has_more = !ended;
-        panel.row_first = pack_expanded_rows(panel.spans, panel.columns);
-        for (int& first : panel.row_first) first += panel.row0_offset;
-    }
-    if (static_cast<int>(cells.size()) > capacity) {
-        cells.erase(cells.begin() + capacity, cells.end());
-    }
-    panel.cells_offset = start;
-    panel.cells = std::move(cells);
+    expanded_take_cells(panel, start, std::move(cells), ended);
 }
 
 bool Engine::open_expanded_panel() {
     if (context_.expanded_panel().open || !can_expand()) return false;
     ExpandedPanelState& panel = context_.expanded_panel();
-    const std::uint64_t revision = panel.revision;
-    panel.open = true;
-    panel.columns = (std::clamp)(runtime_->config().page_size, 1,
-                                 static_cast<int>(kCandidateCapacity));
-    panel.row0_offset = context_.page_offset();
-    panel.row0_count = context_.selectable_candidate_count();
-    panel.grid_offset = panel.row0_offset + panel.row0_count;
-    panel.scroll_row = 0;
-    panel.goal_column = 0;
-    panel.row_first = {panel.row0_offset};
+    const int visible = context_.selectable_candidate_count();
     panel.composition_revision = context_.preedit_revision();
     panel.caret = context_.preedit_cursor();
-    panel.lead = paging_lead_key(context_, panel.row0_count);
-    fill_expanded_cells(0);
-    if (panel.row_first.size() < 2) {
+    panel.lead = paging_lead_key(context_, visible);
+    if (!expanded_open(panel, runtime_->config().page_size, context_.page_offset(), visible,
+                       [this](int row) { fill_expanded_cells(row); })) {
         // Everything fits in row 0, nothing after the page, or its pool cut by the deadline:
         // Down does what it did.
-        panel = {};
-        panel.revision = revision;
         return false;
     }
-    // Row 1's first candidate (a page candidate when row 0 could not take the whole page).
-    panel.highlighted = panel.row_first[1];
+    highlight_page_as_panel();
+    return true;
+}
+
+// A page candidate: the page's highlight follows, so it stays there when the panel closes.
+void Engine::highlight_page_as_panel() {
+    const ExpandedPanelState& panel = context_.expanded_panel();
     if (panel.highlighted < panel.grid_offset) {
         context_.set_highlighted(panel.highlighted - panel.row0_offset);
     }
-    panel.revision = revision + 1;
-    return true;
-}
-
-void Engine::show_expanded_row(int row) {
-    ExpandedPanelState& panel = context_.expanded_panel();
-    // The whole panel scrolls, row 0 too (user 12-16): kExpandedVisibleRows rows from scroll_row,
-    // one row at a time when the highlight goes past the top or the bottom one.
-    if (row < panel.scroll_row) {
-        panel.scroll_row = row;
-    } else if (row >= panel.scroll_row + kExpandedVisibleRows) {
-        panel.scroll_row = row - kExpandedVisibleRows + 1;
-    }
-    fill_expanded_cells(panel.scroll_row);
-}
-
-bool Engine::highlight_expanded(int index, const ExpandedPanelState& before) {
-    ExpandedPanelState& panel = context_.expanded_panel();
-    if (!panel.open || index < panel.row0_offset || index >= expanded_known_end(panel)) {
-        panel = before;  // no such candidate
-        return false;
-    }
-    show_expanded_row(expanded_row_of(panel, index));
-    panel.highlighted = index;
-    if (panel.highlighted == before.highlighted && panel.scroll_row == before.scroll_row) {
-        return false;
-    }
-    // A page candidate: the page's highlight follows, so it stays there when the panel closes.
-    if (index < panel.grid_offset) context_.set_highlighted(index - panel.row0_offset);
-    ++panel.revision;
-    return true;
 }
 
 bool Engine::move_expanded_row(int row) {
-    ExpandedPanelState& panel = context_.expanded_panel();
-    if (!panel.open || row < 0) return false;
-    const ExpandedPanelState before = panel;
-    // A row not read yet (a read the deadline cut): read on from the last row first.
-    if (row >= static_cast<int>(panel.row_first.size()) && panel.has_more) {
-        fill_expanded_cells(static_cast<int>(panel.row_first.size()) - 1);
-    }
-    if (row >= static_cast<int>(panel.row_first.size())) {
-        panel = before;
+    if (!expanded_move_to_row(context_.expanded_panel(), row,
+                              [this](int first) { fill_expanded_cells(first); })) {
         return false;
     }
-    show_expanded_row(row);  // the row read whole before its cell under the goal column is picked
-    return highlight_expanded(expanded_index_covering(panel, row, panel.goal_column), before);
+    highlight_page_as_panel();
+    return true;
 }
 
 bool Engine::step_expanded_highlight(int step) {
-    ExpandedPanelState& panel = context_.expanded_panel();
-    if (!panel.open) return false;
-    const ExpandedPanelState before = panel;
-    const int target = panel.highlighted + step;
-    // A candidate not read yet (a read the deadline cut): read on from the last row first.
-    if (target >= expanded_known_end(panel) && panel.has_more) {
-        fill_expanded_cells(static_cast<int>(panel.row_first.size()) - 1);
+    if (!expanded_step(context_.expanded_panel(), step,
+                       [this](int row) { fill_expanded_cells(row); })) {
+        return false;
     }
-    if (!highlight_expanded(target, before)) return false;
-    panel.goal_column = expanded_column_of(panel, panel.highlighted);
+    highlight_page_as_panel();
     return true;
 }
 
@@ -4704,39 +4700,16 @@ bool Engine::expanded_panel_action(ExpandedPanelAction action, int visible_candi
 ExpandedCandidateView Engine::expanded_candidate_view() const {
     const ExpandedPanelState& panel = context_.expanded_panel();
     const bool current = expanded_panel_current();
-    ExpandedCandidateView view;
-    // A panel gone stale reads as closed, one revision on (as closing it will make it).
-    view.revision = panel.open && !current ? panel.revision + 1 : panel.revision;
-    view.allowed = context_.expand_allowed;
-    if (!current) {
-        view.expandable = can_expand();
+    if (current) {
+        ExpandedCandidateView view = expanded_view(panel);
+        view.allowed = context_.expand_allowed;
         return view;
     }
-    view.expandable = true;
-    view.open = true;
-    view.columns = panel.columns;
-    view.row0_offset = panel.row0_offset;
-    view.row0_count = panel.row0_count;
-    view.grid_offset = panel.grid_offset;
-    view.highlighted = panel.highlighted;
-    view.first_index = panel.cells_offset;
-    view.scroll_row = panel.scroll_row;
-    view.known_rows = static_cast<int>(panel.row_first.size());
-    view.has_more = panel.has_more;
-    view.cells.reserve(panel.cells.size());
-    view.places.reserve(panel.cells.size());
-    for (std::size_t i = 0; i < panel.cells.size(); ++i) {
-        const CandidateEntry& entry = panel.cells[i];
-        Candidate candidate = entry.candidate;
-        candidate.comment = entry.hint;
-        view.cells.push_back(std::move(candidate));
-        const int index = panel.cells_offset + static_cast<int>(i);
-        ExpandedCellPlace place;
-        place.row = expanded_row_of(panel, index);
-        place.column = expanded_column_of(panel, index);
-        place.span = expanded_span_of(panel, index);
-        view.places.push_back(place);
-    }
+    ExpandedCandidateView view;
+    // A panel gone stale reads as closed, one revision on (as closing it will make it).
+    view.revision = panel.open ? panel.revision + 1 : panel.revision;
+    view.allowed = context_.expand_allowed;
+    view.expandable = can_expand();
     return view;
 }
 
@@ -5303,8 +5276,13 @@ TranslationResult Engine::translate_zhuyin_span(std::size_t first, std::size_t c
         if (!state.set_active_input("'" + keys, keys.size() + 1) || !state.confirm_prefix(left)) state = {};
     }
     if (!state.is_composing() && !state.set_active_input(keys, keys.size())) return {};
+    return translate_run(state, tones, text, deadline, paging);
+}
+
+TranslationResult Engine::translate_run(const CompositionState& state, const std::vector<uint8_t>& tones,
+                                        const std::string& model_text, const QueryDeadline& deadline, int paging) {
     zhuyin_span_tones_ = &tones;
-    zhuyin_span_text_ = &text;
+    zhuyin_span_text_ = &model_text;
     TranslationResult result = translate_composition(state, 0, 0, deadline, paging);
     zhuyin_span_tones_ = nullptr;
     zhuyin_span_text_ = nullptr;
@@ -5827,8 +5805,9 @@ std::optional<FuzzyPinyin> Engine::fuzzy_pinyin(CompositionScheme scheme) const 
                        fuzzy_group_units(policy, runtime_->learning_dict().fuzzy_picks()));
 }
 
-void Engine::apply_commit_learning_plan() {
-    CommitLearningPlan plan = context_.take_commit_learning_plan();
+void Engine::apply_commit_learning_plan() { learn(context_.take_commit_learning_plan()); }
+
+void Engine::learn(const CommitLearningPlan& plan) {
     if (!may_learn() || plan.empty()) return;
     last_learning_ = {};
     note_table_pick(plan);

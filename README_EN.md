@@ -75,6 +75,9 @@ The full steps, upgrading, the microphone permission and uninstalling are in
 - **[Model plugins](docs/model-plugins.en.md)** (none used by default): word choice, sentences, next words, translation and
   voice can be served by a program you install. A plugin receives what you type, the text before the caret or your
   recordings and is not sandboxed, so only install ones you trust.
+- **[Advanced model](docs/settings-guide.md#高级模型)** (off by default; the guide is in Chinese): downloaded on the
+  Playground page and run on your Mac. Type pinyin, English and numbers in one line and turn it into a sentence, correct
+  text, get better word choice and next words, and write down names, your work and the like for it to use.
 - **[Let AI change settings](docs/settings-mcp.en.md)** (off by default): an AI app that supports MCP can see and change
   Zhiyi's settings; you choose the methods it may use.
 - **Backup**: export settings, lexicon, learning records, schemes, tables, skins and plugins to one file and import it on
@@ -88,7 +91,7 @@ lists, punctuation and U / V modes are in Chinese.
 
 ## Privacy
 
-Typing, recommendations, translation and speech recognition all happen on your Mac; the input method itself uploads
+Typing, recommendations, translation, speech recognition and the advanced model all run on your Mac; the input method itself uploads
 nothing you type. The settings program goes online to check for updates and download models; the automatic check can be
 turned off. The user experience program is off by default, and its records stay on your Mac. Model plugins you install
 and AI apps you connect may go online. See the [privacy notes](docs/privacy.en.md).
@@ -128,8 +131,9 @@ full notices are in [NOTICE](NOTICE), [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTI
 
 Zhiyi IME is a modified version of [CxxIME](https://github.com/deanxyuan/cxx-ime) (Apache License 2.0); the
 Chinese pinyin dictionary and English word list come from [rime-ice](https://github.com/iDvel/rime-ice)
-(GPL-3.0). Model inference uses [ONNX Runtime](https://github.com/microsoft/onnxruntime) (MIT) and offline
-translation uses [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT). The sources and licences of the
+(GPL-3.0). Model inference uses [ONNX Runtime](https://github.com/microsoft/onnxruntime) (MIT); offline
+translation and the advanced model use [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT). Zhiyi trained the
+advanced model further from [Qwen2.5-0.5B](https://huggingface.co/Qwen/Qwen2.5-0.5B) (Apache-2.0). The sources and licences of the
 models and training data behind recommendation, offline translation and voice recognition are in the notices
 listed above; the models Zhiyi trained are on [Hugging Face](https://huggingface.co/zhiyi-ime) and in [zhiyi_models](https://github.com/dd1000001000/zhiyi_models) and
 the language-pack word lists of learning mode in [zhiyi-glossary](https://github.com/dd1000001000/zhiyi-glossary).
@@ -138,6 +142,8 @@ The Traditional Chinese data comes from [OpenCC](https://github.com/BYVoid/OpenC
 [rime-cantonese](https://github.com/rime/rime-cantonese) (CC BY 4.0), [words.hk](https://words.hk),
 [rime-cangjie](https://github.com/rime/rime-cangjie), [ibus-table-chinese](https://github.com/mike-fabian/ibus-table-chinese)
 and [rime-array](https://github.com/rime/rime-array); their licences are in [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
+The word lists that split mixed typing into words come from [jieba](https://github.com/fxsjy/jieba) and
+[jieba-tw](https://github.com/APCLab/jieba-tw) (MIT), the Cantonese words from rime-cantonese.
 
 Thanks to the people who contributed code to the macOS version:
 

@@ -32,6 +32,7 @@ enum SceneCache {
     static func goldenScenes() -> [SnapshotScene] {
         SceneFactory.matrix() + SceneFactory.specialScenes() + SceneFactory.glassScenes() + SceneFactory.auxScenes()
             + SceneFactory.preeditScenes() + SceneFactory.panelScenes()
+            + SceneFactory.mixedScenes()
     }
 }
 

@@ -31,7 +31,7 @@ The released packages hold everything below. A build of your own needs the files
 | Base | Simplified pinyin, shuangpin, Wubi and English input, auxiliary codes (the data of the three built-in schemes), imported shape-code tables, skins, the candidate window, the settings program, what runs model plugins, the command line tools `zhiyi-skin`, `zhiyi-scheme` and `zhiyi-table`, and `zhiyi-mcp` for AI apps |
 | Traditional Chinese data | Traditional pinyin, shuangpin, Zhuyin and Jyutping; Wubi 86 (Traditional), Cangjie 5, Cangjie 3, Quick and Array 30. It makes the package about 70 MB bigger, about 170 MB once installed |
 | Recommendation model and ONNX Runtime (word n-grams optional, one for Simplified and one for Traditional) | picking words by context, composing long input by context, next words (without the model the three are off by default and are only of use for a role with a plugin chosen) |
-| `llama-server` and the Chinese-English and English-Chinese language packs | the built-in packs of learning mode, offline translation (the model is downloaded separately) |
+| `llama-server` and the Chinese-English and English-Chinese language packs | the built-in packs of learning mode, offline translation and the advanced model (both models are downloaded separately) |
 | `zhiyi-asr-worker` and ONNX Runtime | voice input (the models are downloaded separately) |
 
 ## Installing
@@ -131,7 +131,7 @@ and offer to start it; "Setup guide", "Updates" and "About" still open.
 | Voice input | the switch, the voice key (press twice or hold), downloading, using and deleting voice models, the language spoken, how numbers are written, the microphone permission |
 | Models | the built-in model or a plugin for word choice, sentences, next words, translation and voice, and how much "Context" the first four get; importing, deleting, reloading and inspecting plugins; "Fix" on a row whose plugin is gone. The translation and voice switches are on their own pages |
 | Advanced | U and V modes |
-| Playground | "Let AI change settings (MCP)" (off by default): the main switch, a switch for every method, "Copy command", "Copy JSON", recent changes |
+| Playground | "Let AI change settings (MCP)" (off by default): the main switch, a switch for every method, "Copy command", "Copy JSON", recent changes. "Advanced model" (off by default): downloading, updating and removing the model, its device (Metal or CPU), and the switches and settings of its five features: Mixed typing, Correct text, Memory, Advanced word choice and Advanced next words. See the [Settings guide](../settings-guide.md#高级模型) (Chinese) |
 | Profile | a year's typing heatmap, characters typed, streaks, the built-in word model, "Other models" (translation, voice, plugins), which unfolds, and "Insights", up to a minute late |
 | Privacy | the two switches of the improvement program, "Keep Profile statistics" and "Clear statistics", "Diagnostic log" (off by default), "Open log folder", "Delete all records" (the diagnostic log too) |
 | Updates | "Check for updates when Settings opens", the current version, "Check now" and "Update now". A build of your own has no in-app updates by default: the page says "Updates are not available in this build." and the switch is about the language packs only |
@@ -142,9 +142,9 @@ Changes apply at once; there are no "OK" or "Apply" buttons. Command + F searche
 initials).
 
 **Backup**: one `.zhiyi-backup` file with the settings, lexicon, learning records, word lists and phrases, imported schemes
-and tables, the skins and model plugins you installed, the Profile statistics, the record of AI changes, the
+and tables, the skins and model plugins you installed, the Profile statistics, the record of AI changes, the notes of the advanced model, the
 diagnostic and Playground settings (with the main switch of "Let AI change settings (MCP)"), and whether you were typing
-Chinese or English. The privacy choices stay on this computer. You are asked first when the plugins are big;
+Chinese or English. The privacy choices and the choice for "Automatic notes" stay on this computer. You are asked first when the plugins are big;
 on import, items that cannot be used are skipped and listed. **Version 1.9.2 and earlier cannot import a backup made by
 1.9.3**, and a backup made by Windows 1.9.3 needs Mac 1.9.3 too.
 
@@ -152,7 +152,8 @@ on import, items that cannot be used are skipped and listed. **Version 1.9.2 and
 input by context or next words is on (with the built-in model or a plugin alike), or learning mode has a target language and
 translation is on (or a translation plugin is chosen). How much each model gets is set by "Context" on the "Models" page (by default 128 characters for word choice, 128 for
 sentences, 256 for next words, 32 for translation). Nothing is read in terminal programs or in secure keyboard entry; see
-the [privacy notes](../privacy.en.md#reading-the-text-before-the-caret-not-part-of-this-program).
+the [privacy notes](../privacy.en.md#reading-the-text-before-the-caret-not-part-of-this-program). The features of the advanced
+model read text around the caret of their own, see [Advanced model](../privacy.en.md#advanced-model-off-by-default-not-part-of-this-program).
 
 The built-in language packs are copied into the data folder when **the settings program has been
 opened once**; before that learning mode has no translations.
@@ -163,7 +164,7 @@ also looks for a new version of the application. The one start made by the insta
 neither. With the switch off nothing is requested by itself; the download, update and check buttons still go online when
 you click them. See the [privacy notes](../privacy.en.md#network).
 
-**Where downloads come from**: language packs, the translation model and the voice models are on the GitHub
+**Where downloads come from**: language packs, the translation model, the voice models and the advanced model are on the GitHub
 releases and on a mirror on ModelScope. The list is asked from both at once and the files come from the side
 that answers first; a broken, missing or slow download moves to the other side. Whichever side a file comes
 from, it must match the size and SHA-256 in the same signed list. Updates of the application itself come
@@ -187,6 +188,7 @@ chosen too, unless it has data from a move that did not finish or a file of your
 | Chinese / English punctuation | Control + . | Ctrl + . |
 | Full / half width | Shift + Space | Shift + Space |
 | Voice input | none, set your own | none, set your own |
+| Correct text (a feature of the advanced model, only once it is on) | Control + Option + G | Ctrl + Alt + G |
 
 - Control + Space is not the default because macOS uses it to switch input sources.
 - Both uses of Caps Lock are handled by macOS, as for Apple's Pinyin: "Use Caps Lock to switch to and from ABC" has
@@ -194,7 +196,7 @@ chosen too, unless it has data from a move that did not finish or a file of your
   keyboards), with the ABC input source kept. With it off the key only locks capitals. A tap leads to the system's ABC,
   which has no Zhiyi English word mode; Zhiyi's own Chinese / English is still Shift. Pressed while typing (tapped or held),
   the pinyin letters typed so far are entered as they are.
-- Combinations with Command always go to the program and cannot be bound. Option has one use
+- Combinations with Command always go to the program and cannot be bound. Option on its own with another key has one use
   by default: while typing full pinyin, shuangpin or Jyutping, Option + ← / → jumps one character (Ctrl + ← / → on Windows; macOS uses
   Control and the arrow keys to switch desktops by default); otherwise the program gets it as usual. F12, Caps Lock and shortcuts the system takes for itself cannot be recorded.
 - A modifier held longer than 0.5 s, or with the selection moved meanwhile, does not count as a tap.
@@ -211,9 +213,9 @@ chosen too, unless it has data from a move that did not finish or a file of your
 
 - The states, Settings…, About and Exit are in the input menu of the menu bar. While Zhiyi is the selected input
   source, the menu bar also has a status button (the counterpart of the Windows taskbar button) showing
-  中 / 英 / 繁 / A (Caps Lock): a click switches Chinese and English (what is being typed stays), a right click or
+  中 / 英 / 繁 / A (Caps Lock), or in Mixed typing 混, and 英 or 繁 with a line beneath for its English and Traditional: a click switches Chinese and English (what is being typed stays), a right click or
   Control-click opens the state menu (with Settings…); it shows 知 while the engine is not running. The button
-  cannot be turned off. The hint at the caret shows only 中 / 繁 / 英 / 大写 (Simplified / Traditional / English / Caps Lock): switching
+  cannot be turned off. The hint at the caret shows only 中 / 繁 / 英 / 混 (also 混·英, 混·繁) / 大写 (Simplified / Traditional / English / Mixed typing / Caps Lock): switching
   width or punctuation gives no hint.
 - While the system is in secure keyboard entry (password fields, for example) keys do not reach the
   engine, what was being typed is dropped, no text is read, and nothing is learned, counted or logged. This is
@@ -263,7 +265,7 @@ chosen too, unless it has data from a move that did not finish or a file of your
 ### Not available
 
 - Running the recommendation model or voice recognition on a graphics card (DirectML is a Windows
-  component).
+  component). The translation model and the advanced model can use the graphics processor (Metal).
 - A skin preview in Settings (colour swatches only) and `zhiyi-skin preview`.
 - A "start at sign-in" switch.
 - Silent updates: an in-app update downloads the package and opens the system's Installer; you finish
@@ -342,6 +344,8 @@ The default data folder is `~/Library/Application Support/ZhiyiIME/`.
 | Word lists | `wordlists/` |
 | Language packs | `glossary/` |
 | Offline translation model | `translator/` |
+| Advanced model | `uni/` |
+| Notes of the advanced model | `notes.json`; an old file that could not be read is kept as `notes.broken.json` |
 | Voice models | `local/voice/` (SenseVoice), `local/voice-qwen3-asr/` |
 | Skins | `skins/` |
 | Imported shuangpin and aux code schemes | `schemes/` |

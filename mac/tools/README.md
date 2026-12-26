@@ -24,6 +24,14 @@ on to the application, the indicator's texts and an error, when there are any.
     vhgc/   preedit: vhgc/   page 1/19
       1. 张  2. 鞝  3. 长  4. 章  5. 掌
 
+For 混输 it adds the line and its hint, for 改错 the changes and the keys of its window:
+
+    mac/tools/zhiyi-try --uni mine --method mixed 'nihao{tab}{wait:mixed}'
+    mac/tools/zhiyi-try --uni mine '{text:我以经到了。}{ctrl+alt+g}{wait:correct}{enter}'
+
+`--uni mine` gives the run a copy of your downloaded 高级模型 (`--uni DIR`: of another folder) and switches 混输 and 改错 on, on Metal unless your settings name a device.
+Without the model 混输 is not there and 改错 says that it is missing.
+
 - `--app PATH.app`: the app to run; without it the installed `/Library/Input Methods/ZhiyiIME.app`.
 - `--settings mine|default|FILE`: `mine` is a copy of your own settings (used when they exist), `default` no
   settings file, `FILE` a copy of a file. Your data folder is never written.

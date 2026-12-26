@@ -894,7 +894,7 @@ void test_word_list_refusals() {
         (void)import_bytes("lone.txt", lone);
     }
     // A good one, then the same file again (by content, under another name), then a file whose
-    // words are all in the lists already.
+    // words the system dictionary has: they are kept as the user's own.
     {
         const WordListReply first = import_bytes("first.txt", kWordListText);
         CHECK(first.result.succeeded);
@@ -905,13 +905,8 @@ void test_word_list_refusals() {
         // two words the system dictionary has with these readings
         const WordListReply known = import_bytes(
             "third.txt", "\xE4\xBD\xA0\xE5\xA5\xBD\tni hao\n\xE4\xB8\x96\xE7\x95\x8C\tshi jie\n");
-        if (known.result.succeeded || known.result.error_code != kWordListErrorNothingNew) {
-            std::printf("  known words: succeeded=%d error=%u added=%llu existing=%llu\n", known.result.succeeded,
-                        known.result.error_code, static_cast<unsigned long long>(known.result.list.added),
-                        static_cast<unsigned long long>(known.result.list.existing));
-        }
-        CHECK(!known.result.succeeded);
-        CHECK(seen(known.result.error_code) == kWordListErrorNothingNew);
+        CHECK(known.result.succeeded);
+        CHECK(known.result.list.added == 0 && known.result.list.existing == 2);
     }
     // A list that is not there.
     {
@@ -1085,7 +1080,7 @@ void test_my_words() {
     };
     const std::string own = "\xE6\x99\xBA\xE4\xBB\xA5\xE6\xB5\x8B\xE8\xAF\x95\xE8\xAF\x8D";  // 智以测试词
     const std::string box = own + " zhi yi ce shi ci\n"
-                                  "\xE4\xBD\xA0\xE5\xA5\xBD\n"  // 你好: the system dictionary has it
+                                  "\xE4\xBD\xA0\xE5\xA5\xBD\n"  // 你好: the system dictionary has it; kept as the user's own
                                   "qzxvword\n" +
                             own + " zhi yi ce shi ci\n"
                                   "# a comment\n"
@@ -1098,7 +1093,7 @@ void test_my_words() {
     if (preview.lines.size() == 5) {
         CHECK(preview.lines[0].line == 1 && preview.lines[0].status == "added" && preview.lines[0].language == "zh");
         CHECK(preview.lines[0].syllables == "zhi yi ce shi ci");
-        CHECK(preview.lines[1].status == "existing");
+        CHECK(preview.lines[1].status == "added" && preview.lines[1].pinyin_known);
         CHECK(preview.lines[2].status == "added" && preview.lines[2].language == "en");
         CHECK(preview.lines[2].code == "qzxvword");
         CHECK(preview.lines[3].status == "repeated");
@@ -1114,7 +1109,7 @@ void test_my_words() {
     const auto lists = list_all(service).lists;
     CHECK(lists.size() == 2);
     if (lists.size() == 2) {
-        CHECK(lists[0].id == kMyChineseWordListId && lists[0].format == "manual" && lists[0].added == 1);
+        CHECK(lists[0].id == kMyChineseWordListId && lists[0].format == "manual" && lists[0].added == 2);
         CHECK(lists[1].id == kMyEnglishWordListId && lists[1].added == 1);
     }
     {
@@ -1129,33 +1124,36 @@ void test_my_words() {
     const WordListControlResult again = call(words_request(WordListOperation::kAddWords, box));
     CHECK(!again.succeeded);
     CHECK(seen(again.error_code) == kWordListErrorNothingNew);
-    CHECK(again.lines.size() == 5 && again.lines[0].status == "in_list" && again.lines[2].status == "in_list");
+    CHECK(again.lines.size() == 5 && again.lines[0].status == "in_list" && again.lines[1].status == "in_list" &&
+          again.lines[2].status == "in_list");
     // More word lines than one Add takes.
     std::string long_box;
     for (std::size_t i = 0; i <= kMaxMyWordLines; ++i) long_box += "qzxvline" + std::string(1, static_cast<char>('a' + i % 26)) + "\n";
     const WordListControlResult too_long = call(words_request(WordListOperation::kAddWords, long_box));
     CHECK(!too_long.succeeded);
     CHECK(seen(too_long.error_code) == kWordListErrorTooManyLines);
-    CHECK(query("").total == 2);
+    CHECK(query("").total == 3);
 
-    // Query: Chinese before English, by text, by pinyin, by letters, a page of it.
+    // Query: Chinese before English, the newest first, by text, by pinyin, by letters, a page of it.
     const WordListControlResult all = query("");
-    CHECK(all.succeeded && all.total == 2 && all.my_words.size() == 2);
-    if (all.my_words.size() == 2) {
-        CHECK(all.my_words[0].language == "zh" && all.my_words[0].text == own);
-        CHECK(all.my_words[0].syllables == "zhi yi ce shi ci");
-        CHECK(all.my_words[1].language == "en" && all.my_words[1].text == "qzxvword");
+    CHECK(all.succeeded && all.total == 3 && all.my_words.size() == 3);
+    if (all.my_words.size() == 3) {
+        CHECK(all.my_words[0].language == "zh" && all.my_words[0].text == "\xE4\xBD\xA0\xE5\xA5\xBD");
+        CHECK(all.my_words[0].syllables == "ni hao");
+        CHECK(all.my_words[1].language == "zh" && all.my_words[1].text == own);
+        CHECK(all.my_words[1].syllables == "zhi yi ce shi ci");
+        CHECK(all.my_words[2].language == "en" && all.my_words[2].text == "qzxvword");
     }
     CHECK(query("zhiyi").total == 1);
     CHECK(query("\xE6\xB5\x8B\xE8\xAF\x95").total == 1);  // 测试
     CHECK(query("qzxv").total == 1);
     CHECK(query("nothing-like-it").total == 0);
-    const WordListControlResult second_page = query("", 1, 1);
-    CHECK(second_page.total == 2 && second_page.my_words.size() == 1 &&
+    const WordListControlResult second_page = query("", 2, 1);
+    CHECK(second_page.total == 3 && second_page.my_words.size() == 1 &&
           second_page.my_words[0].text == "qzxvword");
 
     // A new reading.
-    MyWordInfo word = all.my_words.empty() ? MyWordInfo{} : all.my_words[0];
+    MyWordInfo word = all.my_words.size() < 2 ? MyWordInfo{} : all.my_words[1];
     const auto set_reading = [&](const MyWordInfo& which, const std::string& pinyin) {
         WordListControlRequest request;
         request.operation = WordListOperation::kSetReading;
@@ -1211,7 +1209,7 @@ void test_my_words() {
     CHECK(call(remove).succeeded);
     const auto left = list_all(service).lists;
     CHECK(left.size() == 1 && !left.empty() && left[0].id == kMyChineseWordListId);
-    CHECK(query("").total == 1);
+    CHECK(query("").total == 2);
 }
 
 // ---- the custom phrases file ----

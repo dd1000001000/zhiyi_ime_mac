@@ -175,7 +175,8 @@ func registerContextTests() {
         r.key(KC.i)
         // No text at all: the marked range's read-back is a read too (`totalTextReads`).
         T.expectEqual(r.client.totalTextReads, 0, "\(r.client.textRequests) \(r.client.markedTextReads)")
-        T.expect(contexts(r).allSatisfy { !$0.textRead })
+        T.expectEqual(contexts(r), [Context(text: "", textRead: false, newInputBox: true)],
+                      "a box whose text is unknown, said once")
     }
 
     T.test("context: never in secure input") {
@@ -359,7 +360,7 @@ func registerContextTests() {
         r.client.bundleIdentifier = "com.apple.Terminal"
         r.key(KC.n)
         T.expectEqual(privateReports(r), [true, false])
-        T.expect(contexts(r).isEmpty)
+        T.expectEqual(contexts(r), [Context(text: "", textRead: false, newInputBox: true)])
     }
 
     /// Everything that reads or uses text is off, in the language `status` says.

@@ -64,12 +64,14 @@ fails until it is.
 The order is that of the Windows `ServerApp`. The control server is the last to need everything, so it
 starts after the settings writer, the plugins and the MCP service, and stops first.
 
-The exit sequence (`-stop`), by the names a test sees: `control`, `plugins`, `voice`, `translator`,
-`continuation`, `maintenance`, `monitor`, `phrases`, `aux_codes`, `english_learning`,
+The exit sequence (`-stop`), by the names a test sees: `control`, `plugins`, `voice`, `correction`,
+`memory`, `translator`, `uni`, `continuation`, `maintenance`, `monitor`, `phrases`, `aux_codes`, `english_learning`,
 `experience_log`, `candidate_preferences`, `saver`, `input_state`, `profile_stats`, `patch_handler`,
-`writer`. Two reasons behind it:
+`writer`. Three reasons behind it:
 
 * Everything that could wait for a plugin's answer is freed before it is joined.
+* What asks 高级模型 (改错, 记忆) stops before the queue of its requests (`uni`), and that before the
+  sessions 混输 answers to.
 * The writer stops last, so a change accepted before the stop is still written and applied.
 
 **The context model at exit.** `-stop` does not wait for model loads, because a service can be started
@@ -87,7 +89,8 @@ The settings program and `zhiyi-mcp` talk to the running engine over the Unix do
 | `kPatchUserConfig`, `kReplaceUserConfig` | the settings writer (`ConfigWriteCoordinator`), the same one the menu and the style keys use. The answer carries its errno: `EILSEQ` not a JSON object, `EACCES` the file cannot be written |
 | `kLexiconRequest`, `kWordListRequest`, `kUserBackupRequest` | the user dictionary, the word lists, backups |
 | `kMcpRequest` | `McpService` |
-| `kDataFolderRequest`, `kPluginRequest` | the data folder and the model plugins; macOS only, so numbered from 100 |
+| `kMemoryRequest` | the notes of 记忆 (`ipc/include/cxxime/memory_control.h`) |
+| `kDataFolderRequest`, `kPluginRequest`, `kUniRequest` | the data folder, the model plugins and the server of 高级模型; macOS only, so numbered from 100 |
 
 Every configuration the writer applied is published to all subscribers, whoever asked for it.
 
@@ -152,6 +155,38 @@ The model server is described in
   move, and no translation from the old folder's model may be shown then.
 * A killed process runs no exit sequence. `llama-server` ends by itself, because the patched runtime
   watches the process named by `ZHIYI_PARENT_PID`.
+
+## 高级模型 (ZYBUni.mm, ZYBCorrection.mm)
+
+混输, 改错 and 记忆 share one `llama-server` behind `UniQueue`. It runs in the input method only, starts with
+the first request and ends when it is not used. An installed or removed model is noticed when a session
+gets the focus; the files are read on a worker, so `ZYBImeStatus.mixedReady` can follow a little later.
+
+* **混输.** `ZYBKeyResult.mixedView` replaces the marked text and is there exactly while a line is typed.
+  Its places are UTF-16 units. An answer of the model comes with `candidatesDidChange`, and
+  `-refreshCandidates` can then carry a `commitText`: Enter was pressed before the answer. Declare
+  `ZYBClientCapabilityLongText`, or a line is held to what 255 bytes can take.
+* **The text after the caret** (`-setTextAfterCaret:`) is passed after `-setContext:`. A private box has none.
+* **改错.** The shell reads the text, calls `-beginCorrection...` and passes every key through
+  `-correctionKey:` while `correctionOpen` is YES. `take` means: write `correctionEdits` (the last one first)
+  and report with `-correctionWritten:`. The window is a `ZYBCorrectionPanel`, told on the main queue
+  only and never from inside a call. Losing the focus, another session's text, a switch in the settings
+  and `-stop` close it.
+* **Private boxes and terminals.** A box that is private, or that has not said, gets a message and its text
+  goes nowhere. With `-setPluginsAllowed:NO` 高级模型, which runs on this Mac, goes on; 自动记忆 collects nothing.
+
+`kUniRequest`, JSON both ways:
+
+| Request | What |
+|---|---|
+| `{"op":"status"}` | the answer below |
+| `{"op":"test","device":"cpu"\|"metal","threads":N}` | starts the speed test: ends the running server, times one conversion on the device and then on the processor. One at a time |
+| `{"op":"cancel"}` | ends the test |
+| `{"op":"unload"}` | ends the server once nothing runs, before its files are changed |
+
+The answer is `{"ok":true,"installed","version","loaded","test","device","device_ms","cpu_ms"}`, `test` being
+`none`, `running`, `done`, `failed` or `cancelled`, or `{"ok":false,"error"}` with `invalid`,
+`not_installed`, `busy` or `stopped`. `loaded` is also true while the model is being loaded.
 
 ## Model plugins (kPluginRequest, ZYBPlugins.mm)
 
@@ -337,6 +372,7 @@ bind the user's real socket.
 | `mac_data_files_check` | every name the sources put in the data folder is in `data_files.h`; reads the sources only. A name made at run time also needs an entry in the tables of `data_files_check.py` |
 | `zhiyi_bridge_plugin_test`, `zhiyi_bridge_skin_test` | plugins and skins through the whole process |
 | `zhiyi_bridge_translation_test` | with `ZHIYI_TRANSLATION`: a fake `llama-server` |
+| `zhiyi_bridge_uni_test` | 高级模型 with a fake model: 混输, 改错 and its window, 记忆, the speed test, an installed or removed model, a second start |
 | `zhiyi_bridge_voice_test` | with `ZHIYI_VOICE`: a made-up microphone, recognizer and voice bar |
 | `zhiyi_bridge_bundle_link_check`, `..._symbols_check` | the archive links alone; test programs hold no device code |
 

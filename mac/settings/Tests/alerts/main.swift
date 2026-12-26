@@ -831,10 +831,13 @@ func switchKeyTransitions(_ dismissal: Dismissal, _ strings: URL) async {
     let option = KeyRecording.Flag.option
     recorder.start(.inputStyle, flags: 0) { editor.choose($0, $1, in: s.model) }
     await pause(0.3)
+    // 改错's row is there only while 改错 is on.
+    let rows = SwitchSlot.allCases.filter { $0 != .correct }.count
+    expect(SwitchKeys(document: s.model.document).correctResting, "改错 is on")
     // The style's row, from its clear button to the next row's.
     func rowHeight() -> CGFloat {
         let middles = buttons(in: s.window.contentView).map { $0.convert($0.bounds, to: nil).midY }.sorted(by: >)
-        return middles.count == SwitchSlot.allCases.count ? middles[1] - middles[2] : 0
+        return middles.count == rows ? middles[1] - middles[2] : 0
     }
     let waiting = rowHeight()
     expect(waiting > 0, "the rows were not found")
@@ -859,8 +862,8 @@ func switchKeyTransitions(_ dismissal: Dismissal, _ strings: URL) async {
 
     // The clear buttons, in the order of the rows: the third clears punctuation only.
     let clears = buttons(in: s.window.contentView)
-    expect(clears.count == SwitchSlot.allCases.count, "\(clears.count) buttons")
-    if clears.count == SwitchSlot.allCases.count {
+    expect(clears.count == rows, "\(clears.count) buttons")
+    if clears.count == rows {
         let sorted = clears.sorted { $0.convert($0.bounds, to: nil).midY > $1.convert($1.bounds, to: nil).midY }
         sorted[2].performClick(nil)
         punct = await saved("punct_toggle")

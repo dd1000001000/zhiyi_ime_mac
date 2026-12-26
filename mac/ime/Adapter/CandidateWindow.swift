@@ -24,10 +24,12 @@ struct CandidateWindowContent: Equatable {
     /// Issue #69: the expanded panel of the horizontal layout as the engine describes it (the
     /// closed bar's button too); nil when the panel is off for the session, and for next words.
     var expanded: ExpandedPanelInput?
+    /// The line of 混输, in place of the preedit line; `page` then holds the words of its group.
+    var mixed: CandidateMixedView?
 
     init(page: CandidatePageInput, pageCurrent: Int = 1, pageTotal: Int = 1,
          preedit: PreeditInput? = nil, letterLabels: Bool = false, auxError: Bool = false,
-         expanded: ExpandedPanelInput? = nil) {
+         expanded: ExpandedPanelInput? = nil, mixed: CandidateMixedView? = nil) {
         self.page = page
         self.pageCurrent = pageCurrent
         self.pageTotal = pageTotal
@@ -35,12 +37,15 @@ struct CandidateWindowContent: Equatable {
         self.letterLabels = letterLabels
         self.auxError = auxError
         self.expanded = expanded
+        self.mixed = mixed
     }
 }
 
 @MainActor
 protocol CandidateWindow: AnyObject {
     var isVisible: Bool { get }
+    /// Where the window is, in screen coordinates; nil when it is not shown or does not tell.
+    var shownFrame: CGRect? { get }
     /// The number of candidates the last `update` put on the window (what the engine is told as
     /// the visible candidate count while the window is shown). While the expanded panel is open it
     /// stays the count of row 0, the page's own row (the panel's `row0Count`), never the cells of
@@ -76,6 +81,10 @@ protocol CandidateWindow: AnyObject {
                      onExpandedPanelAction: @escaping @MainActor (ExpandedPanelAction) -> Void)
     /// Removes the handlers when `owner` is the current owner; otherwise does nothing.
     func clearHandlers(owner: AnyObject)
+}
+
+extension CandidateWindow {
+    var shownFrame: CGRect? { nil }
 }
 
 /// The short "中" / "英" / "大写" shown by the caret when the state changes (the macOS stand-in for

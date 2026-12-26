@@ -13,6 +13,8 @@ NS_SWIFT_UI_ACTOR
 @interface ZYTVoiceWorld : NSObject
 // zyb::make_voice_factory over the made-up system, for ServiceHost.voiceDevices.
 + (ZYBVoiceDevices *)devices;
+// The made-up 高级模型 of 混输 and 改错: it is installed and knows a few answers (voice_world.mm).
++ (void)prepare:(ZYBServiceConfiguration *)configuration;
 // Made-up installed models in the user data folder of the running engine.
 + (void)installModels;
 // One step of a case (names are lower case):

@@ -352,6 +352,23 @@ elif [ "$interop" -eq 1 ]; then
     fi
 fi
 
+# The engine's lookup of the advanced model, for Tests/UniOracleTests.swift, linked from the same
+# archive. When its source is here it must build.
+uni_oracle=""
+if [ "$interop" -eq 1 ] && { [ ! -f "$root/engine/src/uni_model.cc" ] || [ -z "$table_tool" ]; }; then
+    oracle_absent "advanced model oracle" "engine/src/uni_model.cc or tools/zhiyi_table is not in this tree"
+elif [ "$interop" -eq 1 ]; then
+    if /usr/bin/c++ -std=c++17 -isysroot "$sdk" -mmacosx-version-min="$min_macos" -O1 -Wall -Wextra -Werror \
+        -I"$root/engine/include" -I"$root/shared/include" -I"$root/platform/include" -isystem "$root/third_party/nlohmann" \
+        "$here/Tests/interop/uni_oracle.cc" "$root/engine/src/laya/text_util.cpp" "$out/table-tool/libtable-engine.a" \
+        -framework CoreFoundation -framework Foundation -o "$out/uni-oracle" > "$out/uni-oracle-build.log" 2>&1; then
+        uni_oracle="$out/uni-oracle"
+        echo "advanced model oracle: $uni_oracle"
+    else
+        oracle_failed "advanced model oracle" "$out/uni-oracle-build.log"
+    fi
+fi
+
 # The engine's switch key rules and the Windows program's boxes as they are, for the differential
 # tests of the Swift port (Tests/SwitchKeyOracleTests.swift): settings/switch_keys.cc is the
 # file of the Windows release this tree is synced to. When it is here it must build.
@@ -425,9 +442,9 @@ limit="${ZHIYI_TEST_TIMEOUT:-480}"
 run_tests() {
     rm -f "$out/tests.timeout"
     if [ -n "$filter" ]; then
-        ZHIYI_INTEROP_SERVER="$interop_server" ZHIYI_PHRASE_ORACLE="$phrase_oracle" ZHIYI_PACK_ORACLE="$pack_oracle" ZHIYI_SWITCH_KEY_ORACLE="$switch_oracle" ZHIYI_PUNCTUATION_ORACLE="$punctuation_oracle" ZHIYI_INPUT_ORACLE="$input_oracle" ZHIYI_TABLE_TOOL="$table_tool" ZHIYI_TRIAL_LLAMA="$trial_llama" ZHIYI_TRIAL_WORKER="$trial_worker" "$out/settings-tests" "$root" "$ui" --filter "$filter" > "$out/tests.log" 2>&1 &
+        ZHIYI_INTEROP_SERVER="$interop_server" ZHIYI_PHRASE_ORACLE="$phrase_oracle" ZHIYI_PACK_ORACLE="$pack_oracle" ZHIYI_SWITCH_KEY_ORACLE="$switch_oracle" ZHIYI_PUNCTUATION_ORACLE="$punctuation_oracle" ZHIYI_INPUT_ORACLE="$input_oracle" ZHIYI_UNI_ORACLE="$uni_oracle" ZHIYI_TABLE_TOOL="$table_tool" ZHIYI_TRIAL_LLAMA="$trial_llama" ZHIYI_TRIAL_WORKER="$trial_worker" "$out/settings-tests" "$root" "$ui" --filter "$filter" > "$out/tests.log" 2>&1 &
     else
-        ZHIYI_INTEROP_SERVER="$interop_server" ZHIYI_PHRASE_ORACLE="$phrase_oracle" ZHIYI_PACK_ORACLE="$pack_oracle" ZHIYI_SWITCH_KEY_ORACLE="$switch_oracle" ZHIYI_PUNCTUATION_ORACLE="$punctuation_oracle" ZHIYI_INPUT_ORACLE="$input_oracle" ZHIYI_TABLE_TOOL="$table_tool" ZHIYI_TRIAL_LLAMA="$trial_llama" ZHIYI_TRIAL_WORKER="$trial_worker" "$out/settings-tests" "$root" "$ui" > "$out/tests.log" 2>&1 &
+        ZHIYI_INTEROP_SERVER="$interop_server" ZHIYI_PHRASE_ORACLE="$phrase_oracle" ZHIYI_PACK_ORACLE="$pack_oracle" ZHIYI_SWITCH_KEY_ORACLE="$switch_oracle" ZHIYI_PUNCTUATION_ORACLE="$punctuation_oracle" ZHIYI_INPUT_ORACLE="$input_oracle" ZHIYI_UNI_ORACLE="$uni_oracle" ZHIYI_TABLE_TOOL="$table_tool" ZHIYI_TRIAL_LLAMA="$trial_llama" ZHIYI_TRIAL_WORKER="$trial_worker" "$out/settings-tests" "$root" "$ui" > "$out/tests.log" 2>&1 &
     fi
     test_pid=$!
     ( sleep "$limit"; if kill -9 "$test_pid" 2>/dev/null; then : > "$out/tests.timeout"; fi ) >/dev/null 2>&1 &

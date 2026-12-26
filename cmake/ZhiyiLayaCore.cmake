@@ -1,11 +1,10 @@
 # Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 #
 # zhiyi-laya-core: the portable units of engine/src/laya that need neither ONNX Runtime nor a
-# model, as a static library, tested on their own (mac/core/tests/laya). Linked into the product
-# only with ZHIYI_LAYA (cmake/ZhiyiMacos.cmake): then cxxime-engine links it and compiles the three
-# sources that use ONNX Runtime itself (reranker.cpp, next_words.cpp, laya_rerank.cc;
-# engine/CMakeLists.txt), so each source is compiled once. Without ZHIYI_LAYA the engine has the
-# no-op LayaRerank and nothing of the product refers to this library.
+# model, as a static library, tested on their own (mac/core/tests/laya). cxxime-engine always links
+# it (the advanced model uses text_util). With ZHIYI_LAYA (cmake/ZhiyiMacos.cmake) the engine also
+# compiles the sources that need the model (engine/CMakeLists.txt); without it, it has the no-op
+# LayaRerank.
 #
 #   text_util   UTF-8 helpers
 #   tokenizer   the Hugging Face tokenizer.json reader (BPE and Unigram) and its mapped image

@@ -25,6 +25,8 @@ constexpr long long kRetryAfterFailureMs = 5 * 60 * 1000;
 // page; a server that keeps hanging or crashing would otherwise load the model again for every
 // page.
 constexpr int kLostPagesBeforeBackOff = 2;
+// In the executable exactly when it has the translator (mac/package/build_app.sh TRANSLATION_MARKER).
+__attribute__((used)) const char* const kTranslationMarker = "zhiyi-feature:offline-translation";
 #endif
 // F3 (5.1, 5.3): a page goes to a plugin once it has been the same this long (not at every key), and a
 // plugin's "no translation" is believed this long (a temporary failure answered as null by mistake).

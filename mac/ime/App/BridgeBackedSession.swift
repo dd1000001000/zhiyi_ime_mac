@@ -23,6 +23,9 @@ extension ImeStatus {
         zhuyin = s.zhuyin
         jyutping = s.jyutping
         table = Int(s.table)
+        mixedTyping = s.mixedTyping
+        mixedEnglish = s.mixedEnglish
+        mixedReady = s.mixedReady
         revision = s.revision
     }
 }
@@ -56,6 +59,35 @@ extension ExpandedPanelInput {
         hasMore = p.hasMore
         cells = p.cells.map { CandidateItem($0.candidate) }
         places = p.cells.map { ExpandedCellPlace(row: $0.row, column: $0.column, span: $0.span) }
+    }
+}
+extension CandidateMixedView {
+    init(_ v: ZYBMixedView) {
+        self.init()
+        func span(_ range: NSRange) -> Span { Span(range.location, NSMaxRange(range)) }
+        open = true
+        candidateRevision = v.candidateRevision
+        keys = v.keys
+        focusedKeys = span(v.focusedKeys)
+        keysCaret = v.keysCaret >= 0 ? v.keysCaret : nil
+        text = v.text
+        caret = v.caret >= 0 ? v.caret : nil
+        focus = span(v.focus)
+        groups = v.groups.map(\.intValue)
+        unsure = v.unsure.map { span($0.rangeValue) }
+        fixed = v.fixed.map { span($0.rangeValue) }
+        changed = v.changed.map { span($0.rangeValue) }
+        switch v.hint {
+        case .convert: hint = .convert
+        case .converted: hint = .converted
+        case .correcting: hint = .correcting
+        default: hint = .none
+        }
+        switch v.notice {
+        case .loading: notice = .loading
+        case .notUsed: notice = .notUsed
+        default: notice = .none
+        }
     }
 }
 extension CaretText {
@@ -106,6 +138,7 @@ extension KeyOutput {
         voiceState = VoiceState(rawValue: r.voiceState.rawValue) ?? .idle
         caretShift = r.caretShift
         expanded = r.expandedPanel.map { ExpandedPanelInput($0) }
+        mixed = r.mixedView.map { CandidateMixedView($0) }
     }
 }
 @MainActor
@@ -118,6 +151,13 @@ final class BridgeBackedSession: BridgeSession {
             // The ObjC block is called on the main queue, never from inside a call of the session.
             raw.candidatesDidChange = candidatesDidChange == nil ? nil : { [weak self] in
                 MainActor.assumeIsolated { self?.candidatesDidChange?() }
+            }
+        }
+    }
+    var correctionApplyRequested: (@MainActor () -> Void)? {
+        didSet {
+            raw.correctionApplyRequested = correctionApplyRequested == nil ? nil : { [weak self] in
+                MainActor.assumeIsolated { self?.correctionApplyRequested?() }
             }
         }
     }
@@ -167,6 +207,7 @@ final class BridgeBackedSession: BridgeSession {
     func setTraditionalTable(_ table: Int) -> StatusOutput { so(raw.setTraditionalTable(UInt(max(0, table)))) }
     func syncCapsLock(_ on: Bool) -> StatusOutput { so(raw.syncCapsLock(on)) }
     func setContext(_ t: String, textRead: Bool, newInputBox: Bool) -> Bool { raw.setContext(t, textRead: textRead, newInputBox: newInputBox) }
+    func setTextAfterCaret(_ t: String) -> Bool { raw.setTextAfterCaret(t) }
     func setInputTarget(app: String, windowTitle: String) -> Bool { raw.setInputTarget(app: app, windowTitle: windowTitle) }
     func setPrivateInput(_ p: Bool) -> Bool { raw.setPrivateInput(p) }
     func setPluginsAllowed(_ allowed: Bool) -> Bool { raw.setPluginsAllowed(allowed) }
@@ -176,6 +217,16 @@ final class BridgeBackedSession: BridgeSession {
     }
     func cancelVoice() { raw.cancelVoice() }
     func setVoiceAnchor(_ caret: CGRect, clientWindowLevel: Int) { raw.setVoiceAnchor(caret, clientWindowLevel: clientWindowLevel) }
+    func beginCorrection(read: CorrectionRead, text: String, textBefore: String, textRect: CGRect, clientWindowLevel: Int) {
+        raw.beginCorrection(read: ZYBCorrectionRead(rawValue: read.rawValue) ?? .unreadable, text: text, textBefore: textBefore,
+                            textRect: textRect, clientWindowLevel: clientWindowLevel)
+    }
+    func startOfLastSentence(in textBeforeCaret: String) -> Int { ZYBSession.startOfLastSentence(in: textBeforeCaret) }
+    var correctionOpen: Bool { raw.correctionOpen }
+    func correctionKey(_ virtualKey: UInt32) -> CorrectionAnswer { CorrectionAnswer(rawValue: raw.correctionKey(virtualKey).rawValue) ?? .none }
+    func correctionEdits() -> [CorrectionEdit] { raw.correctionEdits().map { CorrectionEdit(range: $0.range, text: $0.text) } }
+    func correctionWritten(_ result: CorrectionWrite) { raw.correctionWritten(ZYBCorrectionWrite(rawValue: result.rawValue) ?? .failed) }
+    func closeCorrection() -> Bool { raw.closeCorrection() }
     func end() { raw.end() }
     private func so(_ r: ZYBStatusResult) -> StatusOutput { var o = StatusOutput(); o.status = EngineStatus(rawValue: r.status.rawValue) ?? .processFailed; o.imeStatus = ImeStatus(r.imeStatus); return o }
 }

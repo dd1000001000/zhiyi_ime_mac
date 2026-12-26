@@ -54,6 +54,8 @@ macOS 安装包里和设置程序下载的第三方软件与数据：每一项�
 | miniz 3.1.2（编译进程序） | MIT | 包内 `miniz-MIT.txt` |
 | 拼音词典、英文词表和字母词（来自 rime-ice；字母词取自它的 `others/cn_en.txt`，见 `data/pinyin_letter_words.tsv`） | GPL-3.0-only | 包内 `rime-ice-GPL-3.0.txt` |
 | 五笔词典和符号分类（rime-wubi86-jidian 4.3） | Apache-2.0 | 包内 `Apache-2.0.txt` |
+| 混输的英文词频 `mixed_english.tsv`（从 FineWeb-2、CSL、LCCC、WildChat-1M 数出来的次数，不含原文） | 各来源：ODC-By 1.0、Apache-2.0、MIT | 署名在包内 `THIRD_PARTY_NOTICES.txt` |
+| 混输的分词词表 `words.zh-Hans.tsv`、`words.zh-Hant.tsv`（由 jieba、jieba-tw、rime-cantonese 和知意的拼音词库生成） | 整体 GPL-3.0-only；jieba、jieba-tw 为 MIT，rime-cantonese 为 CC BY 4.0 | 包内 `jieba-MIT.txt`、`CC-BY-4.0.txt`、`rime-ice-GPL-3.0.txt`，署名在 `THIRD_PARTY_NOTICES.txt` |
 | 英文词频（wordfreq） | CC BY-SA 4.0 | 署名在包内 `THIRD_PARTY_NOTICES.txt` |
 | U 模式笔画（rime-stroke） | LGPL-3.0 | 包内 `LGPL-3.0.txt` |
 | U 模式拆字（漢語拆字字典，開放詞典網） | CC BY 3.0 | 包内 `chaizi-CC-BY-3.0.txt` |

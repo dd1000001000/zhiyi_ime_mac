@@ -50,18 +50,21 @@ struct InputSwitchCard: View {
         let state = input.state
         let now = input.now(state)
         let cycle = input.cycle(state)
+        // 混输, the last of the order (Core/AdvancedLogic.swift).
+        let mixed = input.mixedReady && InputRules.mixedTicked(state.methods)
         let keys = SwitchKeys(document: model.document)
         Section(text.tr("input.card_switch")) {
             VStack(alignment: .leading, spacing: 3) {
                 LabeledContent(text.tr("input.switch_lang")) {
                     HStack(spacing: 8) {
                         KeyBox(text: SwitchKeyText.box(keys.choice(.chineseEnglish), recording: false, text.strings))
-                        Text(cycle.map { text.tr(InputNames.badge($0)) }.joined(separator: " → ") + (cycle.count > 1 ? " → …" : ""))
+                        Text((cycle + (mixed ? [.mixed] : [])).map { text.tr(InputNames.badge($0)) }.joined(separator: " → ")
+                             + (cycle.count > 1 || mixed ? " → …" : ""))
                             .foregroundStyle(.secondary)
-                            .accessibilityLabel(cycle.map { text.tr(InputNames.language($0)) }.joined(separator: ", "))
+                            .accessibilityLabel((cycle + (mixed ? [.mixed] : [])).map { text.tr(InputNames.language($0)) }.joined(separator: ", "))
                     }
                 }
-                HintText(text.tr(cycle.count > 1 ? "input.switch_lang_hint" : "input.only_one_lang"))
+                HintText(text.tr(cycle.count > 1 || mixed ? "input.switch_lang_hint" : "input.only_one_lang"))
             }
             .searchAnchor("switch-lang")
             VStack(alignment: .leading, spacing: 3) {
@@ -76,7 +79,8 @@ struct InputSwitchCard: View {
                          : text.strings.format("input.only_one_method", [text.tr(InputNames.language(now.language))]))
             }
             .searchAnchor("switch-method")
-            Text(text.strings.format("input.now_is", [InputNames.pair(now.language, now.method, state: state, strings: text.strings)]))
+            Text(text.strings.format("input.now_is", [now.mixed ? text.tr(InputNames.language(.mixed))
+                : InputNames.pair(now.language, now.method, state: state, strings: text.strings)]))
                 .font(.callout)
                 .accessibilityAddTraits(.updatesFrequently)
         }
@@ -135,6 +139,7 @@ struct InputLanguageList: View {
                     TableImportLink(language: language)
                 }
             }
+            MixedLanguageRow()
             if let said {
                 Text(said).font(.callout).foregroundStyle(.secondary)
                     .accessibilityAddTraits(.updatesFrequently)
@@ -370,7 +375,7 @@ struct InputLanguagePanel: View {
 
     var body: some View {
         switch language {
-        case .hans:
+        case .hans, .mixed:
             PunctuationSection(language: .hans)
         case .hant:
             Section {

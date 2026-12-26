@@ -12,7 +12,8 @@
 //    UserBackupService and kWordListRequest to WordListService, over this core's SessionManager
 //    and settings writer; kDataFolderRequest (macOS only) to handle_data_folder_request
 //    (ZYBDataMove.mm); kPluginRequest (macOS only) to the plugin admin (ZYBPlugins.mm);
-//    kMcpRequest to McpService (ZYBMcp.mm);
+//    kMcpRequest to McpService (ZYBMcp.mm); kMemoryRequest to MemoryStore; kUniRequest (macOS
+//    only) to UniTrial (ZYBUni.mm);
 //  * every configuration the writer applied is published to the subscribers (Core::start calls
 //    publish_control_snapshot from the writer's apply handler with to_runtime_json()).
 //
@@ -36,6 +37,7 @@
 
 #include "control_socket_posix.h"  // cxxime::control_socket_path
 #include "lexicon_control_handler.h"
+#include "memory_store.h"
 #include "user_backup_service.h"
 #include "word_list_service.h"
 
@@ -182,6 +184,16 @@ bool Core::handle_control_request(cxxime::ControlMessageType request_type, const
         *response_type = cxxime::ControlMessageType::kPluginResult;
         if (!admin_ || !response_payload) return false;
         *response_payload = admin_->handle(payload);
+        return true;
+    }
+    if (request_type == cxxime::ControlMessageType::kMemoryRequest) {
+        *response_type = cxxime::ControlMessageType::kMemoryResult;
+        return MemoryStore::instance().handle_request(payload, response_payload);
+    }
+    if (request_type == cxxime::ControlMessageType::kUniRequest) {
+        *response_type = cxxime::ControlMessageType::kUniResult;
+        if (!uni_trial_ || !response_payload) return false;
+        *response_payload = uni_trial_->handle(payload);
         return true;
     }
     return false;

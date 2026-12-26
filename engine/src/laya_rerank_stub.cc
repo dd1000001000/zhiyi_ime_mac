@@ -37,7 +37,7 @@ std::shared_ptr<const ContinuationWork> LayaRerank::take_continuation_work(SpanS
 }
 
 bool LayaRerank::apply_english(const Config&, const std::string&, const std::string&,
-                               std::vector<EnglishWord>&, bool) {
+                               std::vector<EnglishWord>&, bool, const SecondScores&) {
     return false;
 }
 
@@ -61,7 +61,7 @@ bool LayaRerank::compute_continuation(const Config&, const ContinuationWork&, co
 void LayaRerank::set_capture(CaptureFn) {}
 
 std::vector<std::string> LayaRerank::next_words(const Config&, const std::string&, const std::string&,
-                                                size_t, bool) {
+                                                size_t, bool, std::vector<ProposedWord>*, int) {
     return {};
 }
 

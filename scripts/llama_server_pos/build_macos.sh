@@ -1,6 +1,5 @@
 #!/bin/bash
-# Zhiyi IME: builds llama-server with the part-of-speech patch (apply_patch.py) for Apple silicon:
-# one arm64 file for macOS 14.0 and later, Metal with its shader library inside, linked statically
+# Zhiyi IME: builds llama-server with our patch (apply_patch.py) for Apple silicon: one arm64 file for macOS 14.0 and later, Metal with its shader library inside, linked statically
 # so that it needs only the system's libraries and frameworks; no curl, no OpenSSL, no web UI.
 # Nothing is downloaded: the options that would fetch something are off and CMake and the compiler
 # run in a sandbox without a network, so an attempt fails the build.
@@ -23,10 +22,12 @@ fi
 HERE="$(cd "$(dirname "$0")" && pwd -P)"
 ROOT="$(cd "$1" && pwd -P)"
 OUTPUT="${2:-}"
-if [ ! -f "$ROOT/tools/server/server-pos.cpp" ] || [ ! -f "$ROOT/tools/server/server-parent.h" ]; then
-    echo "build_macos.sh: $ROOT is not patched; run apply_patch.py on a clean b11480 first" >&2
-    exit 1
-fi
+for file in server-pos.cpp server-score.cpp server-parent.h; do
+    if [ ! -f "$ROOT/tools/server/$file" ]; then
+        echo "build_macos.sh: $ROOT has no tools/server/$file; run apply_patch.py on a clean b11480 first" >&2
+        exit 1
+    fi
+done
 
 CMAKE="${CMAKE:-$(command -v cmake || true)}"
 if [ -z "$CMAKE" ]; then

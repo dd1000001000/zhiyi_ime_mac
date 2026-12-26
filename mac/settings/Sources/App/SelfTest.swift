@@ -152,6 +152,35 @@ enum SelfTest {
                 try? png.write(to: URL(fileURLWithPath: arguments[flag + 1]).appendingPathComponent("playground-\(tab).png"))
             }
         }
+        return await checkAdvanced(context, hosting, arguments: arguments)
+    }
+
+    /// The sub-pages of 高级模型 (AdvancedViews.swift, MemoryViews.swift): each drawn, and each its own.
+    private static func checkAdvanced(_ context: AppContext, _ hosting: NSView, arguments: [String]) async -> String? {
+        let advanced = context.files.advanced
+        defer { advanced.show(nil) }
+        var before: Data?
+        for place in AdvancedPlace.allCases {
+            advanced.show(place)
+            var bitmap: NSBitmapImageRep?
+            var bytes: Data?
+            let deadline = Date().addingTimeInterval(3)
+            repeat {
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                hosting.layoutSubtreeIfNeeded()
+                bitmap = detailPane(in: hosting).flatMap { draw($0.0, in: $0.1) }
+                bytes = bitmap.flatMap { pane in pane.bitmapData.map { Data(bytes: $0, count: pane.bytesPerRow * pane.pixelsHigh) } }
+            } while (bitmap.flatMap(checkNotBlank) != nil || bytes == before || (place == .memory && context.files.memory.list == nil))
+                && Date() < deadline
+            guard let bitmap, checkNotBlank(bitmap) == nil else { return "advanced model, \(place): not drawn" }
+            if bytes == before { return "advanced model, \(place): drawn as the page before" }
+            if place == .memory && context.files.memory.list == nil { return "advanced model: the notes were not read" }
+            before = bytes
+            if let flag = arguments.firstIndex(of: "--png-dir"), flag + 1 < arguments.count,
+               let png = bitmap.representation(using: .png, properties: [:]) {
+                try? png.write(to: URL(fileURLWithPath: arguments[flag + 1]).appendingPathComponent("advanced-\(place).png"))
+            }
+        }
         return nil
     }
 

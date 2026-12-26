@@ -34,8 +34,9 @@ constexpr std::size_t kMaxResponse = 4u << 20;
 
 using Clock = std::chrono::steady_clock;
 
+// Rounded up: a caller that is given up on a moment early would not see that its time is over.
 int milliseconds_left(Clock::time_point deadline) {
-    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
+    const auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now()).count();
     return left > 0 ? static_cast<int>((std::min)(left, static_cast<decltype(left)>(1000000))) : 0;
 }
 
@@ -51,14 +52,17 @@ struct Descriptor {
 
 void close_on_exec(int fd) { fcntl(fd, F_SETFD, FD_CLOEXEC); }
 
-// Waits for `events` on fd; false on timeout, cancel or error.
-bool wait_fd(int fd, short events, Clock::time_point deadline, const CancelSignal& cancel) {
+constexpr int kStopLookMs = 20;  // how often a caller's stop flag is looked at while waiting
+
+// Waits for `events` on fd; false on timeout, cancel, *stop or error.
+bool wait_fd(int fd, short events, Clock::time_point deadline, const CancelSignal& cancel,
+             const std::atomic<bool>* stop = nullptr) {
     for (;;) {
-        if (cancel.cancelled()) return false;
+        if (cancel.cancelled() || (stop && stop->load())) return false;
         const int left = milliseconds_left(deadline);
         if (left == 0) return false;
         pollfd fds[2] = {{fd, events, 0}, {cancel.fd(), POLLIN, 0}};
-        const int ready = poll(fds, 2, left);
+        const int ready = poll(fds, 2, stop ? (std::min)(left, kStopLookMs) : left);
         if (ready < 0) {
             if (errno == EINTR) continue;
             return false;
@@ -159,6 +163,82 @@ bool parse_response(const std::string& data, bool closed, int* status, std::stri
     return true;
 }
 
+// The body of one response, handed over as it arrives.
+class BodyReader {
+public:
+    enum class State { kMore, kWhole, kFailed };
+    int status() const { return status_; }  // 0 until the head is there
+
+    // `closed`: the server has closed the connection. *part: what the body gained.
+    State add(const std::string& bytes, bool closed, std::string* part) {
+        data_ += bytes;
+        if (status_ == 0) {
+            const std::size_t end = data_.find("\r\n\r\n");
+            if (end == std::string::npos) return data_.size() > kMaxResponse ? State::kFailed : State::kMore;
+            if (data_.compare(0, 5, "HTTP/") != 0) return State::kFailed;
+            std::string head = data_.substr(0, end + 2);
+            std::transform(head.begin(), head.end(), head.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            const std::size_t space = head.find(' ');
+            const int code = space == std::string::npos ? 0 : std::atoi(head.c_str() + space + 1);
+            if (code < 100 || code > 599) return State::kFailed;
+            status_ = code;
+            chunked_ = header_value(head, "transfer-encoding").find("chunked") != std::string::npos;
+            const std::string length = header_value(head, "content-length");
+            counted_ = !chunked_ && !length.empty();
+            if (counted_) left_ = std::strtoull(length.c_str(), nullptr, 10);
+            data_.erase(0, end + 4);
+        }
+        if (chunked_) return add_chunks(part);
+        if (counted_) {
+            const std::size_t take = static_cast<std::size_t>(
+                (std::min)(left_, static_cast<unsigned long long>(data_.size())));
+            part->append(data_, 0, take);
+            data_.erase(0, take);
+            left_ -= take;
+            return left_ == 0 ? State::kWhole : State::kMore;
+        }
+        part->append(data_);
+        data_.clear();
+        return closed ? State::kWhole : State::kMore;
+    }
+
+private:
+    State add_chunks(std::string* part) {
+        for (;;) {
+            if (left_ > 0) {
+                const std::size_t take = static_cast<std::size_t>(
+                    (std::min)(left_, static_cast<unsigned long long>(data_.size())));
+                part->append(data_, 0, take);
+                data_.erase(0, take);
+                left_ -= take;
+                if (left_ > 0) return State::kMore;
+                after_chunk_ = true;
+            }
+            if (after_chunk_) {
+                if (data_.size() < 2) return State::kMore;
+                if (data_.compare(0, 2, "\r\n") != 0) return State::kFailed;
+                data_.erase(0, 2);
+                after_chunk_ = false;
+            }
+            const std::size_t line = data_.find("\r\n");
+            if (line == std::string::npos) return data_.size() > 256 ? State::kFailed : State::kMore;
+            char* end = nullptr;
+            const std::string size = data_.substr(0, line);
+            if (size.empty() || !std::isxdigit(static_cast<unsigned char>(size[0]))) return State::kFailed;
+            left_ = std::strtoull(size.c_str(), &end, 16);
+            if (left_ > kMaxResponse) return State::kFailed;
+            data_.erase(0, line + 2);
+            if (left_ == 0) return State::kWhole;
+        }
+    }
+
+    std::string data_;
+    int status_ = 0;
+    bool chunked_ = false, counted_ = false, after_chunk_ = false;
+    unsigned long long left_ = 0;
+};
+
 }  // namespace
 
 // ---- CancelSignal ----
@@ -202,7 +282,7 @@ bool CancelSignal::sleep_ms(int milliseconds) const {
 
 bool ChildProcess::start(const std::string& program, const std::vector<std::string>& arguments,
                          const std::vector<std::string>& environment, const CancelSignal& cancel,
-                         std::string* error) {
+                         std::string* error, const std::string& working_folder) {
     stop();
     reap_stragglers();
     std::vector<std::string> argv_strings = {program};
@@ -226,6 +306,7 @@ bool ChildProcess::start(const std::string& program, const std::vector<std::stri
     posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
     posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
     posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+    if (!working_folder.empty()) posix_spawn_file_actions_addchdir_np(&actions, working_folder.c_str());
     sigset_t all, none;
     sigfillset(&all);
     sigemptyset(&none);
@@ -241,7 +322,11 @@ bool ChildProcess::start(const std::string& program, const std::vector<std::stri
             failed = ECANCELED;
         } else {
             failed = posix_spawn(&pid, program.c_str(), &actions, &attributes, argv.data(), envp.data());
-            if (failed == 0) pid_ = pid;
+            if (failed == 0) {
+                pid_ = pid;
+                killed_ = false;
+                crashed_ = false;
+            }
         }
     }
     posix_spawnattr_destroy(&attributes);
@@ -257,9 +342,13 @@ bool ChildProcess::start(const std::string& program, const std::vector<std::stri
 void ChildProcess::reap_locked() {
     if (pid_ <= 0) return;
     pid_t reaped;
+    int state = 0;
     do {
-        reaped = waitpid(pid_, nullptr, WNOHANG);
+        reaped = waitpid(pid_, &state, WNOHANG);
     } while (reaped < 0 && errno == EINTR);
+    if (reaped == pid_ && !killed_) {
+        crashed_ = WIFSIGNALED(state) ? WTERMSIG(state) != SIGTERM : WEXITSTATUS(state) != 0;
+    }
     // ECHILD: somebody else reaped it (SIGCHLD ignored); it is gone either way.
     if (reaped == pid_ || (reaped < 0 && errno == ECHILD)) pid_ = 0;
 }
@@ -276,16 +365,25 @@ int ChildProcess::pid() {
     return static_cast<int>(pid_);
 }
 
+bool ChildProcess::crashed() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    reap_locked();
+    return crashed_;
+}
+
 void ChildProcess::kill_now() {
     std::lock_guard<std::mutex> lock(mutex_);
     reap_locked();
-    if (pid_ > 0) kill(pid_, SIGKILL);
+    if (pid_ <= 0) return;
+    killed_ = true;
+    kill(pid_, SIGKILL);
 }
 
 void ChildProcess::stop() {
     std::lock_guard<std::mutex> lock(mutex_);
     reap_locked();
     if (pid_ <= 0) return;
+    killed_ = true;
     kill(pid_, SIGKILL);
     const Clock::time_point deadline = Clock::now() + std::chrono::milliseconds(kReapTimeoutMs);
     for (;;) {
@@ -348,12 +446,12 @@ int free_port() {
     return ntohs(address.sin_port);
 }
 
-std::string LoopbackHttp::request(const char* path, const std::string* body, int timeout_ms, int* status) {
-    *status = 0;
-    if (!child || !cancel || cancel->cancelled() || port <= 0) return {};
-    const Clock::time_point deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
-    const Descriptor s(socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
-    if (s.fd < 0) return {};
+int LoopbackHttp::open_and_send(const char* path, const std::string* body, std::int64_t deadline_ns,
+                                const std::atomic<bool>* stop) {
+    if (!child || !cancel || cancel->cancelled() || port <= 0) return -1;
+    const Clock::time_point deadline{Clock::duration(deadline_ns)};
+    Descriptor s(socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
+    if (s.fd < 0) return -1;
     close_on_exec(s.fd);
     const int on = 1;
     setsockopt(s.fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
@@ -364,17 +462,17 @@ std::string LoopbackHttp::request(const char* path, const std::string* body, int
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     address.sin_port = htons(static_cast<std::uint16_t>(port));
     if (connect(s.fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0) {
-        if (errno != EINPROGRESS && errno != EINTR) return {};
-        if (!wait_fd(s.fd, POLLOUT, deadline, *cancel)) return {};
+        if (errno != EINPROGRESS && errno != EINTR) return -1;
+        if (!wait_fd(s.fd, POLLOUT, deadline, *cancel, stop)) return -1;
         int failed = 0;
         socklen_t length = sizeof(failed);
-        if (getsockopt(s.fd, SOL_SOCKET, SO_ERROR, &failed, &length) != 0 || failed != 0) return {};
+        if (getsockopt(s.fd, SOL_SOCKET, SO_ERROR, &failed, &length) != 0 || failed != 0) return -1;
     }
     sockaddr_in local = {};
     socklen_t length = sizeof(local);
-    if (getsockname(s.fd, reinterpret_cast<sockaddr*>(&local), &length) != 0) return {};
+    if (getsockname(s.fd, reinterpret_cast<sockaddr*>(&local), &length) != 0) return -1;
     const int client_port = ntohs(local.sin_port);
-    if (client_port == port) return {};  // nobody listens: TCP connected the port to itself
+    if (client_port == port) return -1;  // nobody listens: TCP connected the port to itself
 
     // The server accepts at once; it is looked for until it has (less and less often: a server
     // that is stuck is looked at 50 times a second, not 1000).
@@ -383,9 +481,12 @@ std::string LoopbackHttp::request(const char* path, const std::string* body, int
         if (peer == ChildProcess::Peer::kChild) break;
         if (peer == ChildProcess::Peer::kForeign && child->running()) {
             foreign.store(true);
-            return {};
+            return -1;
         }
-        if (!child->running() || milliseconds_left(deadline) == 0 || !cancel->sleep_ms(pause_ms)) return {};
+        if (!child->running() || milliseconds_left(deadline) == 0 || (stop && stop->load()) ||
+            !cancel->sleep_ms(pause_ms)) {
+            return -1;
+        }
     }
 
     std::string request = std::string(body ? "POST " : "GET ") + path + " HTTP/1.1\r\n" +
@@ -404,16 +505,27 @@ std::string LoopbackHttp::request(const char* path, const std::string* body, int
             continue;
         }
         if (n < 0 && errno == EINTR) continue;
-        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) && wait_fd(s.fd, POLLOUT, deadline, *cancel)) {
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK) && wait_fd(s.fd, POLLOUT, deadline, *cancel, stop)) {
             continue;
         }
-        return {};
+        return -1;
     }
+    const int fd = s.fd;
+    s.fd = -1;  // the caller's now
+    return fd;
+}
+
+std::string LoopbackHttp::request(const char* path, const std::string* body, int timeout_ms, int* status,
+                                  const std::atomic<bool>* stop) {
+    *status = 0;
+    const Clock::time_point deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
+    const Descriptor s(open_and_send(path, body, deadline.time_since_epoch().count(), stop));
+    if (s.fd < 0) return {};
 
     std::string data, response;
     char buffer[4096];
     for (;;) {
-        if (!wait_fd(s.fd, POLLIN, deadline, *cancel)) return {};
+        if (!wait_fd(s.fd, POLLIN, deadline, *cancel, stop)) return {};
         const ssize_t n = recv(s.fd, buffer, sizeof(buffer), 0);
         if (n < 0) {
             if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
@@ -425,6 +537,47 @@ std::string LoopbackHttp::request(const char* path, const std::string* body, int
             return response;
         }
         if (n == 0 || data.size() > kMaxResponse) return {};
+    }
+}
+
+void LoopbackHttp::stream(const char* path, const std::string& body, int timeout_ms, const std::atomic<bool>* stop,
+                          const std::function<bool(const std::string& line)>& on_line, int* status) {
+    *status = 0;
+    const Clock::time_point deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
+    const Descriptor s(open_and_send(path, &body, deadline.time_since_epoch().count(), stop));
+    if (s.fd < 0) return;
+
+    BodyReader reader;
+    std::string line;
+    char buffer[4096];
+    for (;;) {
+        if (!wait_fd(s.fd, POLLIN, deadline, *cancel, stop)) return;
+        const ssize_t n = recv(s.fd, buffer, sizeof(buffer), 0);
+        if (n < 0) {
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK) continue;
+            return;
+        }
+        std::string part;
+        const BodyReader::State state = reader.add(std::string(buffer, static_cast<std::size_t>(n)), n == 0, &part);
+        if (reader.status() != 0) *status = reader.status();
+        for (const char c : part) {
+            if (c != '\n') {
+                line += c;
+                continue;
+            }
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            const std::string whole = std::move(line);
+            line.clear();
+            if (stop && stop->load()) return;
+            if (!on_line(whole)) return;
+        }
+        if (line.size() > kMaxResponse || state == BodyReader::State::kFailed) return;
+        if (state == BodyReader::State::kWhole) {
+            responses.fetch_add(1);
+            if (!line.empty()) on_line(line);
+            return;
+        }
+        if (n == 0) return;
     }
 }
 

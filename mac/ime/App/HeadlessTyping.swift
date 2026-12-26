@@ -21,7 +21,7 @@
 //                                            shuangpin, chinese, english, englishwords,
 //                                            cpunct, epunct, full, half, and those of issue #62:
 //                                            traditional, englishletters, zhuyin, jyutping,
-//                                            cangjie5, cangjie3, quick3, array30 (Traditional's
+//                                            cangjie5, cangjie3, quick3, array30, mixed (Traditional's
 //                                            items do something only where the settings tick
 //                                            Traditional and its data is there)
 //   {wait:gloss}                             waits (at most 60 s, running the main run loop, as
@@ -40,6 +40,15 @@
 //   {blur} {focus}         deactivateServer: and activateServer: of the controller
 //   {commit}               commitComposition: (a click elsewhere, another input source)
 //   {nomarked}             from here on the field keeps no marked text
+//   {text:TEXT}            the field holds TEXT (any characters but a brace), the caret behind it
+//   {selectleft:N}         the N units (UTF-16) before the caret are selected; 0: none
+//   {field:NAME}           from here on the field is: terminal, unreadable (gives no text) or
+//                          readonly (does not take a replacement)
+//                          (the session learns of a terminal at the next focus: {blur}{focus})
+//   {wait:mixed}           runs the main run loop until the line of 混输 is the same for 0.3 s
+//                          and the model is there (at most 20 s; a slow answer: {idle:MS} before it)
+//   {wait:correct}         runs the main run loop until 改错 shows its answer (at most 60 s)
+//   {click:replace} {click:close} {change:N}   clicks in the window of 改错, N from 1
 // and, only in a run with voice input (mac/ime/Tests/voice, never the input method's own binary):
 //   {voice:NAME}           told to the made-up microphone and system (Tests/voice/voice_world.h)
 //   {wait:voice}           runs the main run loop until voice input is neither recording nor
@@ -66,6 +75,11 @@
 //                   layout, style.expand_on_down): "open: highlighted G TEXT, row R of K[+], bar N",
 //                   G the global index of the highlight, R its row (0 the bar), K the rows known so
 //                   far ("+": there are more), N the candidates on the bar
+//   mixed           only while a line of 混输 is open: keys, text (its words), groups, hint, notice, and
+//                   of the groups as text unsure, fixed and changed
+//   correction      only while the window of 改错 is open: text, notice, changes ("1: 旧 → 新", with
+//                   " (off)"), current (from 1; 0: none), row (its keys and words)
+//   selection       the selected text of the field, when there is any
 //   and for a case with {wait:gloss}, of its last one:
 //     before_wait   candidates, highlighted, page and glosses as they were when it started
 //     wait_ms       how long it waited (not the same from run to run)
@@ -84,6 +98,8 @@ import ZhiyiBridge
 @MainActor
 protocol HeadlessVoice: AnyObject {
     var devices: ZYBVoiceDevices { get }
+    /// Before the engine starts: the made-up 高级模型.
+    func prepare(_ configuration: ZYBServiceConfiguration)
     /// The engine runs: its folders are known.
     func engineStarted()
     /// A {voice:NAME} or {secure:...} step; false: not understood, or it did not happen in time.
@@ -100,17 +116,22 @@ private final class FieldClient: TextClient {
     var caret = 0
     var secure = false
     var keepsMarked = true
+    /// Selected before the caret.
+    var selected = 0
+    var isTerminal = false
+    var isReadable = true
+    var takesReplacements = true
 
-    var bundleIdentifier: String? { "headless.field" }
+    var bundleIdentifier: String? { isTerminal ? "com.apple.Terminal" : "headless.field" }
     var clientIdentifier: String? { "headless-field-1" }
     var windowLevel: Int { 0 }
     var isSecureInputActive: Bool { secure }
 
-    func selectedRange() -> NSRange { NSRange(location: caret, length: 0) }
+    func selectedRange() -> NSRange { NSRange(location: caret - selected, length: selected) }
     func markedRange() -> NSRange { marked ?? NSRange(location: NSNotFound, length: 0) }
 
     func text(in range: NSRange) -> String? {
-        guard range.location >= 0, NSMaxRange(range) <= document.count else { return nil }
+        guard isReadable, range.location >= 0, NSMaxRange(range) <= document.count else { return nil }
         return String(decoding: document[range.location..<NSMaxRange(range)], as: UTF16.self)
     }
 
@@ -118,17 +139,31 @@ private final class FieldClient: TextClient {
         CGRect(x: 100 + Double(index) * 14, y: 400, width: 1, height: 18)
     }
 
+    func textRect(of range: NSRange) -> CGRect? {
+        CGRect(x: 100 + Double(range.location) * 14, y: 400, width: Double(range.length) * 14, height: 18)
+    }
+
+    /// What is typed replaces the selection.
+    private func dropSelection() {
+        document.removeSubrange((caret - selected)..<caret)
+        caret -= selected
+        selected = 0
+    }
+
     func insertText(_ text: String, replacementRange: NSRange) {
         let units = Array(text.utf16)
         if replacementRange.location != NSNotFound, replacementRange.location >= 0,
            NSMaxRange(replacementRange) <= document.count {
-            // A given range (the adapter deletes a pair of symbols so).
+            // A given range (the adapter deletes a pair of symbols so; 改错 writes so).
+            guard takesReplacements else { return }
+            selected = 0
             document.replaceSubrange(replacementRange.location..<NSMaxRange(replacementRange), with: units)
             caret = replacementRange.location + units.count
         } else if let marked {
             document.replaceSubrange(marked.location..<NSMaxRange(marked), with: units)
             caret = marked.location + units.count
         } else {
+            dropSelection()
             document.insert(contentsOf: units, at: caret)
             caret += units.count
         }
@@ -143,6 +178,7 @@ private final class FieldClient: TextClient {
             document.replaceSubrange(marked.location..<NSMaxRange(marked), with: units)
             start = marked.location
         } else {
+            dropSelection()
             document.insert(contentsOf: units, at: caret)
             start = caret
         }
@@ -164,6 +200,7 @@ private final class FieldClient: TextClient {
     func moveCaret(to location: Int) -> Bool {
         guard marked == nil, location >= 0, location <= document.count else { return false }
         caret = location
+        selected = 0
         return true
     }
 
@@ -230,6 +267,43 @@ private final class RecordingIndicator: StatusIndicator {
     private(set) var shown: [String] = []
     func show(_ text: String, caretRect: CGRect, clientWindowLevel: Int) { shown.append(text) }
     func hide() {}
+}
+
+@MainActor
+private final class RecordingCorrectionWindow: CorrectionWindow {
+    private(set) var isVisible = false
+    private(set) var content = CorrectionContent()
+    var onToggle: ((Int) -> Void)?
+    var onApply: (() -> Void)?
+    var onClose: (() -> Void)?
+
+    func open(at textRect: CGRect, windowLevel: Int) { content = CorrectionContent() }
+    func show(_ content: CorrectionContent) {
+        self.content = content
+        isVisible = true
+    }
+    func hide() { isVisible = false }
+
+    /// See the top of the file.
+    var report: [String: Any] {
+        [
+            "text": content.shownText, "notice": content.notice, "current": content.current + 1,
+            "changes": content.changesOn.enumerated().map { content.spoken(change: $0) + ($1 ? "" : " (off)") },
+            "row": CorrectionRowPart.row(of: content).filter { !$0.key.isEmpty }
+                .map { "\($0.key) \($0.label)".trimmingCharacters(in: .whitespaces) },
+        ]
+    }
+}
+
+/// The line of 混输 (see the top of the file).
+private func mixedReport(_ line: CandidateMixedView) -> [String: Any] {
+    let units = Array(line.text.utf16)
+    func words(_ spans: [CandidateMixedView.Span]) -> [String] {
+        spans.map { String(decoding: units[min($0.begin, units.count)..<min(max($0.begin, $0.end), units.count)], as: UTF16.self) }
+    }
+    return ["keys": line.keys, "text": line.text, "groups": line.groups, "hint": "\(line.hint)",
+            "notice": "\(line.notice)", "unsure": words(line.unsure), "fixed": words(line.fixed),
+            "changed": words(line.changed)]
 }
 
 // MARK: - What the window draws
@@ -308,6 +382,14 @@ private enum ScriptStep {
     case noMarked
     case voice(String)
     case waitForVoice
+    case text(String)
+    case selectLeft(Int)
+    case field(String)
+    case waitForMixed
+    case waitForCorrection
+    case correctionReplace
+    case correctionClose
+    case correctionChange(Int)
 }
 
 private let menuCommands: [String: MenuCommand] = [
@@ -316,7 +398,7 @@ private let menuCommands: [String: MenuCommand] = [
     "cpunct": .chinesePunct, "epunct": .englishPunct, "full": .fullShape, "half": .halfShape,
     "traditional": .traditional, "englishletters": .englishLetters, "zhuyin": .zhuyin,
     "jyutping": .jyutping, "cangjie5": .cangjie5, "cangjie3": .cangjie3, "quick3": .quick3,
-    "array30": .array30,
+    "array30": .array30, "mixed": .mixedTyping,
 ]
 
 /// kVK codes by position on a US keyboard.
@@ -377,8 +459,13 @@ private func parseScript(_ line: String) -> [ScriptStep]? {
                 continue
             }
             guard let close = characters[index...].firstIndex(of: "}") else { return nil }
-            var name = String(characters[(index + 1)..<close]).lowercased()
+            let written = String(characters[(index + 1)..<close])
+            var name = written.lowercased()
             index = close + 1
+            if name.hasPrefix("text:") {  // as it is written
+                steps.append(.text(String(written.dropFirst(5))))
+                continue
+            }
             // `{name*N}`: one press, then N-1 autorepeat events of the same key (isRepeat).
             var repeats = 0
             if let star = name.lastIndex(of: "*"), star != name.startIndex,
@@ -390,6 +477,20 @@ private func parseScript(_ line: String) -> [ScriptStep]? {
                 steps.append(.capsLock)
             } else if name == "wait:gloss" {
                 steps.append(.waitForGlosses)
+            } else if name == "wait:mixed" {
+                steps.append(.waitForMixed)
+            } else if name == "wait:correct" {
+                steps.append(.waitForCorrection)
+            } else if name == "click:replace" {
+                steps.append(.correctionReplace)
+            } else if name == "click:close" {
+                steps.append(.correctionClose)
+            } else if name.hasPrefix("change:"), let number = Int(name.dropFirst(7)), number >= 1 {
+                steps.append(.correctionChange(number - 1))
+            } else if name.hasPrefix("selectleft:"), let number = Int(name.dropFirst(11)), number >= 0 {
+                steps.append(.selectLeft(number))
+            } else if ["field:terminal", "field:unreadable", "field:readonly"].contains(name) {
+                steps.append(.field(String(name.dropFirst(6))))
             } else if name == "wait:voice" {
                 steps.append(.waitForVoice)
             } else if name.hasPrefix("voice:") {
@@ -499,6 +600,15 @@ enum HeadlessTyping {
         return complete()
     }
 
+    /// Runs the main run loop until `done`, at most `limit` seconds. False: not in time.
+    private static func wait(_ limit: TimeInterval, until done: () -> Bool) -> Bool {
+        let deadline = Date(timeIntervalSinceNow: limit)
+        while !done(), Date() < deadline {
+            RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
+        }
+        return done()
+    }
+
     static func run(identity: Result<ProductIdentity, IdentityError>, dataDirectory: URL?,
                     voice: HeadlessVoice? = nil) -> Int32 {
         guard case .success(let identity) = identity else {
@@ -526,6 +636,9 @@ enum HeadlessTyping {
 
         let host = ServiceHost(identity: identity, dataDirectory: dataDirectory)
         host.voiceDevices = voice?.devices
+        host.configureForTesting = { voice?.prepare($0) }
+        let correction = RecordingCorrectionWindow()
+        host.setCorrectionWindow(correction)
         guard host.start(backgroundWorkers: true) else {
             FileHandle.standardError.write(Data("headless-typing: the engine did not start\n".utf8))
             return 1
@@ -543,7 +656,7 @@ enum HeadlessTyping {
             if line.isEmpty || line.hasPrefix("#") { continue }
             let settings = host.appSettings(runtimeJSON: host.runtimeConfigJSON)
             let result = runCase(line, host: host, settings: settings.adapter, style: settings.style,
-                                 voice: voice)
+                                 voice: voice, correction: correction)
             if result["error"] != nil { exitCode = 2 }
             if let data = try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]),
                let text = String(data: data, encoding: .utf8) {
@@ -562,12 +675,13 @@ enum HeadlessTyping {
 
     /// The switch states (Chinese, width, punctuation) are shared by every session of the process, so
     /// a case that toggles one would change the next: every case starts from Chinese, half width,
-    /// Chinese punctuation. A case left in Traditional (issue #62) goes back to Simplified first:
+    /// Chinese punctuation. A case left in Traditional (issue #62) or in 混输 goes back to Simplified first:
     /// Simplified's input mode and pinyin style are the ones put back.
     private static func resetSwitchStates(_ host: ServiceHost) {
         guard let session = host.makeSession() else { return }
         defer { session.end() }
-        if session.status().imeStatus.traditional { _ = session.setLanguage(.simplified) }
+        let first = session.status().imeStatus
+        if first.traditional || first.mixedTyping { _ = session.setLanguage(.simplified) }
         let status = session.status().imeStatus
         let before = settingsApplied
         defer { if status.inputMode != .pinyin || status.pinyinStyle != .full { waitForSettings(after: before) } }
@@ -579,7 +693,8 @@ enum HeadlessTyping {
     }
 
     private static func runCase(_ line: String, host: ServiceHost, settings: AdapterSettings,
-                                style: CandidateStyle, voice: HeadlessVoice?) -> [String: Any] {
+                                style: CandidateStyle, voice: HeadlessVoice?,
+                                correction: RecordingCorrectionWindow) -> [String: Any] {
         var result: [String: Any] = ["line": line]
         guard let steps = parseScript(line) else {
             result["error"] = "cannot parse the key script"
@@ -644,6 +759,39 @@ enum HeadlessTyping {
                     RunLoop.main.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
                 }
                 if voice == nil || adapter.isVoiceActive { result["error"] = "voice input did not end" }
+            case .text(let text):
+                field.document = Array(text.utf16)
+                field.caret = field.document.count
+                field.selected = 0
+            case .selectLeft(let count):
+                field.selected = min(count, field.caret)
+            case .field(let name):
+                switch name {
+                case "terminal": field.isTerminal = true
+                case "unreadable": field.isReadable = false
+                default: field.takesReplacements = false
+                }
+            case .waitForMixed:
+                var last = window.content?.mixed
+                var since = Date()
+                let settled = wait(20) {
+                    let now = window.content?.mixed
+                    if now != last {
+                        last = now
+                        since = Date()
+                    }
+                    return Date().timeIntervalSince(since) >= 0.3 && now?.notice != .loading
+                }
+                if !settled || !window.visible || window.content?.mixed == nil { result["error"] = "no line of mixed typing" }
+            case .waitForCorrection:
+                if !wait(60, until: { correction.isVisible && !correction.content.working }) {
+                    result["error"] = "no answer in the correction window"
+                }
+            case .correctionReplace, .correctionClose, .correctionChange:
+                if case .correctionReplace = step { correction.onApply?() }
+                if case .correctionClose = step { correction.onClose?() }
+                if case .correctionChange(let change) = step { correction.onToggle?(change) }
+                _ = wait(0.1) { false }
             case .waitForGlosses:
                 let content = window.visible ? window.content : nil
                 result["before_wait"] = [
@@ -698,12 +846,19 @@ enum HeadlessTyping {
         for (key, value) in windowReport(window.visible ? window.content : nil) { result[key] = value }
         for (key, value) in glossReport(window.visible ? window.content : nil, style: style) { result[key] = value }
         if let panel = panelReport(window.visible ? window.content : nil, style: style) { result["panel"] = panel }
+        if let line = window.content?.mixed, window.visible { result["mixed"] = mixedReport(line) }
+        if adapter.isCorrecting {
+            _ = wait(1) { correction.isVisible }  // it is shown from the main queue
+            result["correction"] = correction.report
+        }
+        if field.selected > 0 { result["selection"] = field.text(in: field.selectedRange()) ?? "" }
         if let voice {
             result["voice_shown"] = adapter.shownVoiceText ?? ""
             result["voice_active"] = adapter.isVoiceActive
             for (key, value) in voice.report() { result[key] = value }
         }
         adapter.close()
+        _ = wait(1) { !correction.isVisible }
         return result
     }
 }

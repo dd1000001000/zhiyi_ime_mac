@@ -10,6 +10,7 @@ import Foundation
 final class FakeMenuBarItem: MenuBarItem {
     var clicked: (@MainActor (MenuBarClick) -> Void)?
     private(set) var title: String?
+    private(set) var lined = false
     private(set) var tooltip: String?
     private(set) var isShown = false
     private(set) var isRemoved = false
@@ -20,8 +21,9 @@ final class FakeMenuBarItem: MenuBarItem {
     /// What the user picks in the next menu; nil: the menu is closed.
     var pick: MenuCommand?
 
-    func show(title: String, tooltip: String) {
+    func show(title: String, lined: Bool, tooltip: String) {
         self.title = title
+        self.lined = lined
         self.tooltip = tooltip
         isShown = true
         showCount += 1

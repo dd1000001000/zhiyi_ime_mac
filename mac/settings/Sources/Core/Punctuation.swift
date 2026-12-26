@@ -95,10 +95,10 @@ enum Punctuation {
     /// The keys Traditional's two presets set (kHantPresetKeys).
     static let hantPresetKeys: [UInt8] = Array("\"'[]{}".utf8)
 
-    /// The path of a language's table in the settings.
+    /// The path of a language's table in the settings (混输 has none: it types its scripts' own).
     static func path(_ language: InputLanguage) -> [String] {
         switch language {
-        case .hans: return ["punctuation", "keys"]
+        case .hans, .mixed: return ["punctuation", "keys"]
         case .hant: return ["punctuation", "zh_hant", "keys"]
         case .english: return ["punctuation", "en", "keys"]
         }
@@ -335,7 +335,7 @@ struct PunctTable: Equatable, Sendable {
     func defaults(for language: InputLanguage) -> PunctTable {
         var table = self
         switch language {
-        case .hans:
+        case .hans, .mixed:
             break
         case .hant:
             for (key, entry) in hantHalf { table.half[key] = entry }
@@ -430,7 +430,7 @@ enum PunctUserFile {
         }
         let found: [JSONValue]
         switch language {
-        case .hans: found = try items(section, snapshot)
+        case .hans, .mixed: found = try items(section, snapshot)
         case .english: found = try items(english, snapshot)
         case .hant:
             // Not in the file yet: Simplified's list, which is what Traditional types now.

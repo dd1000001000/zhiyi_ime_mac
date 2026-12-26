@@ -14,6 +14,7 @@ this folder holds only what has to touch the system. Design: [../README.md](../R
 | `IMKTextClient.swift`, `CaretFallback.swift` | The client's text over `IMKTextInput`; the pointer in place of a caret rectangle the application did not give |
 | `BridgeBackedSession.swift` | `BridgeSession` over `ZYBSession` |
 | `PanelCandidateWindow.swift` | `CandidateWindow` over `CandidatePanel.shared` |
+| `CorrectionPanel.swift`, `BridgeCorrectionPanel.swift` | The window of 改错, and its link to the service |
 | `PanelStatusIndicator.swift` | The small mode panel by the caret, shown about 0.8 s |
 | `Menu.swift` | The input method menu (tag = `MenuCommand` raw value), the About panel |
 | `MenuBar.swift` | The menu bar button (`../README.md`, "Menu bar button") |

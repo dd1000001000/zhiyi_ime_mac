@@ -90,6 +90,10 @@ MADE = {
         "AuxUserTables.folderName": ["auxcode/x"], "id": OTHER, '"scheme.json"': OTHER, '"chars.tsv"': OTHER,
         "name": OTHER,
     },
+    "mac/settings/Sources/Core/UniStore.swift": {
+        "Self.folderName": ["uni/x"], "found.baseFile": OTHER, "$0.file": OTHER, "$1": OTHER, "name": OTHER,
+        "$0.baseFile": OTHER, "item.file.file": OTHER,
+    },
     "mac/settings/Sources/Core/UserFilesLogic.swift": {"id": OTHER, "$0": OTHER},
     "mac/settings/Sources/Core/VoiceLogic.swift": {'"model.int8.onnx"': OTHER, '"tokens.txt"': OTHER},
     "mac/ime/App/SelfTest.swift": {'"data"': OTHER},
@@ -98,6 +102,7 @@ MADE = {
 DIRECT = {
     "engine/src/dict_user_data.cc": (1, []),  # its names are in MADE
     "engine/src/machine_translation.cc": (2, ["translator/x"]),
+    "engine/src/uni_model.cc": (2, ["uni/x"]),
     "engine/src/voice_files.cc": (1, ["voice/x", "voice-qwen3-asr/x"]),
     "mac/bridge/ZYBSkin.mm": (1, ["skin_loading"]),
     "server/src/skin_loader.cc": (1, ["skin_loading", "skin_status.json"]),

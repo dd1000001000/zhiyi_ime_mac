@@ -173,6 +173,10 @@ func registerSwitchKeyOracleTests(oracle: String) {
         var users: [JSONValue] = []
         for _ in 0..<1500 {
             var user = JSONValue.object([:])
+            // 改错's key counts only while it is on.
+            if Bool.random(using: &random) {
+                user = user.setting(AdvancedKeys.enable.path, to: .bool(true)).setting(AdvancedKeys.correct.path, to: .bool(true))
+            }
             for name in SwitchKeys.tapNames where Bool.random(using: &random) {
                 user = user.setting(["ascii_composer", "switch_key", name], to: .string(actions.randomElement(using: &random)!))
             }
@@ -209,6 +213,8 @@ func registerSwitchKeyOracleTests(oracle: String) {
         for bad in ["Ctrl+F12", "Win+H", "Ctrl+."] {
             starts.append(.object(["shortcuts": .object(["voice_input": .string(bad)])]))
         }
+        // 改错 on: its key counts in every rule.
+        starts.append(JSONValue.object([:]).setting(AdvancedKeys.enable.path, to: .bool(true)).setting(AdvancedKeys.correct.path, to: .bool(true)))
         // Hand-written taps behind combinations: no box shows them.
         starts.append(.object(["shortcuts": .object(["ascii_toggle": .string("F7"), "punct_toggle": .string("F6")]),
                                "ascii_composer": .object(["switch_key": .object(["Shift_L": .string("inline_ascii"),
@@ -251,7 +257,9 @@ func registerSwitchKeyOracleTests(oracle: String) {
                     expectNoTapTaken(keys, slot, next, "start \(index)")
                     for other in SwitchSlot.allCases where other != slot {
                         // A modifier that another box hid behind its combination may move to this one.
-                        if keys.choice(other) != .none {
+                        if other == .correct && keys.correctResting && choice.clashes(with: keys.choice(other)) {
+                            TestKit.expectEqual(next.choice(other), .none, "start \(index): 改错 is off, so its key gives way")
+                        } else if keys.choice(other) != .none {
                             TestKit.expectEqual(next.choice(other), keys.choice(other), "start \(index): \(other) is left alone")
                         }
                     }

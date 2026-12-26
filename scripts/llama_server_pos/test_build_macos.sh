@@ -21,6 +21,7 @@ WORK="$(cd "$WORK" && pwd -P)"
 make_stand_in() {
     mkdir -p "$1/tools/server" "$1/ggml"
     : > "$1/tools/server/server-pos.cpp"
+    : > "$1/tools/server/server-score.cpp"
     : > "$1/tools/server/server-parent.h"
     cat > "$1/CMakeLists.txt" <<'EOF'
 cmake_minimum_required(VERSION 3.16)
@@ -73,6 +74,16 @@ check() {
     fi
     echo "ok   $name"
 }
+
+# A source folder without a part of the patch (an older one, say) is refused.
+make_stand_in "$WORK/old/llama.cpp"
+rm "$WORK/old/llama.cpp/tools/server/server-score.cpp"
+if "$SCRIPT" "$WORK/old/llama.cpp" > "$WORK/log" 2>&1 || ! grep -q 'server-score\.cpp' "$WORK/log"; then
+    echo "FAIL a folder without server-score.cpp was not refused"
+    FAILED=1
+else
+    echo "ok   a folder without server-score.cpp is refused"
+fi
 
 check "plain folders" "$WORK/plain/llama.cpp" "" "$WORK/plain/out/llama-server"
 check "space in the llama.cpp folder" "$WORK/with space/llama.cpp" "" "$WORK/with space/out put/llama-server"

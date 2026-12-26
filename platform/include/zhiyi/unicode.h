@@ -44,6 +44,16 @@ bool decode_gb18030_strict(std::string_view bytes, std::string* utf8);
 // Code page 950 (Big5).
 bool decode_big5_strict(std::string_view bytes, std::string* utf8);
 
+// Unicode's composed form (NFC) and compatibility composed form (NFKC), as NormalizeString makes them. A text that
+// is not valid UTF-8 comes back as it is.
+std::string composed_form(const std::string& utf8);
+std::string compatibility_form(const std::string& utf8);
+
+// One character's own lower case, whatever the user's language (LCMAP_LOWERCASE of the invariant locale).
+char32_t lower_character(char32_t c);
+// A letter or a digit of any script (iswalnum of the Windows C library).
+bool is_letter_or_digit(char32_t c);
+
 } // namespace platform
 } // namespace zhiyi
 

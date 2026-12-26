@@ -99,7 +99,7 @@ mac/package/build_app.sh --embed-translation <app> # 只放入或移除离线翻
 | `Helpers/zhiyi-scheme` | 导入、检查、导出、删除双拼和辅助码方案；准备词典时也用它 | `<BUNDLE_ID>.scheme-tool` |
 | `Helpers/zhiyi-table` | 预览、导入、导出、删除码表 | `<BUNDLE_ID>.table-tool` |
 | `Helpers/zhiyi-plugin-guard` | 模型插件的守护进程 | `<BUNDLE_ID>.plugin-guard` |
-| `Helpers/llama-server` | 离线翻译（可选） | `<BUNDLE_ID>.llama-server` |
+| `Helpers/llama-server` | 离线翻译和高级模型（没有它的是测试版） | `<BUNDLE_ID>.llama-server` |
 | `Helpers/zhiyi-asr-worker` | 语音识别进程（可选） | `<BUNDLE_ID>.asr-worker` |
 | `Frameworks/libonnxruntime.dylib` | 推荐模型或语音输入带上时才有 | `<BUNDLE_ID>.onnxruntime` |
 | `Resources/data/` | 词典、默认设置、界面文字、皮肤模板等 | |
@@ -173,11 +173,14 @@ ZHIYI_NGRAM_HANT_PATH=<zh-Hant-free.ngram，可选> \
 - 应用退出前最多等模型载入 8 秒，见 [mac/ime/App/README.md](../ime/App/README.md) 和
   [mac/core/tests/laya_model/README.md](../core/tests/laya_model/README.md)。
 
-### 离线翻译（可选）
+### 离线翻译和 `llama-server`
 
 `llama-server` 的做法见 [docs/macos/build.md](../../docs/macos/build.md#分步构建时带上各项功能)。四个变量要么全给，要么全不给：
 `ZHIYI_LLAMA_SERVER`、`ZHIYI_LLAMA_DIR`、`ZHIYI_GLOSSARY_DIR`、`ZHIYI_GLOSSARY_MANIFEST`。
 
+- 高级模型的代码每个应用都有，也靠 `llama-server` 运行。没给这四个变量的应用是测试版：`Info.plist` 里有
+  `ZhiyiTestBuild`，构建和打包时都会说明。发布版（`release`）默认不许缺，要测试得加 `ZHIYI_TEST_BUILD=1`，
+  安装包名是 `<PRODUCT_NAME>-v<版本>-test.pkg`。`make_pkg.sh` 不收既没有 `llama-server` 又没有这个标记的应用。
 - 语言包放在 `Resources/data/glossary/<id>.gloss`，但输入法**不**从这里读：设置程序打开时把它们复制到
   `<用户数据>/glossary/`，输入法读那一份。装好后没打开过设置，就还没有语言包。
 - **翻译模型不随包**。应用里出现任何 `*.gguf`，构建就失败。

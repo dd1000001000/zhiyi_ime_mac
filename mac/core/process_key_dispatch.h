@@ -23,12 +23,14 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include <cxxime/candidate.h>
 #include <cxxime/candidate_presentation.h>
 #include <cxxime/engine.h>
 #include <cxxime/ipc_protocol.h>
 #include <cxxime/key_event.h>
+#include <cxxime/mixed_view.h>
 
 #include "session_manager.h"
 
@@ -145,6 +147,10 @@ struct KeyDispatchOutput {
     // open or allowed for this session (the closed bar then keeps the button's room); absent with
     // the panel off, with no session, or when the view fails its checks (decode_expanded_view).
     std::optional<cxxime::ExpandedCandidateView> expanded;
+    // 混输: the line the candidate window draws above the words of a group, while one is open (offsets in UTF-8
+    // bytes, on character boundaries). Its `candidate_revision` is this answer's unless another thread's answer came
+    // in between; the RefreshNotifier has run then.
+    std::optional<cxxime::MixedView> mixed;
 };
 
 // ---- Decoding (pure functions: no session, no lock) ----
@@ -157,8 +163,9 @@ struct KeyDispatchOutput {
 // length agree (the error flag only with it) and that starts on a character after the converted
 // prefix. When one of these fails the status
 // is ERR_ENGINE_PROCESS_FAILED, the commit text or the presentation is left out and `composing`
-// stays as it was, exactly as the Windows server answers. The same goes for a commit text, a
-// preedit or a candidate of 256 bytes or more: the Windows answer has no room for it (the engine
+// stays as it was, exactly as the Windows server answers. The same goes for a commit text or a
+// preedit of 256 bytes or more (1024 for a session made with kClientCapabilityLongText; both may
+// be long in one answer here) and a candidate of 256 bytes or more: the Windows answer has no room for it (the engine
 // does not commit such a candidate either, but a long custom phrase can be one, and then every
 // key fails while it is on the page, on Windows and here). Candidate comments are not cut to fit
 // (nothing is copied into a fixed field here). At most cxxime::kCandidateCapacity items are
@@ -185,6 +192,22 @@ std::string normalize_commit_newlines(const std::string& text);
 // is cleared (the cell stays), as for the page.
 std::optional<cxxime::ExpandedCandidateView> decode_expanded_view(
     const cxxime::ExpandedCandidateView& view);
+
+// 混输's line as the window may draw it; nullopt when none is open, or a text or an offset is not
+// sound.
+std::optional<cxxime::MixedView> decode_mixed_view(const cxxime::MixedView& view);
+
+// 改错: one change to the text in the program, in UTF-16 units.
+struct TextChange {
+    std::size_t start = 0;
+    std::size_t length = 0;
+    std::u16string text;
+};
+// The changes of CorrectionService::edits (which count characters) for `text`, the text that was
+// sent with CorrectionStart, in order. To be written last first, so that the offsets stay right.
+// nullopt when they are not sound; an empty list changes nothing.
+std::optional<std::vector<TextChange>> decode_correction_edits(const std::string& encoded,
+                                                               const std::string& text);
 
 // ---- PROCESS_KEY ----
 
@@ -267,8 +290,8 @@ struct SessionStart {
     uint64_t candidate_revision = 0;
 };
 // The capabilities the macOS shell asks for: SegmentedSelection | SegmentedPreeditPresentation |
-// CandidateRefresh | NextWords (the last two need a RefreshNotifier) | AuxCode | LongContext,
-// VoiceInput and VoiceKey with voice input, and ExpandedPanel when its candidate window draws the
+// CandidateRefresh | NextWords (the last two need a RefreshNotifier) | NextWordKeys | AuxCode |
+// LongContext | LongText (a line of 混输 longer than 255 bytes) | Correction (改错), VoiceInput and VoiceKey with voice input, and ExpandedPanel when its candidate window draws the
 // expanded panel and sends its clicks and wheel steps (dispatch_select_global_candidate,
 // dispatch_expanded_panel).
 SessionStart start_session(SessionManager& sessions, uint64_t client_capabilities);
@@ -301,13 +324,15 @@ KeyDispatchOutput dispatch_focus_in(SessionManager& sessions, uint32_t session_i
                                     VoiceHooks* voice = nullptr);
 KeyDispatchOutput dispatch_focus_out(SessionManager& sessions, uint32_t session_id,
                                      VoiceHooks* voice = nullptr);
-// The session's composition and candidates now, no key (after the RefreshNotifier ran).
+// The session's composition and candidates now, no key (after the RefreshNotifier ran). In 混输 the
+// answer may have commit text (a Space or Enter waited for the model's sentence): it is put in
+// first, as for a key, with what goes on composing after it, or the next words.
 KeyDispatchOutput dispatch_refresh_candidates(SessionManager& sessions, uint32_t session_id);
 KeyDispatchOutput dispatch_set_chinese_mode(SessionManager& sessions, uint32_t session_id,
                                             bool chinese_mode);
-// Issue #62 SET_LANGUAGE: Simplified, English, Traditional, or the next ticked language (kNext,
+// Issue #62 SET_LANGUAGE: Simplified, English, Traditional, 混输 (kMixedTyping), or the next ticked language (kNext,
 // as a tapped Shift). Answered like SET_CHINESE_MODE: the letters being typed are committed as
-// they are. A language that is not ticked (or Traditional without its data) changes nothing; an
+// they are. A language that is not ticked (or Traditional without its data, 混输 without its model) changes nothing; an
 // unknown value is left to the session manager, which changes nothing either.
 KeyDispatchOutput dispatch_set_language(SessionManager& sessions, uint32_t session_id,
                                         cxxime::LanguageCommand language);
@@ -343,6 +368,10 @@ cxxime::IPCStatus dispatch_set_input_target(SessionManager& sessions, uint32_t s
 // cxxime::kContextPrivate (a password field: kept until a box that is not is reported).
 cxxime::IPCStatus dispatch_set_context(SessionManager& sessions, uint32_t session_id,
                                        const std::string& text, uint32_t flags);
+// The text after the caret (SET_TEXT_AFTER_CARET), after dispatch_set_context, which forgets it.
+// Kept only where the 0.5B model may be used.
+cxxime::IPCStatus dispatch_set_text_after_caret(SessionManager& sessions, uint32_t session_id,
+                                                const std::string& text);
 
 } // namespace mac
 } // namespace zhiyi

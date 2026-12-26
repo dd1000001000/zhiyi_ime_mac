@@ -60,6 +60,7 @@ CandidatePanel.shared.resetPlacement()    // new input context
 | Input types, labels, translations, one-line text | `CandidateModels.swift` |
 | Rows, horizontal and vertical; row height | `CandidateLayout.swift` |
 | The preedit line in the window | `PreeditLayout.swift` |
+| 混输: the view of the line and its hint words; where its parts go | `MixedView.swift`, `MixedLayout.swift` |
 | The expanded panel: the engine's view, its layout | `ExpandedPanel.swift`, `ExpandedLayout.swift` |
 | The whole window: size, buttons, hover and click | `WindowLayout.swift` |
 | Placement by the caret | `WindowPlacement.swift` |
@@ -116,6 +117,20 @@ The page is row 0; the candidates after it follow in five columns, up to five ro
 highlight. The panel keeps its width, rows and side while it is open. The closed bar always keeps room for
 the button, so its width does not change when the button appears.
 
+### The line of 混输
+
+`CandidatePanel.update(mixed:mixedTexts:)` draws the line above the page, in place of the preedit: the typed
+letters, the sentence, a hint row, and the words of a group while they are listed. The positions of
+`CandidateMixedView` count UTF-16 units; one inside a character is taken to its edge.
+
+* A long line wraps between two groups where it can. The room beside the focused group is always kept, so
+  moving the focus moves no word to another row.
+* The window gets no narrower until the line ends.
+* The marks of changed words go after `playground.uni.mixed.changed_ms`; the same marks do not come back.
+* The panel's accessibility label is the sentence while the line shows.
+* A click on a group is reported to `onMixedGroupSelected`; without a handler the sentence takes no clicks, as
+  on Windows.
+
 ### Scrolling
 
 The wheel and the trackpad turn the page; with the expanded panel open they move the highlight. The
@@ -152,7 +167,7 @@ It plays once (0.9 s) when a page shows a newly recommended word. With "Reduce m
 
 The renderer calls the view's `draw(_:)` with a bitmap context. It makes no window (a test checks this). The
 scenes cover both orientations, the themes and high contrast, aux codes, corrected keys, the expanded panel,
-glass and skins.
+glass, skins and the line of 混输.
 
 * **Pixel checks** find clipped text, ink outside its rectangle, wrong colours and too little contrast.
 * **Golden hashes** (`Snapshot/golden/hashes.txt`) compare whole pictures. Glyphs belong to the system, so the

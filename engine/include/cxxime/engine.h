@@ -26,6 +26,8 @@
 #include <cxxime/engine_runtime.h>
 #include <cxxime/fuzzy_pinyin.h>
 #include <cxxime/ipc_protocol.h>
+#include <cxxime/laya_rerank.h>
+#include <cxxime/mixed_keys.h>
 #include <cxxime/model_provider.h>
 #include <cxxime/output_options.h>
 #include <cxxime/plugin_rank.h>
@@ -61,6 +63,21 @@ struct CandidatePick {
     RecommendedBy query_by = RecommendedBy::kNone;
     bool query_promoted = false;
     bool query_picked = false;
+};
+
+// 混输: the syllables of one word group or one Chinese part, in the method of the engine's runtime.
+struct MixedRun {
+    std::string keys;                 // as the method's composition holds them (MixedUnit::engine, ' between full-pinyin syllables)
+    std::vector<std::uint8_t> tones;  // zhuyin; else empty
+    std::string model_text;           // zhuyin_model_text's form; else empty
+    std::size_t syllables = 0;
+};
+
+// A part of an unbroken run of Chinese in a committed line of 混输.
+struct MixedPart {
+    std::vector<CandidateEntry> picked;  // the words the user picked, one after another; empty:
+    MixedRun run;                        // the keys of words nobody picked, and what they read (syllables joined by ':')
+    std::string text, syllables;
 };
 
 class Engine {
@@ -166,6 +183,10 @@ public:
     // The text before the caret, read from the input box when a composition starts: it
     // replaces the context remembered from earlier commits.
     void set_text_before_caret(const std::string& text);
+    // The text after it, for 高级模型's functions. Forgotten when another text before the caret is set, with the context, and
+    // by the caller when the caret may have moved. Commits do not change it.
+    void set_text_after_caret(const std::string& text);
+    std::string text_after_caret(int max_chars) const;  // its first characters
     // Another input box whose text cannot be read: forget the context of the previous one.
     void clear_laya_context();
     // Text typed outside a composition (a next word picked from the page after a commit, or its
@@ -193,6 +214,11 @@ public:
     // nullptr (the default) = none. Not owned. A second instance of the same interface: its queries
     // hold sentences only.
     void set_plugin_composer(PluginRanker* composer) { plugin_composer_ = composer; }
+    // 高级选词 (word_scores.h): a second opinion on the words of the first page, averaged with whoever ranks them;
+    // English completions too. It never ranks alone: asked only on a page the built-in model or the rank plugin ranks.
+    // nullptr (the default) = none. Not owned.
+    void set_choice_scorer(PluginRanker* scorer) { choice_scorer_ = scorer; }
+    std::shared_ptr<const PluginRankQuery> take_choice_work(std::string* key) { return choice_page_.take_work(key); }
     // What the last first page still needs from the plugin, once, and the composition it is for
     // (continuation_key()); nullptr when nothing.
     std::shared_ptr<const PluginRankQuery> take_plugin_rank_work(std::string* key) {
@@ -283,6 +309,26 @@ public:
     // closes). Teaches nothing: the translation is not a pick of the candidate.
     ProcessResult commit_translation(int index, const std::string& translation,
                                      bool spaced = false);
+    // 混输 (mixed_input.h): its line is not a composition of the engine's; these only look words up and learn. Not while
+    // the engine composes. They are in engine_mixed.cc.
+    // What typing the keys lists after `before`, in its order: words, sentences and the words that read only the beginning
+    // (TextSelectionAction::consumed_input_bytes), with their comments. Without the later answers of the models. A
+    // first page (`limit` is no more) comes at once. `keys` as typed: syllables is not read.
+    std::vector<CandidateEntry> mixed_words(const MixedRun& run, const std::string& before, std::size_t limit);
+    // What typing the word in English mode lists after `before`, without the word itself.
+    std::vector<CandidateEntry> mixed_english_words(const std::string& word, const std::string& before);
+    // The best sentence for the run; what nothing reads stays its keys. After `soon` it
+    // reads short parts, which is quick: the key that asks for a sentence waits for it.
+    std::string mixed_sentence(const MixedRun& run, const std::string& before, const QueryDeadline& soon = {});
+    // The words the model is told with the reading (told_words.h): of the user's own ones at most `own`, then at most
+    // `dictionary` of the dictionary's. None in a private box.
+    std::vector<std::string> mixed_told_words(const MixedReading& reading, std::size_t own, std::size_t dictionary);
+    // What committing each run by ordinary typing teaches (commit_learning.h), as one commit: Backspace right after it
+    // takes all of it back. Nothing in a private box (may_learn). A part that is no words with these readings teaches
+    // nothing.
+    void learn_mixed(const std::vector<std::vector<MixedPart>>& runs);
+    // What committing `text` for the letters `typed` teaches in English mode.
+    void learn_mixed_english(const std::string& typed, const std::string& text);
     void set_partial_selection_enabled(bool enabled) {
         translation_policy_.allow_partial_selection = enabled;
     }
@@ -403,6 +449,14 @@ private:
     // the model's context and their tones.
     TranslationResult translate_zhuyin_span(std::size_t first, std::size_t count, const std::string& before,
                                             const QueryDeadline& deadline, int paging = 0);
+    // The candidates of `state`, which is not the composition: a part of a zhuyin sentence, or of a 混输 line.
+    // `tones`, `model_text`: zhuyin's, for translate_composition.
+    TranslationResult translate_run(const CompositionState& state, const std::vector<uint8_t>& tones,
+                                    const std::string& model_text, const QueryDeadline& deadline, int paging);
+    TranslationResult translate_mixed(const MixedRun& run, const std::string& before, int paging);
+    // `read` with `before` as all the text the models read, and nothing of its questions left behind.
+    void read_mixed(const std::string& before, const std::function<void()>& read);
+    std::optional<ConvertedSegment> mixed_segment(const MixedPart& part);
     // The free syllables [first, last) as pieces of the sentence: each the first candidate reading from
     // where the last one ended (`head`: the first one's list when the caller has it already), a syllable
     // nothing reads shown in symbols.
@@ -536,18 +590,10 @@ private:
     // them) unless it holds them already; the new candidates' spans, the rows and has_more
     // follow.
     void fill_expanded_cells(int row);
-    // Scrolls the panel as little as shows row `row`, then reads the cells from the first row on
-    // screen.
-    void show_expanded_row(int row);
-    // Moves the highlight to global index `index` (a known candidate), scrolling to show it;
-    // `before`: the panel as it was (kept when nothing moved). False when nothing moved.
-    bool highlight_expanded(int index, const ExpandedPanelState& before);
-    // The highlight to row `row`: its candidate under the goal column (the row's last when it
-    // ends before).
+    // expanded_move_to_row and expanded_step on the panel; the page's highlight goes with them.
     bool move_expanded_row(int row);
-    // The highlight one candidate on (`step` 1) or back (-1), across rows; the goal column
-    // follows.
     bool step_expanded_highlight(int step);
+    void highlight_page_as_panel();
     // Commits the candidate at global index `index` after the page (as the page it is on).
     bool select_grid_candidate(int index);
     // The candidate at global index `index` (the page shown or a later one), as
@@ -563,6 +609,7 @@ private:
     // Fuzzy pinyin for a translation in `scheme` (fuzzy_pinyin.h): full pinyin with a group on, else none.
     std::optional<FuzzyPinyin> fuzzy_pinyin(CompositionScheme scheme) const;
     void apply_commit_learning_plan();
+    void learn(const CommitLearningPlan& plan);
     // Backspace right after a commit takes back what it taught (Rime's "forget about last
     // commit"); any other key keeps it.
     void revoke_last_commit_learning();
@@ -598,7 +645,7 @@ private:
     // A rank plugin's say in `result`, the first page of a composition (after the built-in ranking,
     // plugin_rank.h): its cached answer, or the work to get it.
     void rank_with_plugin(const CompositionState& state, TranslationResult& result,
-                          const std::function<bool(const Candidate&)>& spells_exactly);
+                          const std::function<bool(const Candidate&)>& spells_exactly, const SecondScores& second_scores);
     // A compose plugin's say in `result`, in the same place (the sentences of the page, and the
     // validated sentences the plugin wrote itself, in the order of its scores).
     // `request`: the plugin's own sentences that do not match its aux code (F1) or lack a code inside
@@ -614,6 +661,23 @@ private:
                                                        ContextRole role) const;
     PluginRanker* plugin_ranker_ = nullptr;
     PluginRanker* plugin_composer_ = nullptr;
+    // 高级选词 (engine_choice.cc). The scorer's answer for the words of a page typed as `input`, in the units and
+    // under the scheme the LoRA was trained with; none yet: empty, and the question is kept for take_choice_work.
+    // An empty function when it is not asked about this page (`result`). `zhuyin`: the symbols typed (LayaTyped::text);
+    // `syllables`: the reading of the first candidate for the whole input ("ni'hao").
+    SecondScores choice_for_page(const CompositionState& state, const TranslationResult& result, const std::string& zhuyin,
+                                 const std::string& syllables);
+    SecondScores choice_for_english(const CompositionState& state, const std::string& typed);
+    std::vector<Score> choice_scores(const CompositionState& state, PluginRankQuery query,
+                                     const std::vector<std::string>& words);
+    // The scheme of a page's question (PluginRankQuery::scheme); "" = not asked.
+    std::string choice_scheme(CompositionScheme scheme) const;
+    // The page of a 繁體 table the built-in model does not rank (stage_active): the 0.5B alone picks.
+    bool choice_ranks_alone(CompositionScheme scheme) const;
+    void rank_with_choice(const CompositionState& state, TranslationResult& result, const SecondScores& second_scores);
+    // The user's own words of a page (Dict::is_own_word).
+    std::vector<std::string> own_words(CompositionScheme scheme, const TranslationResult& result) const;
+    PluginRanker* choice_scorer_ = nullptr;
     bool private_input_ = false;
     // What a plugin's first page leaves for later (the same for the rank and the compose plugin).
     struct PluginPageMemory {
@@ -625,6 +689,7 @@ private:
         // (validated, in no order). A refresh waiting for its answer keeps them.
         std::string shown_key;
         std::vector<std::string> shown;
+        RecommendedBy shown_by = RecommendedBy::kPluginRank;  // of a rank plugin's page: whose pick `shown` is
         std::vector<CandidateEntry> generated;
 
         void forget_work() {
@@ -646,6 +711,7 @@ private:
     };
     PluginPageMemory rank_plugin_;
     PluginPageMemory compose_plugin_;
+    PluginPageMemory choice_page_;
     // The date and time custom phrases are filled with: taken once for an input, so paging
     // through its candidates finds the same texts.
     std::tm phrase_time(const std::string& input);
@@ -722,7 +788,9 @@ private:
     bool phrase_committed_ = false;  // the commit is a custom phrase: not the model's context
     bool last_commit_phrase_ = false;  // last_commit_phrase()
     std::string laya_context(const CompositionState& state) const;
+    std::string text_before(const CompositionState& state, std::size_t max_chars) const;  // its last characters
     std::string continuation_key(const CompositionState& state) const;
+    std::string text_after_caret_;
     std::string laya_history_;  // the model's context: the input box's text, or earlier commits
     bool laya_history_read_ = false;  // read from the input box (not only remembered commits)
     std::chrono::steady_clock::time_point laya_history_time_{};  // last read or commit
@@ -752,11 +820,11 @@ private:
     void refresh_english_candidates();
     // A rank plugin's say over the completions of an English word being typed (the words the built-in
     // model would reorder, LayaRerank::apply_english): reorders `words` by the cached answer (scored
-    // ones first by score, the others after them in their order) and returns true; without an answer
-    // it notes the question for the refresh path (take_plugin_rank_work) and returns false. Asks
-    // nothing in a private box or when the stage is not usable. Only called when the plugin is chosen.
-    bool rank_english_with_plugin(const CompositionState& state, const std::string& typed,
-                                  std::vector<EnglishWord>& words);
+    // ones first by score, the others after them in their order) and returns whose pick is first (picked_by);
+    // without an answer it notes the question for the refresh path (take_plugin_rank_work) and returns kNone.
+    // Asks nothing in a private box or when the stage is not usable. Only called when the plugin is chosen.
+    RecommendedBy rank_english_with_plugin(const CompositionState& state, const std::string& typed,
+                                           std::vector<EnglishWord>& words);
     // The page of english_entries_ starting at `offset`.
     TranslationResult english_page(int offset, int page_index) const;
     // Turns the page a candidate move or a page key asked for.
@@ -815,7 +883,7 @@ private:
     bool zhuyin_ = false;   // the zhuyin processor (rebuild_pipeline)
     bool jyutping_ = false;  // pinyin mode reads jyutping (issue #62 J2, rebuild_pipeline)
     // Z5: the window's entries for ZhuyinComposition::picks (same order); whether the context's list is
-    // their page, and from which pick; the tones and the symbols (the model's, issue #62 M) translate_zhuyin_span
+    // their page, and from which pick; the tones and the symbols (the model's, issue #62 M) translate_run
     // gives translate_composition.
     std::vector<CandidateEntry> zhuyin_pick_entries_;
     bool zhuyin_picks_shown_ = false;
