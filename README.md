@@ -13,6 +13,8 @@
 
 **[⬇ 下载最新版](https://github.com/dd1000001000/zhiyi_ime_mac/releases/latest)** · Windows 版在 [dd1000001000/zhiyi_ime](https://github.com/dd1000001000/zhiyi_ime) · Linux 版见 [@xinwf](https://github.com/xinwf) 移植并维护的 [zhiyi-ime-linux](https://github.com/xinwf/zhiyi-ime-linux)（社区移植版，支持 Fcitx 4 / 5）
 
+**关于 Linux 版**：它是第三方的社区移植，由原作者独立开发、发布和维护，不是知意官方版本。我们没有审核或测试它的代码和安装包，不对其功能、安全性和使用后果作任何保证，也不承担责任；请自行判断后使用，问题请到[它的仓库](https://github.com/xinwf/zhiyi-ime-linux/issues)反馈。
+
 > 根据光标前的文字推荐候选的 macOS 中英文输入法，开源，在本机运行
 
 知意（Zhiyi）是一个中英文输入法。本仓库是它的 **macOS 版**，需要 **macOS 14 或更新的系统和 Apple 芯片**，不支持 Intel Mac。
@@ -88,8 +90,6 @@ Windows 版在 [dd1000001000/zhiyi_ime](https://github.com/dd1000001000/zhiyi_im
 以及 macOS 版的测试要对照的几份 Windows 设置程序源码；共用代码里保留了 `#ifdef _WIN32` 分支。Windows 版的输入法组件、候选窗口和安装程序不在这里。
 
 **注释和文档里的 `ui/src/…`、`tsf/src/…`、`settings/editor_*_panel.cc` 这类路径，指的是 Windows 仓库里的文件。**
-
-**关于 Linux 版**：它是第三方的社区移植，由原作者独立开发、发布和维护，不是知意官方版本。我们没有审核或测试它的代码和安装包，不对其功能、安全性和使用后果作任何保证，也不承担责任；请自行判断后使用，问题请到[它的仓库](https://github.com/xinwf/zhiyi-ime-linux/issues)反馈。
 
 ## 许可证
 

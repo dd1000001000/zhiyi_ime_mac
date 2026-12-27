@@ -13,6 +13,8 @@
 
 **[⬇ Download the latest release](https://github.com/dd1000001000/zhiyi_ime_mac/releases/latest)** · The Windows version is at [dd1000001000/zhiyi_ime](https://github.com/dd1000001000/zhiyi_ime) · For Linux see [zhiyi-ime-linux](https://github.com/xinwf/zhiyi-ime-linux) (Fcitx 4 / 5), a community port made and maintained by [@xinwf](https://github.com/xinwf)
 
+**About the Linux version**: it is a third-party community port, developed, released and maintained independently by its author, and not an official Zhiyi release. We have not reviewed or tested its code or packages, give no warranty for its function or security, and accept no liability for its use. Use it at your own discretion and report problems in [its repository](https://github.com/xinwf/zhiyi-ime-linux/issues).
+
 > An open-source Chinese/English input method for macOS that picks candidates by the text before the
 > caret, running on your own Mac
 
@@ -119,8 +121,6 @@ candidate window and installer are not here.
 
 **Paths such as `ui/src/…`, `tsf/src/…` or `settings/editor_*_panel.cc` in comments and documents name files of the
 Windows repository.**
-
-**About the Linux version**: it is a third-party community port, developed, released and maintained independently by its author, and not an official Zhiyi release. We have not reviewed or tested its code or packages, give no warranty for its function or security, and accept no liability for its use. Use it at your own discretion and report problems in [its repository](https://github.com/xinwf/zhiyi-ime-linux/issues).
 
 ## Licence
 
