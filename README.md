@@ -4,13 +4,14 @@
 
 [![macOS 版本](https://img.shields.io/github/v/release/dd1000001000/zhiyi_ime_mac?label=macOS&logo=apple)](https://github.com/dd1000001000/zhiyi_ime_mac/releases/latest)
 [![Windows 版本](https://img.shields.io/github/v/release/dd1000001000/zhiyi_ime?label=Windows&logo=windows)](https://github.com/dd1000001000/zhiyi_ime)
+[![Linux](https://img.shields.io/badge/Linux-社区移植版-FCC624?logo=linux&logoColor=black)](https://github.com/xinwf/zhiyi-ime-linux)
 [![下载量](https://img.shields.io/github/downloads/dd1000001000/zhiyi_ime_mac/total?label=downloads)](https://github.com/dd1000001000/zhiyi_ime_mac/releases)
 [![Stars](https://img.shields.io/github/stars/dd1000001000/zhiyi_ime_mac?style=flat)](https://github.com/dd1000001000/zhiyi_ime_mac/stargazers)
 [![License](https://img.shields.io/github/license/dd1000001000/zhiyi_ime_mac)](LICENSE)
 [![官网](https://img.shields.io/badge/%E5%AE%98%E7%BD%91-dd1000001000.github.io%2Fzhiyi__ime-blue)](https://dd1000001000.github.io/zhiyi_ime/)
 [![Models](https://img.shields.io/badge/Models-Hugging_Face-6E40C9?logo=huggingface)](https://huggingface.co/zhiyi-ime)
 
-**[⬇ 下载最新版](https://github.com/dd1000001000/zhiyi_ime_mac/releases/latest)** · Windows 版在 [dd1000001000/zhiyi_ime](https://github.com/dd1000001000/zhiyi_ime)
+**[⬇ 下载最新版](https://github.com/dd1000001000/zhiyi_ime_mac/releases/latest)** · Windows 版在 [dd1000001000/zhiyi_ime](https://github.com/dd1000001000/zhiyi_ime) · Linux 版见 [@xinwf](https://github.com/xinwf) 移植并维护的 [zhiyi-ime-linux](https://github.com/xinwf/zhiyi-ime-linux)（社区移植版，支持 Fcitx 4 / 5）
 
 > 根据光标前的文字推荐候选的 macOS 中英文输入法，开源，在本机运行
 
@@ -87,6 +88,8 @@ Windows 版在 [dd1000001000/zhiyi_ime](https://github.com/dd1000001000/zhiyi_im
 以及 macOS 版的测试要对照的几份 Windows 设置程序源码；共用代码里保留了 `#ifdef _WIN32` 分支。Windows 版的输入法组件、候选窗口和安装程序不在这里。
 
 **注释和文档里的 `ui/src/…`、`tsf/src/…`、`settings/editor_*_panel.cc` 这类路径，指的是 Windows 仓库里的文件。**
+
+**关于 Linux 版**：它是第三方的社区移植，由原作者独立开发、发布和维护，不是知意官方版本。我们没有审核或测试它的代码和安装包，不对其功能、安全性和使用后果作任何保证，也不承担责任；请自行判断后使用，问题请到[它的仓库](https://github.com/xinwf/zhiyi-ime-linux/issues)反馈。
 
 ## 许可证
 

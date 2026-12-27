@@ -4,13 +4,14 @@
 
 [![macOS 版本](https://img.shields.io/github/v/release/dd1000001000/zhiyi_ime_mac?label=macOS&logo=apple)](https://github.com/dd1000001000/zhiyi_ime_mac/releases/latest)
 [![Windows 版本](https://img.shields.io/github/v/release/dd1000001000/zhiyi_ime?label=Windows&logo=windows)](https://github.com/dd1000001000/zhiyi_ime)
+[![Linux](https://img.shields.io/badge/Linux-community_port-FCC624?logo=linux&logoColor=black)](https://github.com/xinwf/zhiyi-ime-linux)
 [![下载量](https://img.shields.io/github/downloads/dd1000001000/zhiyi_ime_mac/total?label=downloads)](https://github.com/dd1000001000/zhiyi_ime_mac/releases)
 [![Stars](https://img.shields.io/github/stars/dd1000001000/zhiyi_ime_mac?style=flat)](https://github.com/dd1000001000/zhiyi_ime_mac/stargazers)
 [![License](https://img.shields.io/github/license/dd1000001000/zhiyi_ime_mac)](LICENSE)
 [![Website](https://img.shields.io/badge/website-dd1000001000.github.io%2Fzhiyi__ime-blue)](https://dd1000001000.github.io/zhiyi_ime/)
 [![Models](https://img.shields.io/badge/Models-Hugging_Face-6E40C9?logo=huggingface)](https://huggingface.co/zhiyi-ime)
 
-**[⬇ Download the latest release](https://github.com/dd1000001000/zhiyi_ime_mac/releases/latest)** · The Windows version is at [dd1000001000/zhiyi_ime](https://github.com/dd1000001000/zhiyi_ime)
+**[⬇ Download the latest release](https://github.com/dd1000001000/zhiyi_ime_mac/releases/latest)** · The Windows version is at [dd1000001000/zhiyi_ime](https://github.com/dd1000001000/zhiyi_ime) · For Linux see [zhiyi-ime-linux](https://github.com/xinwf/zhiyi-ime-linux) (Fcitx 4 / 5), a community port made and maintained by [@xinwf](https://github.com/xinwf)
 
 > An open-source Chinese/English input method for macOS that picks candidates by the text before the
 > caret, running on your own Mac
@@ -118,6 +119,8 @@ candidate window and installer are not here.
 
 **Paths such as `ui/src/…`, `tsf/src/…` or `settings/editor_*_panel.cc` in comments and documents name files of the
 Windows repository.**
+
+**About the Linux version**: it is a third-party community port, developed, released and maintained independently by its author, and not an official Zhiyi release. We have not reviewed or tested its code or packages, give no warranty for its function or security, and accept no liability for its use. Use it at your own discretion and report problems in [its repository](https://github.com/xinwf/zhiyi-ime-linux/issues).
 
 ## Licence
 
