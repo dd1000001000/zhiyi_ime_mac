@@ -3,8 +3,9 @@
 // The words of the voice bar and the cut of a long text while speaking. No AppKit.
 //
 // The strings are those of the voice.bar_* keys of data/ui.*.json, as on Windows
-// (server/src/voice_bar_text.cc). "Microphone access is off" names the page of this system, and the
-// permission and secure input messages are new. A test compares the others with the files.
+// (server/src/voice_bar_text.cc). "Microphone access is off" names the page of this system,
+// "no voice plugin here" names what refuses one on macOS (no switch allows it there: SessionEntry::may_use_plugins),
+// and the permission and secure input messages are new. A test compares the others with the files.
 
 import CoreGraphics
 import Foundation
@@ -27,6 +28,8 @@ enum VoiceOverlayMessage: Int32, CaseIterable, Sendable {
     case pluginPrivate
     case pluginSettingsChanged
     case pluginLanguage
+    case ownVoiceNotFound
+    case shortened
     case microphoneAsk
     case secureInput
 }
@@ -36,6 +39,8 @@ struct VoiceOverlayStrings: Sendable {
     var messages: [String]  // VoiceOverlayMessage order
     /// Appended to `recognizing` while a plugin recognizes: {0} the seconds waited, {1} its name.
     var pluginWait: String
+    /// The recording ends by itself in {0} seconds.
+    var timeLeft: String
 
     func text(for message: VoiceOverlayMessage) -> String { messages[Int(message.rawValue)] }
 
@@ -45,20 +50,27 @@ struct VoiceOverlayStrings: Sendable {
             .replacingOccurrences(of: "{1}", with: name)
     }
 
+    func timeLeftText(seconds: Int) -> String {
+        timeLeft.replacingOccurrences(of: "{0}", with: String(seconds))
+    }
+
     static let chinese = VoiceOverlayStrings(
         recognizing: "正在识别",
         messages: [
             "没有检测到人声", "没有识别出文字", "没有找到麦克风",
             "麦克风权限已关闭（系统设置 > 隐私与安全性 > 麦克风）",
-            "麦克风无法使用", "请先在设置中下载语音模型", "语音输入未开启（设置 >“语音输入”页）",
+            "麦克风无法使用", "请先在设置中下载语音模型", "语音输入未开启（设置 > 语音输入）",
             "请重启这个程序后再使用语音输入", "语音识别失败",
             "语音插件还不能用，请到设置里检查", "语音插件还在加载，请稍后再说", "语音插件出错了",
-            "语音插件没有及时返回", "这里不能使用语音插件（密码框，或还不知道是什么输入框）",
+            "语音插件没有及时返回", "密码框、终端和认不出的程序里不能用语音插件",
             "语音插件的设置改了，这一段已取消", "插件不支持该语言，请在设置里换一种识别语言",
+            "没有听到你的声音，可以在设置里重录声音样本",
+            "说得太长，只打出了前面一段",
             "请允许使用麦克风，然后再按一次语音输入快捷键",
             "安全输入（如密码框）时不能使用语音输入",
         ],
-        pluginWait: " {0} 秒 · {1} · Esc 取消")
+        pluginWait: " {0} 秒 · {1} · Esc 取消",
+        timeLeft: "还剩 {0} 秒")
 
     static let english = VoiceOverlayStrings(
         recognizing: "Recognizing",
@@ -71,13 +83,16 @@ struct VoiceOverlayStrings: Sendable {
             "The voice plugin is not ready. Check it in Settings",
             "The voice plugin is still loading. Try again shortly", "The voice plugin failed",
             "The voice plugin did not answer in time",
-            "Voice plugins are not used here (a password field, or the field is not known yet)",
+            "Voice plugins are not used in password fields, terminals or unknown programs",
             "The voice plugin settings changed; this recording was cancelled",
             "The plugin does not support this language. Choose another recognition language in Settings",
+            "Your voice was not heard. You can record the sample again in Settings",
+            "Too long, only the beginning was typed",
             "Allow microphone access, then press the voice input shortcut again",
             "Voice input is off during secure input (such as a password field)",
         ],
-        pluginWait: " {0} s · {1} · Esc cancels")
+        pluginWait: " {0} s · {1} · Esc cancels",
+        timeLeft: "{0} s left")
 
     /// data/ui.zh-TW.json (Windows 1.9.0 voice_bar_text("zh-TW")), with this system's pages named
     /// as in `chinese`.
@@ -86,15 +101,18 @@ struct VoiceOverlayStrings: Sendable {
         messages: [
             "沒有偵測到人聲", "沒有辨識出文字", "沒有找到麥克風",
             "麥克風權限已關閉（系統設定 > 隱私權與安全性 > 麥克風）",
-            "麥克風無法使用", "請先在設定中下載語音模型", "語音輸入未開啟（設定 >「語音輸入」頁）",
+            "麥克風無法使用", "請先在設定中下載語音模型", "語音輸入未開啟（設定 > 語音輸入）",
             "請重新啟動這個程式後再使用語音輸入", "語音辨識失敗",
             "語音外掛還不能用，請到設定裡檢查", "語音外掛還在載入，請稍後再說", "語音外掛出錯了",
-            "語音外掛沒有及時回應", "這裡不能使用語音外掛（密碼框，或還不知道是什麼輸入框）",
+            "語音外掛沒有及時回應", "密碼框、終端機和認不出的程式裡不能用語音外掛",
             "語音外掛的設定改了，這一段已取消", "外掛不支援該語言，請在設定裡換一種辨識語言",
+            "沒有聽到你的聲音，可以在設定裡重錄聲音樣本",
+            "說得太長，只打出了前面一段",
             "請允許使用麥克風，然後再按一次語音輸入快捷鍵",
             "安全輸入（如密碼框）時不能使用語音輸入",
         ],
-        pluginWait: " {0} 秒 · {1} · Esc 取消")
+        pluginWait: " {0} 秒 · {1} · Esc 取消",
+        timeLeft: "還剩 {0} 秒")
 
     static func of(_ language: VoiceOverlayLanguage) -> VoiceOverlayStrings {
         switch language {
@@ -174,4 +192,20 @@ func voiceOverlayFittedTail(_ text: String, room: CGFloat, width: (String) -> CG
         if width(tail(middle)) > room { low = middle + 1 } else { high = middle }
     }
     return tail(low)
+}
+
+/// All of `text` when it fits `room`, else its start and its end around "…", with as few characters
+/// (grapheme clusters) cut as possible: of "⚠ plugin: why" both the name and the reason stay.
+func voiceOverlayFittedMiddle(_ text: String, room: CGFloat, width: (String) -> CGFloat) -> String {
+    if width(text) <= room { return text }
+    let characters = Array(text)
+    func around(_ kept: Int) -> String {
+        String(characters[..<((kept + 1) / 2)]) + "\u{2026}" + String(characters[(characters.count - kept / 2)...])
+    }
+    var low = 0, high = max(characters.count - 1, 0)
+    while low < high {
+        let middle = (low + high + 1) / 2
+        if width(around(middle)) > room { high = middle - 1 } else { low = middle }
+    }
+    return around(low)
 }

@@ -32,7 +32,7 @@ enum SettingsSearch {
     static let mostResults = 12
 
     /// Rows that are only there in some settings, and the row that brings each ("": the page).
-    static let standIn: [String: String] = [:]
+    static let standIn: [String: String] = ["uni-mixed-key": "uni-mixed"]
 
     /// Old page ids, and old "page#anchor" places whose row moved (search.js PAGE_ALIASES, ALIASES of
     /// Windows 1.9.0: Fuzzy pinyin and the input rows of General and Advanced are on Languages & input
@@ -54,6 +54,10 @@ enum SettingsSearch {
         "advanced#aux-user": (.input, "aux-user"),
         "advanced#punctuation": (.input, "punctuation"),
         "advanced#auto-pair": (.general, "auto-pair"),
+        "playground#mcp-enable": (.advanced, "mcp-enable"),
+        "playground#mcp-server": (.advanced, "mcp-server"),
+        "playground#mcp-methods": (.advanced, "mcp-methods"),
+        "playground#mcp-changes": (.advanced, "mcp-changes"),
     ]
 
     /// Where an old or a current page id and anchor are now; nil for a page id that never was.
@@ -76,6 +80,10 @@ enum SettingsSearch {
         // is one row; it opens the pinyin panel shown, else Simplified full pinyin's (InputPlaces).
         row(.input, "languages", "input.card_langs", desc: "input.langs_note", path: "languages.cycle",
             "语言 輪換 轮换 勾选 顺序 拖动 简体 English language order tick drag"),
+        // Issue #134 (Windows 1.9.6): one input state, or one for each application.
+        row(.input, "language-memory", "input.memory_scope", desc: "input.memory_hint",
+            options: ["input.memory_global", "input.memory_app", "input.memory_clear"], path: "languages.memory_scope",
+            "软件 应用 程序 中英文 标点 形码 全半角 输入方式 模式 状态 记忆 独立 全局 軟體 應用 程式 記憶 app program input state language memory scope"),
         row(.input, "switch-lang", "input.switch_lang", desc: "input.switch_lang_hint", path: "shortcuts.ascii_toggle",
             "中英切换 切换语言 shift language switch"),
         row(.input, "switch-method", "input.switch_method", desc: "input.switch_method_hint", path: "shortcuts.english_style",
@@ -112,6 +120,10 @@ enum SettingsSearch {
         // Issue #93 (Windows 1.9.1): shuangpin's direct aux codes and the gather key.
         row(.input, "aux-direct", "input.aux_direct", desc: "input.aux_direct_hint", path: "methods.zh_hans.shuangpin.aux_direct",
             "辅助码 直接辅助码 双拼 万象 direct aux code shuangpin"),
+        // Issue #116 (Windows 1.9.4): before the usual first candidate.
+        row(.input, "aux-direct-first", "input.aux_direct_first", desc: "input.aux_direct_first_hint",
+            path: "methods.zh_hans.shuangpin.aux_direct_first",
+            "辅助码 直接辅助码 带辅码 首选 排第一 双拼 万象 direct aux code first shuangpin"),
         // Issue #96 (Windows 1.9.3): inside a sentence too.
         row(.input, "aux-direct-sentence", "input.aux_direct_sentence", desc: "input.aux_direct_sentence_hint",
             path: "methods.zh_hans.shuangpin.aux_direct_sentence",
@@ -148,6 +160,8 @@ enum SettingsSearch {
         row(.input, "table-source", "tables.source_file", options: ["tables.reimport", "tables.export", "tables.delete"],
             "码表 导入 重新导入 导出 删除 形码 table import export delete"),
         row(.input, "table-max-len", "tables.max_code_len", path: "methods.zh_hans.wubi.max_code_len", "码表 码长 最长码长 形码 code length"),
+        row(.input, "wubi-sentence", "tables.sentence_input", desc: "tables.sentence_input_hint",
+            path: "methods.zh_hans.wubi.sentence_input", "五笔 五筆 整句 连打 連打 四码 四碼 wubi sentence"),
         row(.input, "wubi-auto-commit", "tables.auto_commit", desc: "tables.auto_commit_hint",
             path: "methods.zh_hans.wubi.auto_commit_unique", "五笔 码表 上屏 唯一 wubi commit"),
         row(.input, "wubi-overflow", "tables.overflow", desc: "tables.overflow_hint", path: "methods.zh_hans.wubi.commit_on_overflow",
@@ -236,6 +250,10 @@ enum SettingsSearch {
             "主题 外观 深色 浅色 暗色 夜间 theme dark light appearance"),
         row(.general, "language", "general.language", options: ["general.follow_system"], path: "ui.language",
             "语言 界面 English 中文 language interface"),
+        row(.general, "language-notice", "general.language_notice", desc: "general.language_notice_hint", path: "style.language_notice",
+            "切换语言 当前语言 光标 提示 中英 语言状态 language switch caret notice indicator"),
+        row(.general, "private-plugins", "general.private_plugins", desc: "general.private_plugins_hint", path: "plugins.in_private_boxes",
+            "插件 外掛 密码框 密碼框 无痕 無痕 隐私 隱私 私密 语音 語音 plugin password private incognito voice"),
         row(.general, "data-location", "general.data_location", desc: "general.data_hint",
             options: ["general.data_change", "general.data_default"], "数据位置 文件夹 目录 移动数据 data folder location"),
 
@@ -272,6 +290,11 @@ enum SettingsSearch {
         row(.keys, "page-down", "keys.page_down",
             options: ["keys.page_equal", "keys.page_period", "keys.page_right_bracket", "keys.page_none"],
             path: "shortcuts.page_down", "翻页 下翻 page down"),
+        // Issue #98 (Windows 1.9.4).
+        row(.keys, "select-keys", "keys.select", desc: "keys.select_hint",
+            options: ["keys.select_off", "keys.select_marks", "keys.select_shift", "keys.select_ctrl"],
+            path: "shortcuts.select_second_third",
+            "二三候选 次选 三选 选词键 分号 引号 shift control ctrl second third candidate semicolon quote"),
 
         row(.dictionary, "learning", "dictionary.learning", desc: "dictionary.learning_hint",
             path: "engine.candidate_learning", "自学习 调频 记忆 词频 learning"),
@@ -281,8 +304,11 @@ enum SettingsSearch {
 
         row(.wordlists, "wordlists-list", "wordlists.card_imported", desc: "wordlists.hint",
             options: ["wordlists.import", "wordlists.view", "wordlists.remove", "wordlists.format_scel",
-                      "wordlists.format_rime", "wordlists.format_pinyin_text", "wordlists.format_english_text"],
-            "导入词库 细胞词库 词表 词库 scel rime dict.yaml import dictionary word lists"),
+                      "wordlists.format_rime", "wordlists.format_pinyin_text", "wordlists.format_english_text",
+                      "web.replace", "wlgroup.manage", "mixedimport.title"],
+            "导入词库 细胞词库 词表 词库 混合导入 跟词 跟詞 表情 scel rime dict.yaml OpenCC emoji import dictionary word lists"),
+        row(.wordlists, "group-filter", "followers.title", desc: "followers.hint", options: ["wlgroup.position", "wlgroup.tab"],
+            "固定词 固定位置 整组 跟词 跟詞 表情 位置 OpenCC emoji position"),
         row(.wordlists, "my-words", "wordlists.mine", options: ["wordlists.add_words", "wordlists.edit", "words.export", "words.import"],
             "我的词表 自造词 添加词语 用户词库 个人词库 导出 导入 备份 my words user dictionary personal export import backup"),
 
@@ -291,18 +317,32 @@ enum SettingsSearch {
         row(.phrases, "phrases-builtin", "phrases.builtin_date", options: ["phrases.builtin_time", "phrases.builtin_week"],
             path: "phrases.builtin_date", "rq sj xq 日期 时间 星期 date time week"),
         row(.phrases, "phrases-list", "phrases.list_label",
-            options: ["phrases.add", "phrases.import", "phrases.export", "phrases.clear", "phrases.edit"],
-            "短语 列表 快捷短语 phrases.ini 搜狗 sogou quick phrases"),
+            options: ["phrases.add", "phrases.import", "phrases.export", "phrases.clear", "phrases.edit",
+                      "phrases.date_template", "phrases.expression"],
+            "短语 列表 快捷短语 下周二 昨天 后天 表达式 模板 phrases.ini 搜狗 sogou quick phrases template weekday"),
+        row(.phrases, "phrases-followers", "followers.title", desc: "followers.hint", options: ["wlgroup.manage"],
+            "跟词 跟詞 候选 候選 对照表 對照表 OpenCC word followers mappings"),
 
         // Windows 1.8.2 (voice.js): the voice key and the built-in models moved here.
         row(.voice, "voice-enable", "voice.enable", desc: "voice.enable_desc", path: "voice.enable",
             "语音输入 开关 打开 关闭 麦克风 voice input on off microphone"),
         row(.voice, "voice-key", "voice.key", desc: "voice.usage", options: ["keys.voice_tap", "keys.voice_hold"],
             path: "voice.key_mode", "语音键 语音 快捷键 按键 说话 按住说话 voice key hotkey shortcut shortcuts.voice_input"),
+        // Issue #117 (Windows 1.9.4).
+        row(.voice, "voice-text-in-box", "voice.text_in_box", desc: "voice.text_in_box_hint", path: "voice.text_in_box",
+            "语音 实时 上屏 边说边出字 输入框 光标 语音条 voice live text streaming caret input box"),
         row(.voice, "voice-models", "voice.card_builtin", desc: "voice.card_builtin_hint",
             options: ["models.row_sensevoice", "models.row_qwen", "learning.download", "voice.use_this"],
             "语音模型 下载 识别 SenseVoice Qwen ASR voice model download"),
         row(.voice, "voice-offline", "offline.link", options: ["offline.import"], "离线包 离线 导入 语音 offline package import"),
+        // Issue #118 (Windows 1.9.5).
+        row(.voice, "voice-own", "voice.own", desc: "voice.own_desc", path: "voice.own_voice",
+            "语音 只识别我 自己的声音 别人 旁边 噪音 说话人 声纹 voice only mine others background speaker"),
+        row(.voice, "voice-own-model", "voice.own_model", desc: "voice.own_model_hint",
+            options: ["learning.download", "learning.check", "learning.remove"], "语音 声纹模型 说话人模型 下载 speaker model download"),
+        row(.voice, "voice-own-sample", "voice.own_sample", desc: "voice.own_sample_hint",
+            options: ["voice.own_record", "voice.own_record_again", "voice.own_delete"], "语音 录音 声音样本 重录 删除 voice sample record"),
+        row(.voice, "voice-own-offline", "offline.link", options: ["offline.import"], "离线包 离线 导入 说话人模型 offline package import"),
         row(.voice, "voice-language", "voice.language", desc: "voice.language_hint",
             options: ["voice.lang_auto", "voice.lang_zh", "voice.lang_en", "voice.lang_yue"], path: "voice.language",
             "语音 粤语 普通话 英语 cantonese language"),
@@ -317,6 +357,8 @@ enum SettingsSearch {
             path: "learning.digits_type_translation", "数字键 翻译 上屏 control"),
         row(.learning, "translator-switch", "learning.translator_switch", desc: "learning.translator_switch_desc",
             path: "learning.translator", "翻译 翻译模型 开关 打开 关闭 释义 translator translation on off"),
+        row(.learning, "translator-only", "learning.translator_only", desc: "learning.translator_only_desc",
+            path: "learning.translator_only", "语言包 不用语言包 只用模型 全部翻译 翻译模型 translator only language pack model"),
         row(.learning, "translator-builtin", "learning.card_translator_builtin", desc: "learning.card_translator_builtin_hint",
             options: ["learning.download", "learning.check", "learning.remove"], "翻译模型 离线翻译 下载 卸载 V5 translator download"),
         row(.learning, "translator-device", "learning.translator_device", desc: "learning.translator_hint",
@@ -334,7 +376,7 @@ enum SettingsSearch {
         row(.models, "model-compose", "models.compose", desc: "models.compose_hint", path: "plugins.compose",
             "组句 整句 长句 compose sentence"),
         row(.models, "model-next", "models.next", desc: "models.next_hint", path: "plugins.next", "联想 续写 next word"),
-        row(.models, "model-context", "models.context", desc: "models.context_hint", path: "context.rank",
+        row(.models, "model-context", "models.context", desc: "models.context_hint", options: ["models.context_none"], path: "context.rank",
             "上文 字数 长度 context length"),
         row(.models, "model-translate", "models.translate", desc: "models.translate_choice_hint",
             options: ["models.row_translator"], path: "plugins.translate", "翻译 翻译模型 插件 translator V5 plugin"),
@@ -349,22 +391,24 @@ enum SettingsSearch {
             "U模式 笔画 拆字 生僻字 不认识的字 stroke"),
         row(.advanced, "v-mode", "advanced.v_mode", desc: "advanced.v_mode_hint", path: "advanced.v_mode",
             "V模式 数字 日期 计算器 大写金额 calculator"),
-
-        // The Playground page (playground.js search, Windows 1.9.3).
-        row(.playground, "mcp-enable", "playground.mcp.title", desc: "playground.mcp.desc", path: "playground.mcp.enable",
-            "人工智能 助手 智能体 代理 大模型 实验 agent assistant claude chatgpt experiment"),
-        row(.playground, "mcp-server", "playground.mcp.server", desc: "playground.mcp.server_desc",
+        // The MCP card, on this page since Windows 1.9.6.
+        row(.advanced, "mcp-enable", "playground.mcp.title", desc: "playground.mcp.desc", path: "playground.mcp.enable",
+            "人工智能 助手 智能体 代理 大模型 agent assistant claude chatgpt"),
+        row(.advanced, "mcp-server", "playground.mcp.server", desc: "playground.mcp.server_desc",
             options: ["playground.mcp.copy_command", "playground.mcp.copy_json"],
             "连接 路径 命令 配置 stdio zhiyi-mcp connect path command config"),
-        row(.playground, "mcp-methods", "playground.mcp.tab_methods", desc: "playground.mcp.reconnect",
+        row(.advanced, "mcp-methods", "playground.mcp.tab_methods", desc: "playground.mcp.reconnect",
             options: ConfigSchema.mcpMethods.map(\.titleKey), "权限 工具 MCP AI permission tools"),
-        row(.playground, "mcp-changes", "playground.mcp.tab_changes", "AI 改过什么 记录 历史 MCP history log"),
+        row(.advanced, "mcp-changes", "playground.mcp.tab_changes", "AI 改过什么 记录 历史 MCP history log"),
 
-        // 高级模型 and its sub-pages (AdvancedPlace).
+        // The Playground page: 高级模型 and its sub-pages (AdvancedPlace).
         row(.playground, "uni-enable", "playground.uni.title", desc: "playground.uni.desc",
             path: "playground.uni.enable",
             "大模型 本地模型 本机 人工智能 实验 local model llm ai experiment"),
-        row(.playground, "uni-model", "playground.uni.model",
+        row(.playground, "uni-model", "playground.uni.model", desc: "playground.uni.model_desc",
+            options: UniModelKind.allCases.map(\.titleKey), path: "playground.uni.model",
+            "高级模型 0.5B 1.7B 切换 大小 内存 advanced model switch size memory"),
+        row(.playground, "uni-files", "playground.uni.files",
             options: ["learning.download", "learning.check", "learning.remove", "mac.uni.licenses"],
             "高级模型 下载 更新 卸载 advanced model download update remove"),
         row(.playground, "uni-offline", "offline.link",
@@ -379,7 +423,10 @@ enum SettingsSearch {
             path: "playground.uni.idle_seconds", "高级模型 空闲 内存 卸载 idle unload memory"),
         row(.playground, "uni-mixed", "playground.uni.mixed", desc: "playground.uni.mixed_desc",
             path: "playground.uni.mixed",
-            "高级模型 拼音 英文 数字 整句 混合 中英混输 advanced model mixed pinyin english tab"),
+            "高级模型 拼音 英文 数字 整句 混合 中英混输 advanced model mixed pinyin english tab 自己的模型 插件 plugin own model"),
+        row(.playground, "uni-mixed-key", "playground.uni.mixed_key", desc: "playground.uni.mixed_key_hint",
+            path: "shortcuts.mixed",
+            "混输快捷键 混輸快捷鍵 混輸快速鍵 高级模型 混输 按键 Control Option M mixed typing hotkey shortcut"),
         row(.playground, "uni-mixed-hans", "mcp.short_zh_hans",
             options: ["input.m_full", "input.m_shuangpin"],
             path: "methods.mixed.hans",
@@ -399,7 +446,7 @@ enum SettingsSearch {
             "混输 混輸 展开 展開 下箭头 方向键 横排 mixed typing expand down arrow horizontal"),
         row(.playground, "uni-correct", "playground.uni.correct", desc: "playground.uni.correct_desc",
             path: "playground.uni.correct.enable",
-            "高级模型 改错 错字 错别字 润色 校对 整理 語病 correct proofread typo polish"),
+            "高级模型 改错 错字 错别字 润色 校对 整理 語病 correct proofread typo polish 自己的模型 插件 plugin own model"),
         row(.playground, "uni-correct-key", "playground.uni.correct_key",
             path: "shortcuts.correct",
             "高级模型 改错 快捷键 按键 correct key hotkey shortcut"),
@@ -409,16 +456,16 @@ enum SettingsSearch {
         row(.playground, "uni-memory-auto", "playground.uni.memory_auto", desc: "playground.uni.memory_auto_desc",
             options: ["playground.uni.memory_can_read", "playground.uni.memory_can_add", "playground.uni.memory_can_edit"],
             path: "playground.uni.memory.model_access",
-            "高级模型 记忆 记住 自动 权限 memory notes automatic permission"),
+            "高级模型 记忆 记住 自动 权限 memory notes automatic permission 自己的模型 插件 plugin own model"),
         row(.playground, "uni-memory-list", "playground.uni.memory_global",
             options: ["playground.uni.memory_add", "playground.uni.memory_others", "playground.uni.memory_changes", "playground.uni.memory_clear"],
             "高级模型 记忆 记住 个人信息 名字 memory notes"),
         row(.playground, "uni-choice", "playground.uni.choice", desc: "playground.uni.choice_desc",
             path: "playground.uni.choice.enable",
-            "高级模型 选词 候选 排序 advanced model word choice ranking"),
+            "高级模型 选词 候选 排序 advanced model word choice ranking 自己的模型 插件 plugin own model"),
         row(.playground, "uni-predict", "playground.uni.predict", desc: "playground.uni.predict_desc",
             path: "playground.uni.predict.enable",
-            "高级模型 联想 下一个词 advanced model next words"),
+            "高级模型 联想 下一个词 advanced model next words 自己的模型 插件 plugin own model"),
 
         // The Profile page (profile.js search).
         row(.profile, "profile-totals", "profile.typed",
@@ -470,7 +517,7 @@ enum SettingsSearch {
 
 extension SwitchSlot {
     /// The switch's row: on the Keys page, the voice key's on the Voice input page (keys.js, voice.js),
-    /// 改错's on the Playground page.
+    /// 改错's and 混输's on the Playground page.
     var searchAnchor: String {
         switch self {
         case .chineseEnglish: return "switch-ascii"
@@ -479,6 +526,7 @@ extension SwitchSlot {
         case .width: return "switch-shape"
         case .voice: return "voice-key"
         case .correct: return "uni-correct-key"
+        case .mixed: return "uni-mixed-key"
         }
     }
 }

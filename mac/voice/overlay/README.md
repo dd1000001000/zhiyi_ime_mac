@@ -1,7 +1,7 @@
 # Voice input window (macOS)
 
 The bar shown while the user speaks ([docs/voice-input.md](../../../docs/voice-input.md)). The C functions of
-`include/zy_voice_overlay.h` have the shape of `class VoiceOverlay` in `server/src/voice_overlay.h`;
+`include/zy_voice_overlay.h` have the shape of `class VoiceOverlay` in `../voice_overlay_mac.h`;
 `../voice_overlay_mac.cc` calls them for the voice service.
 
 ```
@@ -37,7 +37,10 @@ so a changed message there can fail them.
 * **Caret.** Call `zy_voice_overlay_set_anchor` before the voice key is handled. Without it the bar goes to the
   screen with the keyboard focus.
 * **Messages** have the numbers of `VoiceOverlay::Message`, plus two of the Mac: the permission request and
-  secure input.
+  secure input. `zy_voice_overlay_show_trouble` shows a text of the caller's in the place of the message's words
+  (what is wrong with a voice plugin).
+* **Seconds left.** `zy_voice_overlay_show_time_left` may be called on the recorder's thread. The next
+  `zy_voice_overlay_show_listening` clears it.
 * **Stop button.** Its function is called on the main thread. A click that arrives after the state left
   "listening" is dropped.
 
@@ -48,8 +51,11 @@ so a changed message there can fail them.
 * **Colours** are those of the chosen colour scheme; without one, light or dark by the system.
 * **Font**: a family that is not installed gives the system font. The candidate window's mapping of Windows font
   names is not used here.
-* **Width**: a message may be up to 700 points wide. A plugin's name is shortened until the line fits. Text is
+* **Width**: a message may be up to 700 points wide. A text given in its place gets at most a bar of 560 and is cut in
+  its middle. A plugin's name is shortened until the line fits. Text is
   cut between whole characters, so emoji sequences stay whole.
+* **Seconds left**: at the stop button, with the room of the number 10, so nothing moves while they count. The
+  waveform is short then, and the text while speaking gives way.
 * **Level**: the status bar level, or one above the client's window when that is higher. It joins all spaces and
   full-screen spaces.
 * "Increase contrast" is not followed.

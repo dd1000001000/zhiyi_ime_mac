@@ -11,10 +11,42 @@ import Foundation
 
 @MainActor
 func registerSettingsTests() {
+    TestKit.test("settings: voice.text_in_box is off unless it is true") {
+        for (json, on) in [(#"{"voice":{"text_in_box":true}}"#, true), (#"{"voice":{"text_in_box":false}}"#, false),
+                           (#"{"voice":{"text_in_box":"yes"}}"#, false), (#"{"voice":{}}"#, false)] {
+            TestKit.expectEqual(AppSettings(runtimeJSON: json, uiLanguageIsChinese: true).adapter.voiceTextInBox, on, json)
+        }
+    }
+
     typealias T = TestKit
 
     func adapter(_ json: String) -> AdapterSettings {
         AppSettings(runtimeJSON: json, uiLanguageIsChinese: true).adapter
+    }
+
+    T.test("settings: the language notice is off and 800 ms unless set, 100 to 10000 ms") {
+        for (json, on, time) in [
+            (#"{}"#, false, 0.8), (#"{"style":{"language_notice":true}}"#, true, 0.8),
+            (#"{"style":{"language_notice":1,"language_notice_ms":"900"}}"#, false, 0.8),
+            (#"{"style":{"language_notice":true,"language_notice_ms":1500}}"#, true, 1.5),
+            (#"{"style":{"language_notice_ms":5}}"#, false, 0.1), (#"{"style":{"language_notice_ms":99999}}"#, false, 10),
+        ] as [(String, Bool, TimeInterval)] {
+            T.expectEqual(adapter(json).languageNotice, on, json)
+            T.expectEqual(adapter(json).languageNoticeTime, time, json)
+        }
+    }
+
+    T.test("settings: the keys that pick the second and third candidate, and shortcuts.hold_ms") {
+        for (json, keys, limit) in [
+            (#"{"shortcuts":{"select_second_third":"shift","hold_ms":1500}}"#, [VK.leftShift, VK.rightShift], 1.5),
+            (#"{"shortcuts":{"select_second_third":"ctrl"}}"#, [VK.leftControl, VK.rightControl], 0.4),
+            (#"{"shortcuts":{"select_second_third":"semicolon_quote","hold_ms":100}}"#, [], 0.1),
+            (#"{"shortcuts":{"select_second_third":"","hold_ms":"1500"}}"#, [], 0.4),
+            (#"{}"#, [], 0.4),
+        ] as [(String, [UInt32], TimeInterval)] {
+            T.expectEqual(adapter(json).selectKeys, keys, json)
+            T.expectEqual(adapter(json).holdLimit, limit, json)
+        }
     }
 
     T.test("settings: laya.next_words alone shows next words; no switch decides here how much text is read") {

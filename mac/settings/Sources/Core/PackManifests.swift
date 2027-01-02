@@ -6,9 +6,11 @@
 //                                      llama.cpp) is not read here: llama-server is part of the
 //                                      macOS application (mac/core/tests/translation/README.md)
 //   voice.json, voice-qwen3-asr.json   voice input's two models
-//   advanced-mac.json                  高级模型: the base, a LoRA for each function, the licenses. The
-//                                      macOS application's own, with its own versions: Windows'
-//                                      advanced.json is not read
+//   voice-own.json                     the speaker model of "only my own voice", in the same format
+//   advanced-mac.json                  高级模型 0.5B: the base, a LoRA for each function, the licenses.
+//   advanced-mac-1.7b.json             The 1.7B in the same format, with versions of its own. The macOS
+//                                      application's own two: Windows' advanced.json and
+//                                      advanced-1.7b.json are not read
 // and the version order of the program (installer/src/installer_version.cc), for "min_app".
 // A manifest with anything unsafe or missing is refused as a whole.
 
@@ -71,6 +73,14 @@ enum VoiceModelKind: String, CaseIterable, Sendable {
     }
 }
 
+/// The speaker model of "only my own voice" (voice_files.h kOwnVoiceDir): packed, downloaded and
+/// installed as voice input's models, but no choice of voice.model.
+enum SpeakerModel {
+    static let folderName = "voice-own"
+    static let manifestName = "voice-own.json"
+    static let requiredFiles = ["model_quantized.onnx", "model_quantized.onnx_data"]
+}
+
 struct VoiceManifest: Equatable, Sendable {
     var version: UInt32
     var minApp: String
@@ -88,10 +98,36 @@ struct UniLora: Equatable, Sendable {
     var can: [String] = []
 }
 
+/// The two models of 高级模型 (playground.uni.model): each has a manifest, versions and a folder of its
+/// own, and is downloaded, updated and removed by itself (uni_files.h).
+enum UniModelKind: String, CaseIterable, Sendable {
+    case small = "0.5b"
+    case large = "1.7b"
+
+    /// As config.h large_model(): anything but "1.7b" is the 0.5B.
+    static func named(_ value: String?) -> UniModelKind { value == large.rawValue ? .large : .small }
+
+    /// In the release "advanced", beside Windows' two.
+    var manifestName: String { self == .large ? "advanced-mac-1.7b.json" : "advanced-mac.json" }
+    var windowsManifestName: String { self == .large ? "advanced-1.7b.json" : "advanced.json" }
+    /// The folder of the mirror; each version of the files is in a folder of its own there.
+    var mirrorFolder: String { self == .large ? "advanced-mac-1.7b" : "advanced-mac" }
+    /// The folder in the data folder (kUniDir, kUniLargeDir).
+    var folderName: String { self == .large ? "uni-1.7b" : "uni" }
+    var titleKey: String { self == .large ? "playground.uni.model_large" : "playground.uni.model_small" }
+
+    /// About what is downloaded: the base (with the licenses) and the first LoRA, and one LoRA, in MB.
+    /// The exact sizes are in the manifest, which is only read then. No runtime: llama-server is part of
+    /// the application.
+    var firstDownloadMB: Int { self == .large ? 1475 : 681 }
+    var loraMB: Int { self == .large ? 71 : 37 }
+    /// On the disk with every function, in GB of 1000 MB as the Finder counts (docs/settings-guide.md).
+    var diskGB: String { self == .large ? "1.8" : "0.9" }
+}
+
 struct UniManifest: Equatable, Sendable {
-    /// In the release "advanced", beside Windows' advanced.json.
-    static let fileName = "advanced-mac.json"
-    static let windowsFileName = "advanced.json"
+    /// Windows' manifests, whose packages are not for the Mac.
+    static let windowsFileNames = UniModelKind.allCases.map(\.windowsManifestName)
 
     var version: UInt32
     var minApp: String
@@ -301,11 +337,14 @@ enum PackManifests {
         return UniManifest(version: version, minApp: oldest, baseVersion: baseVersion, base: base, loras: loras, licenses: licenses)
     }
 
+    static func voice(_ data: Data, kind: VoiceModelKind) -> VoiceManifest? { voice(data, required: kind.requiredFiles) }
+
+    static func speaker(_ data: Data) -> VoiceManifest? { voice(data, required: SpeakerModel.requiredFiles) }
+
     /// The model's files by name, and licenses: nothing else.
-    static func voice(_ data: Data, kind: VoiceModelKind) -> VoiceManifest? {
+    private static func voice(_ data: Data, required: [String]) -> VoiceManifest? {
         guard let members = object(data), let version = unsigned32(members["version"]), version != 0,
               let oldest = minApp(members), let items = members["files"]?.arrayValue, items.count <= 16 else { return nil }
-        let required = kind.requiredFiles
         var files: [PackFile] = []
         var models = 0
         for item in items {

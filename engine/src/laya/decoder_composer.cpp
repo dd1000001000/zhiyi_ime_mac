@@ -109,14 +109,6 @@ std::vector<std::vector<uint8_t>> slot_masks(const UnifiedVocab& vocab, const st
   return out;
 }
 
-void apply_slot_filter(std::vector<std::vector<uint8_t>>& allowed,
-                       const std::vector<std::vector<uint8_t>>& slot_filter) {
-  for (size_t i = 0; i < allowed.size() && i < slot_filter.size(); ++i) {
-    if (slot_filter[i].empty()) continue;
-    for (size_t k = 0; k < allowed[i].size(); ++k) allowed[i][k] &= k < slot_filter[i].size() ? slot_filter[i][k] : 0;
-  }
-}
-
 bool has_unwritable_slot(const std::vector<std::vector<uint8_t>>& allowed) {
   return std::any_of(allowed.begin(), allowed.end(), [](const std::vector<uint8_t>& slot) {
     return std::none_of(slot.begin(), slot.end(), [](uint8_t writable) { return writable != 0; });
@@ -424,12 +416,6 @@ ComposeInput DecoderComposer::sequence(const std::string& context, const std::ve
 const UnifiedVocab& DecoderComposer::vocab() const { return *model_.vocab(); }
 
 std::vector<std::vector<uint8_t>> DecoderComposer::masks(const ComposeInput& in) const {
-  std::vector<std::vector<uint8_t>> out = reading_masks(in);
-  apply_slot_filter(out, in.slot_filter);
-  return out;
-}
-
-std::vector<std::vector<uint8_t>> DecoderComposer::reading_masks(const ComposeInput& in) const {
   const UnifiedVocab& vocab = *model_.vocab();
   if (in.lang == ComposeLang::kSimplified) return slot_masks(vocab, in.units, in.erhua);
   // 儿化 rows kept as they are (儿 or 兒)
@@ -524,7 +510,7 @@ ComposeStep model_step(const Reranker& model, const ComposeInput& in, const Comp
 
 std::vector<ScoredSentence> DecoderComposer::compose(const ComposeInput& in, const ComposeSearchOptions& o) const {
   const std::vector<std::vector<uint8_t>> allowed = masks(in);
-  // An aux code that only characters outside the vocabulary have: known without running the model.
+  // A slot none of the vocabulary's characters can be written in: known without running the model.
   if (has_unwritable_slot(allowed)) return {};
   const std::shared_ptr<const ComposeEncoded> enc = encode_checked(model_, in);
   if (!enc) return {};

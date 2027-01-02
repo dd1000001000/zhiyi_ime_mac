@@ -82,6 +82,13 @@ extension ConfigModel {
                 })
     }
 
+    /// How much text before the caret a plugin gets, over ModelRole.contextKey: a number of an older file
+    /// shows on its step (ModelRules.contextStep), and a step is written.
+    func contextBinding(_ key: ConfigKey) -> Binding<Int> {
+        Binding(get: { MainActor.assumeIsolated { ModelRules.contextStep(self.int(key.description)) } },
+                set: { step in _ = MainActor.assumeIsolated { self.request(key.description, .int(step)) } })
+    }
+
     /// The translation switch of the Learning page or voice input's of the Voice input page: its value
     /// is what the engine does (ModelRules.featureOn), turning it goes through ModelsController
     /// (setFeature), which keeps a chosen plugin paused while it is off.
@@ -90,6 +97,12 @@ extension ConfigModel {
         let feature = ControlRules.featureSwitch(ConfigKey(key))
         return Binding(get: { MainActor.assumeIsolated { feature.map { ModelRules.featureOn($0, in: self.document) } ?? false } },
                        set: { isOn in MainActor.assumeIsolated { if let feature { self.switchFeature?(feature, isOn) } } })
+    }
+
+    /// "Use no language packs" of the Learning page: off while translation is (`translatesEverything`).
+    func translatorOnlyBinding(_ key: String) -> Binding<Bool> {
+        Binding(get: { MainActor.assumeIsolated { self.translatesEverything } },
+                set: { isOn in _ = MainActor.assumeIsolated { self.request(key, .bool(isOn)) } })
     }
 
     /// The window's own look: what is stored, or "follow the system" for nothing.

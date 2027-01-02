@@ -369,7 +369,7 @@ bool request_on_socket(ControlMessageType request_type, const std::string& reque
 bool send_control_request(ControlMessageType request_type, const std::string& request_payload,
                           ControlMessageType response_type, ControlMessage* response,
                           unsigned long* error_code, int timeout_ms, const std::wstring& pipe_name,
-                          int response_timeout_ms) {
+                          int response_timeout_ms, void* /*stop_event*/) {
     const std::string path = socket_path_for_channel(pipe_name);
     if (path.empty()) {
         if (error_code) {
@@ -391,10 +391,10 @@ bool send_control_request(ControlMessageType request_type, const std::string& re
 
 namespace {
 
-bool replace_on_socket(const std::string& config_json, ConfigGeneration* generation,
-                       unsigned long* error_code, int timeout_ms, const std::string& socket_path,
-                       int response_timeout_ms, const ControlSocketOptions* options) {
-    if (config_json.empty()) {
+bool send_mutation(ControlMessageType type, const std::string& payload, ConfigGeneration* generation,
+                   unsigned long* error_code, int timeout_ms, const std::string& socket_path,
+                   int response_timeout_ms, const ControlSocketOptions* options) {
+    if (type != ControlMessageType::kClearAppLanguages && payload.empty()) {
         if (error_code) {
             *error_code = EILSEQ;
         }
@@ -403,8 +403,8 @@ bool replace_on_socket(const std::string& config_json, ConfigGeneration* generat
 
     ControlMessage message;
     const bool transaction_ok = request_on_socket(
-        ControlMessageType::kReplaceUserConfig, config_json, ControlMessageType::kMutationResult,
-        &message, error_code, timeout_ms, socket_path, response_timeout_ms, options);
+        type, payload, ControlMessageType::kMutationResult, &message, error_code, timeout_ms,
+        socket_path, response_timeout_ms, options);
     ControlMutationResult result = {};
     bool ok = transaction_ok && decode_control_mutation_result(message.payload, &result);
     if (transaction_ok && !ok && error_code) {
@@ -434,15 +434,27 @@ bool replace_user_config(const std::string& config_json, ConfigGeneration* gener
         }
         return false;
     }
-    return replace_on_socket(config_json, generation, error_code, timeout_ms, path,
-                             response_timeout_ms, nullptr);
+    return send_mutation(ControlMessageType::kReplaceUserConfig, config_json, generation, error_code,
+                         timeout_ms, path, response_timeout_ms, nullptr);
 }
 
 bool replace_user_config(const std::string& config_json, ConfigGeneration* generation,
                          unsigned long* error_code, int timeout_ms, const std::string& socket_path,
                          int response_timeout_ms, const ControlSocketOptions* options) {
-    return replace_on_socket(config_json, generation, error_code, timeout_ms, socket_path,
-                             response_timeout_ms, options);
+    return send_mutation(ControlMessageType::kReplaceUserConfig, config_json, generation, error_code,
+                         timeout_ms, socket_path, response_timeout_ms, options);
+}
+
+bool clear_app_languages(unsigned long* error_code, const std::wstring& pipe_name) {
+    const std::string path = socket_path_for_channel(pipe_name);
+    if (path.empty()) {
+        if (error_code) {
+            *error_code = EINVAL;
+        }
+        return false;
+    }
+    return send_mutation(ControlMessageType::kClearAppLanguages, {}, nullptr, error_code,
+                         CONTROL_TIMEOUT_MS, path, CONTROL_SAVE_TIMEOUT_MS, nullptr);
 }
 
 } // namespace cxxime

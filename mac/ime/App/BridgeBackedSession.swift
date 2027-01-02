@@ -32,7 +32,7 @@ extension ImeStatus {
 extension PreeditUnits {
     init(_ p: ZYBPreedit) {
         self.init(text: p.text, cursor: Int(p.cursor), convertedPrefix: Int(p.convertedPrefix), focusedStart: Int(p.focusedStart), focusedEnd: Int(p.focusedEnd), auxSuffix: Int(p.auxSuffix),
-                  correctedStart: Int(p.correctedStart), correctedEnd: Int(p.correctedEnd))
+                  correctedKeys: p.correctedRanges.map { KeyRange($0.rangeValue.location, NSMaxRange($0.rangeValue)) })
     }
 }
 extension CandidateItem {
@@ -86,8 +86,10 @@ extension CandidateMixedView {
         switch v.notice {
         case .loading: notice = .loading
         case .notUsed: notice = .notUsed
+        case .starting: notice = .starting
         default: notice = .none
         }
+        trouble = v.trouble
     }
 }
 extension CaretText {
@@ -139,6 +141,7 @@ extension KeyOutput {
         caretShift = r.caretShift
         expanded = r.expandedPanel.map { ExpandedPanelInput($0) }
         mixed = r.mixedView.map { CandidateMixedView($0) }
+        sentence = r.sentence
     }
 }
 @MainActor
@@ -162,7 +165,7 @@ final class BridgeBackedSession: BridgeSession {
         }
     }
     func processKey(_ key: EngineKey) -> KeyOutput {
-        KeyOutput(raw.processKey(code: key.virtualKey, modifiers: ZYBKeyModifiers(rawValue: key.modifiers.rawValue), isKeyUp: key.isKeyUp, candidateWindowVisible: key.candidateWindowVisible, visibleCandidateCount: UInt32(key.visibleCandidateCount), wasComposing: key.wasComposing,
+        KeyOutput(raw.processKey(code: key.virtualKey, modifiers: ZYBKeyModifiers(rawValue: key.modifiers.rawValue), isKeyUp: key.isKeyUp, isRepeat: key.isRepeat, candidateWindowVisible: key.candidateWindowVisible, visibleCandidateCount: UInt32(key.visibleCandidateCount), wasComposing: key.wasComposing,
                                  caretText: key.caret.bridged, expandedPanelSupported: key.expandSupported,
                                  typedMayBeLogged: key.typedMayBeLogged))
     }
@@ -206,13 +209,15 @@ final class BridgeBackedSession: BridgeSession {
     }
     func setTraditionalTable(_ table: Int) -> StatusOutput { so(raw.setTraditionalTable(UInt(max(0, table)))) }
     func syncCapsLock(_ on: Bool) -> StatusOutput { so(raw.syncCapsLock(on)) }
+    func setApplicationIdentifier(_ applicationIdentifier: String?) { raw.setApplicationIdentifier(applicationIdentifier) }
     func setContext(_ t: String, textRead: Bool, newInputBox: Bool) -> Bool { raw.setContext(t, textRead: textRead, newInputBox: newInputBox) }
     func setTextAfterCaret(_ t: String) -> Bool { raw.setTextAfterCaret(t) }
     func setInputTarget(app: String, windowTitle: String) -> Bool { raw.setInputTarget(app: app, windowTitle: windowTitle) }
     func setPrivateInput(_ p: Bool) -> Bool { raw.setPrivateInput(p) }
     func setPluginsAllowed(_ allowed: Bool) -> Bool { raw.setPluginsAllowed(allowed) }
-    func takeVoiceStatus() -> VoiceStatus {
-        let status = raw.takeVoiceStatus()
+    func noteShortcut() { raw.noteShortcut() }
+    func takeVoiceStatus(textInBox: Bool) -> VoiceStatus {
+        let status = raw.takeVoiceStatus(textInBox: textInBox)
         return VoiceStatus(state: VoiceState(rawValue: status.state.rawValue) ?? .idle, text: status.text)
     }
     func cancelVoice() { raw.cancelVoice() }
@@ -228,7 +233,7 @@ final class BridgeBackedSession: BridgeSession {
     func correctionWritten(_ result: CorrectionWrite) { raw.correctionWritten(ZYBCorrectionWrite(rawValue: result.rawValue) ?? .failed) }
     func closeCorrection() -> Bool { raw.closeCorrection() }
     func end() { raw.end() }
-    private func so(_ r: ZYBStatusResult) -> StatusOutput { var o = StatusOutput(); o.status = EngineStatus(rawValue: r.status.rawValue) ?? .processFailed; o.imeStatus = ImeStatus(r.imeStatus); return o }
+    private func so(_ r: ZYBStatusResult) -> StatusOutput { var o = StatusOutput(); o.status = EngineStatus(rawValue: r.status.rawValue) ?? .processFailed; o.imeStatus = ImeStatus(r.imeStatus); o.committed = r.committed.map { KeyOutput($0) }; return o }
 }
 
 /// VoiceKeys over ZYBVoiceKeys (mac/core/voice_key.h reads the gestures).
@@ -236,6 +241,11 @@ final class BridgeBackedSession: BridgeSession {
 final class BridgeVoiceKeys: VoiceKeys {
     private let raw: ZYBVoiceKeys
     init(_ keys: ZYBVoiceKeys) { raw = keys }
+
+    var candidatesToPick: Bool {
+        get { raw.candidatesToPick }
+        set { raw.candidatesToPick = newValue }
+    }
 
     private static func bridged(_ state: VoiceState) -> ZYBVoiceState { ZYBVoiceState(rawValue: state.rawValue) ?? .idle }
 

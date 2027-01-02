@@ -101,7 +101,10 @@ static_assert(static_cast<std::uint64_t>(ZYBClientCapabilityExpandedPanel) ==
               static_cast<std::uint64_t>(ZYBClientCapabilityCompositionOnly) ==
                   cxxime::kClientCapabilityCompositionOnly &&
               static_cast<std::uint64_t>(ZYBClientCapabilityLongText) == cxxime::kClientCapabilityLongText &&
-              static_cast<std::uint64_t>(ZYBClientCapabilityCorrection) == cxxime::kClientCapabilityCorrection,
+              static_cast<std::uint64_t>(ZYBClientCapabilityCorrection) == cxxime::kClientCapabilityCorrection &&
+              static_cast<std::uint64_t>(ZYBClientCapabilityWordEditing) == cxxime::kClientCapabilityWordEditing &&
+              static_cast<std::uint64_t>(ZYBClientCapabilityMethodCommit) == cxxime::kClientCapabilityMethodCommit &&
+              static_cast<std::uint64_t>(ZYBClientCapabilityLongVoiceText) == cxxime::kClientCapabilityLongVoiceText,
               "ZYBClientCapabilities follows ipc_protocol.h");
 // The menu commands, languages and tables are the engine's (ime_menu.h, ipc_protocol.h).
 static_assert(static_cast<std::uint32_t>(ZYBMenuCommandTraditional) ==
@@ -661,12 +664,20 @@ static_assert(static_cast<std::uint32_t>(ZYBLanguageSimplified) ==
 }
 
 - (ZYBSession*)createSessionWithCapabilities:(ZYBClientCapabilities)capabilities {
+    return [self createSessionWithCapabilities:capabilities applicationIdentifier:nil];
+}
+
+- (ZYBSession*)createSessionWithCapabilities:(ZYBClientCapabilities)capabilities
+                       applicationIdentifier:(NSString*)applicationIdentifier {
     std::shared_ptr<zyb::Core> core = [self currentCore];
     if (!core || !core->running()) return nil;
     try {
-        const std::uint32_t id = core->create_session(static_cast<std::uint64_t>(capabilities));
+        const std::string application = zyb::utf8_from_ns(applicationIdentifier);
+        const std::uint32_t id = core->create_session(static_cast<std::uint64_t>(capabilities), application);
         if (id == 0) return nil;
-        ZYBSession* session = [[ZYBSession alloc] initWithCore:core sessionID:id];
+        ZYBSession* session = [[ZYBSession alloc] initWithCore:core
+                                                      sessionID:id
+                                                    application:zhiyi::mac::application_key(application)];
         [_sessions setObject:session forKey:@(id)];
         return session;
     } catch (...) {
@@ -766,7 +777,7 @@ static_assert(static_cast<std::uint32_t>(ZYBLanguageSimplified) ==
     const std::shared_ptr<const cxxime::Config> config = [self runningConfig];
     if (!config) return 0;
     const int units = cxxime::context_read_units(*config);
-    return mixedTyping ? std::max(units, config->mixed.before_chars) : units;
+    return mixedTyping ? std::max({units, cxxime::convert_chars(*config), config->mixed.before_chars}) : units;
 }
 
 - (NSInteger)textAfterCaretUnitsWithMixedTyping:(BOOL)mixedTyping {

@@ -13,7 +13,9 @@
 //    and settings writer; kDataFolderRequest (macOS only) to handle_data_folder_request
 //    (ZYBDataMove.mm); kPluginRequest (macOS only) to the plugin admin (ZYBPlugins.mm);
 //    kMcpRequest to McpService (ZYBMcp.mm); kMemoryRequest to MemoryStore; kUniRequest (macOS
-//    only) to UniTrial (ZYBUni.mm);
+//    only) to UniTrial (ZYBUni.mm); kOwnVoiceRequest (macOS only) to voice input (zyb_voice.h);
+//    kListToolsRequest (macOS only) to ListTools (mac/core/list_tools.h); kClearAppLanguages to
+//    SessionManager::clear_app_languages;
 //  * every configuration the writer applied is published to the subscribers (Core::start calls
 //    publish_control_snapshot from the writer's apply handler with to_runtime_json()).
 //
@@ -194,6 +196,34 @@ bool Core::handle_control_request(cxxime::ControlMessageType request_type, const
         *response_type = cxxime::ControlMessageType::kUniResult;
         if (!uni_trial_ || !response_payload) return false;
         *response_payload = uni_trial_->handle(payload);
+        return true;
+    }
+    if (request_type == cxxime::ControlMessageType::kClearAppLanguages) {
+        // Issue #134: what the applications had of their own; the setting itself stays.
+        if (!payload.empty() || !response_payload) return false;
+        bool ok = false;
+        {
+            std::lock_guard<std::mutex> lock(save_mutex_);
+            ensure_user_dir();
+            ok = mgr_.clear_app_languages();
+        }
+        *response_type = cxxime::ControlMessageType::kMutationResult;
+        const cxxime::ControlMutationResult result{ok ? 1u : 0u, ok ? 0u : static_cast<std::uint32_t>(EIO)};
+        response_payload->assign(reinterpret_cast<const char*>(&result), sizeof(result));
+        return true;
+    }
+    if (request_type == cxxime::ControlMessageType::kListToolsRequest) {
+        // A list to import with alternatives in it, and the preview of a phrase template.
+        *response_type = cxxime::ControlMessageType::kListToolsResult;
+        if (!list_tools_ || !response_payload) return false;
+        *response_payload = list_tools_->handle(payload);
+        return true;
+    }
+    if (request_type == cxxime::ControlMessageType::kOwnVoiceRequest) {
+        *response_type = cxxime::ControlMessageType::kOwnVoiceResult;
+        if (!response_payload) return false;
+        // voice_ is made before the control server starts and ends after it.
+        *response_payload = voice_ ? voice_->own_voice(payload) : R"({"ok":false,"error":"unavailable"})";
         return true;
     }
     return false;

@@ -5,7 +5,7 @@
 // A package is imported and confirmed as the settings program would ask for it (kPluginRequest),
 // the question being answered by the test; then word choice, composition, translation, next words
 // and (with ZHIYI_VOICE) voice input reach it, from a session that may use plugins and from no
-// other. The program lies in a made-up application signed with the hardened runtime, as the input
+// other. Then 混输 and 改错 with a plugin as the user's own model, also after the service has started again. The program lies in a made-up application signed with the hardened runtime, as the input
 // method is. Everything is below a new folder in /private/tmp; nothing here opens a microphone, a
 // window or the user's Trash.
 //
@@ -239,13 +239,13 @@ struct Client {
     int told = 0;
     std::string committed;
 
-    Client(ZYBService* service) {
+    explicit Client(ZYBService* service, ZYBClientCapabilities more = 0) {
         voice_keys = [[ZYBVoiceKeys alloc] initWithService:service];
         session = [service createSessionWithCapabilities:ZYBClientCapabilitySegmentedSelection |
                                                          ZYBClientCapabilitySegmentedPreeditPresentation |
                                                          ZYBClientCapabilityCandidateRefresh |
                                                          ZYBClientCapabilityNextWords |
-                                                         ZYBClientCapabilityVoiceInput | ZYBClientCapabilityVoiceKey];
+                                                         ZYBClientCapabilityVoiceInput | ZYBClientCapabilityVoiceKey | more];
         EXPECT(session != nil);
         Client* client = this;
         session.candidatesDidChange = ^{
@@ -340,6 +340,89 @@ void import(Ime& ime, const std::string& id, const Json& manifest) {
     write(ime.user + "plugins/.incoming/" + id + ".zip", make_zip({{"plugin.json", manifest.dump()}}));
     const Json done = ime.run({{"op", "import"}, {"file", id + ".zip"}});
     EXPECT(done.at("state") == "done" && done["result"]["id"] == id);
+}
+
+}  // namespace
+
+// The window of 改错: only what it shows last.
+
+@interface LastCorrection : NSObject <ZYBCorrectionPanel>
+@property (nonatomic) ZYBCorrectionView* view;
+@end
+@implementation LastCorrection
+- (void)openCorrectionAt:(ZYBCorrectionPlace*)place {
+    self.view = nil;
+}
+- (void)showCorrection:(ZYBCorrectionView*)view {
+    self.view = view;
+}
+- (void)hideCorrection {
+}
+@end
+
+namespace {
+
+// 混输 and 改错 written by the plugin "own".
+void check_own_model(Ime& ime, bool works) {
+    LastCorrection* panel = [[LastCorrection alloc] init];
+    ime.service.correctionPanel = panel;
+    Client client(ime.service, ZYBClientCapabilityLongText | ZYBClientCapabilityCorrection);
+    EXPECT([client.session setPluginsAllowed:YES]);
+    EXPECT([client.session setContext:@"" textRead:YES newInputBox:YES]);
+    client.last = [client.session setLanguage:ZYBLanguageMixedTyping];
+    EXPECT(client.last.imeStatus.mixedTyping);
+    client.type("nihao");
+    EXPECT(client.last.mixedView != nil);
+    client.key(VK_TAB);
+    EXPECT(wait_for([&] {
+        client.last = [client.session refreshCandidates];
+        ZYBMixedView* view = client.last.mixedView;
+        return works ? [view.text isEqualToString:@"拟好"] && view.trouble.length == 0
+                     : [view.trouble isEqualToString:@"⚠ own: plugin not running"];
+    }));
+    client.key(VK_ESCAPE);
+    client.key(VK_ESCAPE);
+
+    [client.session beginCorrectionWithRead:ZYBCorrectionReadText
+                                       text:@"我以经到了"
+                                 textBefore:@""
+                                   textRect:NSZeroRect
+                          clientWindowLevel:0];
+    if (works) {
+        EXPECT(wait_for([&] { return panel.view.canApply; }));
+        EXPECT([panel.view.correctedText isEqualToString:@"<我以经到了>"]);
+    } else {
+        EXPECT(wait_for([&] { return [panel.view.noticeText isEqualToString:@"⚠ own: plugin not running"]; }));
+    }
+    [client.session closeCorrection];
+    [client.session setLanguage:ZYBLanguageSimplified];
+}
+
+void run_own_model(Ime& ime) {
+    Json manifest = package(ime, "own", {"convert", "correct", "remember", "next"}, nullptr);
+    manifest["env"]["FAKE_CONVERT"] = Json{{"nihao", "拟好"}}.dump();
+    manifest["cloud"] = true;
+    import(ime, "own", manifest);
+    const Json facts = ime.run({{"op", "inspect"}, {"id", "own"}})["result"];
+    EXPECT(facts["slots"] == Json::array({"next", "convert", "correct", "remember", "advanced_next"}));
+    EXPECT(facts["cloud"] == true && facts["consent_after"] == false);
+    ime.patch(R"({"languages":{"cycle":["zh_hans","en","mixed"]},"playground":{"uni":{"enable":true,"correct":{"enable":true}}},)"
+              R"("plugins":{"enable":true,"convert":"own","correct":"own"}})",
+              [](const cxxime::Config& config) { return config.plugins.correct == "own" && config.uni.enable; });
+    check_own_model(ime, false);  // not confirmed
+    const Json listed = ime.control({{"op", "status"}});
+    EXPECT(listed["plugins"]["own"]["trouble"] == (Json{{"convert", "stopped"}, {"correct", "stopped"}}));
+    ime.answer = "yes";
+    const Json done = ime.run({{"op", "confirm"}, {"id", "own"}, {"after", true}});
+    EXPECT(done.at("state") == "done" && done["result"]["after"] == true);
+    check_own_model(ime, true);
+    // The next engine of the same process, as after a move of the data folder.
+    [ime.service stop];
+    ime.start();
+    check_own_model(ime, true);
+    EXPECT(ime.run({{"op", "delete"}, {"id", "own"}}).at("state") == "done");
+    const auto config = [ime.service currentCore]->config();
+    EXPECT(config->plugins.convert.empty() && config->plugins.correct.empty());
 }
 
 void run(Ime& ime) {
@@ -492,7 +575,7 @@ void run(Ime& ime) {
             client.voice_key();
             ZYBVoiceStatus* status = nil;
             EXPECT(wait_for([&] {
-                status = [client.session takeVoiceStatus];
+                status = [client.session takeVoiceStatusWithTextInBox:NO];
                 return status.state != ZYBVoiceStateListening && status.state != ZYBVoiceStateRecognizing;
             }));
             EXPECT(status.state == ZYBVoiceStateDone);
@@ -538,6 +621,8 @@ void run(Ime& ime) {
     EXPECT(!fs::exists(ime.user + "plugins/all") && !fs::is_empty(ime.trash));
     (void)last;  // the report is of whichever process started last: none may be left
     EXPECT(wait_for([&] { return kill(last, 0) != 0; }));
+
+    run_own_model(ime);
 
     // The input method stops with a question on screen: the question goes, its late answer counts
     // for nothing.

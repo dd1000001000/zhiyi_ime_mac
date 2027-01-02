@@ -14,6 +14,8 @@
 #include <cstdint>
 #include <ctime>
 #include <filesystem>
+#include <iterator>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -61,11 +63,23 @@ std::string text_member(const Json& json, const char* name) {
     return it != json.end() && it->is_string() ? it->get<std::string>() : std::string();
 }
 
+// The manifest's own names: 高级选词 and 高级联想 are "rank" and "next" again.
 Json declared(const Manifest& manifest) {
     Json list = Json::array();
     for (std::size_t i = 0; i < kCapabilityCount; ++i) {
         const auto capability = static_cast<Capability>(i);
+        if (capability == Capability::kAdvancedRank || capability == Capability::kAdvancedNext) continue;
         if (manifest.declares(capability)) list.push_back(capability_name(capability));
+    }
+    return list;
+}
+
+// The keys under "plugins" the plugin can be chosen for. models::kPluginChoices stands in Capability's order.
+Json slots(const Manifest& manifest) {
+    static_assert(std::size(models::kPluginChoices) == kCapabilityCount, "every capability has its choice");
+    Json list = Json::array();
+    for (std::size_t i = 0; i < kCapabilityCount; ++i) {
+        if (manifest.declares(static_cast<Capability>(i))) list.push_back(models::kPluginChoices[i].key);
     }
     return list;
 }
@@ -80,7 +94,18 @@ models::ConsentDeclares consent_declares(const Manifest& manifest) {
     declares.voice_stream = manifest.voice_options.mode == VoiceMode::kStream;
     declares.voice_cloud = manifest.voice_options.cloud;
     declares.translate_cloud = manifest.translate_options.cloud;
+    declares.convert = manifest.declares(Capability::kConvert);
+    declares.correct = manifest.declares(Capability::kCorrect);
+    declares.remember = manifest.declares(Capability::kRemember);
+    declares.cloud = manifest.cloud;
     return declares;
+}
+
+// The keys of data/ui.*.json for what the confirmation says the plugin receives, in its order.
+Json receives_keys(const Manifest& manifest) {
+    Json list = Json::array();
+    for (const char* key : models::consent_parts(consent_declares(manifest))) list.push_back(key);
+    return list;
 }
 
 bool entry_exists(const std::string& path) {
@@ -160,6 +185,7 @@ struct Inspection {
     Manifest manifest;
     PackageDigest digest;
     bool granted = false;  // the consent on record covers the package as it is
+    bool after = false;    // and the text after the caret for 高级选词 and 高级联想
     std::string program;   // what is started: on record, else what the command resolves to
 };
 
@@ -190,6 +216,11 @@ Inspection inspect(const HostOptions& paths, const std::string& id, const std::f
         return result;
     }
     result.granted = consent_granted(paths.consent_path, result.manifest, result.digest.hex, &result.program);
+    if (result.granted) {
+        const std::map<std::string, Consent> consents = read_consents(paths.consent_path);
+        const auto record = consents.find(id);
+        result.after = record != consents.end() && record->second.after;
+    }
     if (!result.granted && !resolve_command(result.manifest, "", &result.program, &result.detail)) {
         result.error = "unusable";
     }
@@ -410,6 +441,9 @@ struct Admin::Impl {
                 {"version", fold_plugin_text(manifest.version)},
                 {"description", fold_plugin_text(manifest.description)},
                 {"declares", declared(manifest)},
+                {"slots", slots(manifest)},
+                {"cloud", manifest.cloud},
+                {"receives", receives_keys(manifest)},
                 {"command", fold_plugin_text(command_line(found.program, manifest.command))},
                 {"env", env},
                 {"folder", manifest.folder},
@@ -423,10 +457,13 @@ struct Admin::Impl {
                   {"team", fold_plugin_text(signature.team)},
                   {"quarantined", signature.quarantined}}},
                 {"consent", found.granted ? "granted" : "needed"},
+                {"consent_after", found.after},
                 {"voice_ack", found.granted && voice_acknowledged(options.paths.consent_path, id, record)}});
     }
 
-    void confirm_job(const std::string& id) {
+    // `after`: it is to get the text after the caret (高级选词, 高级联想), which a consent of 1.9.3 and
+    // before did not say: such a consent is asked for again.
+    void confirm_job(const std::string& id, bool after) {
         const Inspection shown = inspect(options.paths, id, stop_check());
         if (!shown.error.empty()) return fail(shown.error, shown.detail);
         const Manifest& manifest = shown.manifest;
@@ -434,9 +471,12 @@ struct Admin::Impl {
             const std::string record = consent_hash(package.digest.hex, package.program);
             finish({{"id", id},
                     {"asked", asked},
+                    {"after", package.after},
                     {"voice_ack_needed", package.manifest.voice && !voice_acknowledged(options.paths.consent_path, id, record)}});
         };
-        if (shown.granted) return done(shown, false);
+        const Config::PluginsConfig plugins = chosen();
+        after = after || plugins.advanced_rank == id || plugins.advanced_next == id;
+        if (shown.granted && (!after || shown.after)) return done(shown, false);
 
         Question question;
         question.id = id;
@@ -475,7 +515,7 @@ struct Admin::Impl {
         if (!agreed(question)) return;
 
         // What was shown is what is consented to.
-        const Inspection now = inspect(options.paths, id, stop_check());
+        Inspection now = inspect(options.paths, id, stop_check());
         if (!now.error.empty()) return fail(now.error, now.detail);
         if (now.digest.hex != shown.digest.hex || now.program != shown.program ||
             now.manifest.bytes != shown.manifest.bytes) {
@@ -484,6 +524,7 @@ struct Admin::Impl {
         if (!grant_consent(options.paths.consent_path, now.manifest, now.program, now.digest.hex)) {
             return fail("not_saved");
         }
+        now.after = true;  // grant_consent: the question said so
         reload();
         done(now, true);
     }
@@ -767,6 +808,8 @@ struct Admin::Impl {
                 row["version"] = fold_plugin_text(manifest.version);
                 row["description"] = fold_plugin_text(manifest.description);
                 row["declares"] = declared(manifest);
+                row["slots"] = slots(manifest);
+                row["cloud"] = manifest.cloud;
                 // What the Models page says under the voice plugin chosen.
                 if (manifest.declares(Capability::kVoice)) {
                     row["voice_stream"] = manifest.voice_options.mode == VoiceMode::kStream;
@@ -780,6 +823,7 @@ struct Admin::Impl {
                 }
                 // What is on record, without reading the package: "inspect" tells whether it holds.
                 row["recorded"] = consent_may_match(options.paths.consent_path, manifest);
+                row["after_recorded"] = record != consents.end() && record->second.after;
                 row["voice_recorded"] = record != consents.end() && !record->second.hash.empty() &&
                                         record->second.voice_ack == record->second.hash;
             } else {
@@ -892,9 +936,12 @@ struct Admin::Impl {
         if ((op == "confirm" || op == "confirm_voice") && !options.available) {
             return refused("unavailable", options.unavailable_reason);
         }
+        const auto after_member = request.find("after");
+        if (after_member != request.end() && !after_member->is_boolean()) return refused("bad_request");
+        const bool after = after_member != request.end() && after_member->get<bool>();
         std::lock_guard<std::mutex> lock(mutex);
         if (op == "inspect") return post("inspect", [this, id] { inspect_job(id); });
-        if (op == "confirm") return post("confirm", [this, id] { confirm_job(id); });
+        if (op == "confirm") return post("confirm", [this, id, after] { confirm_job(id, after); });
         if (op == "confirm_voice") return post("confirm_voice", [this, id] { confirm_voice_job(id); });
         return post("delete", [this, id] { delete_job(id); });
     }

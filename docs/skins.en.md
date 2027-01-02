@@ -225,6 +225,9 @@ there, and is hidden only when it lies wholly off the screen.
   are independent: give each side of `padding` at least the frame width, plus `highlight_padding`
   (the selected pill reaches that far beyond the text), or the selected pill and the text overlap the
   frame. The templates' default padding (12 / 10) is smaller than a thick frame; raise it yourself.
+- **The box is as tall as its contents** and has no minimum height; for a taller one use a larger `padding` `y`. In the
+  horizontal layout, learning mode keeps lines for translations; when they are not needed the candidates are centred in
+  them and the highlight is not stretched.
 - **One text color has to suit the whole picture**: where the picture is much lighter or darker, some
   text is always hard to read. Check each color combination over light and dark documents, including
   the selected row, the preedit line and the page arrows.

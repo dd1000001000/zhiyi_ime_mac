@@ -420,6 +420,23 @@ func registerVoiceTests() {
         TestKit.expect(plist.contains("CFBundleIdentifier") && !plist.contains("NSMicrophoneUsageDescription"))
     }
 
+    TestKit.test("voice: the text in the input box needs no other setting, and a restore leaves it (Windows 1.9.4, #117)") {
+        // No model, voice input off, nothing that recognizes: still a setting of its own.
+        let bench = await VoicePageBench.make(available: false)
+        TestKit.expectEqual(bench.model.bool("voice.text_in_box"), false)
+        TestKit.expect(bench.model.isEnabled("voice.text_in_box"))
+        TestKit.expect(bench.model.set("voice.text_in_box", .bool(true)))
+        // Restore defaults is the voice key's and how it is pressed (voice.js).
+        let editor = SwitchKeysEditor()
+        TestKit.expect(editor.restoreDefaults(on: .voice, in: bench.model))
+        await editor.checking?.value
+        TestKit.expectEqual(bench.model.bool("voice.text_in_box"), true)
+        // Its row is below the shortcut's.
+        let page = readText(sources() + "App/VoicePage.swift")
+        let places = ["SwitchKeysCard(page: .voice)", "text.tr(\"voice.text_in_box\")", "VoiceModelRows()"].map { page.range(of: $0)?.lowerBound }
+        TestKit.expect(places.allSatisfy { $0 != nil } && places[0]! < places[1]! && places[1]! < places[2]!)
+    }
+
     TestKit.test("voice: the key line shows the key of the Keys page") {
         let english = UIStrings.load(language: "en-US", from: URL(fileURLWithPath: TestKit.stagedStringsDirectory))
         let bench = await VoicePageBench.make()

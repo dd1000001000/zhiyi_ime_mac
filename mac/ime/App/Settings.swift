@@ -38,6 +38,12 @@ struct AppSettings: Equatable {
         if case .bool(let inCandidates)? = root["style"]?["pinyin_in_candidates"] {
             adapter.pinyinInCandidates = inCandidates
         }
+        if case .bool(let notice)? = root["style"]?["language_notice"] { adapter.languageNotice = notice }
+        if case .int(let milliseconds)? = root["style"]?["language_notice_ms"] {
+            adapter.languageNoticeTime = TimeInterval(min(max(milliseconds, 100), 10_000)) / 1000
+        }
+        // Issue #134: an input state for each application; anything else is one for all.
+        adapter.remembersPerApplication = root["languages"]?["memory_scope"]?.stringValue == "app"
         // privacy.collect_input is already false in the runtime JSON unless the experience
         // programme is on (Config::to_runtime_json writes the effective value).
         if case .bool(let collect)? = root["privacy"]?["collect_input"] {
@@ -47,9 +53,19 @@ struct AppSettings: Equatable {
         // How much text before the caret is read is not decided here: the running engine says it
         // (ServiceHost.appSettings), which also knows the plugins and the translator.
         if case .bool(true)? = root["laya"]?["next_words"] { adapter.showsNextWords = true }
+        if case .bool(true)? = root["voice"]?["text_in_box"] { adapter.voiceTextInBox = true }
         // The space between Chinese and English in 混输 is on unless it is switched off.
         adapter.mixedCaretBeforeWanted = true
         if case .bool(false)? = root["methods"]?["mixed"]?["space"] { adapter.mixedCaretBeforeWanted = false }
+        // The engine picks; the shell must know how long such a key may be held (`InputAdapter.trackTap`).
+        switch root["shortcuts"]?["select_second_third"]?.stringValue {
+        case "shift": adapter.selectKeys = [VK.leftShift, VK.rightShift]
+        case "ctrl": adapter.selectKeys = [VK.leftControl, VK.rightControl]
+        default: break
+        }
+        if case .int(let milliseconds)? = root["shortcuts"]?["hold_ms"] {
+            adapter.holdLimit = TimeInterval(milliseconds) / 1000
+        }
         adapter.correctionShortcut = root["shortcuts"]?["correct"]?.stringValue.flatMap { KeyShortcut($0) }
         uiTable = uiTableName(setting: root["ui"]?["language"]?.stringValue ?? "auto",
                               system: Locale.preferredLanguages.first ?? "en-US")

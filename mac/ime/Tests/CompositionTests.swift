@@ -588,6 +588,33 @@ func registerCompositionTests() {
         T.expectEqual(r.client.markedString, "H")
     }
 
+    T.test("English begun by Shift+letter: its words show, and every key goes to the engine") {
+        // 1.9.5 (issue #120): `compositionOnly` comes only while no word fits.
+        let r = Rig()
+        var alone = Out.composing("X")
+        alone.compositionOnly = true
+        var picked = Out.commit("Help")
+        picked.candidateRevision = 9
+        r.answerKeyDowns([alone, Out.composing("He", candidates: ["He", "Hello", "Help"]),
+                          Out.composing("HeL", candidates: ["HeL", "Hello"]),
+                          Out.composing("He", candidates: ["He", "Hello", "Help"]),
+                          Out.composing("He", candidates: ["He", "Hello", "Help"]), picked])
+        r.key(KC.h, Flags.shiftDown)
+        T.expect(!r.window.isVisible)
+        r.key(KC.e)
+        T.expect(r.window.isVisible)
+        T.expectEqual(r.client.markedString, "He", "the letters, not the first word")
+        r.key(KC.l, Flags.shiftDown)
+        T.expectEqual(r.client.markedString, "HeL")
+        r.key(KC.delete)
+        r.key(KC.down)
+        r.key(KC.digit3)
+        let sent = r.session.realKeys.filter { !$0.isKeyUp }.map(\.virtualKey)
+        T.expectEqual(sent, [0x48, 0x45, 0x4C, VK.back, VK.down, 0x33])
+        T.expectEqual(r.client.string, "Help")
+        T.expect(!r.window.isVisible)
+    }
+
     T.test("composition only: an application that shows no marked text keeps the window") {
         // Windows composition_only_hides_window: not for a program that draws no composition
         // (ui_element_only). On macOS: one that gives no marked range back.

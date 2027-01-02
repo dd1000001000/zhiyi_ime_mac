@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
 // The Word lists page's content (settings/editor_word_list_panel.cc): the imported lists, each with
-// its switch, its readings (when some were worked out) and Remove; Import…; and My words: its row
+// its switch, Manage, Replace and Remove; the filter for those with alternatives; Import…; and My words: its row
 // (switch and Remove, when it has words), Add words… and Edit… (their dialogs: MyWordsViews.swift),
 // and its Export… (while it has words) and Import… of a word-a-line file (Core/MyWordsFile.swift).
 // What the controls do is
@@ -17,6 +17,7 @@ import UniformTypeIdentifiers
 struct WordListsSection: View {
     @EnvironmentObject var text: Localizer
     @EnvironmentObject var lists: WordListsController
+    @Environment(\.searchTarget) private var target
 
     // Two sections side by side in the page's form (not a Group: a modifier of a Group goes to each
     // of its views, which would load twice and show every question twice). The questions and the
@@ -24,8 +25,16 @@ struct WordListsSection: View {
     var body: some View {
         filesSection
         .task { await lists.load() }
+        // A search result, or Manage of the Quick phrases page, asks for the lists with alternatives.
+        .onChange(of: target, initial: true) { _, target in
+            if target?.anchor == "group-filter" { lists.onlyGroups = true }
+        }
         .alert(prompt.title, isPresented: shows(.confirmImport), actions: {
             Button(text.tr("mac.wordlists.import_button")) { answer { await lists.confirmImport() } }
+            Button(text.tr("button.cancel"), role: .cancel) { lists.cancelImport() }
+        }, message: { Text(prompt.message) })
+        .alert(prompt.title, isPresented: shows(.confirmReplace), actions: {
+            Button(text.tr("web.replace")) { answer { await lists.confirmImport() } }
             Button(text.tr("button.cancel"), role: .cancel) { lists.cancelImport() }
         }, message: { Text(prompt.message) })
         .alert(prompt.title, isPresented: shows(.confirmRemove), actions: {
@@ -39,9 +48,6 @@ struct WordListsSection: View {
         .alert(prompt.title, isPresented: shows(.confirmMyWordsImport), actions: {
             Button(text.tr("words.import_do")) { answer { await lists.confirmMyWordsImport() } }
             Button(text.tr("button.cancel"), role: .cancel) { lists.cancelMyWordsImport() }
-        }, message: { Text(prompt.message) })
-        .alert(prompt.title, isPresented: shows(.readings), actions: {
-            Button(text.tr("button.ok"), role: .cancel) { lists.prompt = nil }
         }, message: { Text(prompt.message) })
         .alert(prompt.title, isPresented: shows(.notice), actions: {
             Button(text.tr("button.ok"), role: .cancel) { lists.prompt = nil }
@@ -57,7 +63,7 @@ struct WordListsSection: View {
             HintText(text.tr("wordlists.hint"))
                 .searchAnchor("wordlists-list")
             HStack {
-                Button(text.tr("wordlists.import")) { chooseFileToImport() }
+                Button(text.tr("wordlists.import")) { Self.chooseFileToImport(lists, text) }
                     .disabled(lists.busy)
                 if lists.busy {
                     ProgressView().controlSize(.small)
@@ -68,7 +74,10 @@ struct WordListsSection: View {
             if lists.lists.isEmpty {
                 HintText(text.tr(lists.loaded ? "wordlists.empty" : "wordlists.loading"))
             }
-            ForEach(lists.fileLists) { list in
+            Toggle(text.tr("wlgroup.filter"), isOn: $lists.onlyGroups)
+                .searchAnchor("group-filter")
+            if !lists.fileLists.isEmpty && lists.shownLists.isEmpty { HintText(text.tr("wlgroup.empty")) }
+            ForEach(lists.shownLists) { list in
                 WordListRow(list: list)
             }
         }
@@ -109,15 +118,15 @@ struct WordListsSection: View {
                 set: { on in MainActor.assumeIsolated { _ = Task { await lists.setMyWordsEnabled(on) } } })
     }
 
-    private enum Kind { case confirmImport, confirmRemove, confirmRemoveMyWords, confirmMyWordsImport, readings, notice, failed }
+    private enum Kind { case confirmImport, confirmReplace, confirmRemove, confirmRemoveMyWords, confirmMyWordsImport, notice, failed }
 
     private func kind(of prompt: WordListsController.Prompt) -> Kind {
         switch prompt {
         case .confirmImport: return .confirmImport
+        case .confirmReplace: return .confirmReplace
         case .confirmRemove: return .confirmRemove
         case .confirmRemoveMyWords: return .confirmRemoveMyWords
         case .confirmMyWordsImport: return .confirmMyWordsImport
-        case .readings: return .readings
         case .notice: return .notice
         case .failed: return .failed
         }
@@ -137,8 +146,8 @@ struct WordListsSection: View {
 
     private var prompt: PromptText {
         switch lists.prompt {
-        case let .confirmImport(question)?, let .confirmRemove(_, question)?, let .confirmRemoveMyWords(question)?,
-             let .confirmMyWordsImport(question)?, let .readings(question)?, let .notice(question)?, let .failed(question)?:
+        case let .confirmImport(question)?, let .confirmReplace(question)?, let .confirmRemove(_, question)?, let .confirmRemoveMyWords(question)?,
+             let .confirmMyWordsImport(question)?, let .notice(question)?, let .failed(question)?:
             return PromptText(question.resolve(text.strings))
         case nil:
             return PromptText("")
@@ -151,7 +160,8 @@ struct WordListsSection: View {
         answer { await lists.remove(id) }
     }
 
-    private func chooseFileToImport() {
+    /// Import…, or Replace… of the list `id`.
+    static func chooseFileToImport(_ lists: WordListsController, _ text: Localizer, replacing id: String = "") {
         let panel = NSOpenPanel()
         panel.title = text.tr("wordlists.pick_file")
         panel.canChooseFiles = true
@@ -161,7 +171,7 @@ struct WordListsSection: View {
         // again, as a type can take in other extensions (public.plain-text: .md too).
         panel.allowedContentTypes = WordListOps.extensions.compactMap { UTType(filenameExtension: $0) }
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        Task { await lists.beginImport(from: url) }
+        Task { await lists.beginImport(from: url, replacing: id) }
     }
 
     /// My words' Export…: where the file goes (a .txt; the header in the window's language).
@@ -187,7 +197,7 @@ struct WordListsSection: View {
     }
 }
 
-/// One imported list: its switch (with the details under its name), Readings, Remove.
+/// One imported list: its switch (with the details under its name), Manage, Replace, Remove.
 struct WordListRow: View {
     @EnvironmentObject var text: Localizer
     @EnvironmentObject var lists: WordListsController
@@ -197,14 +207,22 @@ struct WordListRow: View {
         HStack(alignment: .top) {
             Toggle(isOn: enabledBinding) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(list.name)
+                    HStack(spacing: 6) {
+                        Text(list.name)
+                        if let kind = WordListsController.formatKey(list) {
+                            Text(text.tr(kind)).font(.caption).foregroundStyle(.secondary)
+                                .padding(.horizontal, 6).padding(.vertical, 1)
+                                .background(.quaternary, in: Capsule())
+                                .fixedSize()
+                        }
+                    }
                     HintText(WordListsController.detail(of: list).resolve(text.strings))
                 }
             }
             Spacer()
-            if list.guessed > 0 {
-                Button(text.tr("wordlists.view")) { Task { await lists.showReadings(list.id) } }
-            }
+            Button(text.tr("wlgroup.manage")) { lists.openList(list.id) }
+            Button(text.tr("web.replace")) { WordListsSection.chooseFileToImport(lists, text, replacing: list.id) }
+                .disabled(lists.busy)
             Button(text.tr("wordlists.remove")) { lists.askRemove(list.id) }
         }
     }

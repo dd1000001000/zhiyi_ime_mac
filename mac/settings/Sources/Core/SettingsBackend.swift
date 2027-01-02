@@ -20,6 +20,8 @@ enum SettingsAction: Equatable, Sendable {
     /// "Clear statistics" of the Privacy page (issue #78): the input method forgets the Profile
     /// page's counts and deletes profile_stats.json (lexicon operation clear_profile_stats).
     case clearProfileStats
+    /// "Clear app input records" of the Languages & input page: the input state kept for each application.
+    case clearAppLanguages
 }
 
 protocol SettingsBackend: Sendable {

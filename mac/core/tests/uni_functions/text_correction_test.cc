@@ -56,7 +56,9 @@ void test_what_may_change() {
     CHECK(corrected(L"I beleive it is at 3.", L"I believe it is at 3.") == L"I believe it is at 3.");
     CHECK(corrected(L"会议3点开始。", L"会议5点开始。") == L"会议3点开始。");              // a number
     CHECK(corrected(L"用知意打字。", L"用致意打字。") == L"用知意打字。");                    // the user's word
-    CHECK(corrected(L"我不去了。", L"我去了。") == L"我不去了。");                            // the meaning
+    CHECK(corrected(L"我不不去了。", L"我不去了。") == L"我不去了。");
+    // From 1.9.5 the rules leave it to the model whether a 不 or 没 may go.
+    CHECK(corrected(L"我不去了。", L"我去了。") == L"我去了。");
     CHECK(corrected(L"ＡＢＣ我门", L"ABC我们") == L"ＡＢＣ我们");                            // width alone stays
     CHECK(corrected(L"The CAFÉ is at 3.", L"The CAFÉ is at 3.") == L"The CAFÉ is at 3.");
     // 整理 may shorten; the emoji after it stays where it was.

@@ -7,20 +7,19 @@
 // state here, so a test sees every question the user would be asked.
 //
 // Backup (editor_backup.cc):
-//   Export…  over 50 MB of model plugins, ask whether to take them (with / without / cancel,
-//            dictionary.js choosePlugins), then save what is not saved yet (`ConfigModel.flush`: the backup holds what is saved; there
+//   Export…  save what is not saved yet (`ConfigModel.flush`: the backup holds what is saved; there
 //            is no "apply first" question on macOS, the window saves by itself; a save that fails
 //            stops the export, as on Windows), ask where (NSSavePanel: the last folder used,
 //            else Documents; the name <backup.file_prefix><YYYYMMDD-HHMM>.zhiyi-backup, " (2)" and
 //            so on when taken), the input method writes it into the staging area (under the fixed
 //            name StagingArea.exportSlotName), the file is moved there under the chosen name,
-//            "exported to <path>" with Show in Finder, and what is not in it (Windows 1.9.3).
+//            "exported to <path>" with Show in Finder, and what is not in it (Windows 1.9.3). The
+//            model plugins never are (Windows 1.9.5): they may hold keys, and the file is not encrypted.
 //   Import…  pick the file (NSOpenPanel, the last folder), copy it to the staging area, inspect it
 //            (version, time, size in the question), ask; then "back up first?" (Back Up First… is
-//            the export above, without the plugins, and a cancelled or failed export cancels the
-//            import), import, read the configuration and the lists of the other pages again,
-//            "imported" (with the count of same-name items kept, that plugins wait to be allowed
-//            here, and macOS: which imported plugins have no command_macos). Errors: ENOENT missing, EADDRINUSE hotkey taken,
+//            the export above, and a cancelled or failed export cancels the import), import, read the configuration and the lists of the other pages again,
+//            "imported" (with the count of same-name items kept; of an older backup with plugins,
+//            that they wait to be allowed here, and macOS: which imported plugins have no command_macos). Errors: ENOENT missing, EADDRINUSE hotkey taken,
 //            EILSEQ invalid, anything else failed (as editor_backup.cc maps the Win32 codes).
 // Word lists (editor_word_list_panel.cc): list, enable/disable (the switch goes back on failure),
 //   remove (asked first), the readings worked out, import (extension checked here first, copied to
@@ -185,7 +184,9 @@ enum UserFileMessages {
     static func leftOut(_ problems: BackupProblems) -> LocalText? {
         let reasons = [("broken", "backup.problem.broken"), ("bad_lines", "backup.problem.bad_lines"),
                        ("in_use", "backup.problem.in_use"), ("too_large", "backup.problem.too_large"),
-                       ("no_room", "backup.problem.no_room"), ("not_written", "backup.problem.not_written")]
+                       ("no_room", "backup.problem.no_room"), ("followers_disabled", "backup.problem.followers_disabled"),
+                       ("followers_skipped", "backup.problem.followers_skipped"), ("not_written", "backup.problem.not_written"),
+                       ("no_plugin", "backup.problem.no_plugin")]
         let lines: [LocalText] = reasons.compactMap { reason, key in
             guard let names = problems[reason], !names.isEmpty else { return nil }
             let shown = names.map { SchemeText.oneLine($0.replacingOccurrences(of: "\\", with: "/")) }
@@ -233,6 +234,7 @@ enum UserFileMessages {
 
     /// Why a word list file was not imported (word_list_error_text).
     static func wordListImportFailure(_ error: Error) -> LocalText {
+        if let refusal = error as? ListToolsRefusal { return .key(refusal.key) }
         guard let refusal = error as? WordListRefusal else {
             if case SettingsError.malformedReply = error { return .key("wordlists.error_failed") }
             return .failure(ConfigModel.settingsErrorNonisolated(error))
@@ -240,6 +242,10 @@ enum UserFileMessages {
         switch refusal.code {
         case WordListOps.errorDuplicate:
             return .key("wordlists.error_duplicate", named: ["name": .literal(refusal.existingName)])
+        case WordListOps.errorFollowerLimit: return .key("wordlists.mixed_limit")
+        case Int(ESTALE): return .key("wordlists.stale")
+        case WordListOps.errorTooMany where refusal.list.format == "followers":
+            return .key("wordlists.too_many_groups", named: ["count": .literal(String(WordListOps.maxListsPerLanguage))])
         case WordListOps.errorTooMany:
             return .key(refusal.language == "en" ? "wordlists.error_too_many_en" : "wordlists.error_too_many_zh",
                         named: ["count": .literal(String(WordListOps.maxListsPerLanguage))])
@@ -260,7 +266,12 @@ enum UserFileMessages {
     /// A list that could not be enabled, disabled or removed (`fallback`), or read (error_load).
     static func wordListFailure(_ error: Error, fallback: String) -> LocalText {
         if let refusal = error as? WordListRefusal {
-            return .key(refusal.code == WordListOps.errorStorage ? "wordlists.error_storage" : fallback)
+            switch refusal.code {
+            case WordListOps.errorStorage: return .key("wordlists.error_storage")
+            case WordListOps.errorFollowerLimit: return .key("wordlists.mixed_limit")
+            case Int(ESTALE): return .key("wordlists.stale")
+            default: return .key(fallback)
+            }
         }
         if case SettingsError.malformedReply = error { return .key(fallback) }
         return .failure(ConfigModel.settingsErrorNonisolated(error))
@@ -285,22 +296,8 @@ func detachedWork<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async
 
 // MARK: - Backup
 
-/// The model plugins of the data folder, as the backup questions need them.
+/// The model plugins of the data folder: an older backup may still bring some.
 enum BackupPlugins {
-    /// The size of every regular file under `folder` (data_services.cc plugins_size); 0 when it
-    /// cannot be read. Links are not followed.
-    static func size(of folder: URL) -> Int {
-        guard let walker = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
-                                                          options: [], errorHandler: { _, _ in true }) else { return 0 }
-        var total = 0
-        for case let url as URL in walker {
-            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-                  values.isRegularFile == true else { continue }
-            total += values.fileSize ?? 0
-        }
-        return total
-    }
-
     struct Plugin: Equatable, Sendable {
         var name: String
         /// plugin.json says how to start it on macOS (plugin_manifest.cc "command_macos").
@@ -331,8 +328,6 @@ enum BackupPlugins {
 @MainActor
 final class BackupController: ObservableObject {
     enum Prompt: Equatable {
-        /// Over 50 MB of model plugins: take them? (backup.plugins_size: with / without / cancel)
-        case askPlugins(size: String)
         /// The inspected backup: import it? (backup.import_confirm)
         case confirmImport(LocalText)
         /// Back up the current data first? (Back Up First… / Import Without Backup / Cancel)
@@ -355,15 +350,10 @@ final class BackupController: ObservableObject {
     @Published private(set) var importedMessage: LocalText = .key("backup.imported")
     /// Asked which language packs are installed (UserFiles sets it); nil: nothing is asked.
     weak var packs: PackController?
-    /// The model plugins' folder of the data folder (UserFiles sets it); nil: nothing to measure,
-    /// the export takes the plugins without asking.
+    /// The model plugins' folder of the data folder (UserFiles sets it); nil: not known.
     var pluginsFolder: (@Sendable () async throws -> URL)?
     /// After an import: the other pages read their lists again (skins, schemes, plugins).
     var afterImport: (@MainActor () async -> Void)?
-    /// The answer to the plugins question for the export under way.
-    private(set) var exportsPlugins = true
-    /// The plugins are big: the export may take longer than `timeout`.
-    private var largeExport = false
     /// The question about missing packs being prepared (the tests wait for it).
     private(set) var packsCheck: Task<Void, Never>?
 
@@ -410,37 +400,12 @@ final class BackupController: ObservableObject {
         }
     }
 
-    /// Export…, before the save dialog: true when the dialog comes next; false when the plugins
-    /// question is asked first (its answer is `choosePlugins`) or something else is under way.
-    func beginExport() async -> Bool {
-        guard !busy else { return false }
-        exportsPlugins = true
-        largeExport = false
-        guard let pluginsFolder else { return true }
-        busy = true
-        var bytes = 0
-        if let folder = try? await pluginsFolder() {
-            bytes = (try? await detachedWork { BackupPlugins.size(of: folder) }) ?? 0
-        }
-        busy = false
-        guard bytes > BackupOps.askPluginsBytes else { return true }
-        prompt = .askPlugins(size: BackupText.size(bytes))
-        return false
-    }
-
-    /// The plugins question answered with or without (the save dialog comes next).
-    func choosePlugins(_ withPlugins: Bool) {
-        exportsPlugins = withPlugins
-        largeExport = withPlugins
-        prompt = nil
-    }
-
     /// Export…: the user chose `destination` in the save dialog.
     func export(to destination: URL) async {
         guard !busy else { return }
         busy = true
         defer { busy = false }
-        switch await exportFile(to: destination, withPlugins: exportsPlugins) {
+        switch await exportFile(to: destination) {
         case let .done(problems): prompt = .exported(path: destination.path, leftOut: problems)
         case .cancelled: prompt = nil
         case let .failed(text): prompt = .failed(text)
@@ -449,8 +414,8 @@ final class BackupController: ObservableObject {
 
     private enum Outcome { case done(BackupProblems), cancelled, failed(LocalText) }
 
-    /// The export itself (Export…, and Back Up First… of an import, which never takes the plugins).
-    private func exportFile(to destination: URL, withPlugins: Bool) async -> Outcome {
+    /// The export itself (Export…, and Back Up First… of an import).
+    private func exportFile(to destination: URL) async -> Outcome {
         // The backup holds what is saved: what the window has not saved yet goes first. When that
         // save fails nothing is exported (editor_backup.cc stops when save_config fails): the
         // backup would not hold what the window shows. The save's failure is shown by the page.
@@ -469,9 +434,7 @@ final class BackupController: ObservableObject {
             return .failed(UserFileMessages.exportFailure(error))
         }
         do {
-            let result = try await requester.exportBackup(
-                path: slot.path, components: withPlugins ? BackupOps.portableComponents : BackupOps.withoutPlugins,
-                timeout: withPlugins && largeExport ? max(timeout, BackupOps.largeTimeout) : timeout)
+            let result = try await requester.exportBackup(path: slot.path, timeout: timeout)
             try await detachedWork { try staging.deliver(slot, to: destination) }
             return .done(result.problems)
         } catch {
@@ -535,7 +498,7 @@ final class BackupController: ObservableObject {
         guard !busy, pending != nil else { return }
         busy = true
         defer { busy = false }
-        switch await exportFile(to: destination, withPlugins: false) {
+        switch await exportFile(to: destination) {
         case let .done(problems):
             if let lines = UserFileMessages.leftOut(problems) {
                 prompt = .backupLeftOut(.joined([.key("backup.backup_left_out"), lines], separator: "\n\n"))
@@ -560,7 +523,7 @@ final class BackupController: ObservableObject {
         let result: BackupImportResult
         do {
             result = try await requester.importBackup(
-                path: item.path, timeout: pendingSize > BackupOps.askPluginsBytes ? max(timeout, BackupOps.largeTimeout) : timeout)
+                path: item.path, timeout: pendingSize > BackupOps.largeBytes ? max(timeout, BackupOps.largeTimeout) : timeout)
         } catch {
             prompt = error is CancellationError ? nil : .failed(UserFileMessages.importFailure(error))
             return
@@ -627,23 +590,35 @@ final class BackupController: ObservableObject {
 @MainActor
 final class WordListsController: ObservableObject {
     enum Prompt: Equatable {
-        /// The previewed file: import it? (wordlists.preview)
+        /// The previewed file: import it, or put it in the place of a list? (wordlists.preview)
         case confirmImport(LocalText)
+        case confirmReplace(LocalText)
         case confirmRemove(id: String, LocalText)
         case confirmRemoveMyWords(LocalText)
         /// My words' Import…: add the lines of the file? (words.import_confirm)
         case confirmMyWordsImport(LocalText)
-        /// The readings worked out for a list.
-        case readings(LocalText)
         /// Not an error: the file has nothing new.
         case notice(LocalText)
         case failed(LocalText)
     }
 
-    /// How many worked-out readings the readings prompt lists (kShownGuessedWords).
-    static let shownReadings = 40
+    /// A previewed import waiting for its answer.
+    enum Pending {
+        /// The staged file of an ordinary list, and the list it takes the place of ("": none).
+        case file(StagingArea.Item, replacing: String, WordListPreview)
+        /// A file the input method divided (ListTools.swift).
+        case mixed(token: String, replacing: String)
+
+        var replacing: String {
+            switch self {
+            case let .file(_, id, _), let .mixed(_, id): return id
+            }
+        }
+    }
 
     @Published var prompt: Prompt?
+    /// "Only show lists with alternatives or positions".
+    @Published var onlyGroups = false
     @Published private(set) var lists: [WordListInfo] = []
     @Published private(set) var loaded = false
     @Published private(set) var busy = false
@@ -652,7 +627,11 @@ final class WordListsController: ObservableObject {
 
     let requester: any ControlRequester
     let staging: StagingArea
-    private(set) var pending: StagingArea.Item?
+    private(set) var pending: Pending?
+    /// The question of a mixed file: asked once its dialog is gone.
+    private var question: Prompt?
+    /// The candidates a page shows (engine.page_size), for the places that can be chosen.
+    var pageSize: @MainActor () -> Int = { 7 }
     /// The boxes of the My words file being asked about, and its lines too long for one.
     private(set) var pendingMyWords: (boxes: [String], tooLong: Int)?
 
@@ -662,14 +641,42 @@ final class WordListsController: ObservableObject {
     }
 
     var fileLists: [WordListInfo] { lists.filter { !$0.isMyWords } }
+    /// Those the page lists.
+    var shownLists: [WordListInfo] { onlyGroups ? fileLists.filter { $0.groups > 0 } : fileLists }
     var myWords: [WordListInfo] { lists.filter(\.isMyWords) }
     /// Export… is offered while My words has words (wordlists.js).
     var myWordsHasWords: Bool { myWords.contains { $0.added > 0 } }
     /// The My words row is checked when one of its lists is enabled.
     var myWordsEnabled: Bool { myWords.contains(where: \.enabled) }
 
-    /// The second line of a list's row (detail_text).
+    /// What a list holds, beside its name; nil: a format that has no name.
+    static func formatKey(_ list: WordListInfo) -> String? {
+        if list.groups > 0 { return list.added > 0 ? "wlgroup.mixed" : "followers.title" }
+        switch list.format {
+        case "scel": return "wordlists.format_scel"
+        case "rime": return "wordlists.format_rime"
+        case "english_text": return "wordlists.format_english_text"
+        case "followers": return "followers.title"
+        default: return "wordlists.format_pinyin_text"
+        }
+    }
+
+    /// The second line of a list's row (wordlists.js detail).
     static func detail(of list: WordListInfo) -> LocalText {
+        withGroups(list.added, [list], words(of: list))
+    }
+
+    private static func withGroups(_ added: Int, _ lists: [WordListInfo], _ words: LocalText?) -> LocalText {
+        let groups = lists.reduce(0) { $0 + $1.groups }, followers = lists.reduce(0) { $0 + $1.followers }
+        var parts: [LocalText] = []
+        if lists.contains(where: \.followersUnavailable) { parts.append(.key("wordlists.followers_unavailable")) }
+        if let words, groups == 0 || added > 0 { parts.append(words) }
+        if groups > 0 { parts.append(.filled("wlgroup.counts", [.literal(String(groups)), .literal(String(followers))])) }
+        return parts.count == 1 ? parts[0] : .joined(parts, separator: " · ")
+    }
+
+    /// detail_text of lists_view_model.cc.
+    private static func words(of list: WordListInfo) -> LocalText {
         let english = list.language == "en"
         let main = LocalText.key(english ? "wordlists.detail_en" : "wordlists.detail_zh", named: [
             "added": .literal(String(list.added)), "existing": .literal(String(list.existing)),
@@ -692,7 +699,7 @@ final class WordListsController: ObservableObject {
             time = max(time, list.importedAt)
         }
         if !time.isEmpty { parts.append(.key("wordlists.mine_time", named: ["time": .literal(time)])) }
-        return .joined(parts, separator: " · ")
+        return Self.withGroups(myWords.reduce(0) { $0 + $1.added }, myWords, parts.isEmpty ? nil : .joined(parts, separator: " · "))
     }
 
     func load() async {
@@ -720,11 +727,10 @@ final class WordListsController: ObservableObject {
 
     /// The My words switch: both of its lists.
     func setMyWordsEnabled(_ enabled: Bool) async {
-        let ids = myWords.map(\.id)
-        guard !ids.isEmpty else { return }
+        guard !myWords.isEmpty else { return }
         for index in lists.indices where lists[index].isMyWords { lists[index].enabled = enabled }
         do {
-            for id in ids { lists = try await requester.setWordList(id: id, enabled: enabled) }
+            lists = try await requester.setWordList(id: FollowerOps.allMyWords, enabled: enabled)
         } catch {
             prompt = .failed(UserFileMessages.wordListFailure(error, fallback: "wordlists.error_change"))
             await load()  // the row shows what the input method keeps
@@ -733,7 +739,17 @@ final class WordListsController: ObservableObject {
 
     func askRemove(_ id: String) {
         guard let list = lists.first(where: { $0.id == id }) else { return }
-        prompt = .confirmRemove(id: id, .key("wordlists.remove_confirm", named: ["name": .literal(list.name)]))
+        prompt = .confirmRemove(id: id, Self.withRemovedGroups(
+            .key("wordlists.remove_confirm", named: ["name": .literal(list.name)]), [list]))
+    }
+
+    /// The question, and the groups that go too.
+    private static func withRemovedGroups(_ question: LocalText, _ lists: [WordListInfo]) -> LocalText {
+        let groups = lists.reduce(0) { $0 + $1.groups }
+        guard groups > 0 else { return question }
+        return .lines([question, .key("wordlists.remove_groups", named: [
+            "groups": .literal(String(groups)), "followers": .literal(String(lists.reduce(0) { $0 + $1.followers })),
+        ])])
     }
 
     func remove(_ id: String) async {
@@ -747,42 +763,26 @@ final class WordListsController: ObservableObject {
 
     func askRemoveMyWords() {
         let count = myWords.reduce(0) { $0 + $1.added }
-        prompt = .confirmRemoveMyWords(.key("wordlists.mine_remove_confirm", named: ["count": .literal(String(count))]))
+        prompt = .confirmRemoveMyWords(Self.withRemovedGroups(
+            .key("wordlists.mine_remove_confirm", named: ["count": .literal(String(count))]), myWords))
     }
 
     func removeMyWords() async {
         prompt = nil
-        var failed: Error?
-        for id in myWords.map(\.id) {
-            do { lists = try await requester.removeWordList(id: id) } catch { failed = failed ?? error }
-        }
-        if let failed {
-            prompt = .failed(UserFileMessages.wordListFailure(failed, fallback: "wordlists.error_change"))
+        do {
+            lists = try await requester.removeWordList(id: FollowerOps.allMyWords)
+        } catch {
+            prompt = .failed(UserFileMessages.wordListFailure(error, fallback: "wordlists.error_change"))
             await load()
         }
     }
 
-    /// The readings worked out for a list (show_guessed_readings).
-    func showReadings(_ id: String) async {
-        guard let list = lists.first(where: { $0.id == id }) else { return }
-        do {
-            let words = try await requester.guessedReadings(id: id)
-            var parts: [LocalText] = [.key("wordlists.guessed_intro", named: ["name": .literal(list.name)]), .literal("")]
-            parts += words.prefix(Self.shownReadings).map { .literal($0.text + "    " + $0.pinyin) }
-            if list.guessed > Self.shownReadings {
-                parts += [.literal(""), .key("wordlists.guessed_more", named: ["count": .literal(String(list.guessed))])]
-            }
-            prompt = .readings(.lines(parts))
-        } catch {
-            if error is CancellationError { return }
-            prompt = .failed(UserFileMessages.wordListFailure(error, fallback: "wordlists.error_load"))
-        }
-    }
-
-    /// Import…: the user picked `source`. Refused here when the input method cannot read its kind;
-    /// else copied to the staging area and previewed: nothing new is a notice, else the question.
-    func beginImport(from source: URL) async {
-        guard !busy else { return }
+    /// Import… or a list's Replace…: the user picked `source`. Refused here when the input method cannot
+    /// read its kind; else copied to the staging area. A .txt, .tsv or .csv may mix words and alternatives:
+    /// the input method divides it and the lines it cannot decide on are asked about. The file is then
+    /// previewed: nothing new is a notice, else the question.
+    func beginImport(from source: URL, replacing id: String = "") async {
+        guard !busy, myWordsDialog == nil else { return }
         busy = true
         defer { busy = false }
         discardPending()
@@ -811,58 +811,105 @@ final class WordListsController: ObservableObject {
             return
         }
         do {
-            let list = try await requester.previewWordList(path: item.path)
-            // Words the dictionary has count too: they become the user's own.
-            if list.added + list.existing == 0 {
-                staging.discard(item)
-                prompt = .notice(UserFileMessages.nothingNew(list))
+            if ListToolsOps.mayBeMixed(source.lastPathComponent),
+               let file = try await requester.openMixed(path: item.path, name: source.lastPathComponent, replacing: id) {
+                staging.discard(item)  // the input method has it now
+                if file.total > 0 {
+                    myWordsDialog = .mixed(MixedImportController(requester: requester, file: file,
+                                                                 replacing: lists.first { $0.id == id }, pageSize: pageSize()))
+                    return
+                }
+                let read = try await requester.previewMixed(token: file.token)
+                pending = .mixed(token: read.token, replacing: id)
+                prompt = importQuestion(read.preview, skipped: read.skipped, replacing: id)
                 return
             }
-            pending = item
-            prompt = .confirmImport(Self.previewText(list))
+            let read = try await requester.previewWordList(path: item.path, replacing: id)
+            // Words the dictionary has count too: they become the user's own.
+            if read.list.added + read.list.existing == 0 {
+                staging.discard(item)
+                prompt = .notice(UserFileMessages.nothingNew(read.list))
+                return
+            }
+            pending = .file(item, replacing: id, read)
+            prompt = importQuestion(read, skipped: 0, replacing: id)
         } catch {
             staging.discard(item)
             prompt = error is CancellationError ? nil : .failed(UserFileMessages.wordListImportFailure(error))
         }
     }
 
-    static func previewText(_ list: WordListInfo) -> LocalText {
-        let typing: LocalText
-        if list.language == "en" {
-            typing = .key("wordlists.preview_en")
-        } else {
-            let main = LocalText.key("wordlists.preview_zh", named: ["pinyin": .literal(String(list.pinyin)), "wubi": .literal(String(list.wubi))])
-            typing = list.guessed > 0
-                ? .lines([main, .key("wordlists.preview_guessed", named: ["guessed": .literal(String(list.guessed))])])
-                : main
+    /// The dialog of a mixed file is done or closed: its question waits for the dialog to go
+    /// (`dialogIsGone`), or the input method forgets the file.
+    func finishMixed(_ mixed: MixedImportController) {
+        myWordsDialog = nil
+        guard mixed.finished, let read = mixed.result else {
+            let token = mixed.file.token, requester = self.requester
+            Task { await requester.cancelMixed(token: token) }
+            return
         }
-        let format: String
-        switch list.format {
-        case "scel": format = "wordlists.format_scel"
-        case "rime": format = "wordlists.format_rime"
-        case "english_text": format = "wordlists.format_english_text"
-        default: format = "wordlists.format_pinyin_text"
-        }
-        let question = LocalText.key("wordlists.preview", named: [
-            "name": .literal(SchemeText.oneLine(list.name)), "format": .key(format), "read": .literal(String(list.read)),
-            "added": .literal(String(list.added)), "existing": .literal(String(list.existing)),
-            "invalid": .literal(String(list.invalid)), "typing": typing,
+        let id = mixed.replacing?.id ?? ""
+        pending = .mixed(token: read.token, replacing: id)
+        question = importQuestion(read.preview, skipped: read.skipped, replacing: id)
+    }
+
+    func dialogIsGone() {
+        guard let next = question else { return }
+        question = nil
+        prompt = next
+    }
+
+    private func importQuestion(_ read: WordListPreview, skipped: Int, replacing id: String) -> Prompt {
+        guard !id.isEmpty else { return .confirmImport(Self.previewText(read.list, skipped: skipped)) }
+        return .confirmReplace(.joined([Self.previewText(read.list, skipped: skipped), Self.replaceText(read, id: id)],
+                                       separator: "\n\n"))
+    }
+
+    /// word_list_preview_text of lists_view_model.cc.
+    static func previewText(_ list: WordListInfo, skipped: Int = 0) -> LocalText {
+        var question = LocalText.key("wordlists.preview", named: [
+            "name": .literal(SchemeText.oneLine(list.name)), "words": .literal(String(list.added + list.existing)),
+            "followers": .literal(String(list.followers)), "skipped": .literal(String(skipped + list.invalid)),
         ])
+        if list.guessed > 0 {
+            question = .joined([question, .key("wordlists.detail_guessed", named: ["guessed": .literal(String(list.guessed))])],
+                               separator: "")
+        }
+        if list.positions > 0 {
+            question = .lines([question, .key("wordlists.position_summary", named: ["positions": .literal(String(list.positions))])])
+        }
         let parts = UserFileMessages.leftOut(list)
         return parts.isEmpty ? question : .joined([question] + parts, separator: "\n\n")
     }
 
+    /// What goes and what comes when the list `id` is replaced (replace_summary of web_api_lists.cc).
+    static func replaceText(_ read: WordListPreview, id: String) -> LocalText {
+        guard let old = read.lists.first(where: { $0.id == id }) else { return .key("wordlists.replacing") }
+        func pair(_ old: Int, _ new: Int, _ from: String, _ to: String) -> [String: LocalText] {
+            [from: .literal(String(old)), to: .literal(String(new))]
+        }
+        let named = pair(old.added, read.list.added, "old", "new")
+            .merging(pair(old.followers, read.list.followers, "before", "after")) { $1 }
+            .merging(pair(old.positions, read.list.positions, "pos", "next")) { $1 }
+            .merging(["name": .literal(SchemeText.oneLine(old.name))]) { $1 }
+        return .key("wordlists.replace_counts", named: named)
+    }
+
     /// The preview question answered yes.
     func confirmImport() async {
-        guard !busy, let item = pending else { return }
+        guard !busy, let asked = pending else { return }
         busy = true
         defer { busy = false }
         pending = nil
         prompt = nil
-        defer { staging.discard(item) }
+        defer { if case let .file(item, _, _) = asked { staging.discard(item) } }
         do {
-            lists = try await requester.importWordList(path: item.path)
+            switch asked {
+            case let .file(item, id, preview): lists = try await requester.importWordList(path: item.path, replacing: id, as: preview)
+            case let .mixed(token, _): lists = try await requester.importMixed(token: token)
+            }
             loaded = true
+            if asked.replacing.isEmpty { onlyGroups = false }  // the new list is seen
         } catch {
             prompt = error is CancellationError ? nil : .failed(UserFileMessages.wordListImportFailure(error))
         }
@@ -874,7 +921,13 @@ final class WordListsController: ObservableObject {
     }
 
     private func discardPending() {
-        if let item = pending { staging.discard(item) }
+        switch pending {
+        case let .file(item, _, _)?: staging.discard(item)
+        case let .mixed(token, _)?:
+            let requester = self.requester
+            Task { await requester.cancelMixed(token: token) }
+        case nil: break
+        }
         pending = nil
     }
 
@@ -1004,6 +1057,8 @@ final class UserFiles {
     let packs: PackController
     let learning: LearningController
     let voice: VoiceController
+    /// "Only my own voice" on that page (Core/OwnVoice.swift).
+    let ownVoice: OwnVoiceController
     /// The Models page: which model serves what, and the installed plugins (Core/ModelsLogic.swift).
     let models: ModelsController
     /// The Skins page, through the input method's zhiyi-skin (Core/SkinLogic.swift).
@@ -1050,11 +1105,12 @@ final class UserFiles {
             ?? UpdateController(feed: nil, currentVersion: appVersion, folders: nil, openInstaller: { _ in false })
         backup = BackupController(requester: requester, staging: staging, folders: folders, model: model)
         wordLists = WordListsController(requester: requester, staging: staging)
+        wordLists.pageSize = { [weak model] in min(max(model?.value(ConfigKey("engine.page_size")).intValue ?? 7, 3), 10) }
         let asked = (requester as? any DataFolderTransport).map {
             InputMethodPhraseFolder(client: DataFolderClient(transport: $0, timeout: 15))
         }
         let locator: any PhraseFolderLocator = phraseFolder ?? asked ?? FixedPhraseFolder.fake()
-        phrases = PhrasesController(locator: locator)
+        phrases = PhrasesController(locator: locator, requester: requester)
         punctuation = PunctuationController(model: model, locator: locator, defaultsURL: punctuationDefaults)
         packs = PackController(folder: locator, application: packApplication, appVersion: appVersion)
         schemes = SchemeCatalog(locator: locator, builtInAuxFolder: packApplication.builtinAuxCodes, tool: schemeTool,
@@ -1073,17 +1129,20 @@ final class UserFiles {
         // After `learning`: it passes the events on.
         voice = VoiceController(model: model, packs: packs, available: hasRecognizer, openPane: openPane,
                                 trials: trials)
+        ownVoice = OwnVoiceController(model: model, packs: packs, requester: requester)
         // After `voice`, for the same reason.
         models = ModelsController(model: model, packs: packs, voice: voice, hasTranslator: hasTranslator,
                                   requester: requester, locator: locator, openFolder: openPane)
         // The Learning page offers a translation plugin's languages from the list this one reads.
         learning.follow(models.$plugins)
+        models.translatorChosen = { [weak learning] in learning?.dropUnofferedTargets() }
         skins = SkinController(model: model, tool: skinTool, staging: staging, locator: locator, openFolder: openPane,
                                systemIsDark: { SkinRules.systemIsDark() })
         search = SearchController(readings: packApplication.characterReadings)
         // An import brings skins, schemes and plugins too: their pages read them again.
         advanced = AdvancedController(model: model, packs: packs, input: input, service: .control(requester),
                                       available: hasTranslator, appVersion: appVersion)
+        advanced.follow(models)
         memory = MemoryController(requester: requester)
         backup.afterImport = { [skins, schemes, models, advanced] in
             await skins.load()

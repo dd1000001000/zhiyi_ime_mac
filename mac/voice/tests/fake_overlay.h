@@ -18,8 +18,11 @@ struct OverlayState {
     Bar bar = Bar::kHidden;
     int message = -1;  // the last message shown
     std::vector<int> messages;
+    std::string trouble;  // the text shown in the last message's place ("" its words)
     std::string partial;
     std::vector<std::string> partials;
+    int time_left = -1;           // the seconds left on the bar (-1 none)
+    std::vector<int> times_left;  // all that were shown
     std::string plugin;  // the last plugin shown recognizing, with its seconds and kept text
     int seconds = -1;
     bool kept = false;

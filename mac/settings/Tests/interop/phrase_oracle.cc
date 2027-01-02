@@ -7,12 +7,15 @@
 // user's own file, the reading as another program's file, the Rime reading (each with the four counts
 // of what it skipped), serialize() of the first reading, serialize_rime() of it and the count it left
 // out. An input that begins with "decode-only:" gives the decoded text of the rest and nothing else.
+// "expand:<year> <month> <day> <hour> <minute> <second> <weekday>\n<phrase>" gives what the phrase types
+// then (expand_custom_phrase) and whether a variable was filled.
 
 #include <cxxime/custom_phrases.h>
 #include <cxxime/import_text.h>
 
 #include <cstdint>
 #include <cstdio>
+#include <ctime>
 #include <string>
 #include <vector>
 
@@ -45,6 +48,8 @@ void write_phrases(std::FILE* out, const std::vector<cxxime::CustomPhrase>& phra
         write_record(out, phrase.code);
         write_number(out, static_cast<std::uint32_t>(phrase.position));
         write_record(out, phrase.text);
+        write_number(out, static_cast<std::uint32_t>(phrase.outputs.size()));
+        for (const auto& output : phrase.outputs) write_record(out, output);
     }
 }
 
@@ -60,6 +65,21 @@ int main(int argc, char** argv) {
     while (read_record(in, &bytes)) {
         if (bytes.compare(0, decode_only.size(), decode_only) == 0) {
             write_record(out, cxxime::decode_import_text(bytes.substr(decode_only.size())));
+            continue;
+        }
+        if (bytes.compare(0, 7, "expand:") == 0) {
+            std::tm t{};
+            const std::size_t line = bytes.find('\n');
+            if (line == std::string::npos ||
+                std::sscanf(bytes.c_str() + 7, "%d %d %d %d %d %d %d", &t.tm_year, &t.tm_mon, &t.tm_mday, &t.tm_hour,
+                            &t.tm_min, &t.tm_sec, &t.tm_wday) != 7) {
+                return 2;
+            }
+            t.tm_year -= 1900;
+            t.tm_mon -= 1;
+            bool filled = false;
+            write_record(out, cxxime::expand_custom_phrase(bytes.substr(line + 1), t, &filled));
+            write_number(out, filled ? 1 : 0);
             continue;
         }
         write_record(out, cxxime::decode_import_text(bytes));

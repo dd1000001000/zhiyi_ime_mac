@@ -283,16 +283,7 @@ func calculateCandidateWindowLayout(_ input: CandidateWindowInput, style: Candid
 
     // The list goes under the preedit or the line of 混输.
     func moveListDown(_ shift: CGFloat) {
-        lr.rows = lr.rows.map { row in
-            var moved = row
-            moved.labelRect = row.labelRect.shiftedDown(shift)
-            moved.textRect = row.textRect.shiftedDown(shift)
-            moved.commentRect = row.commentRect.shiftedDown(shift)
-            moved.highlightRect = row.highlightRect.shiftedDown(shift)
-            moved.markRect = row.markRect.shiftedDown(shift)
-            moved.glossRect = row.glossRect.shiftedDown(shift)
-            return moved
-        }
+        for i in lr.rows.indices { lr.rows[i].moveDown(shift) }
         layout.expandButtonRect = layout.expandButtonRect.shiftedDown(shift)
         layout.scrollbarTrackRect = layout.scrollbarTrackRect.shiftedDown(shift)
         layout.scrollbarThumbRect = layout.scrollbarThumbRect.shiftedDown(shift)

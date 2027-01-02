@@ -608,15 +608,15 @@ woaini{bs}
 woaini{space}
 # a converted prefix (the first words were picked): the marked text is that prefix and the highlighted
 # candidate, the rest of the letters stay in the candidate window
-wohenhao4
-wohenhao4{down}
-wohenhao4{tab}
-wohenhao4{left}
-wohenhao4{space}
-wohenhao4{bs}
-wohenhao4{enter}
-wohenhao4{esc}
-wohenhao4x
+wohenhao7
+wohenhao7{down}
+wohenhao7{tab}
+wohenhao7{left}
+wohenhao7{space}
+wohenhao7{bs}
+wohenhao7{enter}
+wohenhao7{esc}
+wohenhao7x
 wohenhao5
 woaini{enter}
 jintiantianqihenhao
@@ -911,9 +911,9 @@ xi'an{bs}{bs}
 xi'an{space}
 xi'an{enter}
 xi'an{esc}
-xi'an{select:5}
-xi'an{select:5}{space}
-xi'an{select:5}{left}{left}{bs}
+xi'an{pgdn}{select:1}
+xi'an{pgdn}{select:1}{space}
+xi'an{pgdn}{select:1}{left}{left}{bs}
 xi'an{home}{del}{del}
 xi'an{left}'
 xi'an{left}'{left}{bs}
@@ -925,7 +925,7 @@ xi'an
 fang'an
 xi'an{left}
 xi'an{down}
-xi'an{select:5}
+xi'an{pgdn}{select:1}
 @config
 
 # 18i. What a commit taught, and the key after it (engine.cc Engine::process_key): Backspace takes it
@@ -974,7 +974,7 @@ shi2{cmd+a}shi
 @config
 
 # 18k. Issue #89 (1.9.1): the last syllable not typed in full, or a long input (engine.long_input_syllables, 4): one
-# whole sentence first, a second only when its score is close (engine.unfinished_sentence_gap), then the sentence of
+# whole sentence first, a second only when its score is close (lattice.second_sentence), then the sentence of
 # the syllables typed in full; the other sentences open page 2. The window shows the engine's pages as they are.
 womenquchifanb
 womenquchifanb{pgdn}
@@ -1093,3 +1093,96 @@ duohang
 duohang{space}
 @config
 @file
+
+# 18p. A model plugin chosen as the user's own model that does not run (here: its folder holds no
+# plugin; one without a folder is taken out of the settings when they are read): 混输's line and the
+# window of 改错 say so, and typing goes on without it. Only a program with the hardened
+# runtime and its guard chooses plugins at all, so the test program of the uni set cannot show this.
+@config {"languages":{"cycle":["zh_hans","en","mixed"]},"playground":{"uni":{"enable":true,"correct":{"enable":true}}},"plugins":{"enable":true,"convert":"own","correct":"own"}}
+@file plugins/own/readme.txt key_checklist_m3.no_plugin.txt
+{menu:mixed}nihao{tab}{idle:1000}x
+{menu:mixed}nihao{tab}{idle:1000}{enter}
+{text:你好。}{ctrl+alt+g}{wait:correct}
+@file
+# 18p. Without the folder the choice is gone: 混输 is not ticked for the user's own model alone.
+{menu:mixed}nihao{tab}
+@config
+
+# 18q. English begun with Shift+letter shows the window with its words (1.9.5, issue #120): numbers, arrows
+# and Space pick, Enter keeps the letters, other symbols too.
+Hel
+Hel2
+Hel{down}{space}
+Hel{space}
+Hel{enter}
+Hel{esc}
+Hel{bs}
+HeL
+{shift+c}{shift+=}{shift+=}
+Hel-
+Hel=
+Hello1
+Xqzjk
+Xqzjk1
+
+# 18r. Typing errors the first candidate reads right are faded in the marked text ("corrected"): one, and two at once.
+weisehnme
+wiesehnme
+wiesehnme{space}
+
+# 18s. The language by the caret after a switch (issue #128): not for Caps Lock, nor another script of
+# 混输, and nothing at all with the setting off, as it is by default.
+{shift}
+{shift}{shift}
+{caps}{caps}
+{menu:english}
+@config {"style":{"language_notice":false}}
+{shift}
+{menu:english}
+@config
+# (Windows 1.9.6) Where the application does not say where its caret is, it is shown by the pointer, a moment
+# later; only the last of several quick switches; not after typing.
+{field:nocaret}{shift}{idle:400}
+{field:nocaret}{shift}{shift}{shift}{idle:400}
+{field:nocaret}{shift}a{idle:400}
+@config {"style":{"language_notice":false}}
+{field:nocaret}{shift}{idle:400}
+@config
+
+# 18t. (Windows 1.9.6, issue #145) The letters as typed are a candidate: the last of a first page
+# with room, else the first of the second. The next piece of xi'an is then the second there.
+ni{pgdn}2
+xi'an{pgdn}{select:2}
+xi'an{pgdn}{select:2}{space}
+xi'an{pgdn}{select:2}{left}{left}{bs}
+nihaoma
+nihaoma6
+nihaoma{pgdn}
+nihaoma{up}
+@config {"style":{"layout":"horizontal","expand_on_down":true}}
+nihaoma{down}
+nihaoma{down}{down}
+nihaoma{down}{down}{space}
+@config
+
+# 18u. (Windows 1.9.6, issue #152) Sentences in Wubi: a space between the groups in the marked text, which is
+# not part of it; Up, the arrows and Down change one word; Home and End.
+@config {"methods":{"zh_hans":{"wubi":{"sentence_input":true}}}}
+{menu:wubi}wqvb
+{menu:wubi}wqvbwgkg
+{menu:wubi}wqvbwgkg{space}
+{menu:wubi}wqvbwgkg{enter}
+{menu:wubi}wqvbwgkg{bs}
+{menu:wubi}wqvbwgkg{left}
+{menu:wubi}wqvbwgkg{up}
+{menu:wubi}wqvbwgkg{up}{left}
+{menu:wubi}wqvbwgkg{up}{home}{down}
+{menu:wubi}wqvbwgkg{up}{home}{end}
+{menu:wubi}wqvbwgkg{up}{home}{esc}
+@config
+
+# 18v. (Windows 1.9.6, issue #148) The letters of an aux code: a capital is shown as typed, and the same code.
+@config {"advanced":{"aux_code":true},"methods":{"zh_hans":{"full":{"aux_code":true}}}}
+{idle:1000}shiR
+{idle:1000}shi`r
+@config

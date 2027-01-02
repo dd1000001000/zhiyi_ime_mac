@@ -163,8 +163,12 @@ LAYA_ORT_DIR=<ONNX Runtime 的根目录> \
 ZHIYI_LAYA_MODEL_DIR=<有 laya.feather.onnx、tokenizer.json、unified_vocab.json、next_rows.json 的目录> \
 ZHIYI_NGRAM_PATH=<zh.ngram，可选> \
 ZHIYI_NGRAM_HANT_PATH=<zh-Hant-free.ngram，可选> \
+ZHIYI_NGRAM_YUE_PATH=<zh-yue.ngram，可选> \
     mac/package/build_app.sh
 ```
+
+- 少了 `zh-Hant.ngram` 或 `zh-yue.ngram`，输入法不报错，只是候选变差。所以带模型的正式版应用缺了哪一个，`make_pkg.sh` 都不出包；
+  开发版照常出包，会警告。
 
 - 带模型时，包内 `default.json` 的 `laya.rank`、`laya.compose`、`laya.next_words` 都是 `true`；不带时都是 `false`。
 - 引擎用 `dlopen("@rpath/libonnxruntime.dylib")` 打开 ONNX Runtime，不链接它，所以文件名不能改。唯一的 rpath 是

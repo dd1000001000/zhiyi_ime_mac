@@ -25,6 +25,23 @@
 # After other text.
 {text:昨天}{menu:mixed}jintian{tab}{wait:mixed}{enter}
 
+# (Windows 1.9.6, issue #150) Its own key: into 混输 and back to the language before; a held one switches once;
+# what is typed goes in as it is typed. The ordinary language keys do nothing in it.
+{ctrl+alt+m}
+{ctrl+alt+m*5}
+{ctrl+alt+m}{ctrl+alt+m}
+{shift}{ctrl+alt+m}{ctrl+alt+m}
+ni{ctrl+alt+m}hao
+{ctrl+alt+m}nihao{ctrl+alt+m}
+{ctrl+alt+m}{shift}ni
+{ctrl+alt+m}{secure:on}{ctrl+alt+m}
+# With an input state for each application.
+@config {"laya":{"rank":false,"compose":false,"next_words":false},"languages":{"cycle":["zh_hans","en","mixed"],"memory_scope":"app"},"ui":{"language":"en-US"},"voice":{"enable":true,"auto_stop_ms":0},"shortcuts":{"voice_input":"F8"},"playground":{"uni":{"enable":true,"device":"cpu","correct":{"enable":true}}}}
+{app:com.example.mail}{ctrl+alt+m}{app:com.example.chat}ni
+{app:com.example.mail}{ctrl+alt+m}{app:com.example.chat}{app:com.example.mail}{shift}
+{app:com.example.mail}{shift}{ctrl+alt+m}{app:com.example.chat}{app:com.example.mail}{ctrl+alt+m}
+@config {"laya":{"rank":false,"compose":false,"next_words":false},"languages":{"cycle":["zh_hans","en","mixed"]},"ui":{"language":"en-US"},"voice":{"enable":true,"auto_stop_ms":0},"shortcuts":{"voice_input":"F8"},"playground":{"uni":{"enable":true,"device":"cpu","correct":{"enable":true}}}}
+
 # U2. 改错: the last sentence, the selection, one replacement.
 {text:你好。我们以经到公圆了。}{ctrl+alt+g}{wait:correct}
 {text:你好。我们以经到公圆了。}{ctrl+alt+g}{wait:correct}{enter}
@@ -58,3 +75,41 @@ ni{ctrl+alt+g}{wait:correct}
 # U4. Off: the shortcut is an ordinary key.
 @config {"laya":{"rank":false,"compose":false,"next_words":false}}
 {text:以经}{ctrl+alt+g}
+
+# U5. One word of a sentence is changed (Windows 1.9.4), 高级模型 off: Up marks a word, the arrows go to another,
+# Down lists its words, a digit picks. A held Up stops at the first candidate.
+mingtiandelihui{up}
+mingtiandelihui{down}{down}{up*6}
+mingtiandelihui{down}{down}{up*6}{up}
+# (Not 明天: its list has the date of tomorrow, another one every day.)
+gongsidelihui{up}{left}{left}{down}
+mingtiandelihui{up}{home}{right}
+mingtiandelihui{up}{down}2
+mingtiandelihui{up}{down}{kp2}{enter}
+mingtiandelihui{up}{up}
+mingtiandelihui{up}{end}
+mingtiandelihui{up}{esc}
+mingtiandelihui{up}{pgdn}
+{menu:shuangpin}nihk{up}{down}
+# A held Backspace that has emptied the letters leaves the text alone until it is released.
+{text:前文}ni{bs*8}
+{text:前文}ni{bs*8}{bs}
+# The menu commits what is typed first; the method in use chosen again changes nothing.
+mingtiandelihui{up}{menu:wubi}
+mingtiandelihui{up}{menu:english}
+mingtiandelihui{up}{menu:pinyin}
+mingtiandelihui{up}{menu:epunct}
+mingtiandelihui{up}{shift}
+# The converted text is shown in either style.
+@config {"laya":{"rank":false,"compose":false,"next_words":false},"style":{"preedit_type":"preview"}}
+mingtiandelihui{up}
+mingtiandelihui{up}{down}2
+# Traditional: Zhuyin has the sentence alone, and candidates only while its list is open; 粵拼 as pinyin.
+@config {"laya":{"rank":false,"compose":false,"next_words":false},"languages":{"cycle":["zh_hans","en","zh_hant"],"zh_hant":{"methods":["full","zhuyin","jyutping"]}}}
+{menu:traditional}{menu:zhuyin}rup wu0 wu0 {up}
+{menu:traditional}{menu:zhuyin}rup wu0 wu0 {up}{left}{down}
+{menu:traditional}{menu:zhuyin}rup wu0 wu0 {up}{down}2
+{menu:traditional}{menu:zhuyin}rup wu0 wu0 {up}{down}2{enter}
+{menu:traditional}{menu:zhuyin}rup wu0 wu0 {up}{esc}
+{menu:traditional}{menu:zhuyin}rup wu0 wu0 {up}{menu:jyutping}
+{menu:traditional}{menu:jyutping}neihouhoihou{up}{down}2{enter}

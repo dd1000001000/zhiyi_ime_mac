@@ -256,6 +256,23 @@ final class FakeBridgeSession: BridgeSession {
         return Out.statusOutput(ime)
     }
 
+    /// Another method: what is typed goes in as it is typed (SessionManager::commit_before_method).
+    private func methodAnswer(_ call: SessionCall, change: (inout ImeStatus) -> Void) -> StatusOutput {
+        let before = imeStatus
+        var answer = statusAnswer(call, change: change)
+        func method(_ s: ImeStatus) -> [Int] {
+            [s.inputMode.rawValue, s.pinyinStyle.rawValue, s.zhuyin ? 1 : 0, s.jyutping ? 1 : 0, s.table].map { Int($0) }
+        }
+        guard answer.status == .ok, method(before) != method(imeStatus) else { return answer }
+        if model != nil {
+            guard model!.isComposing else { return answer }
+            answer.committed = remember(model!.commitAsTyped())
+        } else if snapshot.composing {
+            answer.committed = remember(Out.commit(snapshot.logicalPreedit.text, eaten: false, ime: imeStatus))
+        }
+        return answer
+    }
+
     func status() -> StatusOutput { statusAnswer(.status) { _ in } }
     func toggleChinese() -> StatusOutput { statusAnswer(.toggleChinese) { $0.chineseMode.toggle() } }
     func toggleFullShape() -> StatusOutput { statusAnswer(.toggleFullShape) { $0.fullShape.toggle() } }
@@ -263,16 +280,16 @@ final class FakeBridgeSession: BridgeSession {
         statusAnswer(.togglePunctuation) { $0.chinesePunct.toggle() }
     }
     func switchInputMode(_ mode: InputMode) -> StatusOutput {
-        statusAnswer(.switchInputMode(mode)) { $0.inputMode = mode }
+        methodAnswer(.switchInputMode(mode)) { $0.inputMode = mode }
     }
     func setPinyinStyle(_ style: PinyinStyle) -> StatusOutput {
-        statusAnswer(.setPinyinStyle(style)) { $0.pinyinStyle = style }
+        methodAnswer(.setPinyinStyle(style)) { $0.pinyinStyle = style }
     }
     func setEnglishWords(_ wordCompletion: Bool) -> StatusOutput {
         statusAnswer(.setEnglishWords(wordCompletion)) { $0.englishWords = wordCompletion }
     }
     func setTraditionalMethod(_ method: TraditionalMethod) -> StatusOutput {
-        statusAnswer(.setTraditionalMethod(method)) {
+        methodAnswer(.setTraditionalMethod(method)) {
             $0.zhuyin = method == .zhuyin
             $0.jyutping = method == .jyutping
             $0.inputMode = .pinyin
@@ -283,7 +300,7 @@ final class FakeBridgeSession: BridgeSession {
             record(.setTraditionalTable(table))
             return Out.statusOutput(imeStatus, status: .processFailed)
         }
-        return statusAnswer(.setTraditionalTable(table)) {
+        return methodAnswer(.setTraditionalTable(table)) {
             $0.zhuyin = false
             $0.jyutping = false
             $0.inputMode = .wubi
@@ -295,6 +312,14 @@ final class FakeBridgeSession: BridgeSession {
     }
 
     // MARK: Context and target
+
+    /// The states each application has, when it has its own (issue #134).
+    var statusOf: [String: ImeStatus] = [:]
+
+    func setApplicationIdentifier(_ applicationIdentifier: String?) {
+        record(.setApplicationIdentifier(applicationIdentifier))
+        if let applicationIdentifier, let own = statusOf[applicationIdentifier] { imeStatus = own }
+    }
 
     @discardableResult
     func setContext(_ textBeforeCaret: String, textRead: Bool, newInputBox: Bool) -> Bool {
@@ -325,10 +350,12 @@ final class FakeBridgeSession: BridgeSession {
     /// One answer for each takeVoiceStatus, in order; then idle.
     var voiceStatuses: [VoiceStatus] = []
 
-    func takeVoiceStatus() -> VoiceStatus {
-        record(.takeVoiceStatus)
+    func takeVoiceStatus(textInBox: Bool) -> VoiceStatus {
+        record(.takeVoiceStatus(textInBox: textInBox))
         return voiceStatuses.isEmpty ? VoiceStatus(state: .idle) : voiceStatuses.removeFirst()
     }
+
+    func noteShortcut() { record(.noteShortcut) }
 
     func cancelVoice() { record(.cancelVoice) }
 

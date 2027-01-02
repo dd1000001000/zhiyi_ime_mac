@@ -53,6 +53,12 @@ func allScenes() -> [Scene] {
             add("partial-short") { $0.levels = spokenLevels(); $0.partial = english ? "Hello there" : "你好" }
             add("partial-long") { $0.levels = spokenLevels(); $0.partial = english ? longEnglish : longChinese }
             add("partial-emoji") { $0.levels = spokenLevels(); $0.partial = longMixed }
+            add("time-left") { $0.levels = spokenLevels(); $0.timeLeft = 10 }
+            add("time-left-partial") {
+                $0.levels = spokenLevels()
+                $0.partial = english ? longEnglish : longChinese
+                $0.timeLeft = 3
+            }
             add("recognizing") { $0.mode = .recognizing; $0.phase = 0.2 }
             add("recognizing-plugin") {
                 $0.mode = .recognizing
@@ -67,6 +73,16 @@ func allScenes() -> [Scene] {
             }
             for message in VoiceOverlayMessage.allCases {
                 add("message-\(message)") { $0.mode = .message; $0.message = message }
+            }
+            add("trouble") {
+                $0.mode = .message
+                $0.message = .pluginFailed
+                $0.trouble = english ? "⚠ Echo recognizer: quota used up" : "⚠ 回声识别：额度用完"
+            }
+            add("trouble-long") {
+                $0.mode = .message
+                $0.message = .pluginFailed
+                $0.trouble = "⚠ " + (english ? longEnglish + ": quota used up" : longChinese + "：额度用完")
             }
         }
     }
@@ -128,8 +144,19 @@ private func checkBar(_ scene: Scene, _ view: VoiceOverlayView, _ image: Snapsho
         T.expect(image.isColor(stop.x - 11, stop.y, voiceOverlayMix(colors.background, colors.text, amount), tolerance: 3),
                  "\(name): stop circle")
         T.expect(image.isColor(stop.x, stop.y, colors.text), "\(name): stop square")
-        let bars = VoiceOverlayMetrics.waveBarRects(width: width, hasPartial: !scene.content.partial.isEmpty,
-                                                    levels: scene.content.levels)
+        let bars = VoiceOverlayMetrics.waveBarRects(
+            width: width, short: !scene.content.partial.isEmpty || scene.content.timeLeft != nil,
+            levels: scene.content.levels)
+        if scene.content.timeLeft != nil {
+            let area = VoiceOverlayMetrics.timeText(width: width, timeWidth: view.timeWidth)
+            let room = CGRect(x: area.from, y: 14, width: area.to - area.from, height: 24)
+            T.expect(image.inkCount(room, back: colors.background) > 50, "\(name): the seconds left")
+            T.expect(area.from > (bars.last?.maxX ?? 0) + 2, "\(name): right of the waveform")
+            for gap in [CGRect(x: area.from - 8, y: 8, width: 6, height: 36),
+                        CGRect(x: area.to + 2, y: 8, width: 8, height: 36)] where gap.minX > (bars.last?.maxX ?? 0) {
+                T.expectEqual(image.inkCount(gap, back: colors.background), 0, "\(name): clear beside them")
+            }
+        }
         for (i, bar) in bars.enumerated() {
             T.expect(!image.isColor(bar.midX, bar.midY, colors.background, tolerance: 20), "\(name): bar \(i)")
             T.expect(image.isColor(bar.midX, bar.minY - 1.5, colors.background), "\(name): above bar \(i)")
@@ -143,7 +170,13 @@ private func checkBar(_ scene: Scene, _ view: VoiceOverlayView, _ image: Snapsho
     let strings: VoiceOverlayStrings = scene.content.english ? .english : .chinese
     switch scene.content.mode {
     case .message:
-        let text = strings.text(for: scene.content.message)
+        let text = view.messageText
+        if scene.content.trouble.isEmpty {
+            T.expectEqual(text, strings.text(for: scene.content.message), name)
+        } else {
+            T.expect(width <= 560 && text.hasPrefix("⚠ ") && text.hasSuffix(scene.content.english ? "up" : "完"),
+                     "\(name): \(text)")
+        }
         let area = VoiceOverlayMetrics.messageText(width: width)
         T.expect(type.width(text) <= area.to - area.from, "\(name): the whole message fits")
         T.expect(image.inkCount(CGRect(x: area.from, y: 14, width: area.to - area.from, height: 24),
@@ -157,14 +190,15 @@ private func checkBar(_ scene: Scene, _ view: VoiceOverlayView, _ image: Snapsho
         T.expect(image.inkCount(CGRect(x: dots, y: 18, width: 24, height: 14), back: colors.background) > 30,
                  "\(name): dots")
     case .listening where !scene.content.partial.isEmpty:
-        let area = VoiceOverlayMetrics.partialText(width: width)
+        let area = VoiceOverlayMetrics.partialText(width: width, timeWidth: view.timeWidth)
         let fitted = view.fittedPartial
         T.expect(type.width(fitted) <= area.to - area.from, "\(name): the text fits")
         T.expect(image.inkCount(CGRect(x: area.from, y: 14, width: min(type.width(fitted), area.to - area.from),
                                        height: 24), back: colors.background) > 50, "\(name): text")
         // Clear space before the stop button's circle.
-        T.expectEqual(image.inkCount(CGRect(x: area.to + 2, y: 8, width: stop.x - 17 - area.to - 4, height: 36),
-                                     back: colors.background), 0, "\(name): nothing between text and stop")
+        let next = view.timeWidth > 0 ? area.to + 12 : stop.x - 17
+        T.expectEqual(image.inkCount(CGRect(x: area.to + 2, y: 8, width: next - area.to - 4, height: 36),
+                                     back: colors.background), 0, "\(name): nothing between the text and what follows it")
     default:
         break
     }
@@ -176,7 +210,7 @@ func registerSnapshotTests() {
 
     T.test("snapshot: every state and message, light and dark, zh and en") {
         let scenes = allScenes()
-        T.expectEqual(scenes.count, 4 * (10 + VoiceOverlayMessage.allCases.count))
+        T.expectEqual(scenes.count, 4 * (14 + VoiceOverlayMessage.allCases.count))
         for scene in scenes {
             let view = makeView(scene)
             T.expect(view.window == nil)
@@ -216,6 +250,32 @@ func registerSnapshotTests() {
             T.expectEqual(Array(tail.utf8), Array(String(characters.suffix(count)).utf8), "room \(room)")
             T.expect(count >= kept, "more room never shows less")
             kept = count
+        }
+    }
+
+    T.test("snapshot: the seconds left have one room for every number, and the text gives way") {
+        for english in [false, true] {
+            var content = VoiceOverlayContent()
+            content.mode = .listening
+            content.english = english
+            content.partial = english ? longEnglish : longChinese
+            let without = makeView(Scene(name: "no time", content: content))
+            T.expectEqual(without.timeWidth, 0)
+            let type = VoiceOverlayType(fontFamily: "", english: english)
+            let strings: VoiceOverlayStrings = english ? .english : .chinese
+            var rooms: Set<CGFloat> = []
+            var texts: Set<String> = []
+            for seconds in 1...10 {
+                content.timeLeft = seconds
+                let view = makeView(Scene(name: "time", content: content))
+                rooms.insert(view.timeWidth)
+                texts.insert(view.fittedPartial)
+                T.expect(type.width(strings.timeLeftText(seconds: seconds)) <= view.timeWidth, "\(seconds) fits")
+                T.expect(view.barWidth == 560 && view.fittedPartial.count < without.fittedPartial.count)
+            }
+            T.expect(rooms.count == 1 && texts.count == 1, "nothing jumps: \(rooms) \(texts)")
+            content.partial = ""
+            T.expectEqual(makeView(Scene(name: "no text", content: content)).barWidth, 236)
         }
     }
 

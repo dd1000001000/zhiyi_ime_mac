@@ -72,14 +72,23 @@ struct TablePanel: View {
                 HintText(text.tr(wubi ? "tables.max_code_len_wubi" : "tables.max_code_len_hint"))
             }
             .searchAnchor("table-max-len")
+            // Simplified Wubi 86 alone (Windows 1.9.6); on, the four rows below are suspended.
+            if panel.language == .hans && wubi {
+                HintedToggle(title: text.tr("tables.sentence_input"), hint: text.tr("tables.sentence_input_hint"),
+                             isOn: tables.flag(panel, "sentence_input"))
+                    .searchAnchor("wubi-sentence")
+            }
             HintedToggle(title: text.tr("tables.auto_commit"), hint: text.tr("tables.auto_commit_hint"),
                          isOn: tables.flag(panel, "auto_commit_unique"))
+                .disabled(!tables.enabled(panel, "auto_commit_unique"))
                 .searchAnchor("wubi-auto-commit")
             HintedToggle(title: text.tr("tables.overflow"), hint: text.tr("tables.overflow_hint"),
                          isOn: tables.flag(panel, "commit_on_overflow"))
+                .disabled(!tables.enabled(panel, "commit_on_overflow"))
                 .searchAnchor("wubi-overflow")
             HintedToggle(title: text.tr("tables.before_empty"), hint: text.tr("tables.before_empty_hint"),
                          isOn: tables.flag(panel, "commit_before_empty_code"))
+                .disabled(!tables.enabled(panel, "commit_before_empty_code"))
                 .searchAnchor("table-before-empty")
             VStack(alignment: .leading, spacing: 3) {
                 Picker(text.tr("tables.empty_code"), selection: tables.pick(panel, "empty_code")) {
@@ -90,6 +99,7 @@ struct TablePanel: View {
                 .pickerStyle(.segmented)
                 HintText(text.tr("tables.empty_code_hint"))
             }
+            .disabled(!tables.enabled(panel, "empty_code"))
             .searchAnchor("wubi-empty")
         }
         .disabled(waiting)

@@ -16,16 +16,12 @@
 #include <functional>
 #include <memory>
 #include <string>
-#include <utility>
 #include <vector>
 
-#include <cxxime/query_budget.h>
 #include <cxxime/word_scores.h>
 
 namespace cxxime {
 
-struct AuxConstraint;
-struct SlotAuxConstraint;
 struct Candidate;
 struct Config;
 struct TranslationResult;
@@ -73,17 +69,18 @@ struct LayaTyped {
     std::string text;
 };
 
-using SecondScores = std::function<std::vector<Score>(const std::vector<std::string>& texts)>;
+// Another model's scores of the words of a page, and its share in the average (average_scores).
+struct SecondScores {
+    std::function<std::vector<Score>(const std::vector<std::string>& texts)> scores;  // empty: there is none
+    double weight = 0.5;
+    explicit operator bool() const { return static_cast<bool>(scores); }
+    std::vector<Score> operator()(const std::vector<std::string>& texts) const { return scores(texts); }
+};
 
 struct LayaApplyOptions {
     // The typed pinyin goes to the model as slots (a unified model reads it); off for Wubi
     // candidates, which the model judges by the context alone.
     bool slots = true;
-    // False: the candidates read the keys as different pinyin (the direct aux codes, issue #96). The model then
-    // judges them without the typed pinyin, the n-gram as always.
-    bool one_reading = true;
-    // The model is stopped at this time, and the page then stays as it is (the direct aux codes; off: never).
-    QueryDeadline deadline;
     // The composed sentences came from the model's own lattice (span_scorer): its first sentence
     // goes first and is recommended, and the page is not reranked, unless
     // config.laya.continuation_rerank.
@@ -93,12 +90,10 @@ struct LayaApplyOptions {
     // them. Empty: no constraint. Quick (slots off): a character with exactly the code typed; with fewer than
     // two of them the model does nothing.
     std::function<bool(const Candidate&)> spells_exactly;
-    // Set when spells_exactly is not: the same question, for laya.unfinished_penalty.
-    std::function<bool(const Candidate&)> finished;
-    // When given, receives the model's score (as combined with the prior and the n-gram) of each
-    // candidate it compared, by text; left alone when the model did not score them (a rank
-    // plugin that adds to them, plugin_rank.h). The tools', and the direct aux codes' (issue #96); null for a page.
-    std::vector<std::pair<std::string, double>>* scores = nullptr;
+    // A word goes before the first one compared only when this model scores it higher by more than this
+    // (laya.table_margin); 0: no such margin. It counts in this model's score alone, before second_scores: they are on
+    // another scale. A first word that only the margin keeps there is not recommended.
+    double first_stays_by = 0.0;
     // Which kinds of candidate the model may judge and move: dictionary words (everything that is not a
     // composed sentence) and composed sentences. Both (the default) is the one pass over the page as it
     // always was; one of them: the page must be led by that kind (the first candidate covering the input),
@@ -117,6 +112,8 @@ struct LayaApplyOptions {
     // 高级选词 (word_scores.h): the 0.5B's score of each of these candidates, averaged with the model's before the
     // penalties; an empty list: none yet. Not asked on a page a composed sentence leads.
     SecondScores second_scores;
+    // When given, receives the text before the caret the model read, if it scored the candidates.
+    std::string* context_read = nullptr;
 };
 
 struct LayaRerankStats {
@@ -128,7 +125,7 @@ struct LayaRerankStats {
     bool ngram_ready = false;  // laya.ngram loaded with the model
     bool ngram_hant_ready = false;  // laya.ngram_hant loaded (issue #62: while Traditional is ticked or in use)
     bool unloaded = false;     // no scenario uses the model (LayaRerank::configure): it is not loaded
-    // The loaded model's name (its ONNX graph's name, zhiyi_feather_1222; else the graph file's name): the
+    // The loaded model's name (its ONNX graph's name, zhiyi_feather_1225; else the graph file's name): the
     // provider the profile page (issue #78) counts its picks for. Empty while no model is loaded.
     std::string model_name;
 };
@@ -181,12 +178,8 @@ public:
     // syllables as typed are, and once more as a set reading: each syllable with fuzzy readings a set slot
     // (laya::Unit::syllables) that may write any of them, its sentences losing kFuzzySentenceWeight per unit of
     // the readings they take.
-    // `aux` (issue #96; null: none): the aux code typed after the input, kLast only: the decoder writes
-    // a last character with that code. `slots` (issue #96; null: none): the codes typed inside the input, each on
-    // the character the page's candidate of the path has there (Candidate::typed_ends). Sentences cached without the code serve when all of them keep to it.
     bool prepare_sentences(const Config& config, const std::string& input, const std::string& model_pinyin,
-                           const TranslationResult& result, SpanScorer& scorer, const FuzzyPinyin* fuzzy = nullptr,
-                           const AuxConstraint* aux = nullptr, const SlotAuxConstraint* slots = nullptr);
+                           const TranslationResult& result, SpanScorer& scorer, const FuzzyPinyin* fuzzy = nullptr);
 
     // In the background (the server): a key never waits for the continuation model. The
     // scorer reads its scores from a cache only and notes the syllable paths it lacks; the
@@ -208,10 +201,11 @@ public:
     // English word mode: moves the model's pick among the completions of `typed` (dictionary
     // order: exact match first, then by frequency) to the front; the pick maximizes
     // log P_laya + config.laya.english_freq_weight * log P_freq. The others keep their order.
-    // Returns true when the model ran (words.front() is then its pick). `profile`, `second_scores`: as in
-    // LayaApplyOptions.
+    // Returns true when the model ran (words.front() is then its pick). `profile`, `second_scores`, `context_read`:
+    // as in LayaApplyOptions.
     bool apply_english(const Config& config, const std::string& context, const std::string& typed,
-                       std::vector<EnglishWord>& words, bool profile = false, const SecondScores& second_scores = {});
+                       std::vector<EnglishWord>& words, bool profile = false, const SecondScores& second_scores = {},
+                       std::string* context_read = nullptr);
 
     // Tools: called with what the model would compare (context, input, candidate texts in
     // order) before it runs; returning false skips the model (the order stays). Not for the IME.
@@ -235,6 +229,35 @@ public:
                                         size_t k, bool chinese_punctuation = false,
                                         std::vector<ProposedWord>* pool = nullptr, int propose = 0);
     bool has_next_words() const;  // the loaded model has the decoder
+
+    // The two below are for the candidate search (engine/src/engine_lattice.cc), which adds the scores up itself: they
+    // only score, nothing is marked or moved.
+    //
+    // The word choice: ln P of each of `texts`. The model is shown the letters typed when `syllables` ("ni:hao") says
+    // how `input` reads, else only the context. Empty: the model is not loaded yet, or there is nothing to
+    // go on. Whether the model may choose words here is the caller's to ask (Engine::stage_active). `context_read` gets the text before the caret it read.
+    std::vector<double> word_scores(const Config& config, const std::string& context, const std::string& input,
+                                    const std::string& syllables, const std::vector<std::string>& texts, bool profile,
+                                    std::string* context_read);
+    // The sentence model: for each path, ln P of the sentences it writes for it and of path.texts, of which those it
+    // cannot write are left out. A path it has not read yet is empty and goes to `work` (compute_continuation), or, not
+    // in the background, is read now.
+    struct SentencePath {
+        std::vector<std::string> syllables;
+        std::string letters;  // typed, the slips put right
+        std::vector<std::string> texts;
+        std::vector<std::uint8_t> tones;  // zhuyin: 1-5 by syllable, 0 none
+    };
+    struct PathSentence {
+        std::string text;
+        double ln_p;
+        bool written;  // by the model itself
+    };
+    std::vector<std::vector<PathSentence>> sentence_scores(const Config& config, const std::string& context,
+                                                           const std::vector<SentencePath>& paths,
+                                                           std::shared_ptr<const ContinuationWork>* work);
+    // The word n-gram of these settings as a full path; empty: none.
+    static std::string ngram_file(const Config& config);
     // Starts loading the model in the background (no-op when already loaded or loading, or when no
     // scenario needs it: laya_needs(config).any()).
     void preload(const Config& config);

@@ -9,7 +9,11 @@
 
 #include <string>
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <zhiyi/system.h>
+#endif
 
 namespace cxxime {
 
@@ -23,6 +27,7 @@ inline std::string ui_table_for_locale(const std::string& locale) {
     return "zh-CN";
 }
 
+#ifdef _WIN32
 // The Windows display language as a locale name ("zh-HK", "en-US"); "en-US" when unknown.
 inline std::string windows_ui_locale() {
     wchar_t name[LOCALE_NAME_MAX_LENGTH] = {};
@@ -34,6 +39,10 @@ inline std::string windows_ui_locale() {
     for (const wchar_t* p = name; *p; ++p) out += static_cast<char>(*p < 0x80 ? *p : '?');
     return out;
 }
+#else
+// macOS: the first of the user's languages.
+inline std::string windows_ui_locale() { return zhiyi::platform::user_interface_language(); }
+#endif
 
 // The table of Config::ui_language for the IME's own words (voice bar, menus): "zh-CN",
 // "zh-TW" or "en-US". "auto" (or anything unknown) follows the Windows display language;

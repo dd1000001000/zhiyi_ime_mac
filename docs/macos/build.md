@@ -81,7 +81,7 @@ mac/release/fetch_inputs.sh          # 全部；--only onnxruntime|llama|glossar
 | 用途 | 内容 | 来源 |
 |---|---|---|
 | 推荐模型、语音输入 | ONNX Runtime 1.24.4，NuGet 包 `Microsoft.ML.OnnxRuntime` | nuget.org |
-| 推荐模型 | `laya.feather.onnx`、`tokenizer.json`、`unified_vocab.json`、`next_rows.json`，以及词 n-gram `zh.ngram`（简体）、`zh-Hant-free.ngram`（繁體） | Hugging Face 和 github.com/dd1000001000/zhiyi_models；也可以单独运行 `python3 scripts/fetch_model.py` |
+| 推荐模型 | `laya.feather.onnx`、`tokenizer.json`、`unified_vocab.json`、`next_rows.json`，以及词 n-gram `zh.ngram`（简体）、`zh-Hant-free.ngram`（繁體）、`zh-yue.ngram`（粤语） | Hugging Face 和 github.com/dd1000001000/zhiyi_models；也可以单独运行 `python3 scripts/fetch_model.py` |
 | 繁體中文数据 | 倉頡五代、倉頡三代、速成、行列 30 四个码表的来源，共 8 个文件 | rime-cangjie、ibus-table-chinese、rime-array |
 | 离线翻译、高级模型 | llama.cpp 标签 `b11480` 的源码 | github.com/ggml-org/llama.cpp |
 | 离线翻译 | `glossary.json` 和中英、英中两个语言包 | github.com/dd1000001000/zhiyi_ime 的 Release `glossary` |
@@ -103,10 +103,11 @@ LAYA_ORT_DIR=<缓存>/onnxruntime \
 ZHIYI_LAYA_MODEL_DIR=<仓库>/models/laya \
 ZHIYI_NGRAM_PATH=<仓库>/models/ngram/zh.ngram \
 ZHIYI_NGRAM_HANT_PATH=<仓库>/models/ngram/zh-Hant-free.ngram \
+ZHIYI_NGRAM_YUE_PATH=<仓库>/models/ngram/zh-yue.ngram \
 mac/package/build_app.sh
 ```
 
-两个 n-gram 变量都可以不给，不给时那种语言不用 n-gram。
+开发版的三个 n-gram 变量都可以不给，不给时那种语言不用 n-gram；没有粤语的那一份时，粤拼用原来的候选顺序，也不纠正打错的键。发布版缺粤语的那一份就不出包。
 
 语音输入：加 `ZHIYI_VOICE=1`。它需要 `LAYA_ORT_DIR`，不需要推荐模型。
 

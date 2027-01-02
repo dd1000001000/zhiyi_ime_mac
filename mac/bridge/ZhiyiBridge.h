@@ -102,7 +102,7 @@ typedef NS_OPTIONS(uint64_t, ZYBClientCapabilities) {
     // The shell fetches the page again when `candidatesDidChange` fires. Needs the service
     // to run with `backgroundRefresh`; without it the bit is dropped.
     ZYBClientCapabilityCandidateRefresh = 1ULL << 2,
-    // Voice input: the shell takes its text (-takeVoiceStatus). Dropped unless the service has
+    // Voice input: the shell takes its text (-takeVoiceStatusWithTextInBox:). Dropped unless the service has
     // voice input (ZYBServiceConfiguration.voiceDevices, a build with ZHIYI_VOICE).
     ZYBClientCapabilityVoiceInput = 1ULL << 3,
     // The shell reads the voice key itself (ZYBVoiceKeys); without it the engine would. Dropped
@@ -134,6 +134,19 @@ typedef NS_OPTIONS(uint64_t, ZYBClientCapabilities) {
     // 改错: the shell reads the text (-beginCorrection...), asks with -correctionKey: and writes the
     // edits, also when `correctionApplyRequested` is called.
     ZYBClientCapabilityCorrection = 1ULL << 12,
+    // Issue #103, only one word of a sentence is changed: Up on the first candidate marks a word. The
+    // shell takes ZYBKeyResult.sentence, draws `mixedView` for ordinary typing too and sends the key
+    // up of Up (the engine tells a held key by it).
+    ZYBClientCapabilityWordEditing = 1ULL << 13,
+    // Issue #115: the shell puts in ZYBStatusResult.committed. Without it the letters typed before
+    // another method is chosen go on in the new one, as far as the engine can keep them.
+    ZYBClientCapabilityMethodCommit = 1ULL << 14,
+    // Issue #124: a recording's text of up to 8000 bytes of UTF-8 (cxxime::kMaxVoiceTextBytes) and not 2047. The
+    // bridge sets it itself with voice input: ZYBVoiceStatus.text always is the whole text, so the shell need not.
+    ZYBClientCapabilityLongVoiceText = 1ULL << 15,
+    // Issue #150: the key of 混输 is read outside the engine. The bridge sets it itself and reads the key in
+    // -processKeyCode:, so the shell need not; it only says there whether the system repeats the key.
+    ZYBClientCapabilityMixedShortcut = 1ULL << 18,
 };
 
 // Issue #69: cxxime::ExpandedPanelAction, what the panel's button or the wheel on it asks.
@@ -268,6 +281,8 @@ typedef NS_ENUM(uint32_t, ZYBLanguage) {
     ZYBLanguageEnglish = 1,
     ZYBLanguageTraditional = 2,
     ZYBLanguageMixedTyping = 3,  // 混输
+    // Issue #150, as the key of 混输: into it, and from it back to the language typed with before.
+    ZYBLanguageToggleMixed = 4,
     // The next ticked language, as a tapped Shift.
     ZYBLanguageNext = 0xFF,
 };
@@ -300,11 +315,12 @@ typedef NS_ENUM(uint32_t, ZYBVoiceState) {
 // Values (immutable snapshots; safe to keep and to hand to any thread)
 // ---------------------------------------------------------------------------------------------
 
-// What -takeVoiceStatus found.
+// What -takeVoiceStatusWithTextInBox: found.
 NS_SWIFT_SENDABLE
 @interface ZYBVoiceStatus : NSObject
 @property (nonatomic, readonly) ZYBVoiceState state;
-// The recognized text, @"" unless the state is one of the two "done" ones. Given once.
+// The recognized text, all of it (at most 8000 bytes of UTF-8), given once with one of the two "done" states. With textInBox YES also the
+// whole text so far while listening or recognizing: not final, it may become shorter or @"". Else @"".
 @property (nonatomic, copy, readonly) NSString *text;
 - (instancetype)init NS_UNAVAILABLE;
 @end
@@ -392,9 +408,11 @@ NS_SWIFT_SENDABLE
 @property (nonatomic, readonly) NSUInteger focusedEnd;
 // Aux codes: units at the end of `text` that are the lead key and letters; 0 when there are none.
 @property (nonatomic, readonly) NSUInteger auxSuffix;
-// Issue #64: the keys the highlighted candidate reads as other letters (a typo it corrects),
-// drawn faded; equal: none. When set, convertedPrefix <= correctedStart < correctedEnd <=
-// text.length - auxSuffix (a range that is not is dropped by the decoding).
+// Issue #64: the keys the highlighted candidate reads as other letters (the typos it corrects), drawn
+// faded: NSRanges in order, at most 8, each between convertedPrefix and text.length - auxSuffix and
+// not empty (one that is not is dropped by the decoding).
+@property (nonatomic, copy, readonly) NSArray<NSValue *> *correctedRanges;
+// The first of them; equal: none.
 @property (nonatomic, readonly) NSUInteger correctedStart;
 @property (nonatomic, readonly) NSUInteger correctedEnd;
 - (instancetype)init NS_UNAVAILABLE;
@@ -455,8 +473,9 @@ typedef NS_ENUM(NSInteger, ZYBMixedHint) {
 };
 typedef NS_ENUM(NSInteger, ZYBMixedNotice) {
     ZYBMixedNoticeNone = 0,
-    ZYBMixedNoticeLoading = 1,  // the model is being loaded
+    ZYBMixedNoticeLoading = 1,  // the answer of the model is waited for
     ZYBMixedNoticeNotUsed = 2,  // the model's answer was not used
+    ZYBMixedNoticeStarting = 3,  // the user's own model did not finish starting in time
 };
 
 // 混输: what the candidate window shows of the line being typed, beside the page (the words of a
@@ -480,6 +499,9 @@ NS_SWIFT_SENDABLE
 @property (nonatomic, copy, readonly) NSArray<NSValue *> *changed;
 @property (nonatomic, readonly) ZYBMixedHint hint;
 @property (nonatomic, readonly) ZYBMixedNotice notice;
+// The user's own model (a plugin) does not work, "⚠ name：why"; @"" when it does. Shown in the
+// notice's place unless `notice` is Loading, and also with ZYBMixedNoticeNone.
+@property (nonatomic, copy, readonly) NSString *trouble;
 - (instancetype)init NS_UNAVAILABLE;
 @end
 
@@ -518,13 +540,18 @@ NS_SWIFT_SENDABLE
 // PR #88: nothing to offer but the text typed (only for a session with
 // ZYBClientCapabilityCompositionOnly): no candidate window while the marked text shows it.
 @property (nonatomic, readonly) BOOL compositionOnly;
+// Issue #103: the preedit is a sentence whose words are being edited (only for a session with
+// ZYBClientCapabilityWordEditing): the marked text shows it as it is, never the highlighted
+// candidate in its place, with the focused part as the marked word. In Zhuyin also without a
+// marked word, once a word was chosen or a list is open.
+@property (nonatomic, readonly) BOOL sentence;
 // The page; empty items when neither composing nor predicting.
 @property (nonatomic, readonly) ZYBCandidatePage *page;
 // Send it back with a click on a candidate of this page (selectCandidateAtIndex:revision:).
 @property (nonatomic, readonly) uint64_t candidateRevision;
 @property (nonatomic, readonly) ZYBImeStatus *imeStatus;
 // Voice input of the session after this key (always idle without voice input): while it is not,
-// the shell asks with -takeVoiceStatus every 100 ms until it is idle or done.
+// the shell asks with -takeVoiceStatusWithTextInBox: every 100 ms until it is idle or done.
 @property (nonatomic, readonly) ZYBVoiceState voiceState;
 // Issue #63: where the caret goes after `commitText` is inserted, in UTF-16 units: -1 between a
 // pair of symbols just committed; 1 over a closing symbol right after the caret (with an empty
@@ -535,7 +562,8 @@ NS_SWIFT_SENDABLE
 // session (style.expand_on_down off, the vertical layout, no ZYBClientCapabilityExpandedPanel)
 // or nothing is composed. Every answer carries it, for the window to draw with the page.
 @property (nonatomic, readonly, nullable) ZYBExpandedPanel *expandedPanel;
-// The open line of 混输 after this request; nil when none is open. Every answer carries it.
+// The open line of 混输, or the sentence whose words are being edited (issue #103), after this
+// request; nil when none is open. Every answer carries it.
 @property (nonatomic, readonly, nullable) ZYBMixedView *mixedView;
 - (instancetype)init NS_UNAVAILABLE;
 @end
@@ -545,6 +573,11 @@ NS_SWIFT_SENDABLE
 @interface ZYBStatusResult : NSObject
 @property (nonatomic, readonly) ZYBStatus status;
 @property (nonatomic, readonly) ZYBImeStatus *imeStatus;  // meaningful when status is OK
+// Issue #115: what was being typed, put in because another method was chosen (-switchInputMode:,
+// -setPinyinStyle:, -setTraditionalMethod:, -setTraditionalTable:): apply it as a key's answer (its
+// commitText is not empty). nil when nothing goes in, and always without
+// ZYBClientCapabilityMethodCommit. A menu choice may take two of these calls: look at both answers.
+@property (nonatomic, readonly, nullable) ZYBKeyResult *committed;
 - (instancetype)init NS_UNAVAILABLE;
 @end
 
@@ -591,7 +624,7 @@ NS_SWIFT_SENDABLE
 - (instancetype)init NS_UNAVAILABLE;
 @end
 
-// CorrectionRun::Kind (server/src/correction_layout.h).
+// cxxime::CorrectionRun::Kind (ui/include/cxxime/popups/correction_layout.h).
 typedef NS_ENUM(NSInteger, ZYBCorrectionRunKind) {
     ZYBCorrectionRunPlain = 0,
     ZYBCorrectionRunGrey = 1,       // not looked at yet
@@ -608,7 +641,7 @@ NS_SWIFT_SENDABLE
 - (instancetype)init NS_UNAVAILABLE;
 @end
 
-// CorrectionView::Notice.
+// CorrectionState::Notice.
 typedef NS_ENUM(NSInteger, ZYBCorrectionNotice) {
     ZYBCorrectionNoticeNone = 0,
     ZYBCorrectionNoticeWorking = 1,
@@ -621,10 +654,11 @@ typedef NS_ENUM(NSInteger, ZYBCorrectionNotice) {
     ZYBCorrectionNoticeBusy = 8,          // something is typed or recorded
     ZYBCorrectionNoticeNoModel = 9,
     ZYBCorrectionNoticeUnavailable = 10,
-    ZYBCorrectionNoticeFailed = 11,
-    ZYBCorrectionNoticeSomeFailed = 12,
-    ZYBCorrectionNoticeLost = 13,         // the text has changed
-    ZYBCorrectionNoticeNotWritten = 14,   // the application refused the edits
+    ZYBCorrectionNoticeStarting = 11,     // the user's own model did not finish starting in time
+    ZYBCorrectionNoticeFailed = 12,
+    ZYBCorrectionNoticeSomeFailed = 13,
+    ZYBCorrectionNoticeLost = 14,         // the text has changed
+    ZYBCorrectionNoticeNotWritten = 15,   // the application refused the edits
 };
 
 // The words of the window in the interface language (data/ui.<language>.json, correct.*).
@@ -711,6 +745,13 @@ NS_SWIFT_UI_ACTOR
 // YES after `-end` or after the service stopped.
 @property (nonatomic, readonly) BOOL isEnded;
 
+// Issue #134 (input_methods.memory_scope "app"): the application whose input box the session serves, by its
+// bundle identifier, when -[ZYBService createSession...] was not told it or the session goes to another
+// one. nil or empty: not known, the session then uses the common state. Only a SHA-256 of it is kept and
+// written (app_languages.json). With the setting off it changes nothing.
+- (void)setApplicationIdentifier:(nullable NSString *)applicationIdentifier
+    NS_SWIFT_NAME(setApplicationIdentifier(_:));
+
 // (ZYBClientCapabilityCandidateRefresh, NextWords): the engine has a better page for the
 // session now (the long-pinyin sentence, next words). Called on the main queue, never from inside
 // a call of this class; the shell answers with `-refreshCandidates`. nil: no client shows the
@@ -724,8 +765,8 @@ NS_SWIFT_UI_ACTOR
 // preedit and the page of the new dictionaries (its words may differ; the highlight stays at its
 // index). Only a composition that cannot be read again is dropped, and then the answer is
 // ZYBStatusProcessFailed (nothing to show), which is the shell's cue to remove its marked text:
-// English words and an inline-ASCII run, one whose letters would mean something else now
-// (another pinyin or shuangpin scheme, another input mode, the Wubi dictionary gone). A page that
+// one whose letters would mean something else now (another pinyin or shuangpin scheme, another
+// input mode, the Wubi dictionary gone), an English word once word completion is off. A page that
 // cannot be reached again within the query deadline leaves the composition on the last page that
 // could, with its first candidate highlighted. Keys typed in the milliseconds of the reload
 // itself, before this arrives, are answered by the new engine and continue the composition.
@@ -753,6 +794,21 @@ NS_SWIFT_UI_ACTOR
 // Order inside (see mac/core): visible count, SessionManager::process_key, handled decision,
 // decoding, eaten decision. Caps Lock (VK_CAPITAL): down is sent to the engine and eaten; up is
 // not sent and eaten.
+// `isRepeat`: NSEvent.isARepeat of a key down, always NO for a key up: the key of 混输 (issue #150,
+// shortcuts.mixed.keys) switches once however long it is held. The other forms below say NO. The answer to
+// that key is a whole one (commit, preedit, status); while 混输 cannot be used the application gets the key.
+- (ZYBKeyResult *)processKeyCode:(uint32_t)keyCode
+                       modifiers:(ZYBKeyModifiers)modifiers
+                         isKeyUp:(BOOL)isKeyUp
+                        isRepeat:(BOOL)isRepeat
+          candidateWindowVisible:(BOOL)candidateWindowVisible
+           visibleCandidateCount:(uint32_t)visibleCandidateCount
+                    wasComposing:(BOOL)wasComposing
+                       caretText:(ZYBCaretText)caretText
+          expandedPanelSupported:(BOOL)expandedPanelSupported
+                typedMayBeLogged:(BOOL)typedMayBeLogged
+    NS_SWIFT_NAME(processKey(code:modifiers:isKeyUp:isRepeat:candidateWindowVisible:visibleCandidateCount:wasComposing:caretText:expandedPanelSupported:typedMayBeLogged:));
+// The same with isRepeat NO.
 - (ZYBKeyResult *)processKeyCode:(uint32_t)keyCode
                        modifiers:(ZYBKeyModifiers)modifiers
                          isKeyUp:(BOOL)isKeyUp
@@ -817,7 +873,9 @@ NS_SWIFT_UI_ACTOR
 // as after a key.
 - (ZYBKeyResult *)refreshCandidates;
 
-// ---- Switch states (shared by every session; these are what the menu and the indicator use) ----
+// ---- Switch states (these are what the menu and the indicator use) ----
+// Shared by every session, or by those of one application (issue #134, -setApplicationIdentifier:). A
+// switch made while the box is private (-setPrivateInput:) counts in that box only and is not remembered.
 
 // An open composition is committed as typed (the result carries it), as a switch key does.
 - (ZYBKeyResult *)setChineseMode:(BOOL)chinese NS_SWIFT_NAME(setChineseMode(_:));
@@ -847,6 +905,10 @@ NS_SWIFT_UI_ACTOR
 - (ZYBStatusResult *)setTraditionalTable:(NSUInteger)table NS_SWIFT_NAME(setTraditionalTable(_:));
 // The Caps Lock state the system reports, when it changed without a key (SYNC_CAPS_LOCK).
 - (ZYBStatusResult *)syncCapsLock:(BOOL)on NS_SWIFT_NAME(syncCapsLock(_:));
+// Issue #98: a shortcut the shell ran itself, whose key the engine does not see: the Shift or Control
+// held with it is then no tapped one (shortcuts.select_second_third, the Chinese / English switch).
+// -toggleFullShape, -togglePunctuation, -beginCorrection... and the voice key codes say it themselves.
+- (void)noteShortcut;
 
 // ---- Context and privacy ----
 
@@ -875,6 +937,7 @@ NS_SWIFT_UI_ACTOR
 // reported. NO: another input box that is not private and cannot be read (setContext does that
 // too). The shell keeps the keys of a secure input field away from the engine as before
 // (mac/ime/README.md, "Secure input").
+// Say it before any key, menu choice or switch in the box: they are remembered for the application otherwise.
 - (BOOL)setPrivateInput:(BOOL)isPrivate NS_SWIFT_NAME(setPrivateInput(_:));
 // Whether a model plugin may be given anything of this session (word choice, composition, next
 // words, translation, voice). NO until the shell says YES; the shell says NO for a terminal. Say it
@@ -887,7 +950,10 @@ NS_SWIFT_UI_ACTOR
 // Where the session's recording is, and when done its text, once (the pipe's VOICE_STATUS). Call
 // it on the main thread every 100 ms from the key that started recording until the answer is idle
 // or done; a result not taken within 5 s is dropped.
-- (ZYBVoiceStatus *)takeVoiceStatus;
+// `textInBox` (voice.text_in_box, issue #117): the shell shows the text while speaking in the input
+// box: the answer has it, and the voice bar does not show it. It may change with every call; NO gives
+// the text back to the bar.
+- (ZYBVoiceStatus *)takeVoiceStatusWithTextInBox:(BOOL)textInBox NS_SWIFT_NAME(takeVoiceStatus(textInBox:));
 // Drops the session's recording or its untaken text: the shell gave up outside a key (secure input,
 // a click, a mode chosen in the menu). -focusOut and -end do it too.
 - (void)cancelVoice;
@@ -967,6 +1033,10 @@ NS_SWIFT_UI_ACTOR
 @interface ZYBVoiceKeys : NSObject
 - (instancetype)initWithService:(ZYBService *)service NS_DESIGNATED_INITIALIZER;
 - (instancetype)init NS_UNAVAILABLE;
+// Issue #98: Chinese is composed (not a line of 混输), there are candidates and nothing is recorded. A
+// Shift or Control that picks the second or third candidate (shortcuts.select_second_third) is then no
+// voice key, neither tapped nor held. Set it before every call below but -focusLost. NO at first.
+@property (nonatomic) BOOL candidatesToPick;
 // A key that is no modifier went down. YES: it is the voice shortcut: consume it, and do not give
 // it to the engine.
 - (BOOL)keyDown:(uint32_t)keyCode
@@ -1138,6 +1208,11 @@ NS_SWIFT_UI_ACTOR
 // (see ZYBClientCapabilities) are dropped.
 - (nullable ZYBSession *)createSessionWithCapabilities:(ZYBClientCapabilities)capabilities
     NS_SWIFT_NAME(createSession(capabilities:));
+// The same for an application whose bundle identifier is known: with input_methods.memory_scope "app" the
+// session starts with that application's own language and method (-[ZYBSession setApplicationIdentifier:]).
+- (nullable ZYBSession *)createSessionWithCapabilities:(ZYBClientCapabilities)capabilities
+                                 applicationIdentifier:(nullable NSString *)applicationIdentifier
+    NS_SWIFT_NAME(createSession(capabilities:applicationIdentifier:));
 
 // ---- Settings ----
 

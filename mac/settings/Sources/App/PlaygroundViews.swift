@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
-// The parts of the Playground page's MCP card (settings/web/playground/mcp.js): how to connect, the
+// The parts of the Advanced page's MCP card (settings/web/playground/mcp.js): how to connect, the
 // two tabs, a switch per method, and the changes AI made (read only).
 
 import AppKit

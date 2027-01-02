@@ -14,6 +14,7 @@ private final class FakeVoice: HeadlessVoice {
     func engineStarted() { ZYTVoiceWorld.installModels() }
     func command(_ name: String) -> Bool { ZYTVoiceWorld.command(name) }
     func report() -> [String: Any] { ZYTVoiceWorld.report() }
+    func engineWillStop() { ZYTVoiceWorld.waitForAnswers() }
 }
 
 let arguments = Array(CommandLine.arguments.dropFirst())

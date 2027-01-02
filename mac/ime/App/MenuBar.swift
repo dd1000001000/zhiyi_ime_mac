@@ -225,15 +225,19 @@ final class MenuBarScreenObserver {
     }
 }
 
-/// The shared switch states through a session of the button's own (the states are the same for
-/// every session), and the engine's words for them.
+/// The switch states through a session of the button's own (they are the same for every session), and
+/// the engine's words for them. With an input state for each application (issue #134) they are asked of
+/// `focused`, the session of the input box that has the focus; without one, of the button's own.
 @MainActor
 final class BridgeMenuBarEngine: MenuBarEngine {
     private let host: ServiceHost
-    private var session: BridgeBackedSession?
+    private let focused: @MainActor () -> BridgeBackedSession?
+    private var own: BridgeBackedSession?
+    private var session: BridgeBackedSession? { focused() ?? own }
 
-    init(host: ServiceHost) {
+    init(host: ServiceHost, focused: @escaping @MainActor () -> BridgeBackedSession? = { nil }) {
         self.host = host
+        self.focused = focused
     }
 
     var uiLanguageIsChinese: Bool { host.uiLanguageIsChinese }
@@ -253,16 +257,21 @@ final class BridgeMenuBarEngine: MenuBarEngine {
     }
 
     func end() {
-        session?.end()
-        session = nil
+        own?.end()
+        own = nil
     }
 
     private func ask(_ call: (BridgeBackedSession) -> StatusOutput) -> ImeStatus? {
+        // A focused session that is gone is made again by its adapter, at the next key.
+        if let focused = focused() {
+            let answer = call(focused)
+            if answer.status == .ok { return answer.imeStatus }
+        }
         // Twice: a session of an engine that is gone (a data folder move) is made again.
         for _ in 0..<2 {
-            if session == nil { session = host.makeStatusSession() }
-            guard let session else { return nil }
-            let answer = call(session)
+            if own == nil { own = host.makeStatusSession() }
+            guard let own else { return nil }
+            let answer = call(own)
             if answer.status == .ok { return answer.imeStatus }
             end()
         }

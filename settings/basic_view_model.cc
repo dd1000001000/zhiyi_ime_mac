@@ -12,6 +12,8 @@
 #define VK_SNAPSHOT 0x2C
 #endif
 
+#include <cxxime/input_methods.h>
+
 namespace cxxime {
 namespace settings {
 namespace basic {
@@ -20,6 +22,7 @@ namespace {
 // The page keys in the Win32 combo's order; "" is none (editor_general_panel.cc kPageUpKeys).
 constexpr const char* kPageUpValues[] = {"", "-", ",", "["};
 constexpr const char* kPageDownValues[] = {"", "=", ".", "]"};
+constexpr const char* kSelectKeys[] = {"", "semicolon_quote", "shift", "ctrl"};
 constexpr std::uint16_t kFuzzyMask = (1u << kFuzzyGroupCount) - 1;
 
 template <std::size_t N>
@@ -44,6 +47,10 @@ auto bool_member(ConfigT& config, const std::string& path) -> decltype(&config.a
     if (path == "privacy.experience_program") return &config.experience_program;
     if (path == "profile.enabled") return &config.profile.enabled;
     if (path == "update.notify") return &config.update_notify;
+    if (path == "voice.text_in_box") return &config.voice_text_in_box;
+    if (path == "voice.own_voice") return &config.voice_own_voice;
+    if (path == "style.language_notice") return &config.language_notice;
+    if (path == "plugins.in_private_boxes") return &config.plugins.in_private_boxes;
     return nullptr;
 }
 
@@ -114,9 +121,10 @@ const std::vector<std::string>& paths() {
     static const std::vector<std::string> list = {
         "voice.key_mode",          "shortcuts.page_up",          "shortcuts.page_down",
         "advanced.u_mode",         "advanced.v_mode",            "privacy.experience_program",
-        "privacy.collect_input",   "update.notify",              "punctuation.auto_pair",
+        "privacy.collect_input",   "update.notify",              "punctuation.auto_pair", "style.language_notice",
         "engine.fuzzy_presets",    "ascii_composer.shift_action", "ascii_composer.caps_action",
-        "profile.enabled",         "diagnostics.trace_mode",
+        "profile.enabled",         "diagnostics.trace_mode",     "shortcuts.select_second_third",
+        "voice.text_in_box",       "voice.own_voice",            "plugins.in_private_boxes",
     };
     return list;
 }
@@ -133,6 +141,7 @@ nlohmann::json value(const Config& config, const std::string& path) {
     if (path == "voice.key_mode") return config.voice_key_mode == "hold" ? "hold" : "tap";
     if (path == "shortcuts.page_up") return page_key_value(config.page_up_key, kPageUpValues);
     if (path == "shortcuts.page_down") return page_key_value(config.page_down_key, kPageDownValues);
+    if (path == "shortcuts.select_second_third") return config.select_second_third;
     if (path == "ascii_composer.shift_action") return tap_action(config);
     if (path == "ascii_composer.caps_action") return caps_action(config);
     // Shown off while the program is off (the Win32 page: experience_program && collect_input).
@@ -183,6 +192,9 @@ general::SetError set(Config& config, const std::string& path, const nlohmann::j
         const bool up = path == "shortcuts.page_up";
         if (!(up ? one_of(kPageUpValues, text) : one_of(kPageDownValues, text))) return general::SetError::kBadValue;
         (up ? config.page_up_key : config.page_down_key) = text.empty() ? 0 : text[0];
+    } else if (path == "shortcuts.select_second_third") {
+        if (!one_of(kSelectKeys, text)) return general::SetError::kBadValue;
+        config.select_second_third = text;
     } else if (path == "ascii_composer.shift_action") {
         // "custom" is not chosen here: the page shows it, the file keeps it.
         if (!one_of(kTapActions, text)) return general::SetError::kBadValue;
@@ -203,9 +215,9 @@ namespace {
 
 constexpr const char* kSlotPaths[kSlotCount] = {"shortcuts.ascii_toggle", "shortcuts.english_style",
                                                  "shortcuts.punct_toggle", "shortcuts.shape_toggle",
-                                                 "shortcuts.voice_input", "shortcuts.correct"};
+                                                 "shortcuts.voice_input", "shortcuts.correct", "shortcuts.mixed"};
 constexpr const char* kSlotLabels[kSlotCount] = {"keys.switch", "keys.style", "keys.punct", "keys.shape",
-                                                  "keys.voice", "keys.correct"};
+                                                  "keys.voice", "keys.correct", "playground.uni.mixed_key"};
 
 const char* family_name(std::uint32_t vk) {
     switch (tap_family(vk)) {
@@ -216,20 +228,45 @@ const char* family_name(std::uint32_t vk) {
     }
 }
 
-// 改错 or 高级模型 switched off: its key, even the default one, is in nobody's way (switched on, it gives way to the others').
-bool resting(const Config& config, int slot) { return slot == kCorrectSlot && !(config.uni.enable && config.uni.correct.enable); }
+// Dormant shortcuts do not reserve keys. Enabling a function gives priority to existing bindings.
+bool resting(const Config& config, int slot) {
+    if (slot == kCorrectSlot) return !(config.uni.enable && config.uni.correct.enable);
+    if (slot == kMixedSlot) return !(config.uni.enable && mixed_wanted(config));
+    return false;
+}
+
+// Runtime reserves an existing correction key even if correction is off. Mixed must never
+// appear to accept a key that would leave the user without a way back.
+bool reserves_key(const Config& config, int slot, int other) {
+    return other != slot && (slot == kMixedSlot || !resting(config, other));
+}
+
+bool requires_combo(int slot, const KeyChoice& choice) {
+    return (slot == kMixedSlot && choice.kind != KeyChoice::Kind::kCombo) ||
+           (slot == kCorrectSlot && choice.kind == KeyChoice::Kind::kTap);
+}
 
 // The rule of Capture: another box with the same key keeps it from this one.
 Capture checked(const Config& config, int slot, const KeyChoice& choice) {
     Capture result;
-    if (slot == kCorrectSlot && choice.kind == KeyChoice::Kind::kTap) {
+    if (requires_combo(slot, choice)) {
         result.outcome = Outcome::kReject;
-        result.message = "keys.need_combo";
+        result.message = choice.kind == KeyChoice::Kind::kNone ? "keys.mixed_required" : "keys.need_combo";
+        return result;
+    }
+    if (slot == kMixedSlot && is_reserved_mixed_shortcut(choice.combo)) {
+        result.outcome = Outcome::kReject;
+        result.message = "keys.mixed_reserved";
+        return result;
+    }
+    if (choice.kind == KeyChoice::Kind::kCombo && choice.combo == config.activate_ime_shortcut) {
+        result.outcome = Outcome::kReject;
+        result.message = "keys.conflict";
         return result;
     }
     if (choice.kind != KeyChoice::Kind::kNone) {
         for (int other = 0; other < kSlotCount; ++other) {
-            if (other != slot && !resting(config, other) && same_choice(choice, choice_of(config, other))) {
+            if (reserves_key(config, slot, other) && same_choice(choice, choice_of(config, other))) {
                 result.outcome = Outcome::kTaken;
                 result.other = other;
                 return result;
@@ -354,6 +391,12 @@ nlohmann::json value(const Config& config, const std::string& path) {
 
 void set_choice(Config& config, int slot, const KeyChoice& choice) {
     if (slot < 0 || slot >= kSlotCount) return;
+    // Only the dedicated combination changes. Do not round-trip unrelated hand-edited taps
+    // through boxes (e.g. a tapped Shift and a combination may both switch languages).
+    if (slot == kMixedSlot) {
+        config.mixed_shortcut = choice.kind == KeyChoice::Kind::kCombo ? choice.combo : KeyboardShortcut{};
+        return;
+    }
     KeyChoice choices[kSwitchKeyCount];
     for (int i = 0; i < kSwitchKeyCount; ++i) choices[i] = i == slot ? choice : switch_key_choice(config, i);
     apply_switch_key_choices(config, choices);
@@ -367,28 +410,44 @@ void restore_defaults(Config& config) {
     apply_switch_key_choices(config, choices);
 }
 
-std::vector<int> restore_defaults(Config& config, const std::vector<int>& slots) {
+std::vector<int> restore_defaults(Config& config, const std::vector<int>& slots, KeysProblem* blocked) {
+    if (blocked) *blocked = {};
     Config defaults = config;
     reset_switch_keys(defaults);
     const auto restored = [&](int slot) { return std::find(slots.begin(), slots.end(), slot) != slots.end(); };
     KeyChoice choices[kSwitchKeyCount];
     for (int i = 0; i < kSwitchKeyCount; ++i) choices[i] = switch_key_choice(restored(i) ? defaults : config, i);
+    if (restored(kMixedSlot) && choices[kMixedSlot].combo == config.activate_ime_shortcut) {
+        if (blocked) *blocked = {KeysProblem::Kind::kTaken, kMixedSlot};
+        return {};
+    }
     std::vector<int> cleared;
     for (int other = 0; other < kSwitchKeyCount; ++other) {
-        if (restored(other) || resting(config, other) || choices[other].kind == KeyChoice::Kind::kNone) continue;
+        if (restored(other) || choices[other].kind == KeyChoice::Kind::kNone) continue;
         for (int slot = 0; slot < kSwitchKeyCount; ++slot) {
-            if (restored(slot) && same_choice(choices[other], choices[slot])) {
+            if (restored(slot) && reserves_key(config, slot, other) && same_choice(choices[other], choices[slot])) {
+                if (slot == kMixedSlot || other == kMixedSlot) {
+                    if (blocked) *blocked = {KeysProblem::Kind::kTaken, slot, other};
+                    return {};  // atomic, including any other conflicts found so far
+                }
                 choices[other] = KeyChoice::none();
                 cleared.push_back(other);
                 break;
             }
         }
     }
-    apply_switch_key_choices(config, choices);
+    if (slots.size() == 1 && slots.front() == kMixedSlot) {
+        set_choice(config, kMixedSlot, choices[kMixedSlot]);
+    } else {
+        apply_switch_key_choices(config, choices);
+    }
     return cleared;
 }
 
-const char* slot_page(int slot) { return slot == kVoiceSlot ? "voice" : slot == kCorrectSlot ? "playground" : "keys"; }
+const char* slot_page(int slot) {
+    if (slot == kVoiceSlot) return "voice";
+    return slot == kCorrectSlot || slot == kMixedSlot ? "playground" : "keys";
+}
 
 Capture press(const Config& config, int slot, std::uint32_t vk, std::uint32_t modifiers) {
     if (is_modifier_vk(vk)) return {};
@@ -426,8 +485,11 @@ KeysProblem set_choices(Config& config, const std::map<int, KeyChoice>& asked) {
         choices[slot] = found != asked.end() ? found->second : switch_key_choice(config, slot);
     }
     for (const auto& [slot, choice] : asked) {
+        if (requires_combo(slot, choice) || (slot == kMixedSlot && is_reserved_mixed_shortcut(choice.combo))) {
+            return {Kind::kNotAKey, slot};
+        }
         for (int other = 0; other < kSwitchKeyCount; ++other) {
-            if (other != slot && !resting(config, other) && choice.kind != KeyChoice::Kind::kNone && same_choice(choice, choices[other])) {
+            if (reserves_key(config, slot, other) && choice.kind != KeyChoice::Kind::kNone && same_choice(choice, choices[other])) {
                 return {Kind::kTaken, slot, other};
             }
         }
@@ -438,7 +500,11 @@ KeysProblem set_choices(Config& config, const std::map<int, KeyChoice>& asked) {
         if (!is_valid_input_mode_shortcut(choice.combo)) return {Kind::kNotAKey, slot};
         if (choice.combo == config.activate_ime_shortcut) return {Kind::kTaken, slot};
     }
-    apply_switch_key_choices(config, choices);
+    if (asked.size() == 1 && asked.count(kMixedSlot)) {
+        set_choice(config, kMixedSlot, choices[kMixedSlot]);
+    } else {
+        apply_switch_key_choices(config, choices);
+    }
     return {};
 }
 

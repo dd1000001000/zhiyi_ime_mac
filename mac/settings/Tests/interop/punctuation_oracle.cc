@@ -30,6 +30,7 @@
 #include <cxxime/input_methods.h>
 #include <cxxime/problem_log.h>
 #include <cxxime/punctuation.h>
+#include <cxxime/uni_model.h>
 
 #include "config_store.h"
 
@@ -37,6 +38,8 @@
 namespace cxxime {
 void log_problem(const char*, const std::string&) {}
 std::string windows_error_text(unsigned long code) { return std::to_string(code); }
+// The store asks whether 改错 has a model, for its key alone (1.9.5): nothing of the punctuation.
+bool uni::correct_ready(const Config&) { return true; }
 }  // namespace cxxime
 
 namespace {

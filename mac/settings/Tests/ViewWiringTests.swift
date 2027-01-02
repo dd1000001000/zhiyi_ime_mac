@@ -147,7 +147,7 @@ func scanControls(_ source: String) -> [ScannedControl] {
             let args = reader.text((open + 1)..<(end - 1))
             let title = firstMatch(#"^\s*(?:title:\s*)?text\.tr\("([^"]+)"\)"#, in: args)?[1]
                 ?? args.prefix { $0 != "(" && $0 != "," }.trimmingCharacters(in: .whitespacesAndNewlines)
-            let bindings = allMatches(#"(?:bool|choice|inputStyle|fuzzyRegion|int|member|fontSize|settingsTheme|role|feature|trace)Binding\("([^"]+)""#, in: args)
+            let bindings = allMatches(#"(?:bool|choice|inputStyle|fuzzyRegion|int|member|fontSize|settingsTheme|role|feature|translatorOnly|trace)Binding\("([^"]+)""#, in: args)
             let after = reader.modifiers(after: end)
             controls.append(ScannedControl(title: title, key: bindings.count == 1 ? bindings[0][1] : nil, bindingText: args,
                                            disabled: after.modifiers.filter { $0.name == "disabled" }.map(\.args)))
@@ -201,6 +201,8 @@ func pageBodies() -> [String: String] {
 /// none of their controls.
 let pageSections: [String: [(file: String, name: String)]] = [
     "LearningPage": [("LearningViews.swift", "TranslatorModelRows")],
+    // Windows 1.9.5, issue #118.
+    "VoicePage": [("OwnVoiceViews.swift", "OwnVoiceSection")],
 ]
 
 /// The struct `name` of App/`file`, up to the next struct.
@@ -243,29 +245,35 @@ func registerViewWiringTests() {
                         // Windows 1.9.1 (issue #95): three switches and where the pick goes.
                         "general.laya_rank": "laya.rank", "general.promote_position": "laya.promote_position",
                         "general.laya_compose": "laya.compose", "general.exact_pinyin": "laya.exact_pinyin_first",
-                        "general.next_words": "laya.next_words"],
+                        "general.next_words": "laya.next_words",
+                        // Windows 1.9.5.
+                        "general.language_notice": "style.language_notice", "general.private_plugins": "plugins.in_private_boxes"],
         "SkinPage": ["general.font_size": "style.font_point", "general.layout": "style.layout",
                      "skin.pinyin_in_box": "style.pinyin_in_candidates", "skin.expand_on_down": "style.expand_on_down",
                      "mac.general.page_size": "engine.page_size"],
         // The voice key and how it is pressed moved to the Voice input page (Windows 1.8.2).
-        "KeysPage": ["keys.page_up": "shortcuts.page_up", "keys.page_down": "shortcuts.page_down"],
+        "KeysPage": ["keys.page_up": "shortcuts.page_up", "keys.page_down": "shortcuts.page_down",
+                     "keys.select": "shortcuts.select_second_third"],
         "VoicePage": ["voice.enable": "voice.enable", "keys.voice": "voice.key_mode", "voice.language": "voice.language",
-                      "voice.itn": "voice.itn"],
+                      "voice.itn": "voice.itn", "voice.text_in_box": "voice.text_in_box", "voice.own": "voice.own_voice"],
         "DictionaryPage": ["dictionary.learning": "engine.candidate_learning"],
         "WordListsPage": [:],
         "PhrasesPage": ["phrases.enable": "phrases.enable", "phrases.builtin_date": "phrases.builtin_date",
                         "phrases.builtin_time": "phrases.builtin_time", "phrases.builtin_week": "phrases.builtin_week"],
-        "AdvancedPage": ["advanced.u_mode": "advanced.u_mode", "advanced.v_mode": "advanced.v_mode"],
+        "AdvancedPage": ["advanced.u_mode": "advanced.u_mode", "advanced.v_mode": "advanced.v_mode",
+                         // Windows 1.9.6: from the Playground page.
+                         "playground.mcp.title": "playground.mcp.enable"],
         "PrivacyPage": ["privacy.experience": "privacy.experience_program", "privacy.collect_input": "privacy.collect_input",
                         "profile.enabled": "profile.enabled",
                         // Windows 1.9.3: the diagnostic log's switch over its mode.
                         "privacy.trace": "diagnostics.trace_mode"],
         // Windows 1.9.3; the methods' switches are McpMethodRow (PlaygroundTests).
-        "PlaygroundPage": ["playground.mcp.title": "playground.mcp.enable"],
+        "PlaygroundPage": [:],
         "ProfilePage": [:],
         "AboutPage": [:],
         "LearningPage": ["learning.chinese": "learning.chinese_target", "learning.english": "learning.english_target",
                          "learning.digits_translation": "learning.digits_type_translation",
+                         "learning.translator_only": "learning.translator_only",
                          "learning.translator_switch": "learning.translator", "learning.translator_device": "learning.translator_device"],
         // Windows 1.8.2 (models.js paintRow): a row is a menu, the one choice's name, or "No usable
         // model", so the five rows are one view of their own (ModelRoleRow, checked below).
@@ -354,15 +362,16 @@ func registerViewWiringTests() {
         TestKit.expectEqual(expected.count, PageRegistry.sidebar.count, "every sidebar page is checked")
         // Not a control of its own: the rows of the Models page (ModelRoleRow over each role's
         // plugins.<role> key, and what a choice writes with it: plugins.enable and the paused keys,
-        // ModelsTests), the number box of each row (ContextField); "Use this" of a voice model
+        // ModelsTests), the menu of the text before the caret (ContextMenu); the advanced roles' rows are on the Playground page (OwnModelRow); "Use this" of a voice model
         // (voice.model, ModelsController.useVoiceModel). The skin list writes `theme` with a
         // built-in look (SkinLogic.swift, Windows 1.8.3 has no control for it).
         let byRows = ["ModelsPage": ["plugins.enable", "plugins.translate_paused", "plugins.voice_paused"]
-            + ModelRole.allCases.map(\.pluginKey.description) + ModelRole.allCases.compactMap { $0.contextKey?.description },
+            + ModelRole.allCases.map(\.pluginKey.description) + ModelRole.modelsPage.compactMap { $0.contextKey?.description },
                       "VoicePage": ["voice.model"],
                       "SkinPage": ["theme"],
                       // 高级模型: through AdvancedController (AdvancedTests).
-                      "PlaygroundPage": ConfigSchema.mcpMethods.map(\.key.description) + ConfigSchema.uniSpecs.map(\.key.description),
+                      "AdvancedPage": ConfigSchema.mcpMethods.map(\.key.description),
+                      "PlaygroundPage": ConfigSchema.uniSpecs.map(\.key.description),
                       // Written through the page's rules (ConfigModel.writeInput) and, for the saved fuzzy
                       // presets, by "Save as preset" / "Delete preset" of InputPanels.swift.
                       "InputPage": ConfigSchema.inputPageKeys.map(\.description)]
@@ -400,13 +409,15 @@ func registerViewWiringTests() {
                 TestKit.expectEqual(control.disabled, [], "\(control.title) (\(key)) is never greyed out")
             }
         }
-        TestKit.expectEqual(guardedControls, 14,
+        TestKit.expectEqual(guardedControls, 15,
                             "Down expands (horizontal only), three phrases, the five recommendation controls, "
-                            + "digits type the translation, the translation and voice switches (R3), the language and digits of voice input")
+                            + "digits type the translation, the translation and voice switches (R3), no language packs (1.9.5), the language and digits of voice input")
         // The model rows: each binds its own key and is greyed by its rule (ControlRules.isModelRow).
         let row = sectionBody("ModelsViews.swift", "ModelRoleRow")
         TestKit.expect(row.contains("Picker(text.tr(role.titleKey), selection: model.roleBinding(role.pluginKey.description))"), row)
         TestKit.expect(row.contains(".disabled(!model.isEnabled(role.pluginKey.description))"))
+        let context = sectionBody("ModelsViews.swift", "ContextMenu")
+        TestKit.expect(context.contains("models.choosesContext(role)") && context.contains("model.contextBinding(key)"), context)
         TestKit.expect(ModelRole.allCases.allSatisfy { ControlRules.canBeGreyed($0.pluginKey) })
         // No other `.disabled` (a container greyed out by hand) and no direct reads of a guard key for it.
         TestKit.expectEqual(SourceReader(source).calls("disabled", prefix: ".").count, guardedControls, "every .disabled is a control's")

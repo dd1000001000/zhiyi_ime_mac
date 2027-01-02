@@ -27,6 +27,7 @@
 #include <cxxime/config.h>
 #include <cxxime/data_path.h>
 #include <cxxime/llama_process.h>
+#include <cxxime/model_provider.h>
 #include <cxxime/script_convert.h>
 #include <cxxime/uni_files.h>
 
@@ -110,8 +111,8 @@ std::string first_characters(const std::string& text, size_t count) {
     return text.substr(0, end);
 }
 
-// A note as the LoRAs were trained with it: one line, in the script of the tag (Traditional: always the Taiwan forms, as
-// OpenCC's s2tw). The others (记忆总结) get it as it is.
+}  // namespace
+
 std::string note_line(const std::string& note, const std::string& tag) {
     std::string line = laya::replace_all(composed(note), "\r\n", " ");
     std::replace_if(line.begin(), line.end(), [](char c) { return c == '\r' || c == '\n'; }, ' ');
@@ -120,12 +121,10 @@ std::string note_line(const std::string& note, const std::string& tag) {
     if (hant || tag.rfind("简体", 0) == 0) {
         const std::shared_ptr<const ScriptConverter> converter = ScriptConverter::shared();
         if (!hant) line = converter->convert(line, ConvertDirection::kToSimplified);
-        else line = converter->traditional_text(line, Variant::kTaiwan);
+        else if (converter->has_simplified_only(line)) line = converter->traditional_text(line, Variant::kTaiwan);
     }
     return first_characters(safe(line), kMaxNote);
 }
-
-}  // namespace
 
 const char* lora_id(Lora lora) { return kLoraIds[static_cast<int>(lora)]; }
 
@@ -147,11 +146,18 @@ std::vector<std::string> InstalledModel::can(Lora lora) const {
     return found == loras.end() ? std::vector<std::string>() : found->can;
 }
 
+bool InstalledModel::can(Lora lora, const std::string& what) const {
+    const std::vector<std::string> all = can(lora);
+    return std::find(all.begin(), all.end(), what) != all.end();
+}
+
 bool operator==(const InstalledModel& a, const InstalledModel& b) {
     return a.version == b.version && a.dir == b.dir && a.server == b.server && a.base == b.base &&
            std::equal(a.loras.begin(), a.loras.end(), b.loras.begin(), b.loras.end(),
                       [](const InstalledLora& x, const InstalledLora& y) { return x.lora == y.lora && x.file == y.file; });
 }
+
+const char* model_dir(bool large) { return large ? kUniLargeDir : kUniDir; }
 
 #ifdef _WIN32
 constexpr wchar_t kSlash[] = L"\\";
@@ -160,33 +166,36 @@ constexpr wchar_t kSlash[] = L"/";
 
 namespace {
 std::mutex g_places_mutex;
-std::string g_directory, g_server;  // set_places_for_testing
+bool g_places_set = false;                            // set_places_for_testing
+std::string g_directory, g_large_directory, g_server;
 }  // namespace
 
-std::string uni_directory() {
+std::string uni_directory(bool large) {
     const std::string user = user_data_dir();
-    return user.empty() ? std::string() : user + kUniDir + "/";
+    return user.empty() ? std::string() : user + model_dir(large) + "/";
 }
 
-void set_places_for_testing(const std::string& directory, const std::string& server_program) {
+void set_places_for_testing(const std::string& directory, const std::string& server_program,
+                            const std::string& large_directory) {
     std::lock_guard<std::mutex> lock(g_places_mutex);
+    g_places_set = !directory.empty() || !large_directory.empty();
     g_directory = directory;
+    g_large_directory = large_directory;
     g_server = server_program;
 }
 #endif
 
-bool find_installed(InstalledModel* installed) {
+bool find_installed(bool large, InstalledModel* installed) {
 #ifdef _WIN32
-    const std::wstring root = wide(local_data_dir()) + wide(kUniDir) + kSlash;
+    const std::wstring root = wide(local_data_dir()) + wide(model_dir(large)) + kSlash;
     std::ifstream file(root + wide(kUniInstalled));
 #else
     std::string directory, server;
     {
         std::lock_guard<std::mutex> lock(g_places_mutex);
-        directory = g_directory;
+        directory = !g_places_set ? uni_directory(large) : large ? g_large_directory : g_directory;
         server = g_server;
     }
-    if (directory.empty()) directory = uni_directory();
     if (server.empty()) server = mt::bundled_server_program(zhiyi::platform::executable_path());
     if (directory.empty() || server.empty() || ::access(server.c_str(), X_OK) != 0) return false;
     const std::wstring root = wide(directory);
@@ -238,8 +247,23 @@ bool find_installed(InstalledModel* installed) {
 }
 
 bool mixed_ready(const Config& config) {
+    if (!config.uni.enable) return false;
+    if (!own_model(config.plugins, AdvancedFunction::kConvert).empty()) return true;
     InstalledModel installed;
-    return config.uni.enable && find_installed(&installed) && installed.has(Lora::kCompose);
+    return find_installed(config.uni.large_model(), &installed) && installed.has(Lora::kCompose);
+}
+
+bool mixed_reads_code(const Config& config) {
+    if (!own_model(config.plugins, AdvancedFunction::kConvert).empty()) return true;
+    InstalledModel installed;
+    return find_installed(config.uni.large_model(), &installed) && installed.can(Lora::kCompose, kUniCanCode);
+}
+
+bool correct_ready(const Config& config) {
+    if (!config.uni.enable || !config.uni.correct.enable) return false;
+    if (!own_model(config.plugins, AdvancedFunction::kCorrect).empty()) return true;
+    InstalledModel installed;
+    return !config.uni.device.empty() && find_installed(config.uni.large_model(), &installed) && installed.has(Lora::kCorrect);
 }
 
 std::string prompt_start(const Prompt& prompt) {
@@ -325,8 +349,9 @@ bool Model::start(const InstalledModel& installed, const Options& options, std::
     launch.cancel = options.cancel;
     // --kv-unified: the slots share one cache, so an idle one costs nothing (and /score needs it). -fit off: the
     // server would otherwise choose a smaller context by itself.
+    const int context = options.context_tokens > 0 ? options.context_tokens : (std::max)(kSlotTokens * slots, kMinContext);
 #ifdef _WIN32
-    launch.arguments = L" -np " + std::to_wstring(slots) + L" -c " + std::to_wstring((std::max)(kSlotTokens * slots, kMinContext)) +
+    launch.arguments = L" -np " + std::to_wstring(slots) + L" -c " + std::to_wstring(context) +
                        L" --kv-unified -fit off --spec-type ngram-simple --spec-ngram-simple-size-n " +
                        std::to_wstring(kGuessAfter) + L" --spec-ngram-simple-size-m " + std::to_wstring(kGuessTokens);
     if (!installed.loras.empty()) {
@@ -337,7 +362,7 @@ bool Model::start(const InstalledModel& installed, const Options& options, std::
         launch.arguments += L" --lora " + files + L" --lora-init-without-apply";
     }
 #else
-    launch.arguments = {"-np", std::to_string(slots), "-c", std::to_string((std::max)(kSlotTokens * slots, kMinContext)),
+    launch.arguments = {"-np", std::to_string(slots), "-c", std::to_string(context),
                         "--kv-unified", "-fit", "off", "--spec-type", "ngram-simple", "--spec-ngram-simple-size-n",
                         std::to_string(kGuessAfter), "--spec-ngram-simple-size-m", std::to_string(kGuessTokens)};
     if (!installed.loras.empty()) {

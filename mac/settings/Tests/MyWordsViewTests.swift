@@ -39,9 +39,10 @@ func registerMyWordsViewTests() {
         let expected: [String: [(String, String)]] = [
             "addedPartly": [("button.ok", "add.acknowledge()")],
             "confirmRemove": [("words.remove_selected", "removeAsked()"), ("words.cancel", "edit.prompt = nil")],
+            "readings": [("button.ok", "edit.prompt = nil")],
         ]
         let alerts = scanAlerts(source("MyWordsViews.swift"))
-        TestKit.expectEqual(alerts.map(\.shownFor), ["addedPartly", "failed", "confirmRemove", "failed"])
+        TestKit.expectEqual(alerts.map(\.shownFor), ["addedPartly", "failed", "confirmRemove", "readings", "failed"])
         for alert in alerts {
             let wanted = alert.shownFor == "failed"
                 ? [("button.ok", alert.buttons.first?.action.contains("add.") == true ? "add.prompt = nil" : "edit.prompt = nil")]
@@ -62,7 +63,7 @@ func registerMyWordsViewTests() {
                                       in: text) != nil, owner)
         }
         let kinds = allMatches(#"case \.(\w+): return \.(\w+)"#, in: text)
-        TestKit.expectEqual(kinds.count, 4)
+        TestKit.expectEqual(kinds.count, 5)
         for match in kinds { TestKit.expectEqual(match[1], match[2], "kind(of:)") }
     }
 

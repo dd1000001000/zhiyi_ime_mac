@@ -8,7 +8,7 @@ import CoreGraphics
 import Foundation
 
 @MainActor
-private final class VoiceRig {
+final class VoiceRig {
     let rig: Rig
     let keys = FakeVoiceKeys()
     let timers = FakeTimers()
@@ -68,6 +68,36 @@ private final class VoiceRig {
         timers.fire(Self.poll)
     }
 
+    /// A recording with `text` in the input box while speaking (voice.text_in_box).
+    func say(_ text: String) {
+        if !adapter.isVoiceActive {
+            rig.world.settings.voiceTextInBox = true
+            startRecording()
+            engineRecords()
+        }
+        hear(text)
+    }
+
+    /// The next poll finds the recording going on with `text` so far.
+    func hear(_ text: String, _ state: VoiceState = .listening) {
+        session.voiceStatuses = [VoiceStatus(state: state, text: text)]
+        timers.fire(Self.poll)
+        session.voiceStatuses = [VoiceStatus(state: state, text: text)]  // for a poll out of turn
+    }
+
+    /// The engine while a recording is on: every key is taken and does nothing, a modifier is the
+    /// application's too.
+    func engineRecords() {
+        session.responder = { call in
+            guard case .key(let key) = call else { return nil }
+            let modifier = [VK.leftShift, VK.rightShift, VK.leftControl, VK.rightControl, VK.leftMenu,
+                            VK.rightMenu].contains(key.virtualKey)
+            var out = Out.idle(eaten: !modifier)
+            out.voiceState = .listening
+            return out
+        }
+    }
+
     /// A recording that has ended with `text` shown as marked text.
     func show(_ text: String) {
         startRecording()
@@ -90,7 +120,7 @@ func registerVoiceTests() {
         r.flagsChanged(KC.rightOption, [])
         r.deactivate()
         T.expect(timers.made.isEmpty)
-        T.expect(!r.session.has(.takeVoiceStatus))
+        T.expect(!r.session.has(.takeVoiceStatus(textInBox: false)))
         T.expect(!r.session.has(.cancelVoice))
         T.expect(!r.session.keys.contains { (0x97...0x99).contains($0.virtualKey) })
     }
@@ -399,7 +429,7 @@ func registerVoiceTests() {
             T.expect(!v.polling, "byKey \(byKey)")
             T.expectEqual(v.session.count(of: .cancelVoice), 1, "byKey \(byKey)")
             // Asked once, so that the voice service says why; the text goes nowhere.
-            T.expectEqual(v.session.count(of: .takeVoiceStatus), 1, "byKey \(byKey)")
+            T.expectEqual(v.session.count(of: .takeVoiceStatus(textInBox: false)), 1, "byKey \(byKey)")
             T.expectEqual(v.client.insertedTexts, [], "byKey \(byKey)")
             T.expect(!v.client.hasMarkedText, "byKey \(byKey)")
         }

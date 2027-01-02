@@ -41,7 +41,6 @@
 #ifndef CXXIME_AUX_CODE_H_
 #define CXXIME_AUX_CODE_H_
 
-#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -256,46 +255,6 @@ private:
 // not fit the candidate comment (kCandidateCommentCapacity) the code alone: the letters just
 // typed are what the user looks for, the hint is dropped rather than them.
 std::string aux_code_hint_with(std::string_view hint, std::string_view typed);
-
-// ---- Putting the matching candidates first ----
-
-enum class AuxPartitionOrder : std::uint8_t {
-    kKeep,    // the matches in their order (after the models, §4.1)
-    kByTier,  // the matches by AuxMatch::tier, each tier in its order (the translator, §4.2)
-};
-
-// Moves the entries whose text matches to the front, both sides keeping their order (a stable
-// partition: nothing is dropped); returns how many match. `text_of(entry)` gives an entry's text.
-// No table: nothing matches a non-empty code. An empty code matches everything (unchanged).
-template <class Entries, class TextOf>
-std::size_t aux_partition(Entries& entries, const AuxCodeTable* table, std::string_view aux,
-                          AuxScheme scheme, AuxMatchMode mode, TextOf&& text_of,
-                          AuxPartitionOrder order = AuxPartitionOrder::kKeep) {
-    if (aux.empty()) return entries.size();
-    if (table == nullptr) return 0;
-    constexpr int kMiss = 1 << 20;
-    std::vector<std::pair<int, std::size_t>> keys;  // (rank, original index)
-    keys.reserve(entries.size());
-    std::size_t matched = 0;
-    std::size_t index = 0;
-    for (const auto& entry : entries) {
-        const AuxMatch m = table->match(text_of(entry), aux, scheme, mode);
-        int rank = kMiss;
-        if (m.matched) {
-            rank = order == AuxPartitionOrder::kByTier ? m.tier : 0;
-            ++matched;
-        }
-        keys.emplace_back(rank, index++);
-    }
-    if (matched == 0 || (matched == entries.size() && order == AuxPartitionOrder::kKeep)) return matched;
-    std::stable_sort(keys.begin(), keys.end(),
-                     [](const auto& a, const auto& b) { return a.first < b.first; });
-    Entries sorted;
-    sorted.reserve(entries.size());
-    for (const auto& key : keys) sorted.push_back(std::move(entries[key.second]));
-    entries = std::move(sorted);
-    return matched;
-}
 
 }  // namespace cxxime
 

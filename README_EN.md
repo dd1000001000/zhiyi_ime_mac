@@ -19,8 +19,8 @@
 > caret, running on your own Mac
 
 Zhiyi (知意) is a Chinese/English input method. This repository is its **macOS version**. It needs **macOS 14 or
-later and Apple silicon**; Intel Macs are not supported. The current version is **1.9.3**
-([release notes](docs/release-notes/1.9.3.en-US.md)), matching Windows 1.9.3.
+later and Apple silicon**; Intel Macs are not supported. The current version is **1.9.6**
+([release notes](docs/release-notes/1.9.6.en-US.md)), matching Windows 1.9.6.
 
 ## Installing
 
@@ -45,19 +45,24 @@ The full steps, upgrading, the microphone permission and uninstalling are in
   Wubi 86. There is fuzzy pinyin, and English words can be typed straight into a pinyin sentence.
 - **Traditional Chinese**: a native Traditional dictionary with Taiwan, Hong Kong or standard character forms. Pinyin,
   shuangpin, [Zhuyin](docs/zhuyin.md), [Jyutping](docs/jyutping.md), Wubi 86, Cangjie 5, Cangjie 3, Quick and Array 30.
-- **English**: word completion and spelling correction, or letters only.
+- **English**: word completion and spelling correction, or letters only. While typing Chinese, hold Shift for the first letter to
+  type one English word. In shuangpin, Shift+U and Shift+V open U and V mode; to type `U`, `V` or a word such as `Video`
+  there, press Return to keep the letters exactly as typed. In Wubi 86 they type English: for U and V mode press the
+  temporary-pinyin key (`` ` `` by default), then `u` or `v`.
 - **[Shape-code tables](docs/shape-tables.md)**: import your own table (Rime, `.cin`, fcitx, ibus-table, Yong, Jidian,
-  plain text). Each has its own settings, and words can be made automatically or by hand.
+  plain text). Each has its own settings, and words can be made automatically or by hand. With [sentence input](docs/shape-tables.md#整句输入)
+  on, Simplified Wubi 86 takes several codes in a row and commits them together.
 - **Switching**: tapping Shift cycles through the ticked languages, Control + ; through the ticked input methods of the
-  language in use; both keys can be changed. Every input method has its own settings.
+  language in use; both keys can be changed. Every input method has its own settings. The language and input method can be
+  shared by all applications or [remembered per app](docs/settings-guide.md#切换).
 
 **Candidates**
 
 - **Recommendations by context**: a small model on your Mac reads the text before the caret, puts the best word first
   (or second, if you prefer) and writes whole sentences for long pinyin.
 - **[Next words](docs/next-words.md)**: after a word, the likely next ones are listed.
-- **[Order and correction](docs/candidate-ordering.md)**: words you use move up; when one key of full pinyin is wrong, the
-  corrected reading is offered too (`yinweo` → 因为); words with Latin letters are typed as pinyin (`upan` → U盘,
+- **[Order and correction](docs/candidate-ordering.md)**: words you use move up, and long words of your own appear when half typed; with one wrong
+  key in pinyin, shuangpin, Zhuyin or Jyutping you still get the right word (`yinweo` → 因为); words with Latin letters are typed as pinyin (`upan` → U盘,
   `bzhan` → B站).
 - **[Auxiliary codes](docs/aux-code.en.md)** (off by default): when many characters share a sound, a few letters for the
   parts, Wubi code or strokes pick one out. They work inside a sentence too, and you can go back and correct a single
@@ -68,23 +73,26 @@ The full steps, upgrading, the microphone permission and uninstalling are in
 **More**
 
 - **[Learning mode](docs/learning-mode.md)**: candidates show their meaning in another language; a translation model on
-  your Mac can translate whole sentences.
+  your Mac can translate whole sentences, or everything, without language packs.
 - **[Voice input](docs/voice-input.md)** (off by default): recognised on your Mac, with models downloaded in Settings.
+  After you record a voice sample it can take only your own voice.
+- Typing 下周二 (next Tuesday) offers the date; [date and expression templates](docs/custom-phrases.md#日期模板) give several forms
+  for one code; [word alternatives](docs/custom-phrases.md#跟词候选) put texts of yours after a word, each to be picked on its own.
 - **[Custom phrases](docs/custom-phrases.md)**, **[word lists](docs/user-dictionary.md)**,
   **[custom punctuation](docs/punctuation.md)**, **[U and V modes](docs/uv-mode.md)** for sums, dates, symbols and more, and
   `/` for the symbol and emoji menu.
 - **[Skins](docs/skins.en.md)**: change the colours, fonts and pictures of the candidate box, with the same skin
   packages as on Windows.
-- **[Model plugins](docs/model-plugins.en.md)** (none used by default): word choice, sentences, next words, translation and
-  voice can be served by a program you install. A plugin receives what you type, the text before the caret or your
+- **[Model plugins](docs/model-plugins.en.md)** (none used by default): use your own model, such as DeepSeek or Ollama, for word
+  choice, sentences, next words, translation, voice and the features of the advanced model. A plugin is a program you install; it receives what you type, the text before the caret or your
   recordings and is not sandboxed, so only install ones you trust.
-- **[Advanced model](docs/settings-guide.md#高级模型)** (off by default; the guide is in Chinese): downloaded on the
-  Playground page and run on your Mac. Type pinyin, English and numbers in one line and turn it into a sentence, correct
+- **[Advanced model](docs/settings-guide.md#高级模型)** (off by default; the guide is in Chinese): turned on on the
+  Playground page, in two sizes, 0.5B and 1.7B, downloaded when first needed and run on your Mac. Type pinyin, English and numbers in one line and turn it into a sentence, correct
   text, get better word choice and next words, and write down names, your work and the like for it to use.
-- **[Let AI change settings](docs/settings-mcp.en.md)** (off by default): an AI app that supports MCP can see and change
+- **[Let AI change settings](docs/settings-mcp.en.md)** (off by default): once turned on on the Advanced page, an AI app that supports MCP can see and change
   Zhiyi's settings; you choose the methods it may use.
-- **Backup**: export settings, lexicon, learning records, schemes, tables, skins and plugins to one file and import it on
-  another computer.
+- **Backup**: export settings, lexicon, learning records, schemes, tables, skins and the voice sample to one file (not
+  encrypted) and import it on another computer.
 - **Profile**: a typing heatmap, characters typed and streaks; only numbers per day are kept, and it can be turned off.
 - Settings in Simplified Chinese, Traditional Chinese and English. How to use each page is in the
   [Settings guide](docs/settings-guide.md) (Chinese).
@@ -96,7 +104,7 @@ lists, punctuation and U / V modes are in Chinese.
 
 Typing, recommendations, translation, speech recognition and the advanced model all run on your Mac; the input method itself uploads
 nothing you type. The settings program goes online to check for updates and download models; the automatic check can be
-turned off. The user experience program is off by default, and its records stay on your Mac. Model plugins you install
+turned off. The user experience program is off by default, and its records stay on your Mac. Model plugins you choose
 and AI apps you connect may go online. See the [privacy notes](docs/privacy.en.md).
 
 ## User group
@@ -136,7 +144,11 @@ Zhiyi IME is a modified version of [CxxIME](https://github.com/deanxyuan/cxx-ime
 Chinese pinyin dictionary and English word list come from [rime-ice](https://github.com/iDvel/rime-ice)
 (GPL-3.0). Model inference uses [ONNX Runtime](https://github.com/microsoft/onnxruntime) (MIT); offline
 translation and the advanced model use [llama.cpp](https://github.com/ggml-org/llama.cpp) (MIT). Zhiyi trained the
-advanced model further from [Qwen2.5-0.5B](https://huggingface.co/Qwen/Qwen2.5-0.5B) (Apache-2.0). The sources and licences of the
+advanced model further from [Qwen2.5-0.5B](https://huggingface.co/Qwen/Qwen2.5-0.5B) and
+[Qwen3-1.7B-Base](https://huggingface.co/Qwen/Qwen3-1.7B-Base) (Apache-2.0). "Type only what I say" uses
+[Nemotron 3 Diarization](https://huggingface.co/nvidia/Nemotron-3-Diarization) (OpenMDW-1.1). The word n-gram of Jyutping was made
+from the Cantonese web pages of [FineWeb-2](https://huggingface.co/datasets/HuggingFaceFW/fineweb-2) (ODC-By 1.0) and the word
+frequencies of rime-cantonese, and is released under [CC BY 4.0](data/licenses/CC-BY-4.0.txt). The sources and licences of the
 models and training data behind recommendation, offline translation and voice recognition are in the notices
 listed above; the models Zhiyi trained are on [Hugging Face](https://huggingface.co/zhiyi-ime) and in [zhiyi_models](https://github.com/dd1000001000/zhiyi_models) and
 the language-pack word lists of learning mode in [zhiyi-glossary](https://github.com/dd1000001000/zhiyi-glossary).
@@ -145,6 +157,8 @@ The Traditional Chinese data comes from [OpenCC](https://github.com/BYVoid/OpenC
 [rime-cantonese](https://github.com/rime/rime-cantonese) (CC BY 4.0), [words.hk](https://words.hk),
 [rime-cangjie](https://github.com/rime/rime-cangjie), [ibus-table-chinese](https://github.com/mike-fabian/ibus-table-chinese)
 and [rime-array](https://github.com/rime/rime-array); their licences are in [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt).
+The rules of shuangpin aux codes and the gather key follow [Wanxiang Pinyin](https://github.com/amzxyz/rime-wanxiang) and the
+Shuishan and Qingjian input methods (none of their code is used).
 The word lists that split mixed typing into words come from [jieba](https://github.com/fxsjy/jieba) and
 [jieba-tw](https://github.com/APCLab/jieba-tw) (MIT), the Cantonese words from rime-cantonese.
 

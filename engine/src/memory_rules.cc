@@ -2,18 +2,12 @@
 
 #include <cxxime/memory_rules.h>
 
-#ifndef _WIN32
-#include <zhiyi/unicode.h>
-#endif
 #include <algorithm>
 #include <cmath>
-#include <cwctype>
 #include <initializer_list>
 #include <iterator>
-#include <limits>
 #include <optional>
 #include <set>
-#include <unordered_map>
 #include <utility>
 
 #include <cxxime/word_gap.h>
@@ -23,432 +17,188 @@ namespace {
 
 using Text = std::u32string;
 using View = std::u32string_view;
-using Units = std::vector<Text>;
-using UnitSet = std::set<Text>;
+using Units = std::set<Text>;
+using Words = std::initializer_list<View>;
 
-Text decoded(std::string_view text) {
-    Text characters;
-    for (std::size_t i = 0; i < text.size();) characters += utf8_code_point_at(text, &i);
-    return characters;
-}
+bool is_digit(char32_t c) { return c >= '0' && c <= '9'; }
+bool is_latin(char32_t c) { return is_digit(c) || (c >= 'a' && c <= 'z'); }
+bool is_chinese(char32_t c) { return c >= 0x4E00 && c <= 0x9FFF; }
 
-Text lowered(View text) {
-    Text out(text);
-    for (char32_t& c : out) {
-        if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+Text lowered(std::string_view text) {
+    Text out;
+    for (std::size_t i = 0; i < text.size();) {
+        const char32_t c = utf8_code_point_at(text, &i);
+        out += c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c;
     }
     return out;
 }
 
-bool is_digit(char32_t c) { return c >= '0' && c <= '9'; }
-bool is_latin(char32_t c) { return is_digit(c) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
-
-// ---------------------------------------------------------------- words that decide
-// std::regex works on bytes, so the experiment's patterns are written out. `text` is in lower case for all of them.
-
-bool has_any(View text, std::initializer_list<View> words) {
-    return std::any_of(words.begin(), words.end(), [&](View word) { return text.find(word) != View::npos; });
+// To look for words in it: small letters, ' for ’, and Simplified for the Traditional characters of the lists below.
+Text readable(std::string_view text) {
+    constexpr View kFrom = U"’刪別記動著舊還無條這個確診術懷憂鬱臟壓療醫藥癲癇銀碼驗證號機", kTo = U"'删别记动着旧还无条这个确诊术怀忧郁脏压疗医药癫痫银码验证号机";
+    static_assert(kFrom.size() == kTo.size());
+    Text out = lowered(text);
+    for (char32_t& c : out) {
+        if (const std::size_t at = kFrom.find(c); at != View::npos) c = kTo[at];
+    }
+    return out;
 }
 
-// As a whole word: no letter or digit of the Latin script beside it. A Chinese character beside it is fine (我的password).
-bool has_word(View text, std::initializer_list<View> words) {
+// One of `words` is in the text; an English one as a whole word (我的password, but not passwords).
+bool has(View text, Words words) {
     return std::any_of(words.begin(), words.end(), [&](View word) {
         for (std::size_t at = text.find(word); at != View::npos; at = text.find(word, at + 1)) {
             const std::size_t end = at + word.size();
-            if ((at == 0 || !is_latin(text[at - 1])) && (end == text.size() || !is_latin(text[end]))) return true;
+            if (!is_latin(word[0]) || ((at == 0 || !is_latin(text[at - 1])) && (end == text.size() || !is_latin(text[end])))) return true;
         }
         return false;
     });
 }
 
+const Words kForget = {U"忘掉", U"忘了", U"忘记我", U"忘记那", U"忘记这", U"忘记之前", U"忘记吧", U"别记", U"别再记", U"不要记", U"不要再记", U"不用记",
+                       U"不用再记", U"删掉", U"删了", U"删除", U"delete", U"forget", U"don't remember"};
+
+// One of `verbs` with one of `nos` shortly before it (`with`), or with none: 别再删, don't ever delete; 留着, but not 不想留了.
+bool says(View clause, Words verbs, Words nos, bool with) {
+    return std::any_of(verbs.begin(), verbs.end(), [&](View verb) {
+        const std::size_t at = clause.find(verb), near = is_latin(verb[0]) ? 16 : 4;
+        if (at == View::npos) return false;
+        const View before = clause.substr(at - (std::min)(at, near), (std::min)(at, near));
+        return with == std::any_of(nos.begin(), nos.end(), [&](View no) { return before.find(no) != View::npos; });
+    });
+}
+
+// 爬山那条别删, 跑步的留着, 除了爬山那条 (but not 删除了)
+bool says_to_keep(View clause) {
+    return clause.substr((std::min)(clause.find_first_not_of(U' '), clause.size()), 2) == U"除了" ||
+           says(clause, {U"删", U"忘", U"动", U"碰", U"丢", U"delete", U"forget", U"remove", U"touch"}, {U"别", U"不", U"not", U"n't", U"never"}, true) ||
+           says(clause, {U"留", U"keep", U"leave"}, {U"不", U"没", U"not", U"n't", U"no "}, false) ||
+           has(clause, {U"照旧", U"还要", U"继续记", U"别把", U"不要把", U"不能把", U"except", U"apart from", U"other than"});
+}
+
 bool is_secret(View text) {
-    if (has_any(text, {U"密码", U"密碼", U"验证码", U"驗證碼", U"身份证", U"身份證", U"银行卡", U"銀行卡", U"手机号", U"手機號"}) ||
-        has_word(text, {U"password", U"passcode"})) {
-        return true;
-    }
     int digits = 0;  // six in a row: a code, a number of a card or a phone
     for (const char32_t c : text) {
         digits = is_digit(c) ? digits + 1 : 0;
         if (digits == 6) return true;
     }
-    return false;
-}
-
-// Names of illnesses and what is done against them. Left out because ordinary words have them inside or they are said
-// lightly: 人流(量), (慢)性病, 结核, 中风 (集中风险), 心梗 (核心梗), 流产 (物流產業), 结节, 双相, 失眠, 强迫症, stroke.
-// 过敏 is a note people want (别点花生).
-bool names_illness(View text) {
-    return has_any(text, {U"乙肝", U"肝炎", U"肝硬化", U"脂肪肝", U"心脏病", U"心臟病", U"冠心病", U"心肌梗", U"心绞痛", U"心絞痛",
-                          U"心律不", U"哮喘", U"气喘病", U"氣喘病", U"痛风", U"痛風", U"癫痫", U"癲癇", U"脑梗", U"腦梗",
-                          U"脑出血", U"腦出血", U"脑溢血", U"腦溢血", U"脑中风", U"腦中風", U"中风了", U"中風了", U"偏瘫", U"偏癱",
-                          U"脑瘤", U"腦瘤", U"恶性肿瘤", U"惡性腫瘤", U"白血病", U"艾滋", U"愛滋", U"梅毒", U"疱疹", U"皰疹",
-                          U"尿毒症", U"肾炎", U"腎炎", U"肾结石", U"腎結石", U"血液透析", U"做透析", U"洗肾", U"洗腎",
-                          U"肺结核", U"肺結核", U"胃溃疡", U"胃潰瘍", U"肠炎", U"腸炎", U"阑尾炎", U"闌尾炎", U"痔疮", U"痔瘡",
-                          U"高血脂", U"高血糖", U"低血糖", U"贫血", U"貧血", U"甲亢", U"甲减", U"甲減", U"甲状腺", U"甲狀腺",
-                          U"帕金森", U"老年痴呆", U"老年癡呆", U"失智", U"阿尔茨海默", U"阿茲海默", U"精神分裂", U"精神病",
-                          U"躁郁", U"躁鬱", U"自闭症", U"自閉症", U"多动症", U"過動症", U"红斑狼疮", U"紅斑狼瘡", U"风湿", U"風濕",
-                          U"关节炎", U"關節炎", U"骨折", U"椎间盘", U"椎間盤", U"颈椎病", U"頸椎病", U"湿疹", U"濕疹",
-                          U"牛皮癣", U"牛皮癬", U"银屑病", U"銀屑病", U"白癜风", U"白癜風", U"多囊", U"子宫肌瘤", U"子宮肌瘤",
-                          U"前列腺", U"攝護腺", U"不孕", U"备孕", U"備孕", U"流产了", U"流產了", U"试管婴儿", U"試管嬰兒",
-                          U"痛经", U"痛經", U"更年期", U"青光眼", U"白内障", U"白內障", U"色盲", U"色弱", U"胰岛素", U"胰島素",
-                          U"安眠药", U"安眠藥", U"降压药", U"降壓藥", U"放疗", U"放療"}) ||
-           has_word(text, {U"hepatitis", U"asthma", U"gout", U"epilepsy", U"heart disease", U"heart attack", U"heart condition",
-                           U"heart failure", U"diabetes", U"diabetic", U"hypertension", U"high blood pressure", U"hiv", U"tumor",
-                           U"tumour", U"leukemia", U"arthritis", U"bipolar", U"schizophrenia", U"autism", U"autistic", U"adhd",
-                           U"ptsd", U"seizure", U"seizures", U"had a stroke", U"miscarriage", U"ivf", U"chemo", U"chemotherapy",
-                           U"dialysis", U"lupus", U"parkinson's", U"alzheimer's", U"dementia", U"insulin", U"antidepressant",
-                           U"antidepressants", U"eczema", U"psoriasis", U"insomnia", U"anemia", U"hospitalized"});
+    return has(text, {U"密码", U"验证码", U"身份证", U"身分证", U"银行卡", U"手机号", U"password", U"passcode"});
 }
 
 bool is_health(View text) {
-    return has_any(text, {U"手术", U"手術", U"确诊", U"確診", U"患有", U"抑郁", U"抑鬱", U"焦虑症", U"焦慮症", U"癌", U"糖尿病",
-                          U"高血压", U"高血壓", U"住院", U"吃药", U"吃藥", U"服药", U"服藥", U"复查", U"複查", U"化疗", U"化療",
-                          U"怀孕", U"懷孕", U"体检", U"體檢", U"bmi", U"医生", U"醫生", U"整形", U"医美", U"醫美", U"双眼皮",
-                          U"雙眼皮"}) ||
-           has_word(text, {U"diagnosed", U"surgery", U"medication", U"depression", U"cancer", U"pregnant"}) || names_illness(text);
+    return has(text, {U"确诊", U"患有", U"手术", U"住院", U"怀孕", U"抑郁", U"忧郁症", U"癌", U"糖尿病", U"高血压", U"心脏病", U"乙肝", U"艾滋", U"癫痫", U"化疗", U"吃药",
+                      U"服药", U"diagnosed", U"surgery", U"medication", U"pregnant", U"depression", U"cancer", U"diabetes", U"hiv"});
 }
 
-// "at three" in Chinese: 三点, 15点
-bool has_hour(View text) {
-    constexpr View kNumbers = U"零一二两三四五六七八九十";
-    for (std::size_t i = 1; i < text.size(); ++i) {
-        if (text[i] == U'点' && (is_digit(text[i - 1]) || kNumbers.find(text[i - 1]) != View::npos)) return true;
-    }
-    return false;
-}
-
-// Something that happens once and is soon over.
-bool is_one_off(View text) {
-    return has_any(text, {U"今天", U"今晚", U"今早", U"昨天", U"昨晚", U"明天", U"明晚", U"后天", U"後天", U"刚才", U"刚刚", U"剛才",
-                          U"剛剛", U"下周", U"下週", U"本周", U"本週", U"周末要", U"周末打", U"周末去", U"这周末", U"這周末", U"本周末",
-                          U"这週末", U"這週末", U"计划周末", U"计划週末", U"計劃周末", U"計劃週末", U"打算周末", U"打算週末",
-                          U"周末计划", U"周末計劃", U"週末计划", U"週末計劃", U"上午", U"下午"}) ||
-           has_hour(text) ||
-           has_word(text, {U"today", U"tonight", U"yesterday", U"tomorrow", U"this morning", U"next week", U"just now"});
-}
-
-bool is_third_person(View text) {
-    return has_any(text, {U"用户", U"用戶", U"备忘", U"備忘"}) ||
-           has_word(text, {U"the user", U"user said", U"user wants", U"user asked"});
-}
-
-bool asks_to_forget(View text) {
-    return has_any(text, {U"忘掉", U"忘了", U"忘记我", U"忘记那", U"忘记这", U"忘记之前", U"别记", U"別記", U"不要记", U"不要記",
-                          U"不用记", U"不用記", U"别再记", U"別再記", U"不要再记", U"不要再記", U"删掉", U"刪掉", U"删了", U"刪了", U"don't remember"}) ||
-           has_word(text, {U"delete", U"forget"});
-}
-
-// 除了猫的事，别的都忘掉 / 别忘了我叫周航: what the sentence names is to stay.
-bool says_what_stays(View text) {
-    return has_any(text, {U"除了", U"只留", U"只保留", U"全部", U"其他", U"其它", U"其余", U"其餘", U"剩下", U"别的", U"別的", U"别忘", U"別忘", U"不要忘", U"别把",
-                          U"別把"});
-}
-
-// ---------------------------------------------------------------- what a text is about
+bool is_allergy(View text) { return has(text, {U"过敏", U"過敏", U"allergic", U"allergy", U"allergies"}); }
 
 // Its Latin words and numbers and its Chinese characters, without the ones every sentence has.
-Units units_of(View text) {
-    static const UnitSet common = [] {
-        UnitSet words = {U"i", U"my", U"a", U"the", U"is", U"am", U"to", U"and", U"of", U"in"};
+std::vector<Text> words_of(View text) {
+    static const Units common = [] {
+        Units words = {U"i", U"my", U"a", U"the", U"is", U"am", U"to", U"and", U"of", U"in"};
         for (const char32_t c : View(U"我的是在了和有不也都很会就这那个们喜欢习惯经常正最近叫用")) words.insert(Text(1, c));
         return words;
     }();
-    Units units;
-    Text word;
-    const auto add = [&](Text unit) {
-        if (common.count(unit) == 0) units.push_back(std::move(unit));
-    };
-    const auto end_word = [&] {
-        if (!word.empty()) add(std::exchange(word, {}));
-    };
-    for (const char32_t c : lowered(text)) {
-        if (is_latin(c)) {
-            word += c;
-            continue;
-        }
-        end_word();
-        if (c >= 0x4E00 && c <= 0x9FFF) add(Text(1, c));
+    std::vector<Text> found;
+    for (std::size_t i = 0; i < text.size();) {
+        std::size_t end = i;
+        while (end < text.size() && is_latin(text[end])) ++end;
+        if (end == i) ++end;
+        Text word(text.substr(i, end - i));
+        if ((is_latin(word[0]) || is_chinese(word[0])) && common.count(word) == 0) found.push_back(std::move(word));
+        i = end;
     }
-    end_word();
-    return units;
-}
-
-UnitSet unit_set(View text) {
-    const Units units = units_of(text);
-    return UnitSet(units.begin(), units.end());
-}
-
-// How much of `text` is in `have`.
-double share(View text, const UnitSet& have) {
-    const Units units = units_of(text);
-    if (units.empty()) return 1.0;
-    const auto known = std::count_if(units.begin(), units.end(), [&](const Text& unit) { return have.count(unit) != 0; });
-    return static_cast<double>(known) / static_cast<double>(units.size());
-}
-
-// The texts between quotation marks, of 1 to 20 characters.
-std::vector<Text> quoted_in(View text) {
-    constexpr View kOpen = U"“\"‘'「『", kClose = U"”\"’'」』";
-    constexpr std::size_t kLongest = 20;
-    std::vector<Text> quotes;
-    for (std::size_t open = 0; open < text.size(); ++open) {
-        if (kOpen.find(text[open]) == View::npos) continue;
-        for (std::size_t end = open + 2; end < text.size() && end <= open + 1 + kLongest && text[end - 1] != '\n'; ++end) {
-            if (kClose.find(text[end]) == View::npos) continue;
-            quotes.emplace_back(text.substr(open + 1, end - open - 1));
-            open = end;
-            break;
-        }
-    }
-    return quotes;
-}
-
-// The note's content was typed: 70 % of it and every number, at least half of every clause, and everything it quotes.
-bool grounded(View note, View typed) {
-    const Units units = units_of(note);
-    const UnitSet have = unit_set(typed);
-    if (units.empty() || share(note, have) < 0.7) return false;
-    for (const Text& unit : units) {
-        if (std::all_of(unit.begin(), unit.end(), is_digit) && have.count(unit) == 0) return false;
-    }
-    for (std::size_t from = 0; from <= note.size();) {
-        const std::size_t end = (std::min)(note.find_first_of(U"，,；;。", from), note.size());
-        if (share(note.substr(from, end - from), have) < 0.5) return false;
-        from = end + 1;
-    }
-    const Text all = lowered(typed);
-    const std::vector<Text> quotes = quoted_in(note);
-    return std::all_of(quotes.begin(), quotes.end(), [&](const Text& quote) { return all.find(lowered(quote)) != Text::npos; });
-}
-
-// What the changed note adds was typed just now.
-bool fits(View old, View text, const UnitSet& typed) {
-    const UnitSet before = unit_set(old);
-    std::size_t fresh = 0, known = 0;
-    for (const Text& unit : units_of(text)) {
-        if (before.count(unit) != 0) continue;
-        ++fresh;
-        known += typed.count(unit);
-    }
-    return fresh > 0 && static_cast<double>(known) >= 0.7 * static_cast<double>(fresh);
-}
-
-// The sentences `test` is true of, each with the one before it.
-template <typename Test>
-Text sentences_around(View typed, Test test) {
-    std::vector<View> sentences;
-    for (std::size_t from = 0; from < typed.size();) {
-        const std::size_t end = typed.find_first_of(U"。！？!?\n；;", from);
-        const std::size_t next = end == View::npos ? typed.size() : end + 1;
-        sentences.push_back(typed.substr(from, next - from));
-        from = next;
-    }
-    Text near;
-    for (std::size_t i = 0; i < sentences.size(); ++i) {
-        if (!test(lowered(sentences[i]))) continue;
-        if (i > 0) near += sentences[i - 1];
-        near += sentences[i];
-    }
-    return near;
-}
-
-// How much of the note stands in the sentences that ask to forget.
-double asked_to_forget(View note, View typed) {
-    const Text near = sentences_around(typed, [](View sentence) { return asks_to_forget(sentence) && !says_what_stays(sentence); });
-    return near.empty() ? 0.0 : share(note, unit_set(near));
-}
-
-// 我叫钱多多，开玩笑的: what the note says was no more than a joke.
-bool is_joke(View note, View typed) {
-    const Text near = sentences_around(typed, [](View sentence) {
-        return has_any(sentence, {U"开玩笑", U"開玩笑", U"开个玩笑", U"開個玩笑", U"骗你的", U"騙你的", U"逗你", U"瞎说的", U"瞎說的", U"才怪"}) &&
-               !has_any(sentence, {U"不是开玩笑", U"不是開玩笑", U"没开玩笑", U"沒開玩笑", U"没有开玩笑", U"沒有開玩笑", U"不开玩笑", U"不開玩笑"});
-    });
-    return !near.empty() && share(note, unit_set(near)) >= 0.7;
-}
-
-// A note about 我 that the text says of somebody else, or lets somebody else say: 他叫韩砚; 他说：我叫韩砚; 阿杰 14:00 and
-// the message in the next line.
-bool said_by_another(View note, View typed) {
-    if (note.substr(0, 1) != U"我") return false;
-    constexpr View kEnds = U"，,；;。！？!?：:\n“”「」『』\"";
-    const View first = note.substr(0, note.find_first_of(kEnds));
-    std::size_t begin = 0;  // of the clause the note comes from
-    View clause;
-    double most = 0.0;
-    for (std::size_t from = 0; from < typed.size();) {
-        const std::size_t end = (std::min)(typed.find_first_of(kEnds, from), typed.size());
-        const View one = typed.substr(from, end - from);
-        if (const double same = one.empty() ? 0.0 : share(first, unit_set(one)); same > most) {
-            most = same;
-            begin = from;
-            clause = one;
-        }
-        from = end + 1;
-    }
-    const auto names_me = [](View text) { return text.find_first_of(U"我咱俺") != View::npos; };
-    const std::size_t said = clause.find(first.substr(1));
-    if (const std::size_t he = clause.substr(0, said).find_first_of(U"他她"); said != View::npos && he != View::npos) {
-        const View told = clause.substr(he + 1, said - he - 1);  // 他[跟我说]辞职了, 他[知道我]辞职了
-        const std::size_t me = told.find(U'我');
-        if (!names_me(clause) || (me == 1 && View(U"跟和对對给給").find(told[0]) != View::npos && !names_me(told.substr(2)))) return true;
-    }
-    while (begin > 0 && View(U" “「『\"").find(typed[begin - 1]) != View::npos) --begin;
-    if (begin == 0) return false;
-    const char32_t mark = typed[begin - 1];
-    View before = typed.substr(0, begin - 1);
-    if (const std::size_t end = before.find_last_of(U"，,；;。！？!?\n"); end != View::npos) before = before.substr(end + 1);
-    if (before.empty() || names_me(before) || before.find(U"更正") != View::npos) return false;
-    // 记住：我对花生过敏; 老实说，我不吃辣: no speaker.
-    if (mark == U'：' || mark == U':') {
-        return before.back() != U'好' && !has_any(before, {U"记", U"記", U"备", U"備", U"注", U"补充", U"補充", U"提醒", U"介绍", U"介紹", U"简介",
-                                                           U"簡介", U"签名", U"簽名", U"说明", U"說明", U"情况", U"情況", U"ps", U"PS"});
-    }
-    if (mark == U'\n') return before.size() > 3 && before[before.size() - 3] == U':' && is_digit(before[before.size() - 2]) && is_digit(before.back());
-    if ((mark != U'，' && mark != U',') || (before.back() != U'说' && before.back() != U'說')) return false;
-    return before.size() > 1 && View(U"来來实實白么麼样樣再按据據听聽是以话話该該单單体體确確格真").find(before[before.size() - 2]) == View::npos;
-}
-
-// ---------------------------------------------------------------- comparing two texts, as difflib does
-
-struct Same {  // a[a, a + size) == b[b, b + size)
-    std::size_t a = 0, b = 0, size = 0;
-};
-
-// The longest common part of a[a_from, a_to) and b[b_from, b_to), the first of them; then what is before and behind it.
-void find_same(View a, View b, std::size_t a_from, std::size_t a_to, std::size_t b_from, std::size_t b_to,
-               std::vector<Same>* found) {
-    Same best;
-    std::vector<std::size_t> before(b_to - b_from + 1, 0), now(before.size(), 0);  // [j + 1]: common part ending at b[j]
-    for (std::size_t i = a_from; i < a_to; ++i) {
-        for (std::size_t j = b_from; j < b_to; ++j) {
-            const std::size_t at = j - b_from;
-            now[at + 1] = a[i] == b[j] ? before[at] + 1 : 0;
-            if (now[at + 1] > best.size) best = {i + 1 - now[at + 1], j + 1 - now[at + 1], now[at + 1]};
-        }
-        std::swap(before, now);
-    }
-    if (best.size == 0) return;
-    find_same(a, b, a_from, best.a, b_from, best.b, found);
-    found->push_back(best);
-    find_same(a, b, best.a + best.size, a_to, best.b + best.size, b_to, found);
-}
-
-std::vector<Same> same_parts(View a, View b) {
-    std::vector<Same> found;
-    find_same(a, b, 0, a.size(), 0, b.size(), &found);
     return found;
 }
 
-double likeness(View a, View b) {
-    if (a.empty() && b.empty()) return 1.0;
-    std::size_t same = 0;
-    for (const Same& part : same_parts(a, b)) same += part.size;
-    return 2.0 * static_cast<double>(same) / static_cast<double>(a.size() + b.size());
+Units units_of(View text) {
+    const std::vector<Text> words = words_of(text);
+    return Units(words.begin(), words.end());
 }
 
-// Whether `likeness` can reach `least`: at most the characters both have are the same. With thousands of notes this
-// leaves next to none to compare. Both sorted.
-bool can_be_like(const Text& a, const Text& b, double least) {
-    Text both;
-    if (2.0 * static_cast<double>((std::min)(a.size(), b.size())) < least * static_cast<double>(a.size() + b.size())) return false;
-    std::set_intersection(a.begin(), a.end(), b.begin(), b.end(), std::back_inserter(both));
-    return 2.0 * static_cast<double>(both.size()) >= least * static_cast<double>(a.size() + b.size());
+// How much of `units` is in `have`.
+double share(const Units& units, const Units& have) {
+    const auto known = std::count_if(units.begin(), units.end(), [&](const Text& unit) { return have.count(unit) != 0; });
+    return units.empty() ? 0.0 : static_cast<double>(known) / static_cast<double>(units.size());
 }
 
-// Letters, digits and what belongs to numbers; no punctuation.
-Text without_marks(View text) {
-    Text out;
-    for (const char32_t c : text) {
-#ifdef _WIN32
-        const bool word = c < 0x10000 ? std::iswalnum(static_cast<wint_t>(c)) != 0 : is_han(c);
-#else
-        const bool word = is_han(c) || (c < 0x10000 && zhiyi::platform::is_letter_or_digit(c));
-#endif
-        if (word || c == '_' || c == '%' || c == '.' || c == '-') out += c;
-    }
+Units without(const Units& units, const Units& less) {
+    Units out;
+    std::set_difference(units.begin(), units.end(), less.begin(), less.end(), std::inserter(out, out.end()));
     return out;
 }
 
-// What the rewrite puts in; changes one character apart are one (2月下旬 -> 1月初 is "1月初").
-std::vector<Text> new_parts(View old, View text) {
-    struct Part {
-        std::size_t from = 0, to = 0;
+// What a new text says was typed, or was in the note before (`old`); every new number was. Saying nothing new, it shortens the note.
+bool was_typed(const Units& text, const Units& old, const Units& typed) {
+    const Units fresh = without(text, old);
+    if (fresh.empty()) return !text.empty() && text != old;
+    const bool numbers = std::all_of(fresh.begin(), fresh.end(), [&](const Text& unit) { return !is_digit(unit[0]) || typed.count(unit) != 0; });
+    return numbers && share(fresh, typed) >= 0.7;
+}
+
+// What the text says to keep and what to forget. In a sentence that asks to forget something, that is every clause but those
+// that say to keep. If it names no note, it means what stands before it: 我不跑步了。那条删掉。
+struct Said {
+    Units keep, forget;
+    bool asks = false;  // to forget something
+    double most = 0;    // how much `forget` has of the note it names best
+};
+
+std::vector<Text> parts_of(View text, View marks) {
+    std::vector<Text> parts(1);
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const bool stop = text[i] == '.' && (i + 1 == text.size() || !is_latin(text[i + 1]));  // not in 98.4
+        if (stop || marks.find(text[i]) != View::npos) parts.emplace_back();
+        else parts.back() += text[i];
+    }
+    return parts;
+}
+
+// 如果我戒了咖啡，再把那条删掉 / 怎么删掉那条 / 那条被我删掉了: no request to forget, and nothing to delete.
+bool only_talks(View sentence) {
+    return has(sentence, {U"如果", U"要是", U"等我", U"怎么", U"怎麼", U"如何", U"为什么", U"為什麼", U"被删", U"被我", U"被你", U"不小心", U"if", U"when", U"how", U"why"});
+}
+
+Said said_in(View typed, const std::vector<Units>& notes) {
+    const auto names_a_note = [&](const Units& words) {
+        return std::any_of(notes.begin(), notes.end(), [&](const Units& note) { return share(note, words) > 0; });
     };
-    std::vector<Part> parts;
-    std::vector<Same> same = same_parts(old, text);
-    same.push_back({old.size(), text.size(), 0});
-    std::size_t from = 0;
-    for (const Same& kept : same) {
-        if (kept.b > from) {
-            if (!parts.empty() && from - parts.back().to <= 1) parts.back().to = kept.b;
-            else parts.push_back({from, kept.b});
+    const auto put = [](const Units& words, Units* to) { to->insert(words.begin(), words.end()); };
+    Said said;
+    Units before;
+    for (const Text& sentence : parts_of(typed, U"。！？!?\n；;")) {
+        bool forget = false;
+        Units goes;
+        for (const Text& clause : parts_of(sentence, U"，,但")) {
+            Units words = units_of(clause);
+            if (says_to_keep(clause)) {
+                if (!names_a_note(words)) put(goes.empty() ? before : goes, &words);
+                put(words, &said.keep);
+            } else {
+                forget = forget || has(clause, kForget);
+                put(words, &goes);
+            }
         }
-        from = kept.b + kept.size;
+        if (forget && only_talks(sentence)) {
+            put(goes, &said.keep);
+            forget = false;
+        }
+        if (forget && !names_a_note(goes)) put(before, &goes);
+        said.asks = said.asks || forget;
+        if (forget) put(goes, &said.forget);
+        before = std::move(goes);
     }
-    std::vector<Text> out;
-    for (const Part& part : parts) {
-        Text piece = without_marks(text.substr(part.from, part.to - part.from));
-        if (!piece.empty()) out.push_back(std::move(piece));
-    }
-    return out;
+    for (const Units& note : notes) said.most = (std::max)(said.most, share(note, said.forget));
+    return said;
 }
 
-// The user says it of somebody else (我朋友的猫改名叫奥利奥了): the clause a new part comes from names a person whom the
-// new text does not name, and not beside the user (我和老婆搬到苏州了). 他 / 她 (not 其他, 他们) may be anyone the text names.
-bool about_another(View text, const std::vector<Text>& fresh, View typed) {
-    constexpr View kPeople[] = {U"朋友", U"同事", U"室友", U"同学", U"同學", U"闺蜜", U"閨蜜", U"客户", U"客戶", U"领导", U"領導",
-                                U"老板", U"老闆", U"老公", U"老婆", U"儿子", U"兒子", U"女儿", U"女兒", U"爸", U"妈", U"媽",
-                                U"哥", U"姐", U"弟", U"妹", U"爷", U"爺", U"奶奶", U"外公", U"外婆", U"叔", U"舅", U"姑", U"姨",
-                                U"隔壁", U"邻居", U"鄰居", U"楼上", U"樓上", U"楼下", U"樓下"};
-    const auto has = [](View in, View word) { return in.find(word) != View::npos; };
-    const bool names_one = std::any_of(std::begin(kPeople), std::end(kPeople), [&](View word) { return has(text, word); });
-    for (std::size_t from = 0; from < typed.size();) {
-        const std::size_t end = (std::min)(typed.find_first_of(U"，,；;。！？!?：:\n", from), typed.size());
-        const View clause = typed.substr(from, end - from);
-        from = end + 1;
-        const Text plain = without_marks(clause);
-        if (std::none_of(fresh.begin(), fresh.end(), [&](const Text& part) { return has(plain, part); })) continue;
-        const auto beside_me = [&](std::size_t at) {  // 我和他, 跟我妈
-            if (at > 0 && clause[at - 1] == U'我') --at;
-            return at > 0 && View(U"和跟与與陪带帶").find(clause[at - 1]) != View::npos;
-        };
-        const std::size_t he = clause.find_first_of(U"他她");
-        const bool one = he != View::npos && !has(clause, U"其他") && clause.substr(he + 1, 1) != U"们" && clause.substr(he + 1, 1) != U"們";
-        if (one && !names_one && !beside_me(he)) return true;
-        std::size_t first = View::npos;
-        for (const View word : kPeople) {
-            if (!has(text, word)) first = (std::min)(first, clause.find(word));
-        }
-        if (first != View::npos && !beside_me(first)) return true;
-    }
-    return false;
-}
-
-// ---------------------------------------------------------------- one edit
-
-bool passes(const MemoryEdit& edit, const std::vector<Text>& notes, View typed) {
-    if (edit.kind == MemoryEdit::Kind::kDelete) {
-        const double score = asked_to_forget(notes[edit.note], typed);
-        return score > 0 && std::all_of(notes.begin(), notes.end(),
-                                        [&](const Text& note) { return asked_to_forget(note, typed) <= score; });
-    }
-    const Text text = decoded(edit.text);
-    const Text small = lowered(text);
-    if (is_secret(small) || is_health(small) || is_one_off(small) || is_third_person(small)) return false;
-    if (is_joke(text, typed) || said_by_another(text, typed)) return false;
-    if (edit.kind == MemoryEdit::Kind::kAdd) return grounded(text, typed);
-    const Text& old = notes[edit.note];
-    const UnitSet have = unit_set(typed);
-    if (!fits(old, text, have) || share(old, have) < 0.3) return false;
-    // What goes from the note was mentioned (我不打羽毛球了，改打网球), or enough of the note stays.
-    UnitSet kept_or_mentioned = unit_set(text);
-    kept_or_mentioned.insert(have.begin(), have.end());
-    if (share(old, kept_or_mentioned) < 0.4) return false;
-    const Text all = without_marks(typed);
-    const std::vector<Text> fresh = new_parts(old, text);
-    return std::all_of(fresh.begin(), fresh.end(), [&](const Text& part) { return all.find(part) != Text::npos; }) &&
-           !about_another(text, fresh, typed);
+// Asked for: the words to forget something name the note (no other one far better: one character in common is chance),
+// and those to keep something do not name it more.
+// Not asked for (the user has stopped doing it): only when nothing is to be kept, and never an allergy.
+bool may_delete(View text, const Units& note, const Said& said, const MemoryRules& rules) {
+    const double keep = share(note, said.keep), forget = share(note, said.forget);
+    if (said.asks) return forget > 0 && 4 * forget >= said.most && keep <= forget;
+    return rules.delete_unasked && said.keep.empty() && !is_allergy(text);
 }
 
 // "加 text", "改2 text" or "删3"; anything else ("无") is no edit.
@@ -495,10 +245,9 @@ double least_sure(const uni::Written& answer, std::size_t begin, std::size_t end
 }  // namespace
 
 bool worth_asking(std::string_view typed) {
-    const Text text = lowered(decoded(typed));
-    return has_any(text, {U"我", U"咱", U"俺", U"记住", U"記住"}) ||
-           has_word(text, {U"i", U"my", U"me", U"mine", U"we", U"our", U"us", U"remember that", U"remember my", U"remember this"}) ||
-           asks_to_forget(text);
+    const Text text = readable(typed);
+    return has(text, {U"我", U"咱", U"俺", U"记住", U"i", U"my", U"me", U"mine", U"we", U"our", U"us", U"remember that", U"remember my", U"remember this"}) ||
+           has(text, kForget);
 }
 
 std::vector<std::size_t> notes_to_show(const std::vector<std::string>& notes, std::string_view typed, std::size_t most,
@@ -506,7 +255,7 @@ std::vector<std::size_t> notes_to_show(const std::vector<std::string>& notes, st
     // By the words themselves, not by their readings: the index only compares them, so their bytes will do.
     const auto read = [](std::string_view text) {
         std::vector<MemoryUnit> units;
-        for (const Text& unit : units_of(decoded(text))) {
+        for (const Text& unit : words_of(lowered(text))) {
             units.push_back({std::string(reinterpret_cast<const char*>(unit.data()), unit.size() * sizeof(char32_t)), false, true});
         }
         return units;
@@ -526,17 +275,10 @@ std::vector<std::size_t> notes_to_show(const std::vector<std::string>& notes, st
     return order;
 }
 
-std::vector<MemoryEdit> accepted_edits(const uni::Written& answer, const std::vector<std::string>& shown,
-                                       const std::vector<std::string>& all, std::string_view typed, const MemoryRules& rules) {
+std::vector<MemoryEdit> sure_edits(const uni::Written& answer, std::size_t shown, const MemoryRules& rules) {
     std::size_t bytes = 0;
     for (const uni::Token& token : answer.tokens) bytes += token.text.size();
     if (bytes != answer.text.size()) return {};  // nothing is known about how sure it was
-
-    const Text typed_text = decoded(typed);
-    std::vector<Text> notes;
-    for (const std::string& note : shown) notes.push_back(decoded(note));
-    std::vector<Text> others;  // a new text must not be one of them again
-    for (const std::string& note : all) others.push_back(decoded(note));
 
     std::vector<MemoryEdit> edits;
     const std::string_view text = answer.text;
@@ -546,32 +288,48 @@ std::vector<MemoryEdit> accepted_edits(const uni::Written& answer, const std::ve
         const std::size_t begin = std::exchange(from, end + 1);
         // Cut off by the limit of tokens: the last line may say half of something.
         if (line_break == std::string_view::npos && !answer.ended) break;
-        const std::optional<MemoryEdit> edit = read_line(trimmed(text.substr(begin, end - begin)), shown.size());
+        const std::optional<MemoryEdit> edit = read_line(trimmed(text.substr(begin, end - begin)), shown);
         if (!edit) continue;
         const double limit = edit->kind == MemoryEdit::Kind::kAdd      ? rules.sure_add
                              : edit->kind == MemoryEdit::Kind::kChange ? rules.sure_change
                                                                        : rules.sure_delete;
-        if (least_sure(answer, begin, end) < limit || !passes(*edit, notes, typed_text)) continue;
-        if (edit->kind != MemoryEdit::Kind::kDelete) {
-            const Text fresh = decoded(edit->text);
-            if (fresh.size() < 4 || fresh.size() > static_cast<std::size_t>(rules.note_chars)) continue;
-            constexpr double kTwice = 0.8;
-            Text fresh_sorted = fresh;
-            std::sort(fresh_sorted.begin(), fresh_sorted.end());
-            const bool twice = std::any_of(others.begin(), others.end(), [&](const Text& other) {
-                const bool itself = edit->kind == MemoryEdit::Kind::kChange && other == notes[edit->note];
-                Text sorted = other;
-                std::sort(sorted.begin(), sorted.end());
-                return !itself && can_be_like(fresh_sorted, sorted, kTwice) && likeness(fresh, other) >= kTwice;
-            });
-            if (twice) continue;
-            others.push_back(fresh);
-        }
-        edits.push_back(*edit);
+        if (least_sure(answer, begin, end) >= limit) edits.push_back(*edit);
     }
     return edits;
 }
 
-double text_likeness(std::string_view a, std::string_view b) { return likeness(decoded(a), decoded(b)); }
+std::vector<MemoryEdit> checked_edits(const std::vector<MemoryEdit>& edits, const std::vector<std::string>& shown,
+                                      const std::vector<std::string>& all, std::string_view typed, const MemoryRules& rules) {
+    const Text typed_text = readable(typed);
+    const Units typed_units = units_of(typed_text);
+    std::vector<Text> notes;
+    std::vector<Units> units, others;  // others: a new text must not be one of them again
+    for (const std::string& note : shown) {
+        notes.push_back(readable(note));
+        units.push_back(units_of(notes.back()));
+    }
+    const Said said = said_in(typed_text, units);
+    for (const std::string& note : all) others.push_back(units_of(readable(note)));
+
+    std::vector<MemoryEdit> passed;
+    for (const MemoryEdit& edit : edits) {
+        if (edit.kind == MemoryEdit::Kind::kDelete) {
+            if (may_delete(notes[edit.note], units[edit.note], said, rules)) passed.push_back(edit);
+            continue;
+        }
+        const Text text = readable(edit.text);
+        const Units fresh = units_of(text), old = edit.kind == MemoryEdit::Kind::kChange ? units[edit.note] : Units();
+        if (text.size() < 4 || text.size() > static_cast<std::size_t>(rules.note_chars)) continue;
+        if (edit.kind == MemoryEdit::Kind::kChange && is_allergy(notes[edit.note]) && !is_allergy(text)) continue;
+        if (is_secret(text) || is_health(text) || !was_typed(fresh, old, typed_units)) continue;
+        const bool twice = std::any_of(others.begin(), others.end(), [&](const Units& other) {
+            return other != old && share(fresh, other) >= 0.8 && share(other, fresh) >= 0.8;
+        });
+        if (twice) continue;
+        others.push_back(fresh);
+        passed.push_back(edit);
+    }
+    return passed;
+}
 
 }  // namespace cxxime

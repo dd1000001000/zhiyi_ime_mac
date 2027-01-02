@@ -20,6 +20,7 @@ VoiceOutcome PluginFinalBackend::outcome_of(const plugin::VoiceResult& result) {
     switch (result.outcome.status) {
     case plugin::Status::kOk:
         out.text = result.text;
+        out.shortened = result.shortened;
         break;
     case plugin::Status::kAbstain:  // null: nothing recognized
         out.text = std::string();
@@ -67,6 +68,7 @@ void PluginFinalBackend::finish(const VoiceSession& session, std::vector<float> 
     request.ended = deadline.ended;
     request.ready_by = deadline.ready_by;
     request.budget = deadline.budget;
+    request.profile = session.profile;
     const std::uint64_t generation = session.generation;
     // Noted before submitting (not under mutex_ while the host is called: the host's thread takes mutex_
     // in `done`), so that cancel() between submitting and noting the ticket is not lost.
@@ -147,6 +149,7 @@ void PluginStreamBackend::open(const VoiceSession& session, std::chrono::steady_
     max_seconds = (std::min)(max_seconds, session.manifest.options.max_seconds);
     request.max_seconds = max_seconds;
     request.begin_by = begin_by;
+    request.profile = session.profile;
     plugin::Ticket ticket = 0;
     const bool sent = host_ && host_->voice_stream_begin(
                                    std::move(request),

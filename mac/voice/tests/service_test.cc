@@ -15,10 +15,13 @@
 #include <set>
 #include <thread>
 
+#include <cxxime/own_voice.h>
 #include <cxxime/punctuation.h>
 
+#include "fake_own_voice.h"
 #include "fake_recognizers.h"
 #include "service_world.h"
+#include "voice_plugin_backend.h"
 #include "watchdog.h"
 
 namespace {
@@ -70,7 +73,7 @@ struct Rig {
             punctuation.chinese = chinese_punct;
             return punctuation;
         };
-        CHECK(hooks->start(std::move(sessions), config));
+        hooks->start(std::move(sessions), config);
     }
 
     ~Rig() {
@@ -329,7 +332,7 @@ void microphone_errors() {
 }
 
 void longest_length() {
-    for (const int seconds : {5, 60}) {
+    for (const int seconds : {5, 60, 120}) {
         Rig rig([&](cxxime::Config& config) { config.voice_max_seconds = seconds; });
         rig.listen();
         rig.mic.push(fake::sound(seconds + 1.0));
@@ -338,6 +341,38 @@ void longest_length() {
         CHECK(fake::count(fake::recognizers(), "transcribe " + std::to_string(seconds * 16000)) == 1);
         CHECK(rig.mic.made == 1);
     }
+}
+
+// Issue #122: the bar counts the last ten seconds of sound, each once, and forgets them.
+void the_last_seconds_are_counted() {
+    const std::vector<int> ten = {10, 9, 8, 7, 6, 5, 4, 3, 2, 1};
+    for (const int seconds : {12, 120}) {
+        Rig rig([&](cxxime::Config& config) { config.voice_max_seconds = seconds; });
+        rig.listen();
+        rig.speak(seconds - 10.1);
+        CHECK(fake::overlay().times_left.empty());
+        rig.speak(0.2);
+        CHECK(fake::overlay().times_left == std::vector<int>{10});
+        rig.speak(4.0);
+        CHECK(fake::overlay().time_left == 6);
+        rig.mic.push(fake::sound(10.0));
+        CHECK(rig.until([&] { return !rig.mic.is_open(); }));
+        CHECK(fake::overlay().times_left == ten);
+        CHECK(rig.take() == kHello);
+        rig.listen();
+        rig.speak(0.5);
+        CHECK(fake::overlay().bar == Bar::kListening && fake::overlay().time_left == -1);
+        rig.hooks->cancel(kA);
+    }
+    // A limit under ten seconds is counted from the start, after the bar says "listening".
+    Rig rig([](cxxime::Config& config) { config.voice_max_seconds = 5; });
+    rig.listen();
+    rig.speak(0.1);
+    CHECK(fake::overlay().time_left == 5);
+    rig.mic.push(fake::sound(5.0));
+    CHECK(rig.until([&] { return !rig.mic.is_open(); }));
+    CHECK(fake::overlay().times_left == (std::vector<int>{5, 4, 3, 2, 1}));
+    CHECK(rig.take() == kHello);
 }
 
 // A pause after speech ends the recording.
@@ -755,19 +790,17 @@ void a_lost_microphone_does_not_stop_the_next_recording() {
     // Until it is run, the poll for secure input queues no second look. Waited for, not slept for:
     // a hook that caught the poll's thread, which queues under the lock toggle() takes, would hang.
     CHECK(wait_for([&] { return rig.env->pending() > 0; }));
-    std::atomic<bool> held{false}, release{false};
-    rig.env->set_hook([&] {
-        held = true;
-        while (!release) usleep(1000);
-    });
+    // The service queues the freeing of the session's keys under its own lock (since 1.9.5), so the hook
+    // may not wait here: state() and toggle() below take that lock.
+    std::atomic<bool> queued{false};
+    rig.env->set_hook([&] { queued = true; });
     CHECK(rig.mic.fail(Status::kNoDevice));
-    // On the way to free the session's keys. (Without the pump: the hook is the point.)
-    CHECK(wait_for([&] { return held.load(); }));
+    // On the way to free the session's keys. (Without the pump: that it has not run yet is the point.)
+    CHECK(wait_for([&] { return queued.load(); }));
     rig.env->set_hook({});
     CHECK(rig.state() == cxxime::kVoiceIdle);
     const int opened = rig.mic.opened;
     rig.hooks->toggle(kA);
-    release = true;
     CHECK(rig.until([&] { return rig.mic.opened == opened + 1; }));
     usleep(100000);
     rig.env->pump();
@@ -851,8 +884,8 @@ void a_stall_is_not_the_next_recordings() {
     CHECK(rig.mic.made == 1);
 }
 
-// The worker releases an expired text's keys after letting go of the lock: a voice key in between
-// starts a recording that this release must not stop.
+// The worker has an expired text's keys released on the main thread, later: a voice key in between starts a
+// recording that this release must not stop.
 void an_expired_text_does_not_stop_the_next_recording() {
     Rig rig;
     rig.listen();
@@ -862,17 +895,13 @@ void an_expired_text_does_not_stop_the_next_recording() {
     // Until it is run, the poll for secure input queues no second look. Waited for, not slept for:
     // a hook that caught the poll's thread, which queues under the lock toggle() takes, would hang.
     CHECK(wait_for([&] { return rig.env->pending() > 0; }));
-    std::atomic<bool> held{false}, release{false};
-    rig.env->set_hook([&] {
-        held = true;
-        while (!release) usleep(1000);
-    });
-    // The worker, on its way through the release.
-    CHECK(wait_for([&] { return held.load(); }, nullptr, 9000));
+    std::atomic<bool> queued{false};
+    rig.env->set_hook([&] { queued = true; });  // called under the service's lock: it may not wait
+    // The worker has queued the release.
+    CHECK(wait_for([&] { return queued.load(); }, nullptr, 9000));
     rig.env->set_hook({});
     const int opened = rig.mic.opened;
     rig.hooks->toggle(kA);
-    release = true;
     CHECK(rig.until([&] { return rig.mic.opened == opened + 1; }));
     usleep(100000);
     rig.env->pump();
@@ -1000,6 +1029,51 @@ void punctuation() {
     CHECK(rig.take() == ascii);
 }
 
+// Longer than one answer of the Windows protocol: here all of it is typed. Longer than kMaxVoiceTextBytes: the
+// beginning is typed, in whole characters, and the bar says so.
+void a_text_that_was_too_long() {
+    {
+        std::string text;
+        while (text.size() < 2 * cxxime::kVoiceTextCapacity) text += "\xE4\xBD\xA0";  // 你
+        CHECK(text.size() <= cxxime::kMaxVoiceTextBytes);
+        Rig rig;
+        fake::set_recognizers([&](fake::Recognizers& state) { state.text = text; });
+        rig.listen();
+        rig.speak();
+        rig.hooks->toggle(kA);
+        CHECK(rig.take() == text);
+        CHECK(fake::overlay().bar == Bar::kHidden && fake::overlay().messages.empty());
+    }
+    std::string text;
+    while (text.size() < 2 * cxxime::kMaxVoiceTextBytes) text += "\xE4\xBD\xA0";  // 你
+    Rig rig;
+    fake::set_recognizers([&](fake::Recognizers& state) { state.text = text; });
+    rig.listen();
+    rig.speak();
+    rig.hooks->toggle(kA);
+    const std::string typed = rig.take();
+    CHECK(typed.size() <= cxxime::kMaxVoiceTextBytes && typed.size() + 3 > cxxime::kMaxVoiceTextBytes);
+    CHECK(typed.size() % 3 == 0 && text.compare(0, typed.size(), typed) == 0);
+    CHECK(fake::overlay().bar == Bar::kMessage && fake::overlay().message == ZY_VOICE_MESSAGE_SHORTENED);
+    CHECK(fake::overlay().trouble.empty());
+
+    // One that fits: nothing is said.
+    fake::set_recognizers([](fake::Recognizers& state) { state.text = kHello; });
+    rig.listen();
+    rig.speak();
+    rig.hooks->toggle(kA);
+    CHECK(rig.take() == kHello);
+    CHECK(fake::overlay().bar == Bar::kHidden && fake::overlay().messages.size() == 1);
+
+    // A plugin's text that its host has cut.
+    cxxime::plugin::VoiceResult result;
+    result.outcome.status = cxxime::plugin::Status::kOk;
+    result.text = kHello;
+    CHECK(!PluginFinalBackend::outcome_of(result).shortened);
+    result.shortened = true;
+    CHECK(PluginFinalBackend::outcome_of(result).shortened);
+}
+
 void secure_input() {
     {
         Rig rig;  // found by the poll while recording
@@ -1061,6 +1135,257 @@ void text_while_speaking() {
     CHECK(fake::count(state, "start") == 1);
     CHECK(fake::count(state, "finish 20800") == 1);
     CHECK(fake::count(state, "transcribe") == 0);
+}
+
+// The text while speaking in the input box (issue #117).
+struct Live : Rig {
+    Live() : Rig([](cxxime::Config& config) { config.voice_model = "qwen3-asr"; }) {}
+
+    static void recognizes(const std::string& text) {
+        fake::set_recognizers([&](fake::Recognizers& r) { r.text = text; });
+    }
+    std::string poll(bool text_in_box, std::uint32_t want = cxxime::kVoiceListening) {
+        std::string text = "unchanged";
+        CHECK(hooks->take_status(kA, &text, nullptr, text_in_box) == want);
+        return text;
+    }
+    // Says something, recognized as `text`, and waits until the client is given it.
+    void say(const std::string& text) {
+        recognizes(text);
+        speak(0.6);
+        CHECK(until([&] { return poll(true) == text; }));
+    }
+    void bar_says(const std::string& text) {
+        CHECK(until([&] { return fake::overlay().partial == text; }));
+    }
+};
+
+void the_client_shows_the_text_or_the_bar_does() {
+    {
+        Live rig;  // a client that does not: only the state
+        rig.listen();
+        Live::recognizes("one two");
+        rig.speak(0.6);
+        rig.bar_says("one two");
+        CHECK(rig.poll(false).empty());
+        rig.hooks->cancel(kA);
+    }
+    Live rig;
+    rig.listen();
+    CHECK(rig.poll(true).empty());
+    rig.say("one two three");
+    rig.say("one");  // the whole text each time: it may get shorter
+    CHECK(fake::overlay().partials.empty());
+    std::string other = "unchanged";
+    CHECK(rig.hooks->take_status(kB, &other, nullptr, true) == cxxime::kVoiceIdle && other.empty());
+    // The input box cannot show it any more: the bar has it at once, and what comes next.
+    CHECK(rig.poll(false).empty());
+    CHECK(fake::overlay().partials == std::vector<std::string>{"one"});
+    Live::recognizes("one four");
+    rig.speak(0.6);
+    rig.bar_says("one four");
+    // And back: the bar's goes.
+    CHECK(rig.poll(true) == "one four");
+    CHECK(fake::overlay().partial.empty() && fake::overlay().bar == Bar::kListening);
+    // It stays in the input box until the final text comes; the bar only says "recognizing".
+    CHECK(rig.until([&] { return fake::recognizers().running == 0; }));
+    fake::set_recognizers([](fake::Recognizers& r) {
+        r.hold_run = true;
+        r.text = "one four five";
+    });
+    const std::size_t shown = fake::overlay().partials.size();
+    rig.hooks->toggle(kA);
+    CHECK(rig.poll(true, cxxime::kVoiceRecognizing) == "one four");
+    CHECK(rig.poll(false, cxxime::kVoiceRecognizing).empty());
+    CHECK(fake::overlay().bar == Bar::kRecognizing && fake::overlay().partials.size() == shown);
+    fake::set_recognizers([](fake::Recognizers& r) { r.hold_run = false; });
+    CHECK(rig.until([&] { return rig.state() == cxxime::kVoiceDone; }));
+    CHECK(rig.poll(true, cxxime::kVoiceDone) == "one four five");
+    CHECK(rig.poll(true, cxxime::kVoiceIdle).empty());
+}
+
+// "Only my own voice" (issue #118): the made-up speaker model takes positive samples for the user's voice.
+// Its files and the voice sample are there while this lives.
+struct OwnVoiceFiles {
+    OwnVoiceFiles() {
+        fake::reset_own_voice();
+        const std::string dir = g_local_data + "/" + cxxime::voice::kOwnVoiceDir;
+        mkdir(dir.c_str(), 0700);
+        mkdir((dir + "/v1").c_str(), 0700);
+        write_file(dir + "/v1/" + cxxime::voice::kOwnVoiceModelFile, "x");
+        write_file(dir + "/v1/" + cxxime::voice::kOwnVoiceWeightsFile, "x");
+        write_file(manifest(), "{\"version\": 1, \"dir\": \"v1\"}");
+        CHECK(cxxime::voice::write_own_voice_sample(fake::sound(3.0)));
+    }
+    ~OwnVoiceFiles() {
+        remove_model();
+        cxxime::voice::delete_own_voice_sample();
+        fake::reset_own_voice();
+    }
+    static std::string manifest() { return g_local_data + "/" + cxxime::voice::kOwnVoiceDir + "/voice.json"; }
+    static void remove_model() { ::unlink(manifest().c_str()); }
+};
+
+void only_my_own_voice() {
+    OwnVoiceFiles files;
+    const auto on = [](cxxime::Config& config) { config.voice_own_voice = true; };
+    // Others are muted, not cut out: the length stays.
+    {
+        Rig rig(on);
+        for (int recording = 1; recording <= 2; ++recording) {
+            rig.listen();
+            rig.speak(1.0);
+            rig.speak(0.5, -0.5f);
+            rig.hooks->toggle(kA);
+            CHECK(rig.take() == kHello);
+            CHECK(fake::own_voice().runs == recording && fake::own_voice().loads == 1);  // loaded once
+            CHECK(fake::count(fake::recognizers(), "transcribe 24000") == recording);
+        }
+        CHECK(fake::count(fake::recognizers(), "transcribe 24000 with others") == 0);
+    }
+    // Only others: nothing is recognized, and the bar says so.
+    {
+        Rig rig(on);
+        rig.listen();
+        rig.speak(1.0, -0.5f);
+        rig.hooks->toggle(kA);
+        rig.ends_with(ZY_VOICE_MESSAGE_OWN_VOICE_NOT_FOUND);
+        CHECK(fake::count(fake::recognizers(), "transcribe") == 0);
+        // Nobody at all is still "no speech", without the speaker model.
+        const int runs = fake::own_voice().runs;
+        rig.listen();
+        rig.speak(1.0, 0.0f);
+        rig.hooks->toggle(kA);
+        rig.ends_with(ZY_VOICE_MESSAGE_NO_SPEECH);
+        CHECK(fake::own_voice().runs == runs);
+    }
+    // The built-in model's text while speaking has everybody's voice; the text put in is of the user's alone, so
+    // it is recognized again as a whole.
+    {
+        Rig rig([](cxxime::Config& config) {
+            config.voice_own_voice = true;
+            config.voice_model = "qwen3-asr";
+        });
+        rig.listen();
+        rig.speak(0.7);
+        CHECK(rig.until([&] { return !fake::overlay().partials.empty(); }));
+        rig.speak(0.5, -0.5f);
+        rig.hooks->toggle(kA);
+        CHECK(rig.take() == kHello);
+        CHECK(fake::count(fake::recognizers(), "finish") == 0);
+        CHECK(fake::count(fake::recognizers(), "transcribe 19200") == 1);
+        CHECK(fake::count(fake::recognizers(), "transcribe 19200 with others") == 0);
+    }
+}
+
+// The switch is off, or the speaker model cannot do its work: the whole recording is recognized.
+void own_voice_without_its_model() {
+    enum class Case { kOff, kNoModel, kNoSample, kLoadFails, kRunFails };
+    for (const Case which : {Case::kOff, Case::kNoModel, Case::kNoSample, Case::kLoadFails, Case::kRunFails}) {
+        OwnVoiceFiles files;
+        if (which == Case::kNoModel) OwnVoiceFiles::remove_model();
+        if (which == Case::kNoSample) CHECK(cxxime::voice::delete_own_voice_sample());
+        fake::own_voice().load_fails = which == Case::kLoadFails;
+        fake::own_voice().run_fails = which == Case::kRunFails;
+        Rig rig([&](cxxime::Config& config) { config.voice_own_voice = which != Case::kOff; });
+        rig.listen();
+        rig.speak(1.0);
+        rig.speak(0.5, -0.5f);
+        rig.hooks->toggle(kA);
+        CHECK(rig.take() == kHello);
+        CHECK(fake::count(fake::recognizers(), "transcribe 24000 with others") == 1);
+        const bool asked = which == Case::kRunFails || which == Case::kLoadFails;  // answers "failed"
+        CHECK(fake::own_voice().runs == (asked ? 1 : 0));
+    }
+}
+
+// Given up while the speaker model works: it is interrupted, nothing is recognized, and the next recording goes on.
+void cancelled_while_the_own_voice_is_looked_for() {
+    OwnVoiceFiles files;
+    Rig rig([](cxxime::Config& config) { config.voice_own_voice = true; });
+    rig.listen();
+    rig.speak();
+    fake::own_voice().hold_run = true;
+    rig.hooks->toggle(kA);
+    CHECK(rig.until([&] { return fake::own_voice().running == 1; }));
+    CHECK(rig.state() == cxxime::kVoiceRecognizing);
+    rig.hooks->cancel(kA);
+    rig.dropped();
+    CHECK(fake::own_voice().interrupts >= 1);
+    CHECK(rig.until([&] { return fake::own_voice().running == 0; }));
+    fake::own_voice().hold_run = false;
+    CHECK(fake::count(fake::recognizers(), "transcribe") == 0);
+    rig.listen();
+    rig.speak();
+    rig.hooks->toggle(kA);
+    CHECK(rig.take() == kHello);
+}
+
+// However a recording is dropped, the next one starts without its text, and on the bar.
+void a_dropped_recording_leaves_no_live_text() {
+    const std::function<void(Rig&)> drops[] = {
+        [](Rig& rig) { rig.hooks->cancel(kA); },
+        [](Rig& rig) { rig.hooks->focus_in(kB); },
+        [](Rig& rig) { rig.hooks->session_ended(kA); },
+        [](Rig& rig) { CHECK(rig.mic.fail(Status::kFailed)); },
+        [](Rig& rig) {
+            rig.env->secure = true;
+            CHECK(rig.until([&] { return rig.state() == cxxime::kVoiceIdle; }));
+            rig.env->secure = false;
+        },
+        [](Rig& rig) {  // the recognizer fails at the end
+            fake::set_recognizers([](fake::Recognizers& r) { r.run_fails = true; });
+            rig.hooks->toggle(kA);
+            CHECK(rig.until([&] { return rig.state() == cxxime::kVoiceIdle; }));
+            fake::set_recognizers([](fake::Recognizers& r) { r.run_fails = false; });
+        },
+        [](Rig& rig) {  // its text is taken
+            rig.hooks->toggle(kA);
+            rig.take();
+        },
+    };
+    for (const auto& drop : drops) {
+        Live rig;
+        rig.listen();
+        CHECK(rig.poll(true).empty());  // before anything is said, or the bar may have it first
+        rig.say("one two");
+        drop(rig);
+        CHECK(rig.until([&] { return rig.state() == cxxime::kVoiceIdle && !rig.held() && !rig.mic.is_open(); }));
+        CHECK(rig.poll(true, cxxime::kVoiceIdle).empty());
+        rig.listen();
+        CHECK(rig.poll(true).empty());
+        CHECK(rig.poll(false).empty());
+        CHECK(fake::overlay().partials.empty());
+        Live::recognizes("three");
+        rig.speak(0.6);
+        rig.bar_says("three");
+        rig.hooks->cancel(kA);
+    }
+}
+
+// The bar is changed under the service's lock from three threads at once: nobody waits for another.
+void polls_while_the_text_changes() {
+    Live rig;
+    rig.config->voice_max_seconds = 9;  // counted from the start
+    rig.hooks->update_config(rig.config);
+    for (int round = 0; round < 3; ++round) {
+        rig.listen();
+        std::atomic<bool> ended{false};
+        std::thread microphone([&] {
+            for (int i = 0; i < 80 && rig.mic.push(fake::sound(0.1)); ++i) usleep(1000);
+            ended = true;
+        });
+        for (int i = 0; !ended; ++i) {
+            Live::recognizes(i % 2 ? "one" : "one two");
+            rig.poll(i % 3 == 0);
+            rig.hooks->update_config(rig.config);
+            rig.env->pump();
+        }
+        microphone.join();
+        CHECK(!fake::overlay().times_left.empty() && !fake::overlay().partials.empty());
+        fake::click_stop();
+        rig.take();
+    }
 }
 
 void the_stop_button() {
@@ -1144,6 +1469,7 @@ int main() {
         {"endings without text", endings_without_text},
         {"microphone errors", microphone_errors},
         {"longest length", longest_length},
+        {"the last seconds are counted", the_last_seconds_are_counted},
         {"a pause ends it", a_pause_ends_it},
         {"cancel and focus", cancel_and_focus},
         {"closes while the model loads", closes_while_the_model_loads},
@@ -1152,8 +1478,15 @@ int main() {
         {"text not taken", text_not_taken},
         {"a late release does not free a new recording", a_late_release_does_not_free_a_new_recording},
         {"punctuation", punctuation},
+        {"a text that was too long", a_text_that_was_too_long},
         {"secure input", secure_input},
         {"text while speaking", text_while_speaking},
+        {"the client shows the text or the bar does", the_client_shows_the_text_or_the_bar_does},
+        {"only my own voice", only_my_own_voice},
+        {"own voice without its model", own_voice_without_its_model},
+        {"cancelled while the own voice is looked for", cancelled_while_the_own_voice_is_looked_for},
+        {"a dropped recording leaves no live text", a_dropped_recording_leaves_no_live_text},
+        {"polls while the text changes", polls_while_the_text_changes},
         {"the stop button", the_stop_button},
         {"stopped at any time", stopped_at_any_time},
         {"a new recording does not wait for a cancelled one", a_new_recording_does_not_wait_for_a_cancelled_one},

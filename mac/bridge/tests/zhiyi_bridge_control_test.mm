@@ -52,6 +52,7 @@
 #include <cxxime/user_backup.h>
 #include <cxxime/user_backup_control.h>
 #include <cxxime/word_list_control.h>
+#include <json.hpp>
 #include <zhiyi/vk_codes.h>
 
 #include "control_socket_posix.h"
@@ -945,6 +946,65 @@ void test_requests() {
     remove_socket_dir(dir);
 }
 
+// (16) Windows 1.9.6: what the settings program asks of the word lists with alternatives, the phrase templates and
+// the applications' own input states.
+void test_lists_and_applications() {
+    const std::string dir = make_socket_dir();
+    const std::string path = socket_path(dir);
+    NSString* user = make_user_dir();
+    ZYBService* service = start_service(configuration(make_data_dir(), user, dir));
+    if (!service) return;
+    using nlohmann::json;
+    const auto ask = [&](const json& request) {
+        const Reply reply = raw_call(path, ControlMessageType::kListToolsRequest, request.dump());
+        CHECK(reply.error == 0 && reply.message.type == ControlMessageType::kListToolsResult);
+        return json::parse(reply.message.payload, nullptr, false);
+    };
+    const std::string file = std::string(g_root.UTF8String) + "/list-" + std::to_string(++g_counter) + ".txt";
+    write_text(@(file.c_str()), @"开心\t开心呀呀\n");
+    json answer = ask({{"operation", "open"}, {"path", file}, {"name", "mine.txt"}});
+    CHECK(answer.value("ok", false) && answer.value("mixed", false) && answer.value("total", -1) == 0);
+    answer = ask({{"operation", "preview"}, {"token", answer.value("token", "")}});
+    CHECK(answer.value("ok", false));
+    answer = ask({{"operation", "import"}, {"token", answer.value("token", "")}});
+    CHECK(answer.value("ok", false) && answer["result"]["list"]["name"] == "mine");
+    unlink(file.c_str());
+    answer = ask({{"operation", "template"}, {"text", ""}, {"outputs", {"你好"}}});
+    CHECK(answer.value("ok", false) && answer["texts"] == json::array({"你好"}));
+
+    // Off: one state for every application. On: each its own, also in a session that was there before.
+    ZYBSession* editor = [service createSessionWithCapabilities:kMacCapabilities applicationIdentifier:@"org.example.Editor"];
+    ZYBSession* chat = [service createSessionWithCapabilities:kMacCapabilities];
+    [chat setApplicationIdentifier:@"org.example.Chat"];
+    CHECK([editor setLanguage:ZYBLanguageEnglish].status == ZYBStatusOK);
+    CHECK(!chat.status.imeStatus.chineseMode);
+    CHECK([editor setLanguage:ZYBLanguageSimplified].status == ZYBStatusOK);
+    const Mutation on = mutate(path, ControlMessageType::kPatchUserConfig, R"({"languages": {"memory_scope": "app"}})");
+    CHECK(on.error == 0 && on.succeeded);
+    CHECK([editor setLanguage:ZYBLanguageEnglish].status == ZYBStatusOK);
+    CHECK(!editor.status.imeStatus.chineseMode && chat.status.imeStatus.chineseMode);
+    // A password box: nothing of it stays.
+    CHECK([chat setPrivateInput:YES]);
+    CHECK([chat setLanguage:ZYBLanguageEnglish].status == ZYBStatusOK);
+    CHECK(!chat.status.imeStatus.chineseMode);
+    CHECK([chat setPrivateInput:NO] && chat.status.imeStatus.chineseMode);
+    [service saveTick];
+    NSString* states = [NSString stringWithContentsOfFile:[user stringByAppendingString:@"local/app_languages.json"]
+                                                 encoding:NSUTF8StringEncoding error:nil];
+    CHECK(states.length > 0 && ![states containsString:@"xample"]);
+    CHECK(json::parse(states.UTF8String ?: "{}")["apps"].size() == 1);
+
+    const Mutation cleared = mutate(path, ControlMessageType::kClearAppLanguages, "");
+    CHECK(cleared.error == 0 && cleared.succeeded && cleared.code == 0);
+    CHECK(editor.status.imeStatus.chineseMode);
+    CHECK(raw_call(path, ControlMessageType::kClearAppLanguages, "x").error != 0);  // it takes nothing
+
+    [editor end];
+    [chat end];
+    must_finish("service stop", 10, [&] { [service stop]; });
+    remove_socket_dir(dir);
+}
+
 // (6a) Stop while a mutation is in flight: the exit sequence waits for it (the handler is held in
 // the hook until stop has begun), the settings writer is still running when it goes on, so the
 // mutation succeeds and is on disk; stop returns as soon as the handler did. A subscriber is
@@ -1800,6 +1860,7 @@ const Test kTests[] = {
     {"merge_patch_is_applied", test_merge_patch_is_applied},
     {"bad_patch_is_refused", test_bad_patch_is_refused},
     {"requests", test_requests},
+    {"lists_and_applications", test_lists_and_applications},
     {"stop_with_a_mutation_in_flight", test_stop_with_a_mutation_in_flight},
     {"stop_with_a_request_in_flight", test_stop_with_a_request_in_flight},
     {"apply_failure_publishes_nothing", test_apply_failure_publishes_nothing},

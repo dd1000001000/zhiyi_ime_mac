@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <array>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -374,6 +375,9 @@ void test_mac_differences() {
         CHECK(answer["error"]["message"].get<std::string>().find("Command key") != std::string::npos);
     }
     CHECK(code(world.change("change_keys", {{"shortcuts.punct_toggle", "P"}})) == "bad_value");  // a letter that is typed
+    // The key of 混输 is the user's to give away.
+    const Json mixed_key = world.change("change_keys", {{"shortcuts.punct_toggle", "Control+Option+M"}});
+    CHECK(code(mixed_key) == "key_taken");
     const Json f12 = world.change("change_keys", {{"shortcuts.punct_toggle", "F12"}});
     CHECK(code(f12) == "bad_value" && f12.dump().find("Windows") == std::string::npos);
 
@@ -395,9 +399,15 @@ void test_mac_differences() {
     CHECK(code(world.change("change_translation", {{"learning.translator", "true"}})) == "ok");
     CHECK(Json::parse(world.saved())["learning"]["translator_device"] != "NVIDIA GeForce");
 
-    // A new length applies at once.
-    const Json length = world.change("change_models", {{"context.rank", "500"}});
+    // How much text goes to a model: only with a plugin chosen, and only the steps the page offers (Windows 1.9.4).
+    CHECK(code(world.change("change_models", {{"context.rank", "512"}})) == "not_available");
+    CHECK(world.setting("context.rank")["available"] == false);
+    world.user_patch({{"plugins", {{"enable", true}, {"rank", "helper"}}}});
+    CHECK(code(world.change("change_models", {{"context.rank", "500"}})) == "bad_value");
+    // It applies at once.
+    const Json length = world.change("change_models", {{"context.rank", "512"}});
     CHECK(code(length) == "ok" && !length["result"].contains("note"));
+    CHECK(Json::parse(world.saved())["context"]["rank"] == 512);
 }
 
 void add_skin(const World& world, const std::string& id, const std::string& name) {
@@ -405,6 +415,43 @@ void add_skin(const World& world, const std::string& id, const std::string& name
 }
 
 // Names the user made are not told.
+// The settings of Windows 1.9.4: their values, and what they need.
+void test_new_settings() {
+    World world;
+    world.open_methods(true);
+    const auto method_of = [&](const std::string& name) {
+        const Json one = world.setting(name);
+        CHECK(!one.is_null());
+        return one.is_null() ? std::string() : one.value("change_with", std::string());
+    };
+    const std::string keys = "shortcuts.select_second_third", box = "voice.text_in_box";
+    for (const auto& [name, value, bad] : std::vector<std::array<std::string, 3>>{{keys, "ctrl", "alt"}, {box, "true", "yes"}}) {
+        const std::string method = method_of(name);
+        const std::string before = world.saved();
+        CHECK(code(world.change(method, {{name, bad}})) == "bad_value" && world.saved() == before);
+        const Json answer = world.change(method, {{name, value}});
+        if (code(answer) != "ok") std::printf("  %s: %s\n", name.c_str(), answer.dump().c_str());
+        CHECK(code(answer) == "ok" && world.setting(name)["value"] == value);
+    }
+    // The aux word first: only with the two switches above it on (from 1.9.5 not that for sentences).
+    const std::string shuangpin = "methods.zh_hans.shuangpin.", first = shuangpin + "aux_direct_first";
+    for (const char* needed : {"aux_code", "aux_direct"}) {
+        CHECK(code(world.change("change_typing", {{first, "true"}})) != "ok");
+        CHECK(code(world.change("change_typing", {{shuangpin + needed, "true"}})) == "ok");
+    }
+    CHECK(code(world.change("change_typing", {{first, "true"}})) == "ok");
+    CHECK(Json::parse(world.saved())["methods"]["zh_hans"]["shuangpin"]["aux_direct_first"] == true);
+    CHECK(world.setting("methods.zh_hans.full.aux_direct_first").is_null());
+    // Listed, but nothing changes it for an AI app, whatever method it tries (from 1.9.5).
+    const std::string before = world.saved();
+    CHECK(!world.setting("diagnostics.trace_mode").is_null());
+    CHECK(!world.setting("diagnostics.trace_mode").contains("change_with"));
+    for (const char* method : {"change_typing", "change_models"}) {
+        CHECK(code(world.change(method, {{"diagnostics.trace_mode", "true"}})) == "user_only");
+    }
+    CHECK(world.saved() == before);
+}
+
 void test_names() {
     World world;
     world.open_methods(true);
@@ -456,6 +503,38 @@ void test_plugins() {
     // The confirmation covers every file of the plugin.
     write_text(folder + "/helper/more.py", "x");
     CHECK(code(world.change("change_typing", {{"laya.rank", "true"}})) == "user_only");
+}
+
+// 高级选词 by the user's own model: the same switch as 选词's lets it work, and only the user chooses it.
+void test_the_plugin_of_the_advanced_word_choice() {
+    World world({{"plugins", {{"enable", true}, {"advanced_rank", "own"}}},
+                 {"laya", {{"rank", false}}},
+                 {"playground", {{"uni", {{"enable", true}, {"choice", {{"enable", true}}}}}}}});
+    world.open_methods(true);
+    const std::string folder = world.user + "plugins";
+    write_text(folder + "/own/plugin.json",
+               Json{{"protocol", 0}, {"name", "Own"}, {"version", "1"}, {"command", {"windows.exe"}},
+                    {"command_macos", {"/bin/sh"}}, {"capabilities", {"rank"}}}.dump());
+    std::string before = world.saved();
+    const Json refused = world.change("change_typing", {{"laya.rank", "true"}});
+    CHECK(code(refused) == "user_only" && refused["error"]["page"] == "playground");
+    CHECK(code(world.change("change_models", {{"plugins.advanced_rank", "own"}})) == "user_only");
+    world.open_methods(false, {"change_models"});
+    CHECK(code(world.change("change_typing", {{"laya.rank", "true"}})) == "method_off");
+    world.open_methods(true, {"change_models"});
+    CHECK(Json::parse(world.saved())["laya"] == Json::parse(before)["laya"]);
+
+    cxxime::plugin::Manifest manifest;
+    std::string error, program;
+    CHECK(cxxime::plugin::load_manifest(folder, "own", &manifest, &error));
+    CHECK(cxxime::plugin::resolve_command(manifest, "", &program, &error));
+    CHECK(cxxime::plugin::grant_consent(world.user + "plugin_consent.json", manifest, program));
+    CHECK(code(world.change("change_typing", {{"laya.rank", "true"}})) == "ok");
+    // Switched off itself, it gets nothing: the switch of 选词 needs no consent of it.
+    write_text(folder + "/own/more.py", "x");
+    world.user_patch({{"laya", {{"rank", false}}}, {"playground", {{"uni", {{"choice", {{"enable", false}}}}}}}});
+    world.open_methods(false, {"change_models"});
+    CHECK(code(world.change("change_typing", {{"laya.rank", "true"}})) == "ok");
 }
 
 void test_skins() {
@@ -549,13 +628,22 @@ void test_catalog() {
         CHECK(!value.empty());
         if (value.empty()) std::printf("  %s\n", item.path.c_str());
     }
+    std::set<std::string> user_only;
     for (const settings::CatalogEntry& entry : catalog.entries) {
         const bool known = used.count(&entry) > 0;
         if (!known) std::printf("no setting for %s\n", entry.path.c_str());
         CHECK(known);
+        if (entry.method.empty()) {
+            user_only.insert(entry.path);
+            continue;
+        }
         const settings::McpMethod* method = settings::find_mcp_method(entry.method);
         CHECK(method && method->write);
     }
+    // Listed, but only the user changes them (from 1.9.5).
+    CHECK((user_only == std::set<std::string>{"methods.mixed.en", "methods.mixed.space", "methods.mixed.expand_on_down",
+                                              "profile.enabled", "privacy.experience_program", "privacy.collect_input",
+                                              "diagnostics.trace_mode"}));
     for (const settings::SettingsTable& table : settings::settings_tables(facts)) {
         for (const std::string& path : table.paths_of(config)) {
             const bool told = paths.count(path) || catalog.find_other(path) || not_here.count(path);
@@ -620,8 +708,10 @@ int main() {
     test_own_switches();
     test_rate_limit();
     test_mac_differences();
+    test_new_settings();
     test_names();
     test_plugins();
+    test_the_plugin_of_the_advanced_word_choice();
     test_skins();
     test_record();
     test_put_back();

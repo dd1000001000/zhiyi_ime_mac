@@ -22,6 +22,9 @@ bool refused_char(char32_t c);
 bool invisible_char(char32_t c);
 // The code points of UTF-16 `units` (an unpaired surrogate stays as it is).
 std::u32string code_points(const std::wstring& units);
+#ifndef _WIN32
+std::u32string code_points(const std::string& utf8);  // wide() of plugin_util.h leaves the text as it is here
+#endif
 // No refused character, and something that shows. The one rule of words and sentences.
 bool plain_text(const std::u32string& chars);
 
@@ -34,6 +37,13 @@ bool plain_text(const std::u32string& chars);
 // The result never holds a character below U+0020, DEL or C1: a plugin's dictation committed at once
 // (N1: the built-in commit rules) cannot press Enter or break a line in the user's program.
 std::string fold_plugin_text(const std::string& text);
+
+#ifndef _WIN32
+// macOS: `text` of the user's own model in Simplified, which it was asked for, when it wrote Traditional all the
+// same. A text that reads as Simplified is left as it is, also one with a character both scripts use (张乾) or a
+// word that Simplified writes with a Traditional character (文徵明).
+std::string simplified_answer(const std::string& text);
+#endif
 
 }  // namespace cxxime::plugin
 

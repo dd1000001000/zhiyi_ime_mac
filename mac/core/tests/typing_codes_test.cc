@@ -69,11 +69,11 @@ struct Setup {
     bool sentence = false;
     std::string gather = "/";
     std::string tab = "cycle";
+    bool word_editing = false;  // the shell can show it
 };
 
 // The pinyin method in use gets the settings, in its own block and in the plain values.
 void set_method(cxxime::Config& c, const Setup& s) {
-    c.advanced.aux_direct_budget_ms = 0;  // no time limit of its own: a busy machine changes no page
     for (const char* method : {"full", "shuangpin"}) {
         cxxime::PinyinMethodSettings& m = c.input_methods.hans_pinyin[method];
         m.shuangpin_scheme = "xiaohe_shuangpin";
@@ -110,7 +110,8 @@ struct Desk {
         current = std::make_shared<cxxime::Config>(*world.config());
         set_method(*current, setup);
         CHECK(world.mgr().apply_config(current));
-        typist = std::make_unique<Typist>(world.mgr(), kMacCapabilities | cxxime::kClientCapabilityAuxCode);
+        typist = std::make_unique<Typist>(world.mgr(), kMacCapabilities | cxxime::kClientCapabilityAuxCode |
+                                                                (setup.word_editing ? cxxime::kClientCapabilityWordEditing : 0));
         if (setup.shuangpin) {
             CHECK(zhiyi::mac::dispatch_set_input_style(world.mgr(), typist->id(), 4).status == cxxime::IPCStatus::OK);
         }
@@ -199,7 +200,7 @@ void test_codes_inside_full_pinyin() {
     CHECK(d.now().presentation.display_preedit.aux_suffix == 0);  // no error: drawn as pinyin
     for (int page = 0; page < 3; ++page) {
         for (const std::string& text : d.shown()) {
-            if (text.size() >= 3) CHECK(text.substr(0, 3) == "针");
+            if (text.size() >= 3 && text != "zhen`jsxian") CHECK(text.substr(0, 3) == "针");  // the keys themselves: 1.9.6
         }
         d.press(VK_NEXT);
     }
@@ -232,6 +233,31 @@ void test_codes_inside_full_pinyin() {
     d.press(VK_LEFT);
     CHECK_TEXT(d.typed(), "zhen`jsxian");
     CHECK(d.now().presentation.logical_preedit.cursor == 9);
+    d.escape();
+}
+
+// Up changes one word of the sentence (issue #103): its letters are shown without the codes, which are there
+// again when nothing was changed. Not where a code matches nothing.
+void test_changing_one_word_of_a_sentence_with_a_code() {
+    Setup setup;
+    setup.word_editing = true;
+    Desk d(setup);
+    d.type("zhen`jsxian");
+    d.press(VK_UP);
+    CHECK(d.now().presentation.sentence && d.now().mixed);
+    if (d.now().mixed) {
+        CHECK_TEXT(d.now().mixed->text, "针线");
+        CHECK_TEXT(d.now().mixed->keys, "zhenxian");
+    }
+    d.press(VK_RIGHT);
+    CHECK(!d.now().presentation.sentence);
+    CHECK_TEXT(d.typed(), "zhen`jsxian");
+    CHECK_TEXT(d.first(), "针线");
+    d.escape();
+    d.type("wo`rmmen");
+    d.press(VK_UP);
+    CHECK(d.now().composing && !d.now().presentation.sentence && !d.now().mixed);
+    CHECK_TEXT(d.typed(), "wo`rmmen");
     d.escape();
 }
 
@@ -576,6 +602,7 @@ int main() {
         AuxTable table;
         const std::vector<std::pair<const char*, std::function<void()>>> tests = {
             {"codes inside full pinyin", test_codes_inside_full_pinyin},
+            {"one word of a sentence with a code", test_changing_one_word_of_a_sentence_with_a_code},
             {"a code no character has", test_a_code_no_character_has},
             {"codes inside shuangpin", test_codes_inside_shuangpin},
             {"shuangpin lo is luo", test_shuangpin_lo_is_luo},

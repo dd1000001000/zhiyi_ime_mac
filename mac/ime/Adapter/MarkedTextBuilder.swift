@@ -44,8 +44,8 @@ enum MarkedTextBuilder {
     /// inside the text, converted prefix before the cursor, and the focused part (0, 0 means "not
     /// given": everything after the converted prefix) after the converted prefix. The corrected
     /// keys (issue #64) are not clamped: a range that is not on character boundaries, not after
-    /// the converted prefix, empty, or reaching into the aux suffix is dropped (0, 0), as the
-    /// Windows text service drops it (engine_response.cpp).
+    /// the converted prefix, empty, or reaching into the aux suffix is dropped and the others stay,
+    /// as in the Windows text service (engine_response.cpp).
     static func normalized(_ preedit: PreeditUnits) -> PreeditUnits {
         let text = preedit.text
         let count = text.utf16.count
@@ -64,24 +64,18 @@ enum MarkedTextBuilder {
         result.focusedStart = start
         result.focusedEnd = end
         result.auxSuffix = max(0, min(preedit.auxSuffix, count - result.convertedPrefix))
-        let correctedStart = preedit.correctedStart
-        let correctedEnd = preedit.correctedEnd
-        if result.convertedPrefix <= correctedStart, correctedStart < correctedEnd,
-           correctedEnd <= count - result.auxSuffix,
-           Utf16Offsets.boundary(correctedStart, in: text) == correctedStart,
-           Utf16Offsets.boundary(correctedEnd, in: text) == correctedEnd {
-            result.correctedStart = correctedStart
-            result.correctedEnd = correctedEnd
-        } else {
-            result.correctedStart = 0
-            result.correctedEnd = 0
-        }
+        result.correctedKeys = KeyRange.within(preedit.correctedKeys, result.convertedPrefix,
+                                               count - result.auxSuffix)
+            .filter {
+                Utf16Offsets.boundary($0.begin, in: text) == $0.begin
+                    && Utf16Offsets.boundary($0.end, in: text) == $0.end
+            }
         return result
     }
 
     /// `text` as one marked text; the placeholder when `text` is empty.
     /// `auxError`: the aux suffix matches nothing, and is marked as the part in error (Windows
-    /// underlines it in the application the same way). The corrected keys (issue #64) are a part
+    /// underlines it in the application the same way). The corrected keys (issue #64) are parts
     /// of their own, `.corrected`, wherever they fall in the text after the converted prefix
     /// (Windows: apply_composition_display_attributes, the grey text inside the focus).
     private static func marked(from preedit: PreeditUnits, auxError: Bool = false) -> MarkedText {
@@ -92,9 +86,10 @@ enum MarkedTextBuilder {
         func add(_ from: Int, _ to: Int, _ style: MarkedText.Style) {
             guard to > from else { return }
             // The corrected keys cut the part they fall in.
-            let lower = max(from, normal.correctedStart)
-            let upper = min(to, normal.correctedEnd)
-            if style != .converted, style != .error, lower < upper {
+            if style != .converted, style != .error,
+               let keys = normal.correctedKeys.first(where: { $0.begin < to && from < $0.end }) {
+                let lower = max(from, keys.begin)
+                let upper = min(to, keys.end)
                 add(from, lower, style)
                 segments.append(MarkedText.Segment(range: NSRange(location: lower, length: upper - lower),
                                                    style: .corrected))
@@ -143,17 +138,15 @@ enum MarkedTextBuilder {
         // The aux suffix is a number of UTF-16 units at the end of the text.
         let count = text.utf16.count
         let suffix = max(0, min(display.auxSuffix, count))
-        // The corrected keys (issue #64), when the units check keeps them; none is (0, 0).
-        let corrected = normalized(display)
-        let hasCorrected = corrected.correctedStart < corrected.correctedEnd
+        // The corrected keys (issue #64) that the units check keeps.
+        let corrected = normalized(display).correctedKeys
         return PreeditInput(text: text, cursor: bytes(display.cursor),
                             convertedPrefix: bytes(display.convertedPrefix),
                             focusedStart: bytes(display.focusedStart),
                             focusedEnd: bytes(display.focusedEnd),
                             hasSyllableBoundaries: hasSyllableBoundaries,
                             auxSuffixBytes: suffix == 0 ? 0 : text.utf8.count - bytes(count - suffix),
-                            correctedStart: hasCorrected ? bytes(corrected.correctedStart) : 0,
-                            correctedEnd: hasCorrected ? bytes(corrected.correctedEnd) : 0)
+                            correctedKeys: corrected.map { KeyRange(bytes($0.begin), bytes($0.end)) })
     }
 
     /// The marked text and the window content of a composing answer. `preeditType` is
@@ -165,7 +158,7 @@ enum MarkedTextBuilder {
     /// Zhuyin (issue #62) always uses "composition": its sentence, the syllable being typed, the
     /// words picked in place and the caret inside the sentence are only seen in the marked text,
     /// and "preview" would put a candidate there instead. PR #88 `compositionOnly` (English begun
-    /// by Shift+letter; Zhuyin while its list is shut): no window while the marked text shows what
+    /// by Shift+letter that has no words to offer; Zhuyin while its list is shut): no window while the marked text shows what
     /// is typed (tsf/src/preedit_mode.h composition_only_hides_window). `drawsMarkedText`: false
     /// when the application does not show marked text (it gives no marked range back, as Windows'
     /// ui_element_only programs draw no composition): the window then stays, the only place the
@@ -179,6 +172,9 @@ enum MarkedTextBuilder {
     ///
     /// 混输 is "composition" as well, and the window is always there while its line is open: it shows
     /// the line, where the letters became words and the hints, with or without candidates.
+    ///
+    /// So is a sentence whose words are being edited, in any method (issue #103, `KeyOutput.sentence`;
+    /// Windows preedit_type_shown): the marked word is seen only there.
     ///
     /// Line breaks (phrases of several lines) are shown as spaces; the commit keeps them.
     ///
@@ -195,7 +191,7 @@ enum MarkedTextBuilder {
         let items = output.page.input.items
         let line = output.mixed.flatMap { $0.open ? $0 : nil }
         let preview = preeditType == "preview" && !output.imeStatus.zhuyin
-            && !output.imeStatus.mixedTyping && line == nil
+            && !output.imeStatus.mixedTyping && !output.sentence && line == nil
 
         let markedText: MarkedText
         if preview, output.auxError {
@@ -225,6 +221,13 @@ enum MarkedTextBuilder {
             markedText = marked(from: output.displayPreedit, auxError: output.auxError)
         }
         if let line {
+            // Zhuyin with a word marked and its list shut: the digits type, so its candidates are not
+            // offered; the line alone.
+            if output.compositionOnly {
+                return Presentation(marked: markedText,
+                                    window: CandidateWindowContent(page: CandidatePageInput(items: [], highlighted: -1),
+                                                                   mixed: line))
+            }
             return Presentation(
                 marked: markedText,
                 window: CandidateWindowContent(page: output.page.input,

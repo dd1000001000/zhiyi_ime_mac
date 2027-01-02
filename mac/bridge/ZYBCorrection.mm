@@ -13,16 +13,22 @@
 
 #include <zhiyi/unicode.h>
 
-#include "correction_layout.h"
+#include <cxxime/ui_language.h>
+
+#include <cxxime/popups/correction_layout.h>
+
 #include "correction_panel_text.h"
 
-static_assert(static_cast<int>(ZYBCorrectionNoticeBusy) == static_cast<int>(CorrectionView::Notice::kBusy) &&
+static_assert(static_cast<int>(ZYBCorrectionNoticeBusy) == static_cast<int>(CorrectionState::Notice::kBusy) &&
+                  static_cast<int>(ZYBCorrectionNoticeStarting) ==
+                      static_cast<int>(CorrectionState::Notice::kStarting) &&
                   static_cast<int>(ZYBCorrectionNoticeSomeFailed) ==
-                      static_cast<int>(CorrectionView::Notice::kSomeFailed) &&
-                  static_cast<int>(ZYBCorrectionNoticeLost) == static_cast<int>(CorrectionView::Notice::kLost) &&
+                      static_cast<int>(CorrectionState::Notice::kSomeFailed) &&
+                  static_cast<int>(ZYBCorrectionNoticeLost) == static_cast<int>(CorrectionState::Notice::kLost) &&
                   static_cast<int>(ZYBCorrectionNoticeNotWritten) ==
-                      static_cast<int>(CorrectionView::Notice::kNotWritten),
-              "ZYBCorrectionNotice follows CorrectionView::Notice");
+                      static_cast<int>(CorrectionState::Notice::kNotWritten),
+              "ZYBCorrectionNotice follows CorrectionState::Notice");
+using cxxime::CorrectionRun;
 static_assert(static_cast<int>(ZYBCorrectionRunGrey) == static_cast<int>(CorrectionRun::Kind::kGrey) &&
                   static_cast<int>(ZYBCorrectionRunNumberOff) == static_cast<int>(CorrectionRun::Kind::kNumberOff) &&
                   static_cast<int>(ZYBCorrectionRunAdded) == static_cast<int>(CorrectionRun::Kind::kAdded),
@@ -71,17 +77,17 @@ NSString* ns_from_wide(const std::wstring& text) {
 @end
 
 @implementation ZYBCorrectionLabels
-- (instancetype)initWithText:(const CorrectionPanelText&)text language:(const std::string&)language {
+- (instancetype)initWithWords:(const cxxime::CorrectionWords&)words language:(const std::string&)language {
     self = [super init];
     if (self) {
-        _apply = ns_from_wide(text.apply);
-        _cancel = ns_from_wide(text.cancel);
-        _buttonCopy = ns_from_wide(text.copy);
-        _skipOne = ns_from_wide(text.skip_one);
-        _skipThis = ns_from_wide(text.skip_this);
-        _restoreThis = ns_from_wide(text.restore_this);
-        _select = ns_from_wide(text.select);
-        _space = ns_from_wide(text.space);
+        _apply = ns_from_wide(words.apply);
+        _cancel = ns_from_wide(words.cancel);
+        _buttonCopy = ns_from_wide(words.copy);
+        _skipOne = ns_from_wide(words.skip_one);
+        _skipThis = ns_from_wide(words.skip_this);
+        _restoreThis = ns_from_wide(words.restore_this);
+        _select = ns_from_wide(words.select);
+        _space = ns_from_wide(words.space);
         _language = zyb::ns_from_utf8(language);
     }
     return self;
@@ -89,12 +95,16 @@ NSString* ns_from_wide(const std::wstring& text) {
 @end
 
 @implementation ZYBCorrectionView
-- (instancetype)initWithView:(const CorrectionView&)view
-                    language:(const std::string&)language
-              messageSeconds:(NSTimeInterval)seconds {
+- (instancetype)initWithState:(const CorrectionState&)state
+                     language:(const std::string&)language
+               messageSeconds:(NSTimeInterval)seconds {
     self = [super init];
     if (self) {
-        const CorrectionText shown = correction_text(view);
+        cxxime::CorrectionView view;
+        view.text = state.text;
+        view.changes = state.changes;
+        view.done = state.done;
+        const cxxime::CorrectionText shown = cxxime::correction_text(view);
         _shownText = ns_from_wide(shown.text);
         const std::vector<std::size_t> units = zyb::utf16_offsets(shown.text);
         NSMutableArray<ZYBCorrectionRun*>* runs = [NSMutableArray arrayWithCapacity:shown.runs.size()];
@@ -105,21 +115,21 @@ NSString* ns_from_wide(const std::wstring& text) {
                                                              change:run.change]];
         }
         _runs = [runs copy];
-        NSMutableArray<NSNumber*>* on = [NSMutableArray arrayWithCapacity:view.changes.size()];
-        for (const CorrectionView::Change& change : view.changes) [on addObject:@(change.on)];
+        NSMutableArray<NSNumber*>* on = [NSMutableArray arrayWithCapacity:state.changes.size()];
+        for (const CorrectionState::Change& change : state.changes) [on addObject:@(change.on)];
         _changesOn = [on copy];
-        _current = view.current;
-        _revealCurrent = view.reveal;
-        _notice = static_cast<ZYBCorrectionNotice>(view.notice);
+        _current = state.current;
+        _revealCurrent = state.reveal;
+        _notice = static_cast<ZYBCorrectionNotice>(state.notice);
         const CorrectionPanelText& words = correction_panel_text(language);
-        _noticeText = view.notice == CorrectionView::Notice::kNone
+        _noticeText = state.notice == CorrectionState::Notice::kNone
                           ? @""
-                          : ns_from_wide(correction_notice(words, view.notice, view.count));
-        _canApply = view.can_apply;
-        _canCopy = view.can_copy;
-        _correctedText = ns_from_wide(corrected_text(view));
+                          : ns_from_wide(correction_notice(words, state));
+        _canApply = state.can_apply;
+        _canCopy = state.can_copy;
+        _correctedText = ns_from_wide(corrected_text(state));
         _messageSeconds = seconds;
-        _labels = [[ZYBCorrectionLabels alloc] initWithText:words language:language];
+        _labels = [[ZYBCorrectionLabels alloc] initWithWords:words.words language:language];
     }
     return self;
 }
@@ -162,17 +172,7 @@ cxxime::CorrectionStart correction_start(cxxime::CorrectionRead read, NSString* 
     return start;
 }
 
-std::string ui_table_code(const std::string& ui_language) {
-    std::string code = ui_language;
-    if (code.rfind("zh", 0) != 0 && code.rfind("en", 0) != 0) {
-        code = utf8_from_ns([NSLocale preferredLanguages].firstObject ?: @"");
-    }
-    if (code != "zh" && code.rfind("zh-", 0) != 0) return "en-US";
-    for (const char* traditional : {"zh-TW", "zh-HK", "zh-MO", "zh-Hant"}) {
-        if (code.rfind(traditional, 0) == 0) return "zh-TW";
-    }
-    return "zh-CN";
-}
+std::string ui_table_code(const std::string& ui_language) { return cxxime::ime_ui_table(ui_language); }
 
 NSArray<ZYBTextEdit*>* text_edits(const std::string& encoded, const std::string& text) {
     const auto changes = zhiyi::mac::decode_correction_edits(encoded, text);
@@ -189,20 +189,23 @@ NSArray<ZYBTextEdit*>* text_edits(const std::string& encoded, const std::string&
 class CorrectionWindow::Ui : public CorrectionUi {
 public:
     explicit Ui(std::shared_ptr<CorrectionWindow> window) : window_(std::move(window)) {}
-    bool start(Events events) override {
+    void start(Clicked clicked) override {
         std::lock_guard<std::mutex> lock(window_->mutex_);
-        window_->events_ = std::make_shared<Events>(std::move(events));
-        return true;
+        window_->clicked_ = std::make_shared<Clicked>(std::move(clicked));
     }
     void stop() override {
         std::lock_guard<std::mutex> lock(window_->mutex_);
-        window_->events_.reset();
+        window_->clicked_.reset();
     }
     void update_config(const std::shared_ptr<const cxxime::Config>& config) override {
         std::lock_guard<std::mutex> lock(window_->mutex_);
         window_->config_ = config;
     }
-    void open(const cxxime::CorrectionStart& place) override {
+    void open(std::uint32_t session, const cxxime::CorrectionStart& place) override {
+        {
+            std::lock_guard<std::mutex> lock(window_->mutex_);
+            window_->session_ = session;
+        }
         const bool known = place.left != 0 || place.top != 0 || place.right != 0 || place.bottom != 0;
         const NSRect rect = known ? NSMakeRect(place.left, place.bottom, place.right - place.left,
                                                place.top - place.bottom)
@@ -220,14 +223,14 @@ public:
           [window->shown_on_ openCorrectionAt:where];
         });
     }
-    void show(const CorrectionView& view) override {
+    void show(const CorrectionState& state) override {
         std::shared_ptr<const cxxime::Config> config;
         {
             std::lock_guard<std::mutex> lock(window_->mutex_);
             config = window_->config_;
         }
         ZYBCorrectionView* shown = [[ZYBCorrectionView alloc]
-              initWithView:view
+             initWithState:state
                   language:ui_table_code(config ? config->ui_language : std::string("auto"))
             messageSeconds:config ? config->uni.correct.message_ms / 1000.0 : 3.0];
         const std::uint64_t number = window_->opened_;
@@ -243,6 +246,8 @@ public:
           [window->shown_on_ hideCorrection];
         });
     }
+    // The shell's panel puts the text on the pasteboard itself and says that it is closed.
+    void copy(const std::wstring&) override {}
 
 private:
     std::shared_ptr<CorrectionWindow> window_;
@@ -252,28 +257,50 @@ CorrectionWindow::CorrectionWindow(std::function<id<ZYBCorrectionPanel>()> panel
 
 std::unique_ptr<CorrectionUi> CorrectionWindow::make_ui() { return std::make_unique<Ui>(shared_from_this()); }
 
-// The events of a window that shows the text of now; one from a text before it is late.
-std::shared_ptr<CorrectionUi::Events> CorrectionWindow::events() {
-    if (!visible_ || delivered_ != opened_) return nullptr;
-    std::lock_guard<std::mutex> lock(mutex_);
-    return events_;
+// Only of a window that shows the text of now; a click on one from a text before it is late.
+void CorrectionWindow::click(cxxime::PopupHit hit) {
+    if (!visible_ || delivered_ != opened_) return;
+    std::shared_ptr<CorrectionUi::Clicked> clicked;
+    std::uint32_t session = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        clicked = clicked_;
+        session = session_;
+    }
+    if (clicked) (*clicked)(session, hit);
 }
 
 void CorrectionWindow::toggled(std::size_t change) {
-    if (const auto to = events()) to->toggled(change);
+    click({cxxime::PopupTarget::kChange, static_cast<std::uint32_t>(change)});
 }
-void CorrectionWindow::apply() {
-    if (const auto to = events()) to->apply();
-}
-void CorrectionWindow::closed() {
-    if (const auto to = events()) to->closed();
-}
+void CorrectionWindow::apply() { click({cxxime::PopupTarget::kApply}); }
+void CorrectionWindow::closed() { click({cxxime::PopupTarget::kClosed}); }
 
 // ---- Core ----
 
 void Core::start_correction(const StartParams& params, const std::shared_ptr<const cxxime::Config>& config) {
     CorrectionModel model = params.correction_model_for_testing ? *params.correction_model_for_testing
                                                                 : CorrectionModel::of_server();
+    // The user's own model (plugins.correct), as server_app.cc's correction_model.
+    if (!model.write_own) {
+        model.own_ready = [this](const cxxime::Config& config) {
+            return own_model_->ready(config, cxxime::AdvancedFunction::kCorrect);
+        };
+        model.write_own = [this](const cxxime::Config& config, const cxxime::uni::Prompt& prompt,
+                                 std::function<void(cxxime::uni::Written)> done) {
+            return own_model_->correct(config, prompt, std::move(done));
+        };
+        model.own_trouble = [this](const cxxime::Config& config) {
+            return cxxime::plugin::trouble_text(plugins_.get(), cxxime::plugin::Capability::kCorrect, config);
+        };
+        model.cancel = [this, built_in = model.cancel](UniQueue::Ticket ticket) {
+            if (OwnModel::is_own(ticket)) {
+                own_model_->cancel(ticket);
+            } else if (built_in) {
+                built_in(ticket);
+            }
+        };
+    }
     if (!model.add_notes) {
         model.add_notes = [this](const std::string& piece, cxxime::uni::Prompt* prompt) {
             mgr_.add_notes_for_text(piece, prompt);

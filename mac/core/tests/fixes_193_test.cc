@@ -529,7 +529,8 @@ int page_size(const json& settings) {
 
 void test_a_hand_edit_is_kept_by_every_way_of_saving() {
     HandWorld w;
-    CHECK(!file_exists(w.path));  // the first start writes nothing
+    // The first start writes that a new user has no keys for punctuation and full/half width (1.9.5), nothing else.
+    CHECK(file_exists(w.path) && w.file() == json({{"shortcuts", {{"punct_toggle", "disabled"}, {"shape_toggle", "disabled"}}}}));
     CHECK(w.save({{"style", {{"font_point", 15}}}}).ok);
     CHECK(file_exists(w.path));
 
@@ -625,9 +626,10 @@ void test_a_backup_has_the_hand_edit_and_an_import_keeps_it() {
     CHECK(run(cxxime::UserBackupOperation::kImport, path, settings));
     CHECK(page_size(w.file()) == 4);  // the backup has it
 
-    // The settings of this computer alone come in: the other keys edited by hand stay.
+    CHECK(w.file()["privacy"]["collect"] == false);  // of this computer, not in the backup
+    // The settings of this computer are in no backup since 1.9.5: asked for, nothing comes in.
     w.edit([](json& j) { j["engine"]["page_size"] = 6; });
-    CHECK(run(cxxime::UserBackupOperation::kImport, path, device));
+    CHECK(!run(cxxime::UserBackupOperation::kImport, path, device));
     CHECK(page_size(w.file()) == 6);
 }
 

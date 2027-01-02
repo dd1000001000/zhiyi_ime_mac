@@ -10,6 +10,7 @@ Input method process                                       child process
    VoiceService (server/src, shared with Windows)              SpeechRecognizer (SenseVoice)
     VoiceRecorder (voice_recorder_mac.cc) <- AudioSource       QwenRecognizer (Qwen3-ASR)
     SpeechDetector (Silero VAD, in process)
+    OwnVoiceGate  (the speaker model, in process)
     VoiceOverlay  (voice_overlay_mac.cc)  -> overlay/
     SpeechRecognizer / QwenRecognizer = proxy  <-- pipes -->
 ```
@@ -51,7 +52,8 @@ Without that text the system refuses the microphone. The voice models are downlo
 | 5 finish | samples | the whole recording |
 
 A string is u32 length + UTF-8. Samples are u32 count + float32, 16 kHz mono. A reply has the request's id,
-type `request | 0x8000`, and u8 ok, string text, string error. Limits: 64 MiB a request, 1 MiB a reply.
+type `request | 0x8000`, and u8 ok, string text, string error. Limits: 64 MiB a request, 1 MiB a reply. The
+longest recording (`voice.max_seconds` of 300) is 19 MB, the usual limit of 120 s is 8 MB.
 
 The worker exits 0 as soon as stdin closes or its parent is gone, also in the middle of a request, and 2 on
 anything that is not a frame. Its fd 1 is `/dev/null` and replies go to a private copy, so a library that
@@ -110,8 +112,21 @@ The recorder does not trust a source to say that it stopped:
   `kVoiceListening` starts at the key, so the shell must not draw a sign of its own from it.
 * **A new recording does not wait for an old one.** A load or recognition for a recording that was given up is
   ended with `remote::abort_requests()`.
+* **A plugin that does not work** is named with the reason in the place of the message. The plugin host is asked
+  before the service's lock is taken.
+* **A text that was cut** (8000 bytes) is typed as far as it goes, and the bar says so.
+* **"Only my own voice"** (`voice.own_voice`): once a recording has ended, `VoiceGate` mutes what others said,
+  on the service's thread, before the recognizer or a plugin gets the sound. The speaker model stays loaded for
+  10 minutes. Without the model or the sample, or when it fails, the whole recording is recognized.
+* **The stop button only ends the recording the bar shows** (`VoiceOverlay` notes its session); it never starts one.
 * **A lost microphone is said at once**, and no text is given.
 * **The bar is changed with the service's lock held**, so a late result never covers the next recording's bar.
+  The bar's functions only note the change and queue it for the main thread; they must never call the service
+  back or wait for the main thread.
+* **The last ten seconds** before the longest length (`voice.max_seconds`, 120 s unless set) are counted on the
+  bar, by the sound recorded and not by the clock.
+* **Text while speaking** (Qwen3-ASR and `stream` plugins) is on the bar, or in the input box when the shell asks
+  for it with every poll (`take_status(..., text_in_box)`). The shell may change that at any poll while recording.
 * **Sessions are touched on the main thread only.**
 * **Permission**: not decided yet asks the system, says "allow, then press again" and records nothing; denied
   points to System Settings.
@@ -119,18 +134,27 @@ The recorder does not trust a source to say that it stopped:
   100 ms, at the voice key and before any text is handed out. With nothing recording, a voice key in a password
   field shows nothing: the shell does not hand keys to the engine then.
 
+## The voice sample
+
+`VoiceSampleRecording` (`include/zy_voice_sample.h`) records the sample of "only my own voice" for the settings
+program, which asks over the control channel ([mac/bridge/README.md](../bridge/README.md), "The voice sample").
+It has no thread: the requests do the work. The recording ends by itself at the longest length, when the
+microphone fails, when the voice key is pressed, when a password field gets the keyboard and when nobody asks
+about it for 5 s. The file, `own-voice-sample.wav`, is in the user data folder's `local/`, never in
+`~/Library/Caches`: the system may empty that, and other people's voices would be typed again without a word.
+
 ## For the shell
 
 The bridge starts it (`ZYBCore.mm`), and only when the host passed devices
 (`ZYBServiceConfiguration.voiceDevices`, from `ZYBSystemVoiceDevices()`). The Objective-C API is in
-`mac/bridge/ZhiyiBridge.h`: `ZYBKeyResult.voiceState`, `-takeVoiceStatus`, `-cancelVoice`,
+`mac/bridge/ZhiyiBridge.h`: `ZYBKeyResult.voiceState`, `-takeVoiceStatusWithTextInBox:`, `-cancelVoice`,
 `-setVoiceAnchor:clientWindowLevel:`, `ZYBVoiceKeys`.
 
 | When | Call |
 |---|---|
 | Before a key that may start a recording | `-setVoiceAnchor:clientWindowLevel:` |
 | The voice key | key codes `0x97` press, `0x98` release, `0x99` cancel through `processKeyCode:` |
-| `voiceState` is not idle | a 100 ms main thread timer calling `-takeVoiceStatus` until it answers idle or done |
+| `voiceState` is not idle | a 100 ms main thread timer calling `-takeVoiceStatusWithTextInBox:` until it answers idle or done |
 | It answers `Done` | the text as marked text (Backspace and Esc delete it, Enter keeps it, other keys commit it first) |
 | It answers `DoneCommit` | insert the text |
 | The shell gives up outside a key | `-cancelVoice` |
@@ -163,6 +187,9 @@ for a device.
 | `mac_voice_worker_test` | the real worker without models |
 | `mac_voice_recorder_test` | the recorder over a made-up microphone |
 | `mac_voice_service_test`, `..._race_test`, `..._proxy_test` | every state, refusal and ending of the service, a late bar change, the real proxy |
+| `mac_voice_service_plugin_test` | a voice plugin that does not work or sends text while speaking, with the real plugin host and a made-up plugin: what the bar says and what the client is given |
+| `mac_voice_sample_test` | the voice sample: every request, refusal and ending |
+| `mac_voice_own_voice_model_test` | the real speaker model over two voices of the system's speech synthesis (`say` to a file); skipped without it |
 | `mac_voice_dispatch_test`, `mac_voice_key_test` | the voice key through the dispatch code |
 | `mac_voice_audio_convert_test` | the conversion to 16 kHz and the sink's thread rules |
 | `mac_voice_link_check`, `..._contents_check`, `mac_voice_service_link_check` | the libraries link, and the input method's hold no recognizer |
@@ -171,4 +198,5 @@ for a device.
 For the last two set `ZHIYI_VOICE_MODEL_DIR` (with `sensevoice/` and `qwen3/`) and `ZHIYI_VOICE_CLIPS_DIR`:
 recordings `NN.m4a`, and `expected.md` with a line `N. text` for each. Text in full-width parentheses is not
 spoken. `mac_voice_service_clip_test` expects `10.m4a`, and no other, to be without speech. Both print clip
-numbers, error rates, times and memory only, never text.
+numbers, error rates, times and memory only, never text. The own voice test needs `ZHIYI_OWN_VOICE_MODEL_DIR`,
+a folder with the model's two files; with `ZHIYI_VOICE_MODEL_DIR` too, SenseVoice has to write what is left.

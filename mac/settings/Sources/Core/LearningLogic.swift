@@ -25,7 +25,7 @@ struct LanguageChoice: Equatable, Sendable {
     var code: String  // "": Off
     var title: LocalText
     /// A language without an installed pack is shown but cannot be chosen, unless the chosen
-    /// translation plugin translates into it.
+    /// translation plugin translates into it or the built-in translator translates everything.
     var enabled: Bool
 }
 
@@ -57,19 +57,21 @@ enum LearningMenus {
     /// `byPlugin`: the languages the chosen translation plugin's manifest lists for `source`
     /// (models::target_offered), also while translation is off (`translationOff`: they are marked
     /// so, learning.target_translate_off).
+    /// `byTranslator`: the built-in translator translates everything (learning.translator_only): it
+    /// needs no pack, and has every language.
     static func languages(source: String, selected: String, installed: [String], ready: Bool,
-                          byPlugin: [String] = [], translationOff: Bool = false) -> [LanguageChoice] {
+                          byPlugin: [String] = [], byTranslator: Bool = false, translationOff: Bool = false) -> [LanguageChoice] {
         var out = [LanguageChoice(code: "", title: .key("learning.off"), enabled: true)]
         for target in GlossaryCatalog.targets(of: source) {
             let here = ready && installed.contains(target)
             let plugin = byPlugin.contains(target)
             var title = LocalText.key("lang." + target)
             if ready && !here {
-                var mark: [LocalText] = [.key(plugin ? "learning.by_plugin" : "learning.not_downloaded")]
-                if plugin && translationOff { mark.append(.key("learning.target_translate_off")) }
+                var mark: [LocalText] = plugin ? [.key("learning.by_plugin")] : byTranslator ? [] : [.key("learning.not_downloaded")]
+                if (plugin || byTranslator) && translationOff { mark.append(.key("learning.target_translate_off")) }
                 title = .joined([title] + mark, separator: "")
             }
-            out.append(LanguageChoice(code: target, title: title, enabled: here || plugin))
+            out.append(LanguageChoice(code: target, title: title, enabled: here || plugin || byTranslator))
         }
         if !out.contains(where: { $0.code == selected }) {
             out.append(LanguageChoice(code: selected, title: .literal(selected), enabled: false))
@@ -165,7 +167,9 @@ final class LearningController: ObservableObject {
             guard hasTranslator, self?.testing != true, let card = packs?.translator else { return false }
             return card.installed != nil && card.activity == .idle
         }
+        model.translatorUsable = { [weak self] in self?.translatorUsable ?? false }
         model.edited = { [weak self] key in
+            if key == LearningKeys.translatorOnly, model.value(key) == .bool(false) { self?.dropUnofferedTargets() }
             // Turned on, or another device while on (kTranslatorId, kTranslatorDeviceId).
             if key == LearningKeys.translator || key == LearningKeys.device { self?.tryTranslator() }
         }
@@ -189,9 +193,45 @@ final class LearningController: ObservableObject {
         return row.translateTargets
     }
 
-    /// Candidates of `source` can be shown in `target`: its pack is installed, or the plugin has it.
+    /// The built-in translator translates everything (translator_offers): it has every language. Its choice
+    /// stays while translation is off, as a paused plugin's does.
+    var translatorHasAll: Bool {
+        model.value(LearningKeys.translatorOnly) == .bool(true) && translationPlugin == nil && packs.translator.installed != nil
+    }
+
+    /// Candidates of `source` can be shown in `target` without its pack: the plugin has it, or the
+    /// built-in translator.
+    private func offeredWithoutPack(_ source: String, _ target: String) -> Bool {
+        pluginTargets(of: source).contains(target) || translatorHasAll
+    }
+
+    /// Candidates of `source` can be shown in `target`: its pack is installed, or it needs none.
     private func offered(_ source: String, _ target: String) -> Bool {
-        packs.installedTargets(of: source).contains(target) || pluginTargets(of: source).contains(target)
+        packs.installedTargets(of: source).contains(target) || offeredWithoutPack(source, target)
+    }
+
+    /// The chosen translation is there: the plugin has a language of a source, or the model is installed.
+    private var choiceUsable: Bool {
+        if translationPlugin != nil { return GlossaryCatalog.sources.contains { !pluginTargets(of: $0).isEmpty } }
+        return hasTranslator && packs.translator.installed != nil
+    }
+
+    /// Translation is on, by a plugin or model that is there (translator_usable).
+    var translatorUsable: Bool { translationOn && choiceUsable }
+
+    /// What "use no language packs" says: what it does, or what it needs first.
+    var translatorOnlyHint: String {
+        if model.translatesEverything || translatorUsable { return "learning.translator_only_desc" }
+        return choiceUsable ? "learning.translator_only_needs_on" : "learning.translator_only_needs_model"
+    }
+
+    /// Another translator was chosen, or it no longer translates everything: a language nothing has any
+    /// more falls back to Off (drop_unoffered_targets). Not before the packs and the plugin are read.
+    func dropUnofferedTargets() {
+        guard packs.ready, translationPlugin.map({ id in plugins.contains { $0.id == id } }) ?? true else { return }
+        for source in GlossaryCatalog.sources where !chosen(source).isEmpty && !offered(source, chosen(source)) {
+            model.set(LearningKeys.target(of: source), .string(""))
+        }
     }
 
     // MARK: What the downloads change
@@ -202,12 +242,12 @@ final class LearningController: ObservableObject {
             // Nothing is turned on (R5); an update of the model in use must run there.
             if inUse { tryTranslator() }
         case let .removed(.glossary(id)):
-            // A removed language falls back to Off, unless the translation plugin still has it.
+            // A removed language falls back to Off, unless it needs no pack.
             for source in GlossaryCatalog.sources {
                 let key = LearningKeys.target(of: source)
                 let target = model.value(key).stringValue ?? ""
                 if !target.isEmpty && GlossaryCatalog.id(source, target) == id
-                    && !pluginTargets(of: source).contains(target) {
+                    && !offeredWithoutPack(source, target) {
                     model.set(key, .string(""))
                 }
             }
@@ -315,7 +355,7 @@ final class LearningController: ObservableObject {
     var targetHint: LocalText? {
         guard packs.ready else { return nil }
         let anyPack = GlossaryCatalog.sources.contains { !packs.installedTargets(of: $0).isEmpty }
-        if !anyPack && translationPlugin == nil { return .key("learning.need_lang_pack") }
+        if !anyPack && translationPlugin == nil && !model.translatesEverything { return .key("learning.need_lang_pack") }
         if GlossaryCatalog.sources.allSatisfy({ chosen($0).isEmpty }) && translationOn { return .key("learning.need_target") }
         return nil
     }

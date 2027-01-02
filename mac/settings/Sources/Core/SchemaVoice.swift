@@ -22,10 +22,14 @@ extension ConfigSchema {
         .init("voice.itn", .bool, default: .bool(true), from: .defaultsFile),
     ]
 
-    /// The Voice input page's keys: the switch, the built-in model, the recognition settings and how
-    /// the voice key is pressed.
+    /// The Voice input page's keys: the switch, the built-in model, the recognition settings, how
+    /// the voice key is pressed and where the text while speaking is shown.
     static let voicePageSpecs: [ConfigKeySpec] = voiceSpecs + [
         .init("voice.key_mode", .choice(voiceKeyModes), default: .string("tap"), from: .defaultsFile),
+        // Issue #117: needs nothing else (with SenseVoice it does nothing).
+        .init("voice.text_in_box", .bool, default: .bool(false), from: .defaultsFile),
+        // Issue #118: works once the speaker model and the voice sample are there; the switch does not wait.
+        .init("voice.own_voice", .bool, default: .bool(false), from: .defaultsFile),
     ]
 }
 
@@ -35,6 +39,7 @@ enum VoiceKeys {
     static let language = ConfigKey("voice.language")
     static let itn = ConfigKey("voice.itn")
     static let keyMode = ConfigKey("voice.key_mode")
+    static let ownVoice = ConfigKey("voice.own_voice")
 }
 
 extension VoiceModelKind {

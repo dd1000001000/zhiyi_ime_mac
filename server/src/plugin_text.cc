@@ -2,6 +2,15 @@
 
 #include "plugin_text.h"
 
+#ifndef _WIN32
+#include <zhiyi/unicode.h>
+
+#include <cxxime/script_convert.h>
+#include <cxxime/word_counts.h>
+
+#include <algorithm>
+#endif
+
 #include <cstddef>
 
 namespace cxxime::plugin {
@@ -89,6 +98,10 @@ std::u32string code_points(const std::wstring& units) {
     return out;
 }
 
+#ifndef _WIN32
+std::u32string code_points(const std::string& utf8) { return code_points(zhiyi::platform::utf8_to_wide(utf8)); }
+#endif
+
 bool plain_text(const std::u32string& chars) {
     bool visible = false;
     for (const char32_t c : chars) {
@@ -119,5 +132,48 @@ std::string fold_plugin_text(const std::string& text) {
     }
     return visible ? out : std::string();
 }
+
+#ifndef _WIN32
+std::string simplified_answer(const std::string& text) {
+    const auto converter = ScriptConverter::shared();
+    const std::string converted = converter->convert(text, ConvertDirection::kToSimplified);
+    if (converted == text) return text;
+    const std::u32string before = code_points(text);
+    const std::u32string after = code_points(converted);
+    std::u32string from_before[3], from_after[3];
+    for (const Variant variant : {Variant::kGeneric, Variant::kTaiwan, Variant::kHongKong}) {
+        const std::size_t v = static_cast<std::size_t>(variant);
+        from_before[v] = code_points(converter->traditional_text(text, variant));
+        from_after[v] = code_points(converter->traditional_text(converted, variant));
+        if (from_before[v].size() != before.size() || from_after[v].size() != before.size()) return text;
+    }
+    if (after.size() != before.size()) return text;
+    // Simplified has words with such a character too, most of them names: 文徵明.
+    const auto simplified_words = WordCounts::shared(false);
+    const auto in_simplified_word = [&](std::size_t at) {
+        constexpr std::size_t kLongest = 4;
+        if (!simplified_words) return false;
+        for (std::size_t from = at - (std::min)(at, kLongest - 1); from <= at; ++from) {
+            std::string word;
+            for (std::size_t end = from; end < before.size() && end < from + kLongest; ++end) {
+                append_utf8(word, before[end]);
+                if (end > from && end >= at && simplified_words->log_p(word)) return true;
+            }
+        }
+        return false;
+    };
+    // Traditional: the conversion changes it, and back again is the same. Simplified: every Traditional writes it
+    // in another way. The 台 of a Traditional text is one of these, so they are counted.
+    int traditional = 0, simplified = 0;
+    for (std::size_t i = 0; i < before.size(); ++i) {
+        const auto is = [&](const std::u32string (&forms)[3]) {
+            return forms[0][i] == before[i] || forms[1][i] == before[i] || forms[2][i] == before[i];
+        };
+        if (after[i] != before[i]) traditional += is(from_after) && !in_simplified_word(i);
+        else simplified += !is(from_before);
+    }
+    return traditional > simplified ? converted : text;
+}
+#endif
 
 }  // namespace cxxime::plugin

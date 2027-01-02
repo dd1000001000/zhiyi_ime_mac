@@ -153,6 +153,9 @@ void passes_everything_through() {
     CHECK(has(s.text, " n=0 "));
     // 61 s of sound: far more than a pipe holds.
     CHECK(s.run(fake::kNone, 61 * voice::kSampleRate) && has(s.text, " n=976000 sum=976999 "));
+    // The default of voice.max_seconds, and the longest it can be set to.
+    CHECK(s.run(fake::kNone, 120 * voice::kSampleRate) && has(s.text, " n=1920000 sum=1920999 "));
+    CHECK(s.run(fake::kNone, 300 * voice::kSampleRate) && has(s.text, " n=4800000 sum=4800999 "));
     // More than a request can carry.
     std::vector<float> huge(asr::kMaxRequestBody / sizeof(float), 0.0f);
     CHECK(!s.recognizer.transcribe(huge.data(), huge.size(), voice::Language::kAuto, true, &s.text, &s.error));

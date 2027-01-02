@@ -30,6 +30,8 @@ private func record(_ bytes: [UInt8]) -> [UInt8] {
 
 /// Before the bytes of an input of which only the decoded text is asked.
 private let decodeOnly = utf8("decode-only:")
+/// Before the moment and the phrase of an input of which what it types is asked (`serialized`; `skipped`: filled).
+private let expandAsked = utf8("expand:")
 
 private func runOracle(_ program: String, _ inputs: [[UInt8]]) -> [OracleResult] {
     let folder = makeTemporaryDirectory("oracle")
@@ -61,7 +63,8 @@ private func runOracle(_ program: String, _ inputs: [[UInt8]]) -> [OracleResult]
         return ((0..<number()).map { _ in
             let code = String(decoding: string(), as: UTF8.self)
             let position = number()
-            return CustomPhrase(code: code, position: position, textBytes: string())
+            let text = string()
+            return CustomPhrase(code: code, position: position, textBytes: text, outputs: (0..<number()).map { _ in string() })
         }, skips)
     }
     var results: [OracleResult] = []
@@ -69,6 +72,12 @@ private func runOracle(_ program: String, _ inputs: [[UInt8]]) -> [OracleResult]
         var result = OracleResult()
         result.decoded = string()
         if input.starts(with: decodeOnly) {
+            results.append(result)
+            continue
+        }
+        if input.starts(with: expandAsked) {
+            result.serialized = result.decoded
+            result.skipped = number()
             results.append(result)
             continue
         }
@@ -233,6 +242,75 @@ func registerPhraseOracleTests(oracle: String) {
         let results = runOracle(oracle, inputs)
         TestKit.expect(results.filter { !$0.sogou.isEmpty }.count > 1000, "Sogou entries: \(results.filter { !$0.sogou.isEmpty }.count)")
         TestKit.expect(results.filter { !$0.rime.isEmpty }.count > 500, "Rime rows: \(results.filter { !$0.rime.isEmpty }.count)")
+    }
+
+    TestKit.test("phrase oracle: what a phrase with date variables types (Windows 1.9.5: the week number)") {
+        var random = Random(state: 195)
+        let names = ["year_yy_cn", "year_cn", "year_yy", "year", "month_mm", "month_cn", "month", "day_dd", "day_cn", "day",
+                     "weekday_cn", "weekday", "week_cn", "week", "fullhour_cn", "fullhour", "halfhour_cn", "halfhour",
+                     "ampm_cn", "ampm", "minute_cn", "minute", "second_cn", "second"].map { "$" + $0 }
+        let starts = ["#", "#", "#", "", "#[+1]", "#[-1]", "#[+400]", "#[-99999]", "#[+3650]", "#[+3651]", "#[+]", "#[1]", "#[+1", " #"]
+        let between = ["", "", "年", " ", "$", "_", "$we", "\n", "x", "[+1]", "#"]
+        var asked: [(time: PhraseTime, text: [UInt8])] = []
+        // Every day around the turns of 30 years, for the weeks.
+        for year in 2015..<2045 {
+            for day in 0..<16 {
+                asked.append((PhraseTime(year: year, month: 12, day: 24).shifted(by: day), utf8("#$week $week_cn $weekday_cn $year")))
+            }
+        }
+        for _ in 0..<4000 {
+            let time = PhraseTime(year: 1901 + random.below(300), month: 1 + random.below(12), day: 1 + random.below(28),
+                                  hour: random.below(24), minute: random.below(60), second: random.below(60))
+            let body = (0..<random.below(6)).map { _ in random.pick(names) + random.pick(between) }.joined()
+            asked.append((time, utf8(random.pick(starts) + body)))
+        }
+        let results = runOracle(oracle, asked.map { time, text in
+            expandAsked + utf8("\(time.year) \(time.month) \(time.day) \(time.hour) \(time.minute) \(time.second) \(time.weekday)\n") + text
+        })
+        guard results.count == asked.count else { return TestKit.fail("the C++ side answered \(results.count) of \(asked.count)") }
+        for ((time, text), result) in zip(asked, results) {
+            let mine = PhraseDates.expand(text, at: time)
+            let same = mine.text == result.serialized && mine.filled == (result.skipped == 1)
+            TestKit.expect(same, same ? "" : "\(String(decoding: text, as: UTF8.self)) at \(time): \(String(decoding: mine.text, as: UTF8.self)) != C++ \(String(decoding: result.serialized, as: UTF8.self))")
+        }
+        TestKit.expect(results.filter { $0.skipped == 1 }.count > 2000, "variables were filled")
+    }
+
+    TestKit.test("phrase oracle: templates, whole and damaged, in files of ours and of other programs (Windows 1.9.6)") {
+        var random = Random(state: 196)
+        // Of the forms the date editor writes: an expression the engine does not compile is listed here all
+        // the same, to be corrected (CustomPhrases.templateRecord), and by the engine not at all.
+        func madeTemplate() -> CustomPhrase {
+            var day = TemplateDay()
+            day.kind = random.pick([.week, .days])
+            (day.week, day.weekday, day.offset) = (random.below(3) - 1, 1 + random.below(7), String(random.below(60) - 30))
+            let outputs = (0..<(1 + random.below(3))).map { _ in
+                utf8(TemplateSource.output(.init(format: random.pick(["YYYY-MM-DD", "M月D日", "[a \"b\" \\] MM", "dddd"]),
+                                                 before: TemplateSource.literal(random.pick(["", "见 $5\t", "\n二", "é😀 \\"])),
+                                                 after: random.pick(["", "$$", "\r\n/", "}"]))))
+            }
+            return CustomPhrase(code: random.pick(["xqe", "a", "dz/", "abcdefghijklmnopqrstuvwxyzabcdef"]), position: 1 + random.below(9),
+                                textBytes: utf8(TemplateSource.text(day)!), outputs: outputs)
+        }
+        var inputs: [[UInt8]] = []
+        for _ in 0..<1500 {
+            var bytes = random.below(4) == 0 ? [] : utf8(CustomPhrases.fileHeading + "\r\n")
+            for _ in 0..<(1 + random.below(5)) {
+                if random.below(3) == 0 { bytes += utf8(madeText(&random)) }
+                var line = CustomPhrases.templateLine(madeTemplate())
+                switch random.below(8) {
+                case 0: line.removeLast(1 + random.below(20))
+                case 1: line = utf8(String(decoding: line, as: UTF8.self).replacingOccurrences(of: "\"position\":", with: random.pick(["\"position\":1", "\"position\":-", "\"p\":"])))
+                case 2: line = utf8(String(decoding: line, as: UTF8.self).replacingOccurrences(of: "\"code\":\"", with: random.pick(["\"code\":\"u", "\"code\":\"1", "\"code\":\""])))
+                default: break
+                }
+                bytes += line + random.pick([[10], [13, 10], [10, 10]])
+            }
+            inputs.append(bytes)
+        }
+        compare(inputs, "templates")
+        let read = runOracle(oracle, inputs).flatMap(\.sogou).filter(\.isTemplate).count
+        TestKit.expect(read > 1500, "\(read) templates read")
     }
 
     TestKit.test("phrase oracle: every GBK pair") {

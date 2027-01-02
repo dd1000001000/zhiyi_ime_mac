@@ -103,6 +103,17 @@ void merge_candidate(std::vector<Candidate>& candidates, Candidate candidate,
 } // namespace
 
 std::vector<Candidate> Dict::lookup(const std::string& code_prefix, int limit, QueryTrace* trace) {
+    return lookup(code_prefix, limit, QueryBudget{}, trace);
+}
+
+std::vector<Candidate> Dict::lookup(const std::string& code_prefix, int limit,
+                                    const QueryBudget& budget, QueryTrace* trace, bool exact_only) {
+    const auto timed_out = [&] {
+        if (!budget.deadline.expired()) return false;
+        if (trace) trace->deadline_exceeded = trace->truncated = true;
+        return true;
+    };
+    if (timed_out()) return {};
     std::vector<Candidate> results;
     if (!dict_entries_ || limit <= 0) {
         return results;
@@ -154,9 +165,15 @@ std::vector<Candidate> Dict::lookup(const std::string& code_prefix, int limit, Q
     best_entries.reserve(static_cast<size_t>(limit));
     uint32_t exact_count = 0;
     uint32_t prefix_count = 0;
+    const auto scan_full = [&] {
+        if (exact_count < budget.max_exact_scan || budget.max_exact_scan == 0) return false;
+        if (trace) trace->scan_budget_truncated = trace->truncated = true;
+        return true;
+    };
     const bool use_prefix_index =
         wubi_prefix_index_ != nullptr && wubi_prefix_index_->is_loaded() && !code_prefix.empty();
-    const bool filter_disabled = disabled_system_entry_count() != 0;
+    const auto disabled_count = disabled_system_entry_count();
+    const bool filter_disabled = disabled_count != 0;
     // Only the system rows are checked for private use text: the user's own words are not.
     const bool filter_system_rows = filter_disabled || kHidePrivateUse;
     const auto system_text_hidden = [&](const std::string& text) {
@@ -166,14 +183,21 @@ std::vector<Candidate> Dict::lookup(const std::string& code_prefix, int limit, Q
     if (use_prefix_index) {
         WubiPrefixMatch match;
         if (wubi_prefix_index_->find(code_prefix, &match)) {
-            const std::size_t scan_limit =
+            const std::size_t scan_limit = exact_only ? match.count :
                 (std::min)(static_cast<std::size_t>(match.count),
                            static_cast<std::size_t>(limit) + kDisabledEntryOverfetch);
             for (std::size_t position = 0;
                  position < scan_limit && best_entries.size() < static_cast<std::size_t>(limit);
                  ++position) {
-                ++prefix_count;
                 const uint32_t index = match.entry_indexes[position];
+                if (exact_only) {
+                    if (position % 64 == 0 && timed_out()) return {};
+                    if (dict_entries_[index].syllable_ids_len != prefix_length) continue;
+                    if (scan_full()) return {};
+                    ++exact_count;
+                } else {
+                    ++prefix_count;
+                }
                 if (!filter_system_rows) {
                     best_entries.push_back(index);
                     continue;
@@ -210,8 +234,10 @@ std::vector<Candidate> Dict::lookup(const std::string& code_prefix, int limit, Q
             }
 
             if (entry.syllable_ids_len == prefix_length) {
+                if (exact_only && (scan_full() || (exact_count % 64 == 0 && timed_out()))) return {};
                 ++exact_count;
             } else {
+                if (exact_only) break;  // sorted by code
                 ++prefix_count;
             }
 
@@ -273,16 +299,23 @@ std::vector<Candidate> Dict::lookup(const std::string& code_prefix, int limit, Q
         results.push_back(std::move(candidate));
     }
 
-    // The user's word lists: after the system words of the same kind of match (the exact code,
-    // then each longer code), so that the positions a Wubi typist knows stay where they were.
-    if (const auto extension = std::atomic_load(&extension_)) {
+    // The user's word lists, then the table's own words: after the system words of the same kind of match (the
+    // exact code, then each longer code), so that the positions a Wubi typist knows stay where they were.
+    for (const auto& extension : {std::atomic_load(&extension_), std::atomic_load(&own_words_)}) {
+        if (!extension) continue;
         const auto group = [&](const std::string& code) {
             return std::make_pair(code.size() == prefix_length ? 0 : 1, code.size());
         };
         bool added = false;
+        // An exact group may have only disabled entries in its first window. Read
+        // past those entries before the translator concludes this code is empty.
+        const auto fetch = static_cast<std::size_t>(limit) + (exact_only ? disabled_count : 0);
+        int enabled = 0;
         for (const ExtensionLexicon::Word* word :
-             extension->match_code_prefix(code_prefix, static_cast<std::size_t>(limit))) {
+             extension->match_code_prefix(code_prefix, fetch, exact_only)) {
+            if (exact_only && enabled == limit) break;
             if (filter_disabled && is_system_entry_disabled(word->text)) continue;
+            ++enabled;
             if (std::any_of(results.begin(), results.end(),
                             [&](const Candidate& c) { return c.text == word->text; })) {
                 continue;
@@ -305,7 +338,8 @@ std::vector<Candidate> Dict::lookup(const std::string& code_prefix, int limit, Q
 
     QueryBudget user_budget;
     UserLookupStats user_stats;
-    auto user_results = lookup_user_prefix(code_prefix, limit, user_budget, trace, &user_stats);
+    auto user_results = exact_only ? lookup_user_exact(code_prefix, limit, budget, trace, &user_stats)
+                                   : lookup_user_prefix(code_prefix, limit, user_budget, trace, &user_stats);
     for (auto& candidate : user_results) {
         merge_candidate(results, std::move(candidate), prefix_length, use_prefix_index);
     }
@@ -322,18 +356,6 @@ std::vector<Candidate> Dict::lookup(const std::string& code_prefix, int limit, Q
         trace->prefix_scan_count += prefix_count;
     }
     return results;
-}
-
-std::vector<Candidate> Dict::lookup(const std::string& code_prefix, int limit,
-                                    const QueryBudget& budget, QueryTrace* trace) {
-    if (budget.deadline.enabled && budget.deadline.expired()) {
-        if (trace) {
-            trace->deadline_exceeded = true;
-            trace->truncated = true;
-        }
-        return {};
-    }
-    return lookup(code_prefix, limit, trace);
 }
 
 } // namespace cxxime

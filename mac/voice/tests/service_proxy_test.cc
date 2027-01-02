@@ -54,7 +54,7 @@ struct Rig {
             return true;
         };
         sessions.capabilities = [](std::uint32_t) { return cxxime::kClientCapabilityVoiceInput; };
-        CHECK(hooks->start(std::move(sessions), config));
+        hooks->start(std::move(sessions), config);
     }
     ~Rig() {
         hooks->stop();

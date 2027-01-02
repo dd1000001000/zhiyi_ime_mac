@@ -93,6 +93,12 @@ func registerSearchTests() {
         }
         TestKit.expect(found("zh-CN", "语音键").contains("voice/voice-key"))
         TestKit.expect(found("en-US", "语音键").contains("voice/voice-key"))
+        // Windows 1.9.4 (#98, #116, #117).
+        for (query, row) in [("选词键", "keys/select-keys"), ("右 Control", "keys/select-keys"), ("semicolon", "keys/select-keys"),
+                             ("带辅码", "input/aux-direct-first"), ("边说边出字", "voice/voice-text-in-box"),
+                             ("text_in_box", "voice/voice-text-in-box")] {
+            TestKit.expect(found("zh-CN", query).contains(row), query)
+        }
     }
 
     TestKit.test("search: what a result shows and how they rank") {

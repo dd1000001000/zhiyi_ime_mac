@@ -4,7 +4,8 @@
 # ZHIYI_VOICE, which needs ZHIYI_LAYA (the ONNX Runtime headers and the engine's loader).
 #
 #   zhiyi-voice-remote       what the input method links: the model files' locations, the speech
-#                            detector (Silero VAD, in process) and the front end, and the proxy
+#                            detector (Silero VAD) and the speaker model of "only my own voice",
+#                            both in process, and the front end, and the proxy
 #                            that has the interfaces of SpeechRecognizer and QwenRecognizer.
 #   zhiyi-voice-service      the voice service of the input method: server/src/voice_service.cc
 #                            with the macOS recorder, overlay calls and hooks (no Apple framework;
@@ -20,8 +21,12 @@ set(ZHIYI_VOICE_ENGINE_SRC "${CMAKE_SOURCE_DIR}/engine/src")
 add_library(zhiyi-voice-remote STATIC
     ${ZHIYI_VOICE_ENGINE_SRC}/voice_recognizer.cc
     ${ZHIYI_VOICE_ENGINE_SRC}/voice_files.cc
+    ${ZHIYI_VOICE_ENGINE_SRC}/own_voice.cc
     remote_recognizer.cc
 )
+# The voice sample's file is in cxxime-session.
+set_source_files_properties(${ZHIYI_VOICE_ENGINE_SRC}/own_voice.cc PROPERTIES
+    COMPILE_DEFINITIONS ZHIYI_OWN_VOICE_MODEL)
 target_compile_definitions(zhiyi-voice-remote PRIVATE ZHIYI_VOICE_REMOTE)
 target_include_directories(zhiyi-voice-remote PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(zhiyi-voice-remote PUBLIC cxxime-engine zhiyi-platform)
@@ -34,6 +39,7 @@ add_library(zhiyi-voice-service STATIC
     voice_recorder_mac.cc
     voice_overlay_mac.cc
     voice_hooks_mac.cc
+    voice_sample_mac.cc
 )
 # The service knows it runs over the recognizer proxy (zy_voice_remote.h).
 target_compile_definitions(zhiyi-voice-service PRIVATE ZHIYI_VOICE_REMOTE)
@@ -41,6 +47,7 @@ target_include_directories(zhiyi-voice-service PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include ${CMAKE_CURRENT_SOURCE_DIR}/overlay/include)
 # cxxime-mac-core: VoiceHooks, SessionManager and the server's headers.
 target_link_libraries(zhiyi-voice-service PUBLIC zhiyi-voice-remote cxxime-mac-core)
+target_link_libraries(zhiyi-voice-service PRIVATE nlohmann_json)
 
 set(ZHIYI_VOICE_SYSTEM_SOURCES
     system/audio_source_mac.mm system/pcm_converter.mm system/voice_environment_mac.mm)

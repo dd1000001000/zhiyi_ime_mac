@@ -38,6 +38,39 @@ func registerInputRulesTests() {
         TestKit.expectEqual(await f.patches().last, #"{"english":{"word_mode":false}}"#)
     }
 
+    TestKit.test("input: a state per application, and its records cleared after a question (Windows 1.9.6)") {
+        let backend = FakeBackend()
+        let model = ConfigModel(backend: backend, scheduler: ManualScheduler())
+        await model.load()
+        let input = InputController(model: model)
+        TestKit.expect(!input.perApplication)
+        TestKit.expect(input.set(InputRules.memoryScope, .string("app")) && input.perApplication)
+        TestKit.expect(!input.set(InputRules.memoryScope, .string("window")), "no such scope")
+        await model.flush()
+        let saved = await backend.config
+        TestKit.expectEqual(saved.value(at: ["languages", "memory_scope"]), .string("app"))
+        await input.clearApplications()
+        TestKit.expectEqual(await backend.performedActions, [.clearAppLanguages])
+        TestKit.expect(input.clearResult?.key == "input.memory_cleared" && input.clearResult?.failed == false && !input.clearing)
+        let views = readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/InputPanels.swift")
+        TestKit.expectEqual(views.components(separatedBy: "clearApplications()").count, 2, "one place clears")
+        TestKit.expect(views.contains("isPresented: $input.confirmingClear"), "and it is asked first")
+    }
+
+    TestKit.test("input: whole sentences with Wubi 86 suspend what commits or drops a code by itself (Windows 1.9.6)") {
+        let f = await Fixture.make()
+        let input = InputController(model: f.model)
+        let wubi = "methods.zh_hans.wubi."
+        for field in InputRules.suspendedBySentence { TestKit.expect(input.enabled(wubi + field), field) }
+        TestKit.expect(input.set(wubi + "sentence_input", .bool(true)))
+        for field in InputRules.suspendedBySentence { TestKit.expect(!input.enabled(wubi + field), field) }
+        TestKit.expect(input.enabled(wubi + "code_hint") && input.enabled(wubi + "sentence_input"))
+        let paths = InputRules.paths(input.state, hantReady: true).filter { $0.hasSuffix("sentence_input") }
+        TestKit.expectEqual(paths, [wubi + "sentence_input"], "no other table has it")
+        let views = readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/TableViews.swift")
+        TestKit.expect(views.contains("sentence_input") && views.contains(#""wubi-sentence""#))
+    }
+
     TestKit.test("input: the last tick stays, and the method in use follows the ticks") {
         let f = await Fixture.make()
         let input = InputController(model: f.model)
@@ -193,6 +226,51 @@ func registerInputRulesTests() {
         // Each key of the lists has its own name.
         TestKit.expectEqual(ConfigSchema.auxGatherKeys.map(InputNames.auxKey),
                             ["advanced.aux_code_key_backtick", "advanced.aux_code_key_slash", "advanced.aux_code_key_comma"])
+    }
+
+    TestKit.test("input: words with an aux code first (Windows 1.9.4, #116)") {
+        let f = await Fixture.make()
+        let input = InputController(model: f.model)
+        let p = "methods.zh_hans.shuangpin.", first = p + "aux_direct_first"
+        TestKit.expectEqual(input.value(first), .bool(false))
+        TestKit.expect(input.value("methods.zh_hans.full.aux_direct_first") == nil, "shuangpin only")
+        // Grey until the two switches above it are on, and again, its value kept, while one is off. Since
+        // Windows 1.9.5 it needs no direct aux codes in a sentence: it includes them.
+        let needs = ["aux_code", "aux_direct"]
+        for needed in needs {
+            TestKit.expect(!input.enabled(first) && !input.set(first, .bool(true)), "without \(needed)")
+            TestKit.expect(input.set(p + needed, .bool(true)), needed)
+        }
+        TestKit.expect(input.enabled(first) && input.set(first, .bool(true)))
+        for needed in needs {
+            TestKit.expect(input.set(p + needed, .bool(false)), needed)
+            TestKit.expect(!input.enabled(first), "without \(needed)")
+            TestKit.expectEqual(input.value(first), .bool(true), "kept without \(needed)")
+            TestKit.expect(input.set(p + needed, .bool(true)), needed)
+        }
+        await f.settle()
+        let patch = await f.patches().last.flatMap { try? JSONValue.parse($0) }
+        TestKit.expectEqual(patch?.value(at: ["methods", "zh_hans", "shuangpin", "aux_direct_first"]), .bool(true))
+        TestKit.expect(patch?.value(at: ["methods", "zh_hans", "full", "aux_direct_first"]) == nil, "not full pinyin's")
+        // A copy from full pinyin keeps it, a copy to the other shuangpin takes it, a reset turns it off.
+        let shuangpin = InputPanel(language: .hans, method: "shuangpin"), other = InputPanel(language: .hant, method: "shuangpin")
+        TestKit.expect(input.copy(to: shuangpin, from: InputPanel(language: .hans, method: "full")))
+        TestKit.expectEqual(input.value(first), .bool(true))
+        TestKit.expect(input.copy(to: other, from: shuangpin))
+        TestKit.expectEqual(input.value("methods.zh_hant.shuangpin.aux_direct_first"), .bool(true))
+        TestKit.expect(input.reset(shuangpin))
+        TestKit.expectEqual(input.value(first), .bool(false))
+        TestKit.expect(input.reveal("aux-direct-first"))
+        TestKit.expectEqual(input.open, shuangpin)
+        // The row of the switch it includes is hidden while it is on: a search for that shows this one.
+        TestKit.expect(input.reveal("aux-direct-sentence"))
+        TestKit.expectEqual(input.pendingAnchor, "aux-direct-sentence")
+        for needed in needs + ["aux_direct_first"] { TestKit.expect(input.set(p + needed, .bool(true)), needed) }
+        TestKit.expect(input.enabled(p + "aux_direct_sentence"), "kept and settable")
+        TestKit.expect(input.reveal("aux-direct-sentence"))
+        TestKit.expectEqual(input.pendingAnchor, "aux-direct-first")
+        let panels = readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/InputPanels.swift")
+        TestKit.expect(firstMatch(#"if input\.value\(p \+ "aux_direct_first"\) != \.bool\(true\) \{\s*HintedToggle\(title: text\.tr\("input\.aux_direct_sentence"\)"#, in: panels) != nil)
     }
 
     TestKit.test("input: the Tab key of the pinyin methods and of jyutping (Windows 1.9.3, #96)") {

@@ -27,6 +27,7 @@
 #include <cxxime/fuzzy_pinyin.h>
 #include <cxxime/ipc_protocol.h>
 #include <cxxime/laya_rerank.h>
+#include <cxxime/mixed_align.h>
 #include <cxxime/mixed_keys.h>
 #include <cxxime/model_provider.h>
 #include <cxxime/output_options.h>
@@ -48,6 +49,12 @@ struct EnglishWord;
 struct SlotRequest;
 struct SymbolCategory;
 struct ContinuationWork;
+struct LatticeSession;  // engine/src/lattice_session.h
+struct LatticeFound;    // engine/src/lattice_page.h
+namespace lattice {
+struct Reading;
+class Lattice;
+}
 class PagingAdmission;
 struct MethodTraits;  // engine/src/method_traits.h
 
@@ -80,6 +87,13 @@ struct MixedPart {
     std::string text, syllables;
 };
 
+// Word editing in ordinary pinyin (issue #103): the letters typed and the sentence they stand for, in word groups.
+struct WordEditing {
+    std::string line;
+    MixedSentence sentence;
+    std::vector<std::string> typed_bytes;  // original keys per byte, empty for a line already as typed
+};
+
 class Engine {
 public:
     // Self-contained Pinyin init: owns resources loaded from the supplied paths.
@@ -104,8 +118,9 @@ public:
     // An English word being typed stays while word completion still applies, its candidates
     // listed again (page and highlight as above). The aux code of a pinyin composition goes when
     // the aux settings no longer mean what they meant (off, another scheme, lead key or match
-    // mode); the pinyin stays.
-    // What is not kept: a composition that cannot be read again (an inline-ASCII run), and a
+    // mode); the pinyin stays. An inline-ASCII run (Y-jl, name@x) stays as it is, with the words
+    // picked before it; one that Shift made of a code no longer turns back into the code.
+    // What is not kept: a
     // composition whose letters would mean something else in the new runtime (the pinyin
     // scheme, the shuangpin scheme, the pinyin style or the input mode changed, the Wubi
     // dictionary is gone): these are dropped, as `apply_runtime_state(runtime)` drops them, and
@@ -124,6 +139,11 @@ public:
     ProcessResult process_key(const KeyEvent& event);
     ProcessResult process_key(const KeyEvent& event, const OutputOptions& opts,
                               int visible_candidate_count = 0);
+    // Issue #98, a Shift or Ctrl let go that shortcuts.select_second_third names: 1 for the second candidate, 2
+    // for the third, kNoCandidate when it was held for long or a shortcut was run meanwhile. Nothing: not such a
+    // key, or no tap. For the engine and word editing, which has the keys while no composition is here.
+    static constexpr int kNoCandidate = -1;
+    std::optional<int> tapped_candidate(const KeyEvent& event) const;
     const Context& context() const;
     Context& context();
     // F1 aux codes: the aux letters of the current composition as the user typed them, for the
@@ -146,7 +166,7 @@ public:
     std::vector<std::string> shown_hints(const std::vector<CandidateEntry>& entries) const;
     bool select_candidate(int index);
     // PR #88: the composition has nothing to offer but itself: English begun by Shift+letter
-    // with nothing typed, no candidates. The client shows it in the document and no candidate
+    // with nothing typed, while it has no candidates. The client shows it in the document and no candidate
     // window (PreeditPresentationFlag::CompositionOnly).
     bool composition_only() const;
     // Issue #62 Z4: the zhuyin processor types (rebuild_pipeline: the method zhuyin with its layout).
@@ -161,6 +181,9 @@ public:
     // composition with Chinese candidates (not English completion, symbols, U/V, next words)
     // and candidates after the page shown.
     bool can_expand() const;
+    // The page reported to the window includes the optional original-keys page.
+    // Keep the translator's own extent unchanged for table auto-commit decisions.
+    CandidatePresentationPage presentation_page() const;
     // Up to `count` candidates from global index `offset` on (page offsets, issue #57 order),
     // read from the page shown and PagingState::seq (built first as the first PageDown would).
     // Changes no page state: the page history and the seen sets stay. Fewer at the end.
@@ -180,6 +203,9 @@ public:
     // The trailing text the Laya model gets as context (at most `max_chars` characters). F4: the engine
     // keeps the last 1024 characters (code points; cut back once past 1280), so any role's number fits.
     std::string laya_context(std::size_t max_chars) const;
+    // The text the built-in model read before the input to order the page shown, the words already picked in this input
+    // included; empty when it read none.
+    const std::string& context_read() const { return context_read_; }
     // The text before the caret, read from the input box when a composition starts: it
     // replaces the context remembered from earlier commits.
     void set_text_before_caret(const std::string& text);
@@ -200,6 +226,8 @@ public:
     // private box. Learning asks may_learn, which adds the user's switch.
     bool may_record() const { return !private_input_; }
     bool may_learn() const;
+    // The user's plugins may be used in this box (plugins_allowed).
+    bool may_use_plugins() const;
     // Word choice by a model plugin (plugin_rank.h), for the first pages of pinyin and Wubi and for
     // the completions of an English word being typed (query scheme "english"); used only while the
     // settings choose it (plugins.enable and plugins.rank, model_provider.h), and then INSTEAD of the
@@ -214,8 +242,8 @@ public:
     // nullptr (the default) = none. Not owned. A second instance of the same interface: its queries
     // hold sentences only.
     void set_plugin_composer(PluginRanker* composer) { plugin_composer_ = composer; }
-    // 高级选词 (word_scores.h): a second opinion on the words of the first page, averaged with whoever ranks them;
-    // English completions too. It never ranks alone: asked only on a page the built-in model or the rank plugin ranks.
+    // 高级选词 (word_scores.h; the 0.5B or the user's own model): a second opinion on the words of the first page,
+    // averaged with whoever ranks them; English completions too. It never ranks alone: asked only on a page the built-in model or the rank plugin ranks.
     // nullptr (the default) = none. Not owned.
     void set_choice_scorer(PluginRanker* scorer) { choice_scorer_ = scorer; }
     std::shared_ptr<const PluginRankQuery> take_choice_work(std::string* key) { return choice_page_.take_work(key); }
@@ -236,9 +264,10 @@ public:
     // settings choose: the plugin when plugin_chosen (even while it cannot answer), else the built-in
     // model. Next words (kNext) are served by the server, not here: stage_info and serving_provider
     // answer with the built-in model for it, stage_active false.
+    // direct_aux: the page is read with letters of direct aux codes, which the built-in model judges, a plugin chosen or not.
     ModelProviderInfo stage_info(ModelScenario scenario, bool plugin) const;
-    bool stage_active(ModelScenario scenario, bool plugin,
-                      CompositionScheme scheme = CompositionScheme::kPinyin) const;
+    bool stage_active(ModelScenario scenario, bool plugin, CompositionScheme scheme = CompositionScheme::kPinyin,
+                      bool direct_aux = false) const;
     ModelProviderInfo serving_provider(ModelScenario scenario,
                                        CompositionScheme scheme = CompositionScheme::kPinyin) const;
     // The last candidate pick, once (empty when nothing was picked since the last call).
@@ -321,7 +350,7 @@ public:
     // reads short parts, which is quick: the key that asks for a sentence waits for it.
     std::string mixed_sentence(const MixedRun& run, const std::string& before, const QueryDeadline& soon = {});
     // The words the model is told with the reading (told_words.h): of the user's own ones at most `own`, then at most
-    // `dictionary` of the dictionary's. None in a private box.
+    // `dictionary` of the dictionary's. None in a private box without may_use_plugins.
     std::vector<std::string> mixed_told_words(const MixedReading& reading, std::size_t own, std::size_t dictionary);
     // What committing each run by ordinary typing teaches (commit_learning.h), as one commit: Backspace right after it
     // takes all of it back. Nothing in a private box (may_learn). A part that is no words with these readings teaches
@@ -329,6 +358,24 @@ public:
     void learn_mixed(const std::vector<std::vector<MixedPart>>& runs);
     // What committing `text` for the letters `typed` teaches in English mode.
     void learn_mixed_english(const std::string& typed, const std::string& text);
+    // Word editing (word_editing.cc). The first candidate, highlighted, cut into word groups for MixedInput; the
+    // composition is set aside until the end, with the count of candidates the window shows of it. nullopt: not offered
+    // here, nothing changed.
+    std::optional<WordEditing> begin_word_editing(int visible_candidate_count = 0);
+    // The letters of a changed group: as ordinary typing reads them, and what nothing reads stays letters. `english`: it
+    // was an English word and is one again.
+    MixedSentence convert_words(const std::string& keys, const std::string& before, bool english = false);
+    // The sentence cut into words anew, with the spaces the commit will have.
+    void cut_words(MixedSentence* sentence, const std::string& line);
+    // The composition again, unless none is set aside: as it was when the sentence is, else with the sentence as
+    // converted parts. `caret_back`: a composition as it was has its caret where it was, not at the end.
+    void end_word_editing(const std::string& line, const MixedSentence& sentence, bool caret_back = false,
+                          const std::vector<std::string>& typed_bytes = {});
+    // As letters, which are as they were or typed anew; without any it is over.
+    void end_word_editing(const std::string& letters, const std::vector<std::string>& typed_bytes = {});
+    // The Wubi editor moves by actual code groups, never by the number of Han characters.
+    bool show_wubi_edit(CompositionPresentation& shown) const;
+    bool editing_words() const { return kept_.has_value(); }
     void set_partial_selection_enabled(bool enabled) {
         translation_policy_.allow_partial_selection = enabled;
     }
@@ -337,6 +384,7 @@ public:
     // The last text taken by the take/commit calls here was a custom phrase (or the built-in date
     // and time): the Profile page does not count it (issue #78).
     bool last_commit_phrase() const { return last_commit_phrase_; }
+    bool last_commit_word_follower() const { return last_commit_word_follower_; }
     std::pair<std::string, CommitSource> commit_composition_with_source();
     std::string commit_raw_composition();
     void clear();
@@ -414,6 +462,11 @@ private:
     // the panel's (*result set); false: the processors take it as before. Called from
     // process_key_event before the processors.
     bool handle_expanded_key(const KeyEvent& event, ProcessResult* result);
+    // Issue #98: which candidate of the page the key picks now, as tapped_candidate says; nothing: the key is
+    // what it always is.
+    std::optional<int> picked_by_key(const KeyEvent& event, const OutputOptions& opts) const;
+    // Does what the number of that candidate does. Without such a candidate nothing.
+    ProcessResult pick_by_position(int position, const OutputOptions& opts);
     void init_per_session(const Config& config);
     void reset_composition_state();
     void rebuild_pipeline(InputMode mode, bool force = false);
@@ -436,6 +489,8 @@ private:
     // The style key has another method to go to in the language `opts` types.
     bool style_key_has_target(const OutputOptions& opts) const;
     TranslationResult translate_current_composition(const QueryDeadline& deadline);
+    // The first page as it can be selected, after ranking and any auxiliary reads.
+    TranslationResult translate_first_page(const CompositionState& state, const QueryDeadline& deadline);
     // Shows the composition's first page, or what show_no_list shows when the query failed.
     void list_current_composition(const QueryDeadline& deadline);
     // An empty page for a query that failed: the error state with aux codes; else, out of time, the page says so
@@ -457,13 +512,35 @@ private:
     // `read` with `before` as all the text the models read, and nothing of its questions left behind.
     void read_mixed(const std::string& before, const std::function<void()>& read);
     std::optional<ConvertedSegment> mixed_segment(const MixedPart& part);
+    // Adds what committing the part teaches; false: its words are not read by its keys.
+    bool mixed_segments(const MixedPart& part, std::vector<ConvertedSegment>* segments);
+    // word_editing.cc
+    // The candidate, typed from `begin` on, as groups behind the sentence. False: its text does not tell which letters are
+    // whose, nothing is added. `ends`: typed_ends_of a pinyin one.
+    bool add_candidate(MixedSentence* sentence, const std::string& line, std::size_t begin, const CandidateEntry& entry,
+                       const std::vector<std::uint16_t>& ends);
+    bool add_english(MixedSentence* sentence, const std::string& line, std::size_t begin,
+                     const TextSelectionAction& action) const;
+    bool add_capitals(MixedSentence* sentence, const std::string& line, std::size_t begin, std::size_t end,
+                      const std::string& text);
+    // The candidate with this text for the letters [begin, end).
+    bool add_read(MixedSentence* sentence, const std::string& line, std::size_t begin, std::size_t end,
+                  const std::string& text);
+    // The syllable the letters spell of the character; "" when none.
+    std::string syllable_of(const std::string& character, const std::string& letters) const;
+    std::string as_first_typed(std::string letters) const;
+    std::vector<std::uint16_t> typed_ends_of(const CandidateEntry& entry, const std::string& input) const;
+    std::vector<ConvertedSegment> edited_segments(const std::string& line, const MixedSentence& sentence);
     // The free syllables [first, last) as pieces of the sentence: each the first candidate reading from
     // where the last one ended (`head`: the first one's list when the caller has it already), a syllable
     // nothing reads shown in symbols.
     std::vector<ZhuyinComposition::Piece> compose_zhuyin_run(std::size_t first, std::size_t last, std::string before,
                                                              const QueryDeadline& deadline,
                                                              const TranslationResult* head);
-    // The words at the caret (zhuyin.select_from), longest first, and the entries the window shows for them.
+    // word_editing.cc: the sentence as ZhuyinComposition::words, the caret behind the word that has the syllable before it.
+    // A word picked is one word; none goes over a break or a word_ends.
+    void cut_zhuyin_words();
+    // The words at the caret (zhuyin.select_from) or of the marked word, longest first, and the entries the window shows for them.
     void list_zhuyin_picks(const QueryDeadline& deadline);
     TranslationResult translate_composition(const CompositionState& state,
                                             int page_index,
@@ -472,6 +549,59 @@ private:
                                             int paging = 0,
                                             uint32_t paging_effort = 0,
                                             bool later_pages = false);
+    // Pinyin, shuangpin, zhuyin's sentences and jyutping: the candidates come from the candidate search, not the translators
+    // (engine_lattice.cc, which has the order of the steps). Asked at three places: for the page (translate_composition),
+    // the pages after it (translate_later_page) and the letters between capitals (append_literal_letters).
+    bool reads_by_lattice(CompositionScheme scheme) const;
+    // Zhuyin only where the keys typed are known, not of a line of mixed typing, and not in 逐字式.
+    bool reads_by_lattice(const CompositionState& state) const;
+    // Zhuyin: the keys typed for each syllable of `state`; empty when not all are known.
+    std::vector<std::string> zhuyin_typed_keys(const CompositionState& state) const;
+    // Zhuyin, after a key that ended a syllable: when the best reading of the keys before the caret cuts them into other
+    // syllables, those take their place (ㄐ ㄣ ㄧ typed for ㄐㄧㄣ).
+    void recut_zhuyin();
+    lattice::Lattice& lattice_search();  // with the words as they are now
+    // The first page; with `paging` or a `page_offset` the list the later pages come from.
+    TranslationResult translate_lattice(const CompositionState& state, int page_offset, int paging);
+    // Whether the keys read with letters of aux codes among them come first, not as whole syllables: with
+    // advanced.aux_direct_first as the user last picked for these keys, else the likelier; without it only before a
+    // correction.
+    bool code_letters_lead(const std::string& input, const lattice::Reading& plain, const lattice::Reading& coded) const;
+    // The same after an aux code: the candidates that have it first, then the others. `typed`: read without it.
+    TranslationResult translate_lattice_aux(const CompositionState& state, const AuxConstraint& aux,
+                                            const LatticeFound& typed, int page_offset, int paging);
+    // The candidates that have the code, then the others, each with what has a fixed place there. `coded`: codes stand
+    // inside the input too; `page`: cut to the first page; `chinese`: as for fixed_requests.
+    TranslationResult join_aux_lists(const std::string& input, const AuxConstraint& aux, bool coded, bool page,
+                                     bool chinese, TranslationResult block, std::vector<CandidateEntry> tail);
+    // What has a fixed place on the page of `input`: the user's phrases, the date, and last an English word. `chinese`:
+    // the keys are Chinese as typed, so the word stands behind the first candidate.
+    std::vector<SlotRequest> fixed_requests(const std::string& input, const MethodTraits& method, bool chinese);
+    // `slots`: the codes typed inside the input.
+    LatticeFound read_lattice(const std::string& context, const CompositionState& state, const SlotAuxConstraint& slots);
+    // Letters between capitals, by the search alone: its readings of all of them.
+    TranslationResult read_letters_by_lattice(const std::string& letters, const SlotAuxConstraint& slots);
+    void forget_page_work(const CompositionState& state);  // what a page before this one asked models and plugins
+    // Everything the keys just read can be, for the later pages, and one of them or as many as asked for.
+    std::vector<CandidateEntry> lattice_later_list(const LatticeFound& found, const std::string& input) const;
+    TranslationResult lattice_slice(TranslationResult list, int page_offset, int paging) const;
+    // Fills Context::paging_state with the pages after `first_page`, of which the window showed `shown` candidates.
+    void list_lattice_pages(const TranslationResult& first_page, std::size_t shown, PagingAdmission& admission,
+                            TranslationResult list);
+    // engine_lattice_models.cc: puts the readings of the whole input in the order of the total score. Whether a model
+    // had a say; `scored`: how many first ones of them were compared; `second_scores` gets the advanced model's
+    // question, for a plugin or in place of the built-in model.
+    std::string pinyin_letters(const lattice::Reading& reading, CompositionScheme scheme, const std::string& input) const;
+    bool rank_readings(const CompositionState& state, bool is_page, std::vector<lattice::Reading>& readings,
+                       std::size_t* scored, SecondScores* second_scores);
+    // How far below the sentence model's best sentence each reading is (ModelScores::sentences); the sentences it writes
+    // join `readings`. What it has not read yet becomes continuation_work_.
+    std::vector<std::optional<double>> read_sentences(const CompositionState& state, bool is_page,
+                                                      std::vector<lattice::Reading>& readings);
+    // The star on the models' first (`judged`), and the plugins' say. `found_first`: the search's own first.
+    void recommend_first(const CompositionState& state, const std::string& found_first, bool judged,
+                         const SecondScores& second_scores, const TranslationRequest& request, TranslationResult& result);
+    std::shared_ptr<LatticeSession> lattice_;
     // User 2026-12-08: a pinyin or Wubi input with uppercase letters (Shift+letter while composing).
     // Each uppercase letter is a literal one-letter segment: the list is the first part's (before
     // the first letter), with the whole input converted, letters kept, first; an input starting
@@ -481,27 +611,9 @@ private:
     TranslationResult translate_literal_letters(const CompositionState& state, int page_index, int page_offset,
                                                 const QueryDeadline& deadline, int paging, uint32_t paging_effort,
                                                 bool later_pages);
-    // Issue #93 (docs/aux-code.md, advanced.aux_direct): shuangpin with an odd number of keys
-    // also reads as the code and one aux letter at the end (vfj = vf + j); issue #96
-    // (advanced.aux_direct_sentence): also with one letter, or two, after other syllables (vfjxm).
-    // Whether such readings are made for this first page, and the page: the usual one with their best
-    // candidates (advanced.aux_direct_slots) right after its first. Called by translate_composition.
-    bool direct_aux_due(const CompositionState& state) const;
-    TranslationResult translate_direct_aux(const CompositionState& state, const QueryDeadline& deadline,
-                                           uint32_t paging_effort, bool later_pages);
-    // Their candidates for those places, best first, never the text `first`, each taking all the keys and
-    // showing the letters; none when `deadline` cut them. The letter at the end:
-    std::vector<CandidateEntry> end_letter_candidates(const CompositionState& state, const std::string& first,
-                                                      const QueryDeadline& deadline, uint32_t paging_effort,
-                                                      bool later_pages);
-    // Each of `readings` (direct_aux.h): all of theirs by the composer's score, then the first of them ordered
-    // by the built-in model in one pass. The readings `deadline` leaves no time for are left out, and it stops
-    // the model.
-    std::vector<CandidateEntry> letter_reading_candidates(const CompositionState& state,
-                                                          const std::vector<DirectAuxReading>& readings,
-                                                          const std::string& first, const QueryDeadline& deadline);
-    void order_letter_candidates(const CompositionState& state, const QueryDeadline& deadline,
-                                 std::vector<CandidateEntry>& candidates);
+    // The translator's candidates of letters between capitals.
+    TranslationResult translate_letters(CompositionScheme scheme, const std::string& letters,
+                                        const QueryDeadline& deadline);
     // Appends the literal sentence of `text` to `sentence` (lowercase parts converted by the
     // translator, the first covering candidate each, else as typed; uppercase letters as they are,
     // an English word for engine.auto_space: 用 PPT 做). A part with aux codes in it (issue #96) is never
@@ -513,6 +625,9 @@ private:
     // and Wubi PageDown come here past the deadline too: a page seq holds is shown, a pool to build is
     // counted as cut (so the next PageDown builds it without the deadline).
     TranslationResult translate_later_page(const QueryDeadline& deadline, int visible_count, int target_offset);
+    // #145: use actual keys and the number of entries the first row can display.
+    std::string original_keys(const CompositionState& state, const TranslationResult& first) const;
+    void place_original_keys(int visible_count);
     // A paging pool of `size` whole-input entries (TranslationRequest::paging); false when the deadline
     // (or a test hook) cut it, or it failed. `with_deadline` false: built without the deadline.
     bool build_paging_pool(const QueryDeadline& deadline, bool with_deadline, int size, uint32_t effort,
@@ -523,7 +638,7 @@ private:
     // Long pinyin's later pages (C), the F1 aux state, and whether Context::paging_state is for the
     // composition, first page shown and (C) caret, and holds target_offset.
     bool paging_later_segments() const;
-    // Whether a plugin that ordered the first page still applies (chosen, usable, not a private box).
+    // Whether a plugin that ordered the first page still applies (chosen, usable, allowed in this box).
     bool page_plugin_applied() const;
     // Whether an aux code is in effect, typed either way (the lead key's aux state, or uppercase
     // letters right after the code): the later pages keep its block and its error state.
@@ -536,10 +651,6 @@ private:
     // fewer than 3 characters or whose syllables `input` does not spell.
     std::optional<CandidateEntry> sentence_prefix_entry(const std::string& input,
                                                         const CandidateEntry& sentence) const;
-    // Issue #89: the last syllable only begun (`tail_letters` after the last syllable typed in full), the
-    // page's finished part (the translator's, the first part) taken from the page's first sentence as the
-    // model or a plugin left it: its characters for the finished syllables (pinyin_internal::finished_part).
-    void align_finished_part(const std::string& input, std::size_t tail_letters, TranslationResult& result) const;
     // Long pinyin's later pages (C) for `input` and the caret: from the pool's entries (`pool`, built with
     // later_pages), after `first_page` (the window showed its first `shown`): arrange_later_pages, then the
     // whole-input entries it set aside that the pool lacks, then the extension words past the first few and the
@@ -614,8 +725,12 @@ private:
     // commit"); any other key keeps it.
     void revoke_last_commit_learning();
     struct CommitLearningSession {
-        std::vector<std::pair<Dict*, CandidatePreferenceReceipt>> receipts;
+        // An input pack can be released before the next key. Undo must not hold it open.
+        std::vector<std::pair<std::weak_ptr<Dict>, CandidatePreferenceReceipt>> receipts;
         std::string typo_suppression;  // added by the commit (issue #64)
+        std::string aux_choice;  // the keys whose first reading the commit changed (issue #126), and before it:
+        bool aux_was_first = false;
+        bool usual_was_first = false;
         bool armed = false;  // the next key decides: Backspace undoes, anything else keeps
     };
     CommitLearningSession last_learning_;
@@ -640,8 +755,8 @@ private:
     // Issue #34 (laya.exact_pinyin_first, and shuangpin's two keys): whether a pinyin candidate spells
     // `input` exactly, every syllable in full; empty without pinyin tables.
     std::function<bool(const Candidate&)> exact_spelling(const std::string& input) const;
-    // Whether only such a candidate may go first (else the others lose laya.unfinished_penalty).
-    bool only_exact_spelling_first(const std::string& input) const;
+    // Whether only such a candidate may go first.
+    bool only_exact_spelling_first(const std::string& input, bool by_lattice = false) const;
     // A rank plugin's say in `result`, the first page of a composition (after the built-in ranking,
     // plugin_rank.h): its cached answer, or the work to get it.
     void rank_with_plugin(const CompositionState& state, TranslationResult& result,
@@ -668,13 +783,21 @@ private:
     SecondScores choice_for_page(const CompositionState& state, const TranslationResult& result, const std::string& zhuyin,
                                  const std::string& syllables);
     SecondScores choice_for_english(const CompositionState& state, const std::string& typed);
+    SecondScores second_scores(const CompositionState& state, PluginRankQuery query);
     std::vector<Score> choice_scores(const CompositionState& state, PluginRankQuery query,
                                      const std::vector<std::string>& words);
     // The scheme of a page's question (PluginRankQuery::scheme); "" = not asked.
     std::string choice_scheme(CompositionScheme scheme) const;
     // The page of a 繁體 table the built-in model does not rank (stage_active): the 0.5B alone picks.
+    // 高级选词 may be asked in this box, and its model works.
+    bool choice_active() const;
     bool choice_ranks_alone(CompositionScheme scheme) const;
-    void rank_with_choice(const CompositionState& state, TranslationResult& result, const SecondScores& second_scores);
+    // `spells_exactly`: as rank_with_plugin's; a table's codes are compared here.
+    void rank_with_choice(const CompositionState& state, TranslationResult& result, const SecondScores& second_scores,
+                          const std::function<bool(const Candidate&)>& spells_exactly = {});
+    bool rank_english_with_choice(const CompositionState& state, const std::string& typed, std::vector<EnglishWord>& words);
+    // The user's own 高级选词 model ranks where the built-in one would: that one is not there (not downloaded, failed).
+    bool choice_replaces_model() const;
     // The user's own words of a page (Dict::is_own_word).
     std::vector<std::string> own_words(CompositionScheme scheme, const TranslationResult& result) const;
     PluginRanker* choice_scorer_ = nullptr;
@@ -718,8 +841,11 @@ private:
     // The custom phrases, and the built-in date / time when `builtin_dates` (MethodTraits), for the
     // typed letters, as slot requests.
     std::vector<SlotRequest> phrase_requests(const std::string& input, bool builtin_dates);
+    // Issue #119: the user's own long word (My words, or committed engine.own_word_min_uses times) that the keys
+    // begin, for the 2nd place of `result`, the first page as ranked. Nothing when it is typed in full.
+    std::optional<SlotRequest> own_word_request(const TranslationRequest& request, const TranslationResult& result) const;
     // The user's phrases with exactly this code, each taking `input_bytes` of the input.
-    std::vector<SlotRequest> user_phrase_requests(const std::string& code, std::size_t input_bytes);
+    std::vector<SlotRequest> user_phrase_requests(const std::string& code, const std::string& input);
     // Issue #97, phrases whose code ends in the gather key (kGatherCodeMark). Whether the user has one
     // for the typed letters `input`.
     bool has_gather_phrase(const std::string& input) const;
@@ -748,9 +874,6 @@ private:
     // The characters at the codes that correct one and may still be any with the code (AuxMark::corrected), for
     // CompositionState::note_corrected: as shown, those `chosen` takes (optional) as it has them.
     std::vector<KeptCharacter> corrected_characters(const CandidateEntry* chosen = nullptr) const;
-    // The translator's answer; with the codes inside the input, when no candidate has them all, without the kept
-    // characters, then without the corrected ones that no sentence can hold. `request.slots`: what it keeps to.
-    TranslationResult translate_with_codes(TranslationRequest& request);
     // Those of a gathered composition in their order (its aux letters belong to the code); none otherwise.
     std::vector<CandidateEntry> gathered_phrase_entries(const CompositionState& state);
     // The page while only they show (ActiveSegment::phrase_gathered).
@@ -772,7 +895,7 @@ private:
     // U mode and V mode (uv_mode.h).
     std::optional<char> uv_mode_trigger(const KeyEvent& event, const OutputOptions& opts) const;
     TranslationResult translate_uv_mode(const std::string& input, int page_index, int page_offset);
-    const std::vector<CandidateEntry>& uv_mode_entries(const std::string& input);
+    const std::vector<CandidateEntry>& uv_mode_entries(const std::string& typed, const std::string& input);
     // Issue #76: a table's temporary pinyin (the lead key with nothing typed, then pinyin; each
     // candidate shows its code in the table). The trigger is the lead key in a table method.
     bool table_pinyin_trigger(const KeyEvent& event, const OutputOptions& opts) const;
@@ -783,9 +906,25 @@ private:
     // Full pinyin only (U / V mode is a shifted key in shuangpin and Wubi).
     std::vector<CandidateEntry> letter_words_spelled_in_full(const std::string& input, std::size_t limit) const;
     static constexpr std::size_t kUvLetterWords = 3;  // the letter words leading a U / V mode page
+    struct WubiEdit {
+        TranslationResult original;
+        CandidateEntry sentence;
+        std::vector<Candidate> options;
+        std::vector<int> offsets;
+        std::size_t group = 0;
+        uint64_t revision = 0;
+    };
+    std::optional<WubiEdit> wubi_edit_;
+    std::optional<ProcessResult> edit_wubi_sentence(const KeyEvent& event);
+    void refresh_wubi_edit();
+    bool pick_wubi_edit(int index);
+    void leave_wubi_edit(bool cancel);
+    void restore_wubi_choices(const std::string& input, TranslationResult& result);
+    std::vector<WubiWord> wubi_choices_;
+
     std::string phrase_time_input_;
     std::tm phrase_time_{};
-    bool phrase_committed_ = false;  // the commit is a custom phrase: not the model's context
+    bool last_commit_word_follower_ = false;
     bool last_commit_phrase_ = false;  // last_commit_phrase()
     std::string laya_context(const CompositionState& state) const;
     std::string text_before(const CompositionState& state, std::size_t max_chars) const;  // its last characters
@@ -798,25 +937,35 @@ private:
     const std::string& live_laya_history() const;
     // The English word typed in full, mixed into the first pinyin page at `*slot` (from 1;
     // config.english.mixed_in_chinese, position_in_pinyin); false when there is none.
-    bool english_candidate(const std::string& input, const TranslationResult& result,
-                           CandidateEntry* entry, int* slot) const;
-    // Issue #59 followers (config.emoji_candidates): a word's symbols and emoji (SymbolTable::emoji_for)
-    // after it on the first pinyin page, no limit per word, at most page_size / 2 a page; those the page
-    // has no room for open the next page (later_pages.h lay_out_followers; the later pages lay out theirs
-    // in seq, lay_out_paging_followers). The first `block` entries are F1's matching block (no follower
-    // inside it). `limit` candidates are kept (0: all).
-    void add_emoji_candidates(int limit, TranslationResult& result, int block = 0) const;
-    // A word's followers as entries (source kSymbol, consuming what the word does), each text once: a text
-    // in `taken` is left out, one given is added to it. Empty (no function) when the switch is off.
+    // `valid_pinyin`: a Chinese candidate reads the whole input, the word comes after it; else it leads the page.
+    bool english_candidate(const std::string& input, bool valid_pinyin, CandidateEntry* entry, int* slot) const;
+    // The place (from 1) of an English word `word` that the user picked for these letters before; 0: never, or
+    // forgotten. First when picked twice or more and lately more than every Chinese candidate of the whole input
+    // (in `page` and `set_aside`, and the learned words of a later page), else second (SlotRequest::learned_slot).
+    int picked_english_slot(const std::string& input, const CandidateEntry& word,
+                            const std::vector<CandidateEntry>& page,
+                            const std::vector<CandidateEntry>& set_aside) const;
+    // The highest weight of the learned Chinese words that `input` types, whatever page they are on.
+    double learned_words_recent_use(const std::string& input, const std::string& except_text) const;
+    // #59 emoji follow pinyin words, #135 user entries follow whole words in any table.
+    // Only the former count towards the half-page cap. A null state is an auxiliary list.
+    void add_followers(int limit, TranslationResult& result, const CompositionState* state, int block = 0,
+                       std::vector<SlotRequest>* requests = nullptr) const;
     std::function<std::vector<CandidateEntry>(const CandidateEntry&)> followers_of(
-        std::unordered_set<std::string>& taken) const;
+        std::unordered_set<std::string>& taken, const CompositionState* state, int budget, bool* deferred,
+        std::vector<CandidateEntry>* first = nullptr, std::vector<SlotRequest>* requests = nullptr) const;
     // The followers of a pinyin paging seq just built (Context::paging_state): its own taken out and laid
     // out again over its entries, the pages from seq_base on, the followers the pages shown left first.
-    void lay_out_paging_followers(int visible_count, int page_size);
+    void lay_out_paging_followers(int visible_count, int page_size, int budget);
     // English (ASCII) mode word completion (config.english.completion_in_ascii): letters build
     // a word, candidates = the typed text + completions, two pages at least; 1-9 (0 the tenth)
     // select, Space commits the highlighted candidate plus a space, Enter commits the typed text.
     std::optional<ProcessResult> process_english_key(const KeyEvent& event, const OutputOptions& opts);
+    // Whether typed English words get candidates now: the style "words", half width, a word list.
+    bool completes_english(const OutputOptions& opts) const;
+    // Issue #120: English begun by Shift+letter in Chinese mode (Context::shift_english) has the
+    // candidates of English mode while only letters are typed; its keys go to process_english_key then.
+    void offer_shift_english(const OutputOptions& opts);
     void refresh_english_candidates();
     // A rank plugin's say over the completions of an English word being typed (the words the built-in
     // model would reorder, LayaRerank::apply_english): reorders `words` by the cached answer (scored
@@ -829,6 +978,8 @@ private:
     TranslationResult english_page(int offset, int page_index) const;
     // Turns the page a candidate move or a page key asked for.
     void follow_english_navigation();
+    // Commits candidate `index` of the page, as a number key does.
+    ProcessResult pick_english(int index);
     ProcessResult commit_english(std::string text);
     // Self-learning (EnglishLearning): `committed` is the word committed for `typed`.
     void learn_english_commit(const std::string& typed, const std::string& committed);
@@ -851,7 +1002,8 @@ private:
     // The voice key outside recording: commits a composition as typed, asks for recording.
     ProcessResult request_voice_input();
     // " " after an English-mode word committed with a number, the mouse or Enter
-    // (engine.auto_space, English among learning.space_languages), else "" (issue #28).
+    // (engine.auto_space, English among learning.space_languages), else "" (issue #28). Always ""
+    // for Shift+letter's English in Chinese mode.
     std::string english_auto_space() const;
     // The method's mixed_space (Config::mixed_spaced) between an English word and its neighbours in
     // Chinese input (word_gap.h): the switch, not in English mode.
@@ -863,10 +1015,17 @@ private:
     std::unique_ptr<ITranslator> translator_;
 
     Context context_;
+    struct KeptComposition {
+        Context context;
+        std::string line, text;  // as word editing began
+    };
+    std::optional<KeptComposition> kept_;  // while words are edited
+    std::shared_ptr<const WordCounts> word_counts_;
     AsciiComposer ascii_composer_;
     SymbolProcessor symbol_processor_;
     UvModeProcessor uv_processor_;
     // The last U / V mode query: its candidates, all pages.
+    bool uv_complete_english_ = false;
     std::string uv_input_;
     std::vector<CandidateEntry> uv_entries_;
     // Temporary pinyin (issue #76): full pinyin on the pinyin dictionary, no sentences, nothing
@@ -890,6 +1049,7 @@ private:
     std::size_t zhuyin_shown_first_ = 0;
     const std::vector<uint8_t>* zhuyin_span_tones_ = nullptr;
     const std::string* zhuyin_span_text_ = nullptr;
+    const std::vector<std::string>* zhuyin_span_keys_ = nullptr;  // null: not known
     TranslationPolicy translation_policy_;
     uint32_t handled_shortcut_key_ = 0;
     // Backspace or Delete whose press emptied the composition (issue #64): until the key is
@@ -915,11 +1075,7 @@ private:
     // translate_literal_letters is translating a part of the input (no long-pinyin page fill there).
     bool literal_letters_part_ = false;
     DirectAuxReader direct_aux_reader_;  // rebuild_pipeline, shuangpin
-    // Issue #93: translate_direct_aux is translating one of its two readings (no direct reading
-    // in them); direct_aux_pass_: the aux reading, ranked by the built-in model only, no plugin
-    // (their state is the usual reading's) and no continuation work.
-    bool direct_aux_inner_ = false;
-    bool direct_aux_pass_ = false;
+    std::string context_read_;  // context_read()
     bool paging_deadline_passed_ = false;
     bool trace_enabled_ = true;
     static std::atomic<uint64_t> next_query_id_;

@@ -1,9 +1,9 @@
 // Copyright (c) 2026 CxxIME Contributors. Apache License 2.0.
 //
-// Modified by Zhiyi IME Contributors: English learning data, privacy choices kept per
+// Modified by Zhiyi IME Contributors: English learning data, the Privacy page's switches kept per
 // computer, items that cannot be used left out and named; the folders of imported schemes and tables, skins and model
 // plugins, and Traditional Chinese's user data (#62: one backup to move to another computer); typing statistics, the
-// record of AI changes and the input state.
+// record of AI changes, the input state and the voice sample.
 
 #include "phrase_service.h"
 #include "user_backup_service.h"
@@ -47,6 +47,7 @@
 #include <cxxime/input_methods.h>
 #include <cxxime/ipc_protocol.h>
 #include <cxxime/manual_candidate_order.h>
+#include <cxxime/own_voice.h>
 #include <cxxime/profile_stats.h>
 #include <cxxime/scheme_package.h>
 #include <cxxime/shuangpin_pack.h>
@@ -58,6 +59,7 @@
 #include <cxxime/user_data_merge.h>
 #include <cxxime/user_lexicon.h>
 
+#include "config_store.h"
 #include "config_write_coordinator.h"
 #include "memory_store.h"
 #include "plugin_manifest.h"
@@ -318,7 +320,8 @@ std::string merge_words(const std::string& mine, const std::string& theirs, std:
     return merged;
 }
 
-// The folders a backup carries file by file (the "files/" entries of user_backup.h). An item is
+// The folders a backup carries file by file (the "files/" entries of user_backup.h); the plugins
+// only come in from older ones. An item is
 // what is imported or skipped as one: a skin, plugin or scheme folder, or a file.
 enum class FolderItems {
     kTables,         // an imported table's <id>\ (its source) and user files <id>.*.tsv
@@ -519,9 +522,7 @@ std::vector<FolderEntry> folder_items(const std::wstring& folder, FolderItems it
         case FolderItems::kSkinFolders:
             take = entry.folder && cxxime::valid_skin_id(entry.name);
             break;
-        case FolderItems::kPluginFolders:
-            take = entry.folder &&
-                   !cxxime::plugin::plugin_folder(wide_to_utf8(folder), entry.name).empty();
+        case FolderItems::kPluginFolders:  // not exported
             break;
         }
         if (take) {
@@ -532,8 +533,8 @@ std::vector<FolderEntry> folder_items(const std::wstring& folder, FolderItems it
 }
 
 #ifdef _WIN32
-// Why the file at `path` cannot go into a backup; null when it can. Read shared for writing: a
-// running plugin may have its log open.
+// Why the file at `path` cannot go into a backup; null when it can. Read shared for writing:
+// another program may have it open.
 const char* file_problem(const std::wstring& path) {
     HANDLE file = CreateFileW(path.c_str(), GENERIC_READ,
                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
@@ -790,7 +791,9 @@ std::vector<cxxime::UserBackupEntry> snapshot_folder_files(std::uint32_t compone
             }
         } else {
             for (const FolderEntry& item : items) {
-                if (!valid_folder_item(folder, root, item)) broken.insert(item.name);
+                if (!valid_folder_item(folder, root, item)) {
+                    broken.insert(item.name);
+                }
             }
         }
         for (const std::string& item : broken) {
@@ -798,7 +801,8 @@ std::vector<cxxime::UserBackupEntry> snapshot_folder_files(std::uint32_t compone
         }
         for (const FolderEntry& item : items) {
             const bool table = folder.items == FolderItems::kTables;
-            if (broken.count(table ? table_item_id(item) : item.name) != 0) {
+            const std::string name = table ? table_item_id(item) : item.name;
+            if (broken.count(name) != 0) {
                 continue;
             }
 #ifdef _WIN32
@@ -1202,15 +1206,25 @@ bool export_path_overwrites_user_data(const std::wstring& path) {
 }
 #endif  // _WIN32
 
-// Takes the privacy choices out of `config`. They are consent given on this computer
-// (docs/privacy.md); they do not move to another one with the portable settings.
-nlohmann::json take_privacy_settings(nlohmann::json* config) {
-    nlohmann::json device = nlohmann::json::object();
-    if (config->contains("privacy")) {
-        device["privacy"] = (*config)["privacy"];
-        config->erase("privacy");
+// The switches of the Privacy page, and the one that lets plugins into private boxes, stay as they are on each computer
+// (docs/privacy.md): they are in no backup, and one that has them does not change them. Besides these, the whole
+// "privacy" section.
+struct PrivacySwitch {
+    const char* section;
+    const char* key;
+};
+constexpr PrivacySwitch kPrivacySwitches[] = {{"profile", "enabled"}, {"diagnostics", "trace_mode"},
+                                              {"plugins", "in_private_boxes"}};
+
+void take_privacy_switches(nlohmann::json* config) {
+    config->erase("privacy");
+    for (const PrivacySwitch& item : kPrivacySwitches) {
+        const auto section = config->find(item.section);
+        if (section == config->end()) continue;
+        if (section->is_object()) section->erase(item.key);
+        // One that is no object would replace this computer's section, the switch with it.
+        if (!section->is_object() || section->empty()) config->erase(section);
     }
-    return device;
 }
 
 // Issue #62 (owner 2026-12-18): one punctuation table per language, punctuation.keys
@@ -1239,20 +1253,38 @@ void complete_punctuation_tables(nlohmann::json* config, bool all) {
     }
 }
 
-bool split_config(const std::string& config_json, std::string* portable, std::string* device) {
+// The settings as a backup has them.
+bool portable_config(const std::string& config_json, std::string* portable) {
     try {
         nlohmann::json config = nlohmann::json::parse(config_json);
         if (!config.is_object()) {
             return false;
         }
         complete_punctuation_tables(&config, true);
-        const nlohmann::json device_config = take_privacy_settings(&config);
+        take_privacy_switches(&config);
         *portable = config.dump(4) + "\n";
-        *device = device_config.dump(4) + "\n";
         return true;
     } catch (const nlohmann::json::exception&) {
         return false;
     }
+}
+
+// A backup without the keys for punctuation and full/half width is from before 1.9.5 and means the old ones
+// (Config::load_user): this computer's are removed, with the other switch keys the backup lacks, so that no key
+// is given twice. For a backup without kWholeSettingsNote (the others replace all of the settings).
+void bring_old_switch_keys(const nlohmann::json& portable, nlohmann::json* imported) {
+    const nlohmann::json keys = portable.value("shortcuts", nlohmann::json::object());
+    if (keys.contains("punct_toggle") && keys.contains("shape_toggle")) return;
+    for (const char* key : {"ascii_toggle", "english_style", "punct_toggle", "shape_toggle", "voice_input"}) {
+        if (!keys.contains(key)) (*imported)["shortcuts"][key] = nullptr;
+    }
+}
+
+// A section of a merge patch that sets nothing: null, or nulls only.
+bool only_removes(const nlohmann::json& section) {
+    return section.is_null() ||
+           (section.is_object() && !section.empty() &&
+            std::all_of(section.begin(), section.end(), [](const nlohmann::json& value) { return value.is_null(); }));
 }
 
 // Adds a null for every key of `local` that `patch` lacks: merged into `local`, it gives `patch`.
@@ -1270,7 +1302,7 @@ void remove_other_keys(const nlohmann::json& local, nlohmann::json* patch) {
 // computer, its tables and their settings.
 nlohmann::json replaced_settings(const std::string& local_config) {
     nlohmann::json local = nlohmann::json::parse(local_config);
-    take_privacy_settings(&local);
+    take_privacy_switches(&local);
     local.erase("shape_tables");
     if (local.contains("methods") && local["methods"].is_object()) {
         for (auto& language : local["methods"]) {
@@ -1280,16 +1312,6 @@ nlohmann::json replaced_settings(const std::string& local_config) {
         }
     }
     return local;
-}
-
-// What the model may do with the notes (自动记忆) stays as it is on this computer: it is allowed by hand only.
-void keep_model_access(const nlohmann::json& local, nlohmann::json* patch) {
-    const nlohmann::json::json_pointer memory("/playground/uni/memory");
-    for (const char* key : {"model_access", "auto"}) {  // "auto": the switch it was at first
-        const auto path = memory / key;
-        if (local.contains(path)) (*patch)[path] = local[path];
-        else if (patch->contains(path)) (*patch)[memory].erase(key);
-    }
 }
 
 // The settings to merge in. "shape_tables" is merged by id (a merge patch would replace the
@@ -1309,7 +1331,7 @@ bool make_config_patch(const cxxime::UserBackupArchive& archive, std::uint32_t c
             if (!portable.is_object()) {
                 return false;
             }
-            take_privacy_settings(&portable);
+            take_privacy_switches(&portable);  // an older backup has some of them
             // A backup from before 1.9: its Simplified punctuation keys are Traditional's too.
             complete_punctuation_tables(&portable, false);
             imported.merge_patch(portable);
@@ -1321,16 +1343,24 @@ bool make_config_patch(const cxxime::UserBackupArchive& archive, std::uint32_t c
                     imported[key] = nullptr;
                 }
             }
-            keep_model_access(nlohmann::json::parse(local_config), &imported);
             if (entry->note == cxxime::kWholeSettingsNote) {
                 // No fuzzy pairs is written out: settings without the key are an earlier version's
-                // (settle_fuzzy_pairs in config_store.cc).
+                // (settle_first_settings in config_store.cc).
                 nlohmann::json& engine = imported["engine"];
                 if (engine.is_null()) engine = nlohmann::json::object();
                 if (engine.is_object() && !engine.contains("fuzzy_groups")) {
                     engine["fuzzy_groups"] = nlohmann::json::array();
                 }
-                remove_other_keys(replaced_settings(local_config), &imported);
+                const nlohmann::json replaced = replaced_settings(local_config);
+                for (const PrivacySwitch& item : kPrivacySwitches) {
+                    // Not the whole section goes: this computer's switch stays in it.
+                    if (replaced.contains(item.section) && !imported.contains(item.section)) {
+                        imported[item.section] = nlohmann::json::object();
+                    }
+                }
+                remove_other_keys(replaced, &imported);
+            } else {
+                bring_old_switch_keys(portable, &imported);
             }
             if (imported.contains("methods") && imported["methods"].is_object()) {
                 for (auto& language : imported["methods"]) {
@@ -1347,20 +1377,6 @@ bool make_config_patch(const cxxime::UserBackupArchive& archive, std::uint32_t c
             }
             imported["shape_tables"] = merged.empty() ? nlohmann::json() : merged;
         }
-        if (includes(components, cxxime::UserBackupComponent::kDeviceSettings)) {
-            const auto* entry = find_entry(archive, "config/device.json");
-            if (!entry) {
-                return false;
-            }
-            nlohmann::json imported_device = nlohmann::json::parse(entry->contents);
-            if (!imported_device.is_object()) {
-                return false;
-            }
-            // Backups of 1.9.2 and before have the diagnostics settings here.
-            for (const char* section : {"diagnostics", "privacy"}) {
-                if (imported_device.contains(section)) imported[section] = imported_device[section];
-            }
-        }
         *patch = imported.dump();
         return true;
     } catch (const nlohmann::json::exception&) {
@@ -1372,21 +1388,13 @@ std::vector<cxxime::UserBackupEntry>
 make_entries(const std::string& config_json, const std::map<std::string, std::string>& user_data,
              std::uint32_t components) {
     std::vector<cxxime::UserBackupEntry> entries;
-    std::string portable;
-    std::string device;
-    if (includes(components, cxxime::UserBackupComponent::kSettings) ||
-        includes(components, cxxime::UserBackupComponent::kDeviceSettings)) {
-        if (!split_config(config_json, &portable, &device)) {
+    if (includes(components, cxxime::UserBackupComponent::kSettings)) {
+        std::string portable;
+        if (!portable_config(config_json, &portable)) {
             return {};
         }
-        if (includes(components, cxxime::UserBackupComponent::kSettings)) {
-            entries.push_back({cxxime::UserBackupComponent::kSettings, "config/settings.json",
-                               std::move(portable), {}, 0, cxxime::kWholeSettingsNote});
-        }
-        if (includes(components, cxxime::UserBackupComponent::kDeviceSettings)) {
-            entries.push_back({cxxime::UserBackupComponent::kDeviceSettings, "config/device.json",
-                               std::move(device)});
-        }
+        entries.push_back({cxxime::UserBackupComponent::kSettings, "config/settings.json",
+                           std::move(portable), {}, 0, cxxime::kWholeSettingsNote});
     }
     for (const UserDataMapping& mapping : kUserDataMappings) {
         if (!includes(components, mapping.component)) {
@@ -1407,10 +1415,6 @@ make_entries(const std::string& config_json, const std::map<std::string, std::st
 bool required_entries_present(const cxxime::UserBackupArchive& archive, std::uint32_t components) {
     if (includes(components, cxxime::UserBackupComponent::kSettings) &&
         !find_entry(archive, "config/settings.json")) {
-        return false;
-    }
-    if (includes(components, cxxime::UserBackupComponent::kDeviceSettings) &&
-        !find_entry(archive, "config/device.json")) {
         return false;
     }
     return std::all_of(std::begin(kUserDataMappings), std::end(kUserDataMappings),
@@ -1467,7 +1471,7 @@ bool snapshot_user_data(SessionManager* sessions, std::uint32_t components,
 // What an import did with the user data files.
 struct UserDataImport {
     std::size_t imported = 0;
-    std::size_t skipped = 0;  // files with nothing new
+    std::size_t skipped = 0;  // files with nothing new, and a voice sample this computer has its own of
     UserBackupProblems* problems = nullptr;
 };
 
@@ -1572,12 +1576,13 @@ void merge_builtin_table_files(SessionManager* sessions, const std::wstring& sta
     }
 }
 
-// The files whose contents are in memory while the server runs (all with the settings): the entry
-// is made from there and an import goes in there, so a later save does not undo it.
+// The files that go with the settings. But for the voice sample their contents are in memory while the
+// server runs: the entry is made from there and an import goes in there, so a later save does not undo it.
 constexpr char kInputStatePath[] = "state/input_state.json";
 constexpr char kProfileStatsPath[] = "state/profile_stats.json";
 constexpr char kAiChangesPath[] = "state/ai_changes.json";
 constexpr char kNotesPath[] = "state/notes.json";
+constexpr char kVoiceSamplePath[] = "state/own-voice-sample.wav";
 constexpr std::size_t kMaxStateFileSize = 16 * 1024 * 1024;
 
 std::string state_file_name(const std::string& archive_path) {
@@ -1604,6 +1609,20 @@ void add_state_entries(SessionManager* sessions, const AiChangesBackup& ai_chang
     std::string notes;
     if (!MemoryStore::instance().backup(&notes)) add_problem(problems, cxxime::kBackupInUse, state_file_name(kNotesPath));
     add(kNotesPath, std::move(notes));
+    std::vector<float> sample;
+#ifdef _WIN32
+    const bool sample_kept = GetFileAttributesW(cxxime::voice::own_voice_sample_path().c_str()) !=
+                             INVALID_FILE_ATTRIBUTES;
+#else
+    zhiyi::platform::FileInfo sample_info;
+    const bool sample_kept = zhiyi::platform::get_file_info(
+        zhiyi::platform::wide_to_utf8(cxxime::voice::own_voice_sample_path()), &sample_info);
+#endif
+    if (cxxime::voice::read_own_voice_sample(&sample)) {
+        add(kVoiceSamplePath, cxxime::voice::own_voice_sample_to_wav(sample));
+    } else if (sample_kept) {
+        add_problem(problems, cxxime::kBackupBroken, state_file_name(kVoiceSamplePath));
+    }
 }
 
 // The statistics and the input state are saved again later when they cannot be written now.
@@ -1618,6 +1637,19 @@ const char* merge_profile_stats(const std::string& contents, bool* changed) {
 const char* import_input_state(SessionManager* sessions, const std::string& contents, bool* changed) {
     if (!sessions->import_input_state(contents, changed)) return cxxime::kBackupBroken;
     return !*changed || sessions->save_input_state() ? nullptr : cxxime::kBackupNotWritten;
+}
+
+// Taken when this computer has none: its own stays.
+const char* import_voice_sample(const std::string& contents, bool* changed, std::size_t* skipped) {
+    std::vector<float> sample;
+    if (!cxxime::voice::own_voice_sample_from_wav(contents, &sample)) return cxxime::kBackupBroken;
+    std::vector<float> mine;
+    if (cxxime::voice::read_own_voice_sample(&mine)) {
+        ++*skipped;
+        return nullptr;
+    }
+    *changed = cxxime::voice::write_own_voice_sample(sample);
+    return *changed ? nullptr : cxxime::kBackupNotWritten;
 }
 
 // After the settings: the statistics' latency bounds, the record's length and the ticked languages
@@ -1642,6 +1674,9 @@ void import_state_entries(const cxxime::UserBackupArchive& archive, SessionManag
     take(kNotesPath, [](const std::string& contents, bool* changed) { return MemoryStore::instance().merge(contents, changed); });
     take(kInputStatePath, [&](const std::string& contents, bool* changed) {
         return import_input_state(sessions, contents, changed);
+    });
+    take(kVoiceSamplePath, [&](const std::string& contents, bool* changed) {
+        return import_voice_sample(contents, changed, &import->skipped);
     });
 }
 
@@ -1703,9 +1738,7 @@ bool UserBackupService::handle_request(const std::string& payload, std::string* 
         result.error_code = result.succeeded
                                 ? ERROR_SUCCESS
                                 : (error == ERROR_SUCCESS ? ERROR_INVALID_DATA : error);
-        if (result.succeeded) {
-            result.summary = archive.summary;
-        }
+        if (result.succeeded) result.summary = archive.summary;
         return cxxime::encode_user_backup_result(result, response_payload);
     }
 
@@ -1787,7 +1820,6 @@ void UserBackupService::import_backup(const std::wstring& path,
         plan_tables(archive, staging, local_config, request->components, &result->problems);
     const bool import_config =
         includes(request->components, cxxime::UserBackupComponent::kSettings) ||
-        includes(request->components, cxxime::UserBackupComponent::kDeviceSettings) ||
         !tables.taken.empty();
     std::string config_patch;
     if (import_config &&
@@ -1826,7 +1858,7 @@ void UserBackupService::import_backup(const std::wstring& path,
             }
             // The sections set (not the ones only removed; the tables are counted as items).
             for (auto section = patch.begin(); section != patch.end(); ++section) {
-                if (!section->is_null() && section.key() != "shape_tables") {
+                if (!only_removes(*section) && section.key() != "shape_tables") {
                     ++result->imported_count;
                 }
             }
@@ -1875,11 +1907,19 @@ void UserBackupService::import_backup(const std::wstring& path,
         merge_word_lists_backup(session_manager_, word_lists->contents, &data.imported,
                                 &data.skipped, data.problems);
     }
+    session_manager_->apply_word_lists();  // what was learned of a disabled list's words may have come in
     if (phrases) {
         merge_custom_phrases_backup(phrases->contents, &data.imported, data.problems);
     }
     if (includes(request->components, cxxime::UserBackupComponent::kSettings)) {
         import_state_entries(archive, session_manager_, ai_changes_, &data);
+        std::string imported_config;
+        if (config_writer_->snapshot_user_config(&imported_config, &error)) {
+            cxxime::Config config = config_with(imported_config);
+            for (const std::string& id : take_out_missing_plugins(&config)) {
+                add_problem(&result->problems, cxxime::kBackupNoPlugin, id);
+            }
+        }
     }
     result->imported_count += data.imported + moved_items;
     result->skipped_count += data.skipped + skipped_items;
@@ -1894,7 +1934,6 @@ bool UserBackupService::export_backup(const std::wstring& path, std::uint32_t co
     std::string snapshot_config;
     std::map<std::string, std::string> current_user_data;
     const bool needs_config = includes(components, cxxime::UserBackupComponent::kSettings) ||
-                              includes(components, cxxime::UserBackupComponent::kDeviceSettings) ||
                               includes(components, cxxime::UserBackupComponent::kTables);
     if ((needs_config && !config_writer_->snapshot_user_config(&snapshot_config, error)) ||
         !snapshot_user_data(session_manager_, components, &current_user_data, problems)) {

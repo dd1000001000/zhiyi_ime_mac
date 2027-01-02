@@ -36,8 +36,7 @@ func registerAutoPairTests() {
         T.expectEqual(lastDown(r)?.caret, CaretText(readable: true, before: unit("b"), after: unit("c")))
         let up = r.session.realKeys.first { $0.isKeyUp }
         T.expectEqual(up?.caret, CaretText(), "the key up sent first carries nothing")
-        // The caret was tried once (one back, and back again) and is where it was.
-        T.expectEqual(r.client.caretMoves, [1, 2])
+        T.expectEqual(r.client.caretMoves, [], "the user's text is not used to try the caret")
         T.expectEqual(r.client.selection, NSRange(location: 2, length: 0))
         T.expectEqual(r.client.string, "abcd")
     }
@@ -49,10 +48,28 @@ func registerAutoPairTests() {
         let atStart = pairRig(text: "ab", caret: 0)
         atStart.key(comma)
         T.expectEqual(lastDown(atStart)?.caret, CaretText(readable: true, before: 0, after: unit("a")))
-        T.expectEqual(atStart.client.caretMoves, [1, 0], "at the start the caret is tried forth and back")
     }
 
-    T.test("auto pair: in an empty box the first pair's own move is the try") {
+    T.test("auto pair: in a web page, which tells the length 0, the closing one there is seen") {
+        for (text, caret, after) in [("（x）", 2, "）"), ("（x）yz", 2, "）"), ("（x）", 0, "（")] as [(String, Int, Character)] {
+            let r = pairRig(text: text, caret: caret)
+            r.client.pinnedLength = 0
+            r.key(comma)
+            T.expectEqual(lastDown(r)?.caret.after, unit(after), "\(text) \(caret)")
+            T.expectEqual(lastDown(r)?.caret.readable, true, "\(text) \(caret)")
+        }
+        for text in ["", "ab"] {
+            let r = pairRig(text: text)
+            r.client.pinnedLength = 0
+            r.key(comma)
+            T.expectEqual(lastDown(r)?.caret, CaretText(readable: true, before: text.isEmpty ? 0 : unit("b"), after: 0), text)
+        }
+        let r = pairRig(text: "abcd", caret: 2)
+        r.client.pinnedLength = 0
+        T.expectEqual(ContextReader.readAfter(from: r.client, maximum: 1), "c")
+    }
+
+    T.test("auto pair: the first pair's own move is the try") {
         for movable in [true, false] {
             let r = pairRig(text: "")
             r.client.caretMovable = movable
@@ -61,12 +78,24 @@ func registerAutoPairTests() {
             r.answerKeyDowns([pair])
             r.key(KC.digit9, Flags.shiftDown)
             T.expectEqual(lastDown(r)?.caret, CaretText(readable: true, before: 0, after: 0), "\(movable)")
-            T.expectEqual(r.client.caretMoves, [1], "no try before: nothing to move over (\(movable))")
-            T.expectEqual(r.client.selection, NSRange(location: movable ? 1 : 2, length: 0))
+            T.expectEqual(r.client.caretMoves, [1], "\(movable)")
+            T.expectEqual(r.client.string, movable ? "（）" : "（", "the closing one is taken back (\(movable))")
+            T.expectEqual(r.client.selection, NSRange(location: 1, length: 0))
             T.expectEqual(r.registry.caretMoves["com.apple.TextEdit"], movable)
             r.key(comma)
             T.expectEqual(lastDown(r)?.caret.readable, movable, "known now (\(movable))")
         }
+    }
+
+    T.test("auto pair: where the caret does not move, quotes stay as typed") {
+        let r = pairRig(text: "")
+        r.client.caretMovable = false
+        var pair = Out.commit("“”")
+        pair.caretShift = -1
+        r.answerKeyDowns([pair])
+        r.key(KC.digit9, Flags.shiftDown)
+        T.expectEqual(r.client.string, "“”")
+        T.expectEqual(r.client.selection, NSRange(location: 2, length: 0))
     }
 
     T.test("auto pair: in an empty box an application whose selection lags behind the pair is not asked again") {
@@ -84,37 +113,36 @@ func registerAutoPairTests() {
         T.expectEqual(lastDown(r)?.caret, CaretText(), "not paired again in this application")
     }
 
-    T.test("auto pair: an empty box whose length is not told is not taken as empty") {
-        let r = pairRig(text: "")
-        r.client.reportsLength = false
-        r.key(comma)
-        T.expectEqual(lastDown(r)?.caret, CaretText())
-        T.expectNil(r.registry.caretMoves["com.apple.TextEdit"])
+    T.test("auto pair: what the first pair showed holds for the application, not for the input box") {
+        for movable in [true, false] {
+            let world = World()
+            world.settings.autoPairWanted = true
+            let first = Rig(world: world, label: "A", text: "ab")
+            first.client.caretMovable = movable
+            first.activate()
+            var pair = Out.commit("（）")
+            pair.caretShift = -1
+            first.answerKeyDowns([pair])
+            first.key(KC.digit9, Flags.shiftDown)
+            T.expectEqual(first.client.string, movable ? "ab（）" : "ab（")
+            T.expectEqual(first.client.caretMoves, [3])
+            let second = Rig(world: world, label: "B", text: "xy")
+            second.activate()
+            second.key(comma)
+            T.expectEqual(second.client.caretMoves, [])
+            T.expectEqual(lastDown(second)?.caret.readable, movable, "\(movable)")
+        }
     }
 
-    T.test("auto pair: the caret is tried once per application, not per key or input box") {
-        let world = World()
-        world.settings.autoPairWanted = true
-        let first = Rig(world: world, label: "A", text: "ab")
-        first.activate()
-        first.key(comma)
-        first.key(comma)
-        T.expectEqual(first.client.caretMoves.count, 2, "one try: two moves")
-        let second = Rig(world: world, label: "B", text: "xy")
-        second.activate()
-        second.key(comma)
-        T.expectEqual(second.client.caretMoves, [], "the same application, known already")
-        T.expect(lastDown(second)?.caret.readable == true)
-    }
-
-    T.test("auto pair: an application where the caret does not move gets nothing read, and is not tried again") {
-        let r = pairRig(text: "abcd", caret: 2)
+    T.test("auto pair: a closing symbol the caret cannot step over is typed") {
+        let r = pairRig(text: "a）b", caret: 1)
         r.client.caretMovable = false
-        r.key(comma)
-        T.expectEqual(lastDown(r)?.caret, CaretText())
-        r.key(comma)
-        T.expectEqual(r.client.caretMoves, [1, 2], "tried once")
-        T.expectEqual(lastDown(r)?.caret, CaretText())
+        var over = Out.commit("")
+        over.caretShift = 1
+        r.answerKeyDowns([over])
+        r.key(KC.digit0, Flags.shiftDown)
+        T.expectEqual(r.client.string, "a））b")
+        T.expectEqual(r.client.selection, NSRange(location: 2, length: 0))
     }
 
     T.test("auto pair: Shift with a digit and the punctuation keys read; letters, Control and Option do not") {
@@ -164,15 +192,15 @@ func registerAutoPairTests() {
 
     T.test("auto pair: while composing, the units on both sides of the marked text") {
         let r = pairRig(text: "abcd", caret: 2)
-        r.key(comma)  // the caret is known to move
         r.answerKeyDowns([Out.composing("ni", candidates: ["你"])])
         r.key(KC.n)
         r.key(comma)
         T.expectEqual(lastDown(r)?.caret, CaretText(readable: true, before: unit("b"), after: unit("c")))
     }
 
-    T.test("auto pair: composing in an application not tried yet reads nothing and tries nothing") {
+    T.test("auto pair: composing in an application known not to move the caret reads nothing") {
         let r = pairRig(text: "abcd", caret: 2)
+        r.registry.caretMoves["com.apple.TextEdit"] = false
         r.answerKeyDowns([Out.composing("ni", candidates: ["你"])])
         r.key(KC.n)
         r.key(comma)
@@ -183,7 +211,7 @@ func registerAutoPairTests() {
     T.test("auto pair: the second half of a character pair before the caret, an object as 0") {
         let r = pairRig(text: "a😀", caret: 3)
         r.client.setText("a\u{FFFC}b", caret: 2)
-        r.key(comma)  // tried here: the unit before the caret is an object, fine to move over
+        r.key(comma)
         T.expectEqual(lastDown(r)?.caret, CaretText(readable: true, before: 0, after: unit("b")))
         r.client.setText("a😀", caret: 3)
         r.key(comma)
@@ -222,18 +250,19 @@ func registerAutoPairTests() {
         r.key(comma)
         r.key(comma)
         T.expectEqual(r.client.selection, NSRange(location: 4, length: 0))
-        T.expectEqual(r.client.caretMoves.count, 2, "only the try of the caret")
+        T.expectEqual(r.client.caretMoves, [])
     }
 
-    T.test("auto pair: a move that fails leaves the caret, and the application is read no more") {
+    T.test("auto pair: a move that fails takes the closing one back, and the application is read no more") {
         let r = pairRig(text: "ab")
-        r.key(comma)  // tried: the caret moves
+        r.registry.caretMoves["com.apple.TextEdit"] = true
         r.client.caretMovable = false
         var pair = Out.commit("《》")
         pair.caretShift = -1
         r.answerKeyDowns([pair])
         r.key(comma)
-        T.expectEqual(r.client.selection, NSRange(location: 4, length: 0))
+        T.expectEqual(r.client.string, "ab《")
+        T.expectEqual(r.client.selection, NSRange(location: 3, length: 0))
         T.expectEqual(r.registry.caretMoves["com.apple.TextEdit"], false)
         r.key(comma)
         T.expectEqual(lastDown(r)?.caret, CaretText())

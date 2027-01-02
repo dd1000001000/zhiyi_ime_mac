@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
-// class VoiceOverlay (server/src/voice_overlay.h) for macOS: the calls of the voice service go to
+// class VoiceOverlay (voice_overlay_mac.h): the calls of the voice service go to
 // the window of mac/voice/overlay through zy_voice_overlay.h. None of them waits for the main
 // thread.
 //
@@ -9,8 +9,9 @@
 // lost; every call holds the lock and does nothing without a handle, so that a thread that is
 // late (a level of the last 32 ms) never touches a freed one.
 
-#include "voice_overlay.h"
+#include "voice_overlay_mac.h"
 
+#include <mutex>
 #include <optional>
 #include <utility>
 
@@ -19,7 +20,10 @@
 #include "zy_voice_overlay.h"
 
 static_assert(static_cast<int>(VoiceOverlay::Message::kFailed) == ZY_VOICE_MESSAGE_FAILED &&
-                  static_cast<int>(VoiceOverlay::Message::kPluginLanguage) == ZY_VOICE_MESSAGE_PLUGIN_LANGUAGE,
+                  static_cast<int>(VoiceOverlay::Message::kPluginLanguage) == ZY_VOICE_MESSAGE_PLUGIN_LANGUAGE &&
+                  static_cast<int>(VoiceOverlay::Message::kOwnVoiceNotFound) == ZY_VOICE_MESSAGE_OWN_VOICE_NOT_FOUND &&
+                  static_cast<int>(VoiceOverlay::Message::kShortened) == ZY_VOICE_MESSAGE_SHORTENED &&
+                  ZY_VOICE_MESSAGE_MICROPHONE_ASK == ZY_VOICE_MESSAGE_SHORTENED + 1,
               "VoiceOverlay::Message and ZY_VOICE_MESSAGE_* are one list");
 static_assert(static_cast<int>(VoiceOverlay::Message::kMicrophoneDenied) == ZY_VOICE_MESSAGE_MICROPHONE_DENIED,
               "VoiceOverlay::Message and ZY_VOICE_MESSAGE_* are one list");
@@ -39,11 +43,19 @@ struct VoiceOverlay::Impl {
     zy_voice_overlay* handle = nullptr;
     std::optional<Config> config;
     std::optional<Anchor> anchor;
-    std::function<void()> stop_clicked;  // set before the handle exists, kept until destroyed
+    VoiceUi::Clicked clicked;    // set before the handle exists, kept until destroyed
+    std::uint32_t session = 0;   // whose recording the bar shows; 0 none
 
-    static void clicked(void* context) {
-        const auto* self = static_cast<Impl*>(context);
-        if (self->stop_clicked) self->stop_clicked();
+    // The stop button, on the main thread: of the recording the bar shows. The service only ends it
+    // when it is still that session's (the bar may be a moment behind).
+    static void stop_clicked(void* context) {
+        auto* self = static_cast<Impl*>(context);
+        std::uint32_t session = 0;
+        {
+            std::lock_guard<std::mutex> lock(self->mutex);
+            session = self->session;
+        }
+        if (session && self->clicked) self->clicked(session, {cxxime::PopupTarget::kStop});
     }
 
     void apply_config_locked() {
@@ -69,14 +81,13 @@ VoiceOverlay::VoiceOverlay() : impl_(std::make_unique<Impl>()) {}
 
 VoiceOverlay::~VoiceOverlay() { stop(); }
 
-bool VoiceOverlay::start(std::function<void()> stop_clicked) {
+void VoiceOverlay::start(Clicked clicked) {
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    if (impl_->handle) return true;
-    impl_->stop_clicked = std::move(stop_clicked);
-    impl_->handle = zy_voice_overlay_start(&Impl::clicked, impl_.get());
+    if (impl_->handle) return;
+    impl_->clicked = std::move(clicked);
+    impl_->handle = zy_voice_overlay_start(&Impl::stop_clicked, impl_.get());
     impl_->apply_config_locked();
     impl_->apply_anchor_locked();
-    return impl_->handle != nullptr;
 }
 
 void VoiceOverlay::stop() {
@@ -85,6 +96,7 @@ void VoiceOverlay::stop() {
         std::lock_guard<std::mutex> lock(impl_->mutex);
         handle = impl_->handle;
         impl_->handle = nullptr;
+        impl_->session = 0;
     }
     // No other call is inside a function with the handle: they all hold the lock above.
     if (handle) zy_voice_overlay_stop(handle);
@@ -124,10 +136,11 @@ void VoiceOverlay::set_anchor(double x, double y, double width, double height, i
     impl_->apply_anchor_locked();
 }
 
-void VoiceOverlay::show_listening(const std::wstring& plugin) {
+void VoiceOverlay::show_listening(std::uint32_t session, const std::wstring& plugin) {
     // The recording goes to a plugin: its name where the text while speaking would be.
     const std::string name = plugin.empty() ? std::string() : zhiyi::platform::wide_to_utf8(L"\u2192 " + plugin);
     impl_->with_handle([&](zy_voice_overlay* handle) {
+        impl_->session = session;
         zy_voice_overlay_show_listening(handle);
         if (!name.empty()) zy_voice_overlay_show_partial(handle, name.data(), name.size());
     });
@@ -141,6 +154,10 @@ void VoiceOverlay::show_partial(const std::wstring& text) {
     const std::string utf8 = zhiyi::platform::wide_to_utf8(text);
     impl_->with_handle(
         [&](zy_voice_overlay* handle) { zy_voice_overlay_show_partial(handle, utf8.data(), utf8.size()); });
+}
+
+void VoiceOverlay::show_time_left(int seconds) {
+    impl_->with_handle([&](zy_voice_overlay* handle) { zy_voice_overlay_show_time_left(handle, seconds); });
 }
 
 void VoiceOverlay::show_recognizing(const std::wstring& plugin, int seconds) {
@@ -161,14 +178,28 @@ void VoiceOverlay::show_recognizing_keeping_text(const std::wstring& plugin, int
     });
 }
 
-void VoiceOverlay::show_message(Message message) {
-    show_notice(static_cast<int32_t>(message));
+void VoiceOverlay::show_message(std::uint32_t, Message message, const std::wstring& trouble) {
+    if (trouble.empty()) {
+        show_notice(static_cast<int32_t>(message));
+        return;
+    }
+    const std::string utf8 = zhiyi::platform::wide_to_utf8(trouble);
+    impl_->with_handle([&](zy_voice_overlay* handle) {
+        impl_->session = 0;
+        zy_voice_overlay_show_trouble(handle, static_cast<int32_t>(message), utf8.data(), utf8.size());
+    });
 }
 
 void VoiceOverlay::show_notice(int32_t message) {
-    impl_->with_handle([&](zy_voice_overlay* handle) { zy_voice_overlay_show_message(handle, message); });
+    impl_->with_handle([&](zy_voice_overlay* handle) {
+        impl_->session = 0;
+        zy_voice_overlay_show_message(handle, message);
+    });
 }
 
 void VoiceOverlay::hide() {
-    impl_->with_handle([](zy_voice_overlay* handle) { zy_voice_overlay_hide(handle); });
+    impl_->with_handle([&](zy_voice_overlay* handle) {
+        impl_->session = 0;
+        zy_voice_overlay_hide(handle);
+    });
 }

@@ -131,6 +131,10 @@ func registerSchemaTests() {
         TestKit.expectEqual(Set(ConfigSchema.pageUpKeys.filter { !$0.isEmpty }), Set("-,[".map(String.init)))
         TestKit.expect(ConfigSchema.pageUpKeys.contains(""), "none is a choice")
         TestKit.expectEqual(Set(ConfigSchema.pageDownKeys.filter { !$0.isEmpty }), Set("=.]".map(String.init)))
+        // The second and third candidate's keys: what config.cc keeps, "" for the rest.
+        let pairs = ConfigSchema.selectKeyPairs.filter { !$0.isEmpty }.map { "select != \"\($0)\"" }.joined(separator: " && ")
+        TestKit.expect(loader.contains("if (\(pairs)) config.select_second_third.clear();"), pairs)
+        TestKit.expect(ConfigSchema.selectKeyPairs.contains(""), "off is a choice")
         // Input styles.
         // 1.9.0 (issue #76): the engine reads a table style ("wubi", "table:<id>") with
         // is_table_method(style) and the pinyin styles by name; the same check against that source.
@@ -192,6 +196,9 @@ func registerSchemaTests() {
         TestKit.expect(spec("theme").accepts(.string("moon_dark")) && !spec("theme").accepts(.string("moon_blue")))
         TestKit.expect(spec("shortcuts.page_up").accepts(.string("")) && spec("shortcuts.page_up").accepts(.string("[")))
         TestKit.expect(!spec("shortcuts.page_up").accepts(.string("=")), "= is a page-down key")
+        TestKit.expect(spec("shortcuts.select_second_third").accepts(.string("ctrl")) && spec("shortcuts.select_second_third").accepts(.string("")))
+        TestKit.expect(!spec("shortcuts.select_second_third").accepts(.string("alt")) && !spec("shortcuts.select_second_third").accepts(.string("off")))
+        TestKit.expect(spec("voice.text_in_box").accepts(.bool(true)) && !spec("voice.text_in_box").accepts(.string("true")))
         TestKit.expect(spec("engine.fuzzy_groups").accepts(.array([.string("z_zh"), .string("n_l")])))
         TestKit.expect(spec("engine.fuzzy_groups").accepts(.array([])))
         TestKit.expect(!spec("engine.fuzzy_groups").accepts(.array([.string("z_zh"), .string("z_zh")])), "duplicate")

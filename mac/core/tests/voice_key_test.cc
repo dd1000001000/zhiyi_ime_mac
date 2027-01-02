@@ -424,6 +424,50 @@ void test_no_shared_combination() {
     CHECK(engine.take() == "P");
 }
 
+// Issue #98: a modifier that picks a candidate is no voice key while there is one to pick.
+void test_a_modifier_that_picks_a_candidate() {
+    const struct {
+        const char* setting;
+        const char* bound;
+        std::uint32_t key, flag;
+        bool gives_way;
+    } cases[] = {{"ctrl", "Control_R", VK_RCONTROL, kControl, true}, {"ctrl", "Control_L", VK_LCONTROL, kControl, true},
+                 {"shift", "Shift_R", VK_RSHIFT, kShift, true},      {"shift", "Control_R", VK_RCONTROL, kControl, false},
+                 {"ctrl", "Shift_R", VK_RSHIFT, kShift, false},      {"ctrl", "Alt_R", VK_RMENU, kAlt, false},
+                 {"semicolon_quote", "Control_R", VK_RCONTROL, kControl, false}, {"", "Control_R", VK_RCONTROL, kControl, false}};
+    for (const auto& c : cases) {
+        for (const bool hold : {false, true}) {
+            for (const bool to_pick : {true, false}) {
+                VoiceKeyReader reader;
+                cxxime::Config settings = config(hold ? "hold" : "tap", c.bound, true);
+                settings.select_second_third = c.setting;
+                reader.configure(settings);
+                Engine engine;
+                reader.set_candidates_to_pick(to_pick);
+                reader.modifier(c.key, true, c.flag, false, 0, engine.send());
+                if (hold) reader.tick(500, all_held, engine.send());
+                reader.modifier(c.key, false, 0, false, hold ? 900 : 100, engine.send());
+                const std::string sent = engine.take();
+                CHECK(sent == (to_pick && c.gives_way ? "" : hold ? "PR" : "P"));
+                // The combination is no pick, whatever is shown.
+                CHECK(reader.key_down(kSemicolon, kControl, false, 2000, engine.send()));
+                CHECK(engine.take() == "P");
+            }
+        }
+    }
+    // The setting alone, changed with the same voice settings, counts at once.
+    VoiceKeyReader reader;
+    cxxime::Config settings = config("tap", "Control_R");
+    reader.configure(settings);
+    settings.select_second_third = "ctrl";
+    reader.configure(settings);
+    reader.set_candidates_to_pick(true);
+    Engine engine;
+    reader.modifier(VK_RCONTROL, true, kControl, false, 0, engine.send());
+    reader.modifier(VK_RCONTROL, false, 0, false, 100, engine.send());
+    CHECK(engine.take().empty());
+}
+
 }  // namespace
 
 int main() {
@@ -435,6 +479,7 @@ int main() {
     test_hold();
     test_service_config();
     test_no_shared_combination();
+    test_a_modifier_that_picks_a_candidate();
     const int failed = test_support::failures().load();
     std::printf("voice key: %s (%d failed checks)\n", failed ? "FAILED" : "ok", failed);
     return failed ? 1 : 0;

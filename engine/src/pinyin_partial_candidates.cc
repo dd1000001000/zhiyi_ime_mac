@@ -7,7 +7,6 @@
 #include <functional>
 #include <iterator>
 #include <limits>
-#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -19,7 +18,6 @@
 
 #include "pinyin_path_filter.h"
 #include "pinyin_query_key.h"
-#include "slot_aux.h"
 
 namespace cxxime {
 
@@ -37,12 +35,11 @@ struct PartialBoundary {
     std::vector<uint32_t> ids;
     int worst_spelling_type = kNormalSpelling;
     float credibility = 0.0f;
-    SlotCodeList codes;  // the aux codes of its syllables (issue #96)
-
-    bool coded() const { return !codes_key(codes, 0, codes.size()).empty(); }
 };
 
 constexpr std::size_t kMaxAbbreviationPaths = 16;
+// The later pages list every character of a first syllable typed in full (yuhui: 俞); no syllable has as many.
+constexpr std::uint32_t kAllCharacters = 1024;
 
 bool is_natural_path(const std::string& input, const SegmentedPath& path) {
     return path_consumes_entire_input(input, path) &&
@@ -52,11 +49,10 @@ bool is_natural_path(const std::string& input, const SegmentedPath& path) {
 
 bool same_boundary(const PartialBoundary& left, const PartialBoundary& right) {
     return left.consumed == right.consumed && left.canonical_key == right.canonical_key &&
-           left.ids == right.ids && left.codes == right.codes;
+           left.ids == right.ids;
 }
 
-void append_path_boundaries(Dict& dict, const SegmentedPath& path, const std::string& input,
-                            const SlotAuxConstraint& slots, std::vector<PartialBoundary>& boundaries) {
+void append_path_boundaries(Dict& dict, const SegmentedPath& path, std::vector<PartialBoundary>& boundaries) {
     std::vector<uint32_t> ids;
     ids.reserve(path.syllables.size());
     for (const std::string& syllable : path.syllables) {
@@ -75,14 +71,6 @@ void append_path_boundaries(Dict& dict, const SegmentedPath& path, const std::st
             (std::max)(worst_spelling_type, static_cast<int>(path.spelling_types[end]));
         PartialBoundary boundary;
         boundary.consumed = consumed;
-        if (slots.on()) {
-            // A part takes an aux code in it at the end of a syllable (issue #96); so do the longer ones.
-            const std::vector<uint16_t> lengths(path.input_lengths.begin(),
-                                                path.input_lengths.begin() + static_cast<std::ptrdiff_t>(end + 1));
-            const auto codes = path_slot_codes(slots, input, lengths);
-            if (!codes) return;
-            boundary.codes = *codes;
-        }
         boundary.canonical_key = canonical_pinyin_key(path.syllables, end + 1);
         boundary.ids.assign(ids.begin(), ids.begin() + end + 1);
         boundary.worst_spelling_type = worst_spelling_type;
@@ -103,8 +91,7 @@ void append_path_boundaries(Dict& dict, const SegmentedPath& path, const std::st
 }
 
 std::vector<PartialBoundary> collect_partial_boundaries(Dict& dict, const SegmentResult& segmented,
-                                                        const std::string& input,
-                                                        const SlotAuxConstraint& slots) {
+                                                        const std::string& input) {
     const bool has_natural_path =
         std::any_of(segmented.paths.begin(), segmented.paths.end(),
                     [&](const SegmentedPath& path) { return is_natural_path(input, path); });
@@ -121,7 +108,7 @@ std::vector<PartialBoundary> collect_partial_boundaries(Dict& dict, const Segmen
         if (!has_natural_path && abbreviation_path_count++ >= kMaxAbbreviationPaths) {
             break;
         }
-        append_path_boundaries(dict, path, input, slots, boundaries);
+        append_path_boundaries(dict, path, boundaries);
     }
 
     std::sort(boundaries.begin(), boundaries.end(),
@@ -148,14 +135,12 @@ void merge_or_append_partial(std::vector<PartialCandidate>& partials,
                              Candidate candidate,
                              std::size_t consumed,
                              const std::string& lookup_key,
-                             bool include_input_code,
                              std::size_t input_size) {
     if (consumed == 0 || consumed >= input_size || !candidate_text_fits(candidate.text)) {
         return;
     }
     candidate.source = CandidateSource::kPinyin;
-    CandidateEntry entry = make_text_candidate_entry(
-        std::move(candidate), consumed, include_input_code ? lookup_key : std::string{});
+    CandidateEntry entry = make_text_candidate_entry(std::move(candidate), consumed);
     const auto existing =
         std::find_if(partials.begin(), partials.end(), [&](const PartialCandidate& item) {
             return item.consumed == consumed && item.lookup_key == lookup_key &&
@@ -180,8 +165,6 @@ void merge_or_append_partial(std::vector<PartialCandidate>& partials,
 void rank_partial_candidates(Dict& dict,
                              const std::string& input,
                              bool candidate_learning_enabled,
-                             bool include_input_code,
-                             bool check_separators,  // full pinyin: not around aux codes (keep_coded_parts does)
                              std::vector<PartialCandidate>& partials,
                              int limit) {
     std::vector<std::pair<std::size_t, std::string>> group_keys;
@@ -221,15 +204,12 @@ void rank_partial_candidates(Dict& dict,
         }
         dict.apply_manual_candidate_order(lookup_key, CandidateSource::kPinyin,
                                           candidates, limit);
-        if (check_separators) {  // learned words under the letters alone
-            keep_separator_matches(input.substr(0, consumed), candidates);
-        }
+        keep_separator_matches(input.substr(0, consumed), candidates);  // learned words under the letters alone
 
         std::vector<PartialCandidate> group;
         group.reserve(candidates.size());
         for (auto& candidate : candidates) {
-            CandidateEntry entry = make_text_candidate_entry(
-                candidate, consumed, include_input_code ? lookup_key : std::string{});
+            CandidateEntry entry = make_text_candidate_entry(candidate, consumed);
             const auto original =
                 std::find_if(partials.begin(), partials.end(),
                              [&](const PartialCandidate& item) {
@@ -263,25 +243,6 @@ void rank_partial_candidates(Dict& dict,
         }
     }
     partials = std::move(ranked);
-}
-
-// Issue #96: the parts whose characters have the aux codes in them; ranking adds learned and pinned words.
-void keep_coded_parts(const PinyinResourceSet& resources, const PinyinQueryPolicy& policy,
-                      const TranslationRequest& request, const SlotAuxConstraint& codes,
-                      std::vector<PartialCandidate>& partials) {
-    if (!codes.on()) return;
-    std::map<std::size_t, SlotAuxFilter> filters;  // by consumed bytes
-    const auto breaks = [&](PartialCandidate& partial) {
-        auto filter = filters.find(partial.consumed);
-        if (filter == filters.end()) {
-            const std::string letters = request.input.substr(0, partial.consumed);
-            filter = filters.emplace(partial.consumed,
-                                     SlotAuxFilter(codes, letters, resources.syllable_graph(letters, policy)))
-                         .first;
-        }
-        return !filter->second.align(partial.entry.candidate) && filter->second.on();
-    };
-    partials.erase(std::remove_if(partials.begin(), partials.end(), breaks), partials.end());
 }
 
 void merge_or_append_visible_candidate(std::vector<CandidateEntry>& entries,
@@ -333,7 +294,6 @@ void append_pinyin_partial_candidates(Dict& dict,
                                       const PinyinResourceSet& pinyin_resources,
                                       PinyinQueryPolicy pinyin_query_policy,
                                       const TranslationRequest& request,
-                                      bool shuangpin,
                                       bool candidate_learning_enabled,
                                       std::vector<CandidateEntry>& entries,
                                       TranslationStatus& status) {
@@ -341,13 +301,11 @@ void append_pinyin_partial_candidates(Dict& dict,
         return;
     }
 
-    const SlotAuxConstraint codes = request.slots.without_kept();
     const QueryDeadline* deadline = request.budget ? &request.budget->deadline : nullptr;
     SyllabifierOptions options;
     options.enable_fuzzy = pinyin_query_policy.enable_fuzzy;
     options.fuzzy_groups = pinyin_query_policy.fuzzy_groups;
     options.abbreviations = pinyin_query_policy.abbreviations;
-    options.enable_terminal_completion = shuangpin;
     options.collect_path_metadata = true;
     SegmentResult segmented = pinyin_resources.segment(request.input, deadline, options);
     if (pinyin_resources.letter_units()) keep_letter_word_readings(dict, segmented.paths);
@@ -362,7 +320,7 @@ void append_pinyin_partial_candidates(Dict& dict,
     }
 
     std::vector<PartialBoundary> boundaries =
-        collect_partial_boundaries(dict, segmented, request.input, codes);
+        collect_partial_boundaries(dict, segmented, request.input);
     // Issue #57: the later pages' query looks the first syllable up apart (first_boundaries), first,
     // with a budget of its own; the other parts as always.
     std::vector<PartialBoundary> first_boundaries;
@@ -387,7 +345,8 @@ void append_pinyin_partial_candidates(Dict& dict,
     UserLookupStats user_stats;
     bool span_scan_budget_truncated = false;
     // Issue #57 §3.2b: the paging pool scans every reading in full (each stops at its own limit, the
-    // dictionary lists a reading's words by frequency) and keeps every group (no cap over all).
+    // dictionary lists a reading's words by frequency) and keeps every group (no cap over all). A first
+    // syllable typed in full lists all its characters, others the per_range of `scan`.
     const bool paging = request.paging > 0;
 
     std::vector<std::pair<std::size_t, std::string>> queried_user_prefixes;
@@ -395,14 +354,12 @@ void append_pinyin_partial_candidates(Dict& dict,
     // lookup pass), at most `per_range` words a reading.
     const auto scan = [&](const std::vector<PartialBoundary>& group, std::vector<PartialCandidate>& out,
                           SpanLookupStats& stats, uint32_t per_range) {
-    limits.max_candidates_per_range = per_range;
-    limits.max_results = per_range;
     SpanLookupStats& span_stats = stats;
     std::vector<PartialCandidate>& partials = out;
     for (const PartialBoundary& boundary : group) {
-        const std::string lookup_key =
-            shuangpin ? boundary.canonical_key
-                      : without_separators(request.input.substr(0, boundary.consumed));
+        const bool whole_syllable = boundary.ids.size() == 1 && boundary.worst_spelling_type <= kFuzzySpelling;
+        const uint32_t most = paging && whole_syllable ? kAllCharacters : per_range;
+        const std::string lookup_key = without_separators(request.input.substr(0, boundary.consumed));
         const auto user_prefix = std::make_pair(boundary.consumed, lookup_key);
         if (!paging && span_stats.entry_scans >= effective_budget.max_exact_scan) {
             span_stats.truncated = true;
@@ -413,19 +370,11 @@ void append_pinyin_partial_candidates(Dict& dict,
         SpanLookupStats boundary_stats;
         limits.max_entry_scans = paging ? (std::numeric_limits<uint32_t>::max)()
                                         : effective_budget.max_exact_scan - span_stats.entry_scans;
-        // Under aux codes more words are looked up: the codes drop most.
-        const bool coded = boundary.coded();
-        limits.max_candidates_per_range = coded ? (std::max)(per_range, kCodedWordLookup) : per_range;
-        limits.max_results = limits.max_candidates_per_range;
-        const auto keep_coded = [&](std::vector<Candidate>& words) {
-            if (!coded) return;
-            keep_words_with_codes(codes, boundary.codes, 0, words);
-            if (words.size() > per_range) words.resize(per_range);
-        };
+        limits.max_candidates_per_range = most;
+        limits.max_results = most;
         std::vector<Candidate> candidates;
         dict.lookup_exact_span(boundary.ids, 0, boundary.ids.size(), limits,
                                effective_deadline, candidates, boundary_stats);
-        keep_coded(candidates);
         span_stats.range_queries += boundary_stats.range_queries;
         span_stats.entry_scans += boundary_stats.entry_scans;
         span_stats.result_count += boundary_stats.result_count;
@@ -439,7 +388,7 @@ void append_pinyin_partial_candidates(Dict& dict,
         for (auto& candidate : candidates) {
             if (!dict.is_system_entry_disabled(candidate.text)) {
                 merge_or_append_partial(partials, std::move(candidate), boundary.consumed,
-                                        lookup_key, shuangpin,
+                                        lookup_key,
                                         request.input.size());
             }
         }
@@ -450,10 +399,9 @@ void append_pinyin_partial_candidates(Dict& dict,
             std::vector<Candidate> user_candidates = dict.lookup_user_exact(
                 lookup_key, static_cast<int>(limits.max_candidates_per_range),
                 effective_budget, nullptr, &user_stats);
-            keep_coded(user_candidates);
             for (auto& candidate : user_candidates) {
                 merge_or_append_partial(partials, std::move(candidate), boundary.consumed,
-                                        lookup_key, shuangpin,
+                                        lookup_key,
                                         request.input.size());
             }
         }
@@ -489,10 +437,8 @@ void append_pinyin_partial_candidates(Dict& dict,
                                                         : TranslationStatus::kStableDegraded;
     }
 
-    rank_partial_candidates(dict, request.input, candidate_learning_enabled, shuangpin,
-                            !shuangpin && !codes.on(), partials,
-                            static_cast<int>(kMaxSegmentedPartialCandidateCount));
-    keep_coded_parts(pinyin_resources, pinyin_query_policy, request, codes, partials);
+    rank_partial_candidates(dict, request.input, candidate_learning_enabled, partials,
+                            static_cast<int>(paging ? kAllCharacters : kMaxSegmentedPartialCandidateCount));
     if (!paging && partials.size() > kMaxSegmentedPartialCandidateCount) {
         partials.resize(kMaxSegmentedPartialCandidateCount);
     }
@@ -510,11 +456,9 @@ void append_pinyin_partial_candidates(Dict& dict,
     if (!first_partials.empty()) {
         // Issue #57: the first syllable's characters after the other parts, ranked the same way
         // (learning, manual order), their own limit.
-        rank_partial_candidates(dict, request.input, candidate_learning_enabled, shuangpin,
-                                !shuangpin && !codes.on(), first_partials,
-                                static_cast<int>(kMaxFirstSyllableCharCount));
-        keep_coded_parts(pinyin_resources, pinyin_query_policy, request, codes, first_partials);
-        if (first_partials.size() > kMaxFirstSyllableCharCount) {
+        rank_partial_candidates(dict, request.input, candidate_learning_enabled, first_partials,
+                                static_cast<int>(paging ? kAllCharacters : kMaxFirstSyllableCharCount));
+        if (!paging && first_partials.size() > kMaxFirstSyllableCharCount) {
             first_partials.resize(kMaxFirstSyllableCharCount);
         }
         for (auto& partial : first_partials) {

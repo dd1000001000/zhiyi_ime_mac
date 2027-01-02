@@ -253,6 +253,7 @@ FILES = {name: sha256(os.path.join(os.environ["GOOD"], name)) for name in FILES}
 NGRAM_SHA256 = sha256(os.path.join(os.environ["GOOD"], NGRAM_FILE))
 HANT_NGRAM_SHA256 = sha256(os.path.join(os.environ["GOOD"], HANT_NGRAM_FILE))
 HANT_NGRAM_ZIP_SHA256 = sha256(os.path.join(os.environ["GOOD"], HANT_NGRAM_ASSET))
+YUE_NGRAM_SHA256 = sha256(os.path.join(os.environ["GOOD"], YUE_NGRAM_FILE))
 urllib.request.urlopen = lambda url, timeout=None: open(os.path.join(os.environ["SERVED"], url.rsplit("/", 1)[1]), "rb")
 if __name__ == "__main__":
     sys.exit(fetch())
@@ -269,6 +270,8 @@ serve_model() { # every file as pinned
     printf 'made up Traditional n-gram' >"$model_good/zh-Hant-free.ngram"
     hant_zip "$model_good/zhiyi-ngram-zh-Hant-1024.zip" "$model_good/zh-Hant-free.ngram"
     cp "$model_good/zhiyi-ngram-zh-Hant-1024.zip" "$model_served/"
+    printf 'made up Cantonese n-gram' >"$model_good/zh-yue.ngram"
+    cp "$model_good/zh-yue.ngram" "$model_served/"
 }
 hant_zip() { # zip, file stored in it as zh-Hant.ngram
     /usr/bin/python3 -I -c '
@@ -295,14 +298,16 @@ nothing_unverified() { # nothing under a name the build reads that is not the pi
         [ ! -e "$tree/models/laya/$name" ] || cmp -s "$tree/models/laya/$name" "$model_good/$name" || return 1
     done
     [ ! -e "$tree/models/ngram/zh.ngram" ] || cmp -s "$tree/models/ngram/zh.ngram" "$model_good/zh.ngram" || return 1
-    [ ! -e "$tree/models/ngram/zh-Hant-free.ngram" ] || cmp -s "$tree/models/ngram/zh-Hant-free.ngram" "$model_good/zh-Hant-free.ngram"
+    [ ! -e "$tree/models/ngram/zh-Hant-free.ngram" ] || cmp -s "$tree/models/ngram/zh-Hant-free.ngram" "$model_good/zh-Hant-free.ngram" || return 1
+    [ ! -e "$tree/models/ngram/zh-yue.ngram" ] || cmp -s "$tree/models/ngram/zh-yue.ngram" "$model_good/zh-yue.ngram"
 }
 no_staging() { [ -z "$(find "$tree/models" -name '.fetch-*')" ]; }
 all_there() {
     local name
     for name in $model_files; do cmp -s "$tree/models/laya/$name" "$model_good/$name" || return 1; done
     cmp -s "$tree/models/ngram/zh.ngram" "$model_good/zh.ngram" &&
-        cmp -s "$tree/models/ngram/zh-Hant-free.ngram" "$model_good/zh-Hant-free.ngram"
+        cmp -s "$tree/models/ngram/zh-Hant-free.ngram" "$model_good/zh-Hant-free.ngram" &&
+        cmp -s "$tree/models/ngram/zh-yue.ngram" "$model_good/zh-yue.ngram"
 }
 serve_model
 printf 'not the tokenizer' >"$model_served/tokenizer.json"
@@ -322,11 +327,16 @@ rm -rf -- "${tree:?}/models"
 expect "a Traditional n-gram archive with other content is refused" model_refused
 expect "... and nothing of it is left where a build reads it" test ! -e "$tree/models/ngram/zh-Hant-free.ngram"
 serve_model
+printf 'not the Cantonese n-gram' >"$model_served/zh-yue.ngram"
+rm -rf -- "${tree:?}/models"
+expect "a Cantonese n-gram with other content is refused" model_refused
+expect "... and is not left where a build reads it" test ! -e "$tree/models/ngram/zh-yue.ngram"
+serve_model
 rm -rf -- "${tree:?}/models"
 mkdir -p "$tree/models/laya"
 echo old >"$tree/models/laya/rl_agent_config.json"
 expect "the pinned model and n-grams are accepted" fetch_model
-expect "... and are in models/laya and models/ngram (zh.ngram, zh-Hant-free.ngram)" all_there
+expect "... and are in models/laya and models/ngram (zh.ngram, zh-Hant-free.ngram, zh-yue.ngram)" all_there
 expect "... the files of earlier models are gone, as fetch_model.py removes them" test ! -e "$tree/models/laya/rl_agent_config.json" -a -z "$(find "$tree/models" -name '*.unverified')"
 expect "... and nothing else is left" no_staging
 mv "$model_served" "$scratch/model-served-off"
@@ -356,6 +366,8 @@ expect "fetch_model.py: a Traditional n-gram member that does not match is refus
 expect "... and nothing is written in its folder" test -z "$(ls -A "$scratch/member-hant")"
 expect "fetch_model.py: so is an n-gram member that does not match" member_refused "$scratch/member-zh" fetch_ngram NGRAM_SHA256
 expect "... and nothing is written in its folder either" test -z "$(ls -A "$scratch/member-zh")"
+expect "fetch_model.py: so is a Cantonese n-gram that does not match" member_refused "$scratch/member-yue" fetch_yue_ngram YUE_NGRAM_SHA256
+expect "... and nothing is written in its folder either" test -z "$(ls -A "$scratch/member-yue")"
 
 # The real pins are well formed: four fields, a SHA-256, a size, https.
 expect "inputs.pins is well formed" awk '
@@ -393,6 +405,24 @@ assert (model.HANT_NGRAM_FILE, model.HANT_NGRAM_MEMBER) == ("zh-Hant-free.ngram"
 PY
 }
 expect "the Traditional n-gram is pinned in fetch_model.py as Windows pins it" hant_ngram_pinned
+# The model and the Cantonese n-gram: the pins of Windows' deps.lock.json (laya-model, ngram-yue, v1.9.5).
+model_pinned() {
+    /usr/bin/python3 -I - "$root/scripts/fetch_model.py" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("fetch_model", sys.argv[1])
+model = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(model)
+assert model.HF_URL == "https://huggingface.co/zhiyi-ime/zhiyi-zhen-feather-E25M/resolve/74b1a710010a4e4124a361728da1d331043d070b/onnx/"
+assert model.FILES == {
+    "laya.feather.onnx": "7537f02420c77e34d5232c3e1f8a1004062a1ba81d4f7419b30eda44bbc66524",
+    "next_rows.json": "bb0bd3c29fb60d7306e2a93e4583764e9ce5fc3385f869b9d49b80d66a450416",
+    "tokenizer.json": "c15b29233af2d53707b61d999037bef16433b48a652651521f038220eb4cf814",
+    "unified_vocab.json": "196812c096c7d2a54e5d1be020ca0850601ad21dca849f92dc53a766643cfb53"}
+assert model.YUE_NGRAM_URL == "https://github.com/dd1000001000/zhiyi_models/releases/download/ngram-yue-1229/zh-yue.ngram"
+assert model.YUE_NGRAM_SHA256 == "5e48d949e1ef2c5d952bbcbc7202e0b9f78d9b4d129ec39100442e0adf9ef2f8"
+PY
+}
+expect "the model and the Cantonese n-gram are pinned in fetch_model.py as Windows pins them" model_pinned
 
 # ---- build_release.sh ----------------------------------------------------------------------------
 # These stop before anything is fetched, built or removed. Each must stop for its own reason: the
@@ -431,6 +461,7 @@ echo made >"$1/llama.cpp-b11480/CMakeLists.txt"
 for name in laya.feather.onnx next_rows.json tokenizer.json unified_vocab.json; do echo made >"$root/models/laya/$name"; done
 echo made >"$root/models/ngram/zh.ngram"
 echo made >"$root/models/ngram/zh-Hant-free.ngram"
+echo made >"$root/models/ngram/zh-yue.ngram"
 mkdir -p "$1/tables"
 FAKE
 : >"$rel/scripts/llama_server_pos/apply_patch.py"
@@ -444,7 +475,7 @@ name=$("$(dirname "$0")/product_env.sh" get PRODUCT_NAME)
 app="$ZHIYI_APP_DIR/$name.app/Contents"
 mkdir -p "$app/Resources/laya" "$app/Resources/ngram" "$app/Frameworks" "$app/Helpers/ZhiyiSettings.app" \
     "$app/Resources/data/tables" "$app/Resources/data/opencc"
-for file in Resources/laya/laya.feather.onnx Resources/ngram/zh.ngram Resources/ngram/zh-Hant.ngram \
+for file in Resources/laya/laya.feather.onnx Resources/ngram/zh.ngram Resources/ngram/zh-Hant.ngram Resources/ngram/zh-yue.ngram \
     Resources/data/pinyin-hant.dict.bin Resources/data/tables/cangjie5.dict.bin Resources/data/jyutping.dict.bin \
     Resources/data/zhuyin-tones.bin Resources/data/opencc/STPhrases.txt \
     Frameworks/libonnxruntime.dylib Helpers/zhiyi-asr-worker Helpers/zhiyi-plugin-guard Helpers/zhiyi-skin Helpers/zhiyi-scheme \
@@ -502,11 +533,12 @@ expect "build_release.sh runs to the end with stand-ins ($(tail -n 1 "$scratch/r
 out="$rel/build-mac/release"
 expect "ZHIYI_PRODUCT_ENV does not choose what is built" test -f "$out/dist/Made-v1.2.3.pkg"
 expect "... and does not reach the build" bash -c '[ -s "$1" ] && ! grep -q "^ZHIYI_PRODUCT_ENV=" "$1"' _ "$out/stage.env"
-expect "build_app.sh must build the Traditional data, from the fetched table sources, with the Traditional n-gram" bash -c '
+expect "build_app.sh must build the Traditional data, from the fetched table sources, with the Traditional and the Cantonese n-gram" bash -c '
     grep -q -x "ZHIYI_REQUIRE_HANT=1" "$1" && grep -q -x "ZHIYI_TABLE_SOURCES=$2/cache/tables" "$1" &&
-        grep -q -x "ZHIYI_NGRAM_HANT_PATH=$3/models/ngram/zh-Hant-free.ngram" "$1"' _ "$out/stage.env" "$(cd "$out" && pwd)" "$(cd "$rel" && pwd)"
-expect "build-info.txt lists the Traditional n-gram and the table sources" bash -c '
-    grep -q " models/ngram/zh-Hant-free.ngram$" "$1" && grep -q "^  [0-9a-f]\{64\}  quick3.txt$" "$1"' _ "$out/dist/build-info.txt"
+        grep -q -x "ZHIYI_NGRAM_HANT_PATH=$3/models/ngram/zh-Hant-free.ngram" "$1" &&
+        grep -q -x "ZHIYI_NGRAM_YUE_PATH=$3/models/ngram/zh-yue.ngram" "$1"' _ "$out/stage.env" "$(cd "$out" && pwd)" "$(cd "$rel" && pwd)"
+expect "build-info.txt lists the Traditional and the Cantonese n-gram and the table sources" bash -c '
+    grep -q " models/ngram/zh-Hant-free.ngram$" "$1" && grep -q " models/ngram/zh-yue.ngram$" "$1" && grep -q "^  [0-9a-f]\{64\}  quick3.txt$" "$1"' _ "$out/dist/build-info.txt"
 # (The script writes the folder as cd and pwd give it: TMPDIR may end in "/", so $out may hold "//".)
 expect "make_pkg.sh is told where the licences of ONNX Runtime and llama.cpp came from" bash -c '
     grep -q -x "LAYA_ORT_DIR=$2/cache/onnxruntime" "$1" && grep -q -x "ZHIYI_LLAMA_DIR=$2/llama/llama.cpp-b11480" "$1"' _ "$out/stage/make_pkg.env" "$(cd "$out" && pwd)"
@@ -535,7 +567,7 @@ run_refused() { # message, arguments of channel_run
     ! channel_run "$@" && grep -q -F -- "$message" "$scratch/rel.log"
 }
 expect "another channel name is refused" run_refused "--channel is dev or release" c-other --channel nightly
-for part in Contents/Resources/ngram/zh-Hant.ngram Contents/Resources/data/pinyin-hant.dict.bin Contents/Resources/data/tables/cangjie5.dict.bin \
+for part in Contents/Resources/ngram/zh-Hant.ngram Contents/Resources/ngram/zh-yue.ngram Contents/Resources/data/pinyin-hant.dict.bin Contents/Resources/data/tables/cangjie5.dict.bin \
     Contents/Helpers/zhiyi-table Contents/Helpers/zhiyi-mcp Contents/Resources/data/settings_catalog.json; do
     left_out() { FAKE_LEAVE_OUT=${1#Contents/} channel_run "c-left-$(basename "$1")" && return 1; grep -q -F -- "the app lacks $1" "$scratch/rel.log"; }
     expect "an app without $part is refused" left_out "$part"

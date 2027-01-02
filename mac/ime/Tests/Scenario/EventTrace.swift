@@ -23,6 +23,7 @@ enum SessionCall: Equatable {
     case toggleFullShape
     case togglePunctuation
     case switchInputMode(InputMode)
+    case noteShortcut
     case setPinyinStyle(PinyinStyle)
     case setEnglishWords(Bool)
     case setLanguage(Language)

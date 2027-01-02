@@ -57,7 +57,7 @@ step() { echo; echo "==== $*"; }
 unset ZHIYI_CHANNEL ZHIYI_APP_DIR ZHIYI_BUILD_DIR ZHIYI_OVERLAY ZHIYI_PRODUCT_ENV_SH ZHIYI_VERSION
 unset ZHIYI_PRODUCT_ENV
 unset ZHIYI_SWIFT_WERROR SKIP_SELFTEST SKIP_MENU_TESTS REBUILD_DATA ZHIYI_VOICE
-unset LAYA_ORT_DIR ZHIYI_LAYA_MODEL_DIR ZHIYI_NGRAM_PATH ZHIYI_NGRAM_HANT_PATH ZHIYI_TABLE_SOURCES ZHIYI_REQUIRE_HANT
+unset LAYA_ORT_DIR ZHIYI_LAYA_MODEL_DIR ZHIYI_NGRAM_PATH ZHIYI_NGRAM_HANT_PATH ZHIYI_NGRAM_YUE_PATH ZHIYI_TABLE_SOURCES ZHIYI_REQUIRE_HANT
 unset ZHIYI_LLAMA_SERVER ZHIYI_LLAMA_DIR ZHIYI_GLOSSARY_DIR ZHIYI_GLOSSARY_MANIFEST ZHIYI_TEST_BUILD
 unset ZHIYI_TRANSLATOR_SERVER ZHIYI_TRANSLATOR_MODEL LAYA_SMOKE_CASES ZHIYI_PINS ZHIYI_CURL
 unset CFLAGS CXXFLAGS CPPFLAGS LDFLAGS OBJCFLAGS OBJCXXFLAGS SDKROOT DESTDIR BASH_ENV
@@ -185,6 +185,7 @@ LAYA_ORT_DIR="$cache/onnxruntime" \
     ZHIYI_LAYA_MODEL_DIR="$root/models/laya" \
     ZHIYI_NGRAM_PATH="$root/models/ngram/zh.ngram" \
     ZHIYI_NGRAM_HANT_PATH="$root/models/ngram/zh-Hant-free.ngram" \
+    ZHIYI_NGRAM_YUE_PATH="$root/models/ngram/zh-yue.ngram" \
     ZHIYI_TABLE_SOURCES="$cache/tables" \
     ZHIYI_REQUIRE_HANT=1 \
     ZHIYI_LLAMA_SERVER="$llama_server" \
@@ -197,7 +198,8 @@ LAYA_ORT_DIR="$cache/onnxruntime" \
     "$root/mac/package/build_app.sh"
 [ -d "$app" ] || die "build_app.sh left no $app"
 for part in Contents/Resources/laya/laya.feather.onnx Contents/Resources/ngram/zh.ngram \
-    Contents/Resources/ngram/zh-Hant.ngram Contents/Resources/$data_subdir/pinyin-hant.dict.bin \
+    Contents/Resources/ngram/zh-Hant.ngram Contents/Resources/ngram/zh-yue.ngram \
+    Contents/Resources/$data_subdir/pinyin-hant.dict.bin \
     Contents/Resources/$data_subdir/tables/cangjie5.dict.bin Contents/Resources/$data_subdir/jyutping.dict.bin \
     Contents/Resources/$data_subdir/zhuyin-tones.bin Contents/Resources/$data_subdir/opencc/STPhrases.txt \
     Contents/Frameworks/libonnxruntime.dylib Contents/Helpers/llama-server \
@@ -294,7 +296,7 @@ step "7. build information and checksums"
     awk '!/^#/ && NF == 4 { print "  " $2 "  " $1 }' "$here/inputs.pins"
     for file in "$root"/models/laya/laya.feather.onnx "$root"/models/laya/next_rows.json \
         "$root"/models/laya/tokenizer.json "$root"/models/laya/unified_vocab.json "$root"/models/ngram/zh.ngram \
-        "$root"/models/ngram/zh-Hant-free.ngram; do
+        "$root"/models/ngram/zh-Hant-free.ngram "$root"/models/ngram/zh-yue.ngram; do
         echo "  $(shasum -a 256 <"$file" | cut -d' ' -f1)  ${file#"$root"/}"
     done
     echo "built llama-server (before the app signs it):"

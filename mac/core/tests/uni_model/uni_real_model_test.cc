@@ -233,7 +233,7 @@ int main(int argc, char** argv) {
     uni::set_places_for_testing(root.back() == '/' ? root : root + "/", fs::absolute(server).string());
     cxxime::set_data_dir(ZHIYI_SOURCE_DATA_DIR);
     uni::InstalledModel installed;
-    if (!uni::find_installed(&installed) || installed.loras.size() != 5) {
+    if (!uni::find_installed(false, &installed) || installed.loras.size() != 5) {
         std::printf("FAILED: no base with the five LoRAs in %s, or no program %s\n", folder, server);
         return 1;
     }

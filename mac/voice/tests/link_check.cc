@@ -14,7 +14,10 @@
 #include "zy_voice_remote.h"
 
 // VoiceOverlay::Message and the overlay's numbers are one list (zy_voice_overlay.h).
-static_assert(ZY_VOICE_MESSAGE_FAILED == 8 && ZY_VOICE_MESSAGE_MICROPHONE_ASK == 16, "the overlay's messages");
+static_assert(ZY_VOICE_MESSAGE_FAILED == 8 && ZY_VOICE_MESSAGE_OWN_VOICE_NOT_FOUND == 16 &&
+                  ZY_VOICE_MESSAGE_SHORTENED == 17 && ZY_VOICE_MESSAGE_MICROPHONE_ASK == 18 &&
+                  ZY_VOICE_MESSAGE_SECURE_INPUT == 19,
+              "the overlay's messages");
 
 int main() {
     cxxime::voice::SpeechRecognizer sense;

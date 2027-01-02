@@ -294,12 +294,14 @@ void test_sessions_created_and_destroyed() {
     CHECK(first.status == cxxime::IPCStatus::OK);
     CHECK(first.candidate_revision == 1);   // a client with segmented selection starts at 1
     CHECK(second.candidate_revision == 0);
-    CHECK(mgr.client_capabilities(first.session_id) == kMacCapabilities);
-    CHECK(mgr.client_capabilities(second.session_id) == 0);
+    // start_session adds the key of 混输, which dispatch_process_key reads (1.9.6, issue #150).
+    constexpr std::uint64_t kAlways = cxxime::kClientCapabilityMixedShortcut;
+    CHECK(mgr.client_capabilities(first.session_id) == (kMacCapabilities | kAlways));
+    CHECK(mgr.client_capabilities(second.session_id) == kAlways);
     // A capability this port does not have yet is not kept (VoiceInput, VoiceKey stay off).
     const SessionStart voice = start_session(
         mgr, kMacCapabilities | (1ULL << 40));
-    CHECK(mgr.client_capabilities(voice.session_id) == kMacCapabilities);
+    CHECK(mgr.client_capabilities(voice.session_id) == (kMacCapabilities | kAlways));
     end_session(mgr, voice.session_id);
 
     // The two sessions compose on their own.
@@ -1100,14 +1102,13 @@ void test_reload_keeps_composition() {
         CHECK(!t.last().composing);
         end_session(mgr, t.id());
     }
-    {   // An inline English run (Shift + letter) is not read again: it is dropped, as before.
+    {   // An English word begun with Shift + letter stays too (1.9.5; before, it was dropped).
         Typist t(mgr);
         t.key('A', cxxime::kKeyModifierShift);
         CHECK(t.last().composing && t.last().preedit == "A");
         reload();
         t.key('B');
-        // The run was dropped by the swap (as on Windows): the new letter starts a composition.
-        CHECK(t.last().composing && t.last().preedit == "b");
+        CHECK(t.last().composing && t.last().preedit == "Ab");
         t.key(VK_ESCAPE);
         end_session(mgr, t.id());
     }
@@ -1152,6 +1153,21 @@ std::vector<std::string> item_texts(const KeyDispatchOutput& out) {
     std::vector<std::string> texts;
     for (const auto& item : out.presentation.candidates.items) texts.push_back(item.text);
     return texts;
+}
+
+// Clicks the candidate `text`, on whichever of the first pages it is.
+bool click_text(Typist& t, const std::string& text) {
+    for (int page = 0; page < 20; ++page) {
+        const auto items = item_texts(t.last());
+        for (std::size_t i = 0; i < items.size(); ++i) {
+            if (items[i] != text) continue;
+            t.click(static_cast<int>(i));
+            return true;
+        }
+        t.key(VK_NEXT);
+        if (item_texts(t.last()) == items) return false;  // the last page
+    }
+    return false;
 }
 
 // A reload under an open composition keeps what the user sees: the page, the highlighted
@@ -1247,13 +1263,7 @@ void test_reload_keeps_highlight_page_and_picks() {
         auto reload = [&] { CHECK(mgr.reload_dictionaries() == cxxime::IPCStatus::OK); };
         Typist t(mgr);
         t.text("nihao");
-        int pick = -1;
-        const auto items = item_texts(t.last());
-        for (std::size_t i = 0; i < items.size(); ++i) {
-            if (items[i] == "\xE4\xBD\xA0") pick = static_cast<int>(i);  // 你
-        }
-        CHECK(pick >= 0);
-        t.click(pick);
+        CHECK(click_text(t, "\xE4\xBD\xA0"));  // 你
         CHECK(t.last().composing && t.last().converted_prefix_bytes == 3);
         t.key(VK_DOWN);
         const KeyDispatchOutput before = t.last();
@@ -1277,13 +1287,7 @@ void test_reload_keeps_highlight_page_and_picks() {
         auto reload = [&] { CHECK(mgr.reload_dictionaries() == cxxime::IPCStatus::OK); };
         Typist t(mgr);
         t.text("nihao");
-        const auto items = item_texts(t.last());
-        int pick = -1;
-        for (std::size_t i = 0; i < items.size(); ++i) {
-            if (items[i] == "\xE4\xBD\xA0") pick = static_cast<int>(i);
-        }
-        CHECK(pick >= 0);
-        t.click(pick);
+        CHECK(click_text(t, "\xE4\xBD\xA0"));
         reload();
         t.key('A');
         CHECK(t.last().composing && t.last().converted_prefix_bytes == 3);
@@ -1535,6 +1539,78 @@ void test_reload_keeps_an_english_word() {
     end_session(mgr, t.id());
 }
 
+// Letters typed as they are (an inline ASCII run: a capital, then a mark) depend on no dictionary:
+// they stay across a reload, in every method, with the words picked before them.
+void test_reload_keeps_an_ascii_run() {
+    for (const char* method : {"full", "shuangpin", "wubi"}) {
+        World world;
+        SessionManager& mgr = world.mgr();
+        if (std::string(method) != "full") {
+            auto next = std::make_shared<cxxime::Config>(*world.config());
+            if (std::string(method) == "wubi") next->input_mode = 1;
+            else next->pinyin_style = cxxime::PinyinStyle::kShuangpin;
+            CHECK(mgr.apply_config(next));
+        }
+        Typist t(mgr);
+        const auto status = dispatch_get_status(mgr, t.id()).ime_status;
+        CHECK((status.input_mode == cxxime::InputMode::WUBI) == (std::string(method) == "wubi"));
+        CHECK((status.pinyin_style() == cxxime::PinyinStyle::kShuangpin) == (std::string(method) == "shuangpin"));
+        t.key('Y', cxxime::kKeyModifierShift);
+        t.key(VK_OEM_MINUS);
+        t.text("jl");
+        const KeyDispatchOutput before = t.last();
+        CHECK(before.composing && before.preedit == "Y-jl");
+        CHECK(mgr.reload_dictionaries() == cxxime::IPCStatus::OK);
+        const KeyDispatchOutput kept = dispatch_refresh_candidates(mgr, t.id());
+        CHECK(kept.status == cxxime::IPCStatus::OK && kept.composing && kept.preedit == before.preedit);
+        CHECK(item_texts(kept) == item_texts(before));
+        // The next key goes on with it, where the cursor was.
+        t.key(VK_LEFT);
+        CHECK(mgr.reload_dictionaries() == cxxime::IPCStatus::OK);
+        t.key('6');
+        if (t.last().preedit != "Y-j6l") std::printf("  ascii run %s: %s\n", method, t.last().preedit.c_str());
+        CHECK(t.last().composing && t.last().preedit == "Y-j6l");
+        CHECK(mgr.reload_dictionaries() == cxxime::IPCStatus::OK);
+        CHECK(t.committed().empty());
+        t.key(VK_RETURN);
+        CHECK(t.committed() == "Y-j6l" && !t.last().composing);
+        // The next word is Chinese again.
+        t.text("a");
+        CHECK(t.last().composing && !t.last().presentation.candidates.items.empty());
+        end_session(mgr, t.id());
+    }
+}
+
+// The same after a word was picked, for a run that Shift makes of the letters left (inline_ascii).
+void test_reload_keeps_an_ascii_run_after_a_pick() {
+    std::string committed[2];
+    for (const bool reloaded : {false, true}) {
+        World world;
+        SessionManager& mgr = world.mgr();
+        auto next = std::make_shared<cxxime::Config>(*world.config());
+        next->ascii_switch_key["Shift_L"] = "inline_ascii";
+        CHECK(mgr.apply_config(next));
+        Typist t(mgr);
+        t.text("nihao");
+        CHECK(click_text(t, "\xE4\xBD\xA0"));  // U+4F60
+        t.key(VK_LSHIFT);
+        t.text("b");
+        CHECK(t.last().composing && t.last().preedit == "\xE4\xBD\xA0" "haob");
+        if (reloaded) CHECK(mgr.reload_dictionaries() == cxxime::IPCStatus::OK);
+        t.text("c");
+        CHECK(t.last().composing && t.last().preedit == "\xE4\xBD\xA0" "haobc");
+        CHECK(t.last().converted_prefix_bytes == 3);
+        t.clear_committed();
+        t.key(VK_RETURN);
+        committed[reloaded] = t.committed();
+        CHECK(dispatch_get_status(mgr, t.id()).ime_status.chinese_mode());
+        end_session(mgr, t.id());
+    }
+    // The word and the letters (with the space of engine.auto_space between them).
+    CHECK(committed[0].compare(0, 3, "\xE4\xBD\xA0") == 0 && letters_of(committed[0].substr(3)) == "haobc");
+    CHECK(committed[1] == committed[0]);
+}
+
 // The aux code of a kept composition goes when the aux settings no longer mean what they meant
 // (apply_runtime_state, as the Windows server's); the pinyin stays and takes the next letters.
 void test_config_change_drops_the_aux_code() {
@@ -1672,7 +1748,6 @@ void test_shuangpin_direct_aux_codes_through_dispatch() {
         current->advanced.aux_code_key = "`";
         current->advanced.aux_direct = direct;
         current->advanced.aux_gather_key = "/";
-        current->advanced.aux_direct_budget_ms = 0;  // no time limit of its own: a busy machine changes no page
         current->laya.rank = false;
         current->laya.compose = false;
         current->laya.next_words = false;
@@ -1715,7 +1790,7 @@ void test_shuangpin_direct_aux_codes_through_dispatch() {
             t.key(VK_ESCAPE);
         }
 
-        // An odd key count: with the switch on, 镇 (j) right after the usual first candidate.
+        // An odd key count: with the switch on, 镇 (j) right after the usual first candidate, before its emoji.
         t.text("vfj");
         const std::vector<std::string> odd = texts(shown);
         CHECK(odd.size() >= 2);
@@ -1861,6 +1936,23 @@ public:
                                                   resources_);
     }
 
+    // Jyutping without its n-gram: the translators' list, not the candidate search's.
+    std::shared_ptr<const cxxime::EngineRuntimeState> jyutping_runtime() {
+        if (!jyutping_) {
+            jyutping_ = std::make_shared<cxxime::Dict>(cxxime::UserDictKind::PINYIN);
+            CHECK(jyutping_->open_bundle(cxxime::data_path("jyutping.dict.bin"), dir_ + "/jyutping.user",
+                                         cxxime::data_path("jyutping.dict.idx"),
+                                         cxxime::data_path("jyutping.topn.bin")));
+        }
+        const auto& scheme = cxxime::resolve_pinyin_scheme("jyutping");
+        cxxime::Config config = config_;
+        config.laya.ngram_yue.clear();
+        return cxxime::EngineRuntimeState::create(
+            cxxime::method_config(config, cxxime::Language::kHant, "jyutping"), jyutping_, nullptr,
+            cxxime::PinyinResourceSet::create(scheme.id, scheme.kind, cxxime::data_path("jyutping.spellings.bin"),
+                                              cxxime::PinyinSpellingRequirement::kRequired));
+    }
+
     static void type(cxxime::Engine& engine, const std::string& letters) {
         for (const char ch : letters) {
             cxxime::KeyEvent event;
@@ -1874,6 +1966,7 @@ private:
     cxxime::Config config_;
     std::shared_ptr<cxxime::Dict> pinyin_;
     std::shared_ptr<cxxime::Dict> wubi_;
+    std::shared_ptr<cxxime::Dict> jyutping_;
     std::shared_ptr<const cxxime::PinyinResourceSet> resources_;
 };
 
@@ -1908,13 +2001,14 @@ void test_reload_without_the_wubi_dictionary() {
 
 // A first page that the query deadline cuts: the letters stay (the next key asks again), with no
 // candidates, and the result left in the context is an empty one, not the failed result of the cut.
+// (With the candidates of the translators: the candidate search of 1.9.5 has a first page in that time.)
 void test_reload_deadline_cuts_the_first_page() {
     EngineRig rig;
     cxxime::Engine engine;
-    CHECK(engine.initialize(rig.runtime(false)));
+    CHECK(engine.initialize(rig.jyutping_runtime()));
     // So long that one millisecond does not do for its first page (typing it with that deadline
     // shows no candidates at all), and short enough to type quickly without one.
-    const std::string letters = "woxiangzhidaozhegewentidedaanshishenme";
+    const std::string letters = "ngosoengzidougogemantaidikdaaponhaimatje";
     // No deadline while typing: the default 30 ms cuts the first page of this long input under a
     // sanitizer, which is not what this test is about. 1 ms is set only for the reload below.
     engine.set_query_deadline_ms(0);
@@ -1922,7 +2016,7 @@ void test_reload_deadline_cuts_the_first_page() {
     CHECK(engine.context().is_composing() && engine.context().candidate_count() > 0);
 
     engine.set_query_deadline_ms(1);
-    CHECK(engine.apply_runtime_state(rig.runtime(false), true));
+    CHECK(engine.apply_runtime_state(rig.jyutping_runtime(), true));
     CHECK(engine.context().is_composing() && engine.context().active_input() == letters);
     CHECK(engine.context().candidate_count() == 0);                         // cut: nothing to show
     CHECK(engine.context().translation().status == cxxime::TranslationStatus::kSuccess);
@@ -2255,6 +2349,7 @@ void test_word_list_import_during_reload() {
         }
     }
     const auto live_words = [&] {
+        mgr.wait_for_word_lists();  // applied in the background since 1.9.5
         const auto extension = mgr.dictionary(cxxime::UserDictKind::PINYIN)->extension();
         return extension ? extension->size() : std::size_t(0);
     };
@@ -2284,23 +2379,26 @@ void test_word_list_import_during_reload() {
     // A reload afterwards keeps it.
     CHECK(mgr.reload_dictionaries() == cxxime::IPCStatus::OK);
     CHECK(live_words() == result.list.added);
-    // Switching it off and on, with reloads from another thread: always applied to the live ones.
+    // Switching it off and on, with reloads from another thread: applied to the live ones. (Each reload
+    // begins the applying again, since 1.9.5 in the background: reloads that never pause would put it off for
+    // as long as they go on, so it is looked at after them.)
     cxxime::WordListControlRequest list_request;
     list_request.operation = cxxime::WordListOperation::kList;
     cxxime::WordListControlResult listed;
     call(list_request, &listed);
     CHECK(listed.lists.size() == 1);
     const std::string id = listed.lists.empty() ? std::string() : listed.lists[0].id;
-    std::atomic<bool> stop{false};
-    std::thread reloader([&] {
-        // One after another with a pause, as a folder being edited would make them (std::mutex is
-        // not fair: a reload loop with no pause starves everything that waits for reload_mutex_).
-        while (!stop) {
-            mgr.reload_dictionaries();
-            std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        }
-    });
     for (int round = 0; round < 6; ++round) {
+        std::atomic<bool> stop{false};
+        std::thread reloader([&] {
+            // One after another with a pause, as a folder being edited would make them (std::mutex is
+            // not fair: a reload loop with no pause starves everything that waits for reload_mutex_).
+            while (!stop) {
+                mgr.reload_dictionaries();
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
         cxxime::WordListControlRequest toggle;
         toggle.operation = cxxime::WordListOperation::kSetEnabled;
         toggle.id = id;
@@ -2308,11 +2406,11 @@ void test_word_list_import_during_reload() {
         cxxime::WordListControlResult toggled;
         call(toggle, &toggled);
         CHECK(toggled.succeeded);
-        // Applied at once to what is live, however the reloads run.
+        std::this_thread::sleep_for(std::chrono::milliseconds(60));  // reloads while it is applied
+        stop = true;
+        reloader.join();
         CHECK(live_words() == (toggle.enabled ? result.list.added : 0));
     }
-    stop = true;
-    reloader.join();
     std::remove(path.c_str());
 }
 
@@ -2412,12 +2510,19 @@ void test_settings_file_read_as_windows_writes_it() {
     // settings written out in full, with `text` merged over them.
     const auto as_windows = [&](const std::string& text) {
         nlohmann::json whole = package;
+        // A file that does not say has the switch keys of before 1.9.5, which the package turned off since.
+        whole["shortcuts"].erase("punct_toggle");
+        whole["shortcuts"].erase("shape_toggle");
         whole.merge_patch(nlohmann::json::parse(text));
         auto config = std::make_shared<cxxime::Config>();
         CHECK(config->load(base) && config->load_user_json(whole.dump()));
         return config;
     };
-    const auto same_effect = [&](const cxxime::Config& a, const cxxime::Config& b) {
+    // The store gives the engine no key for 改错 while its model is not there (1.9.5), as here; the engine alone,
+    // which makes `b`, does not look.
+    const auto same_effect = [&](const cxxime::Config& a, cxxime::Config b) {
+        CHECK(!a.correct_shortcut.enabled() && b.correct_shortcut.enabled());
+        b.correct_shortcut = {};
         return a.layout == b.layout && a.context.rank == b.context.rank &&
                a.context.compose == b.context.compose && a.context.next == b.context.next &&
                a.context.translate == b.context.translate && a.to_user_json() == b.to_user_json();
@@ -2465,6 +2570,16 @@ void test_settings_file_read_as_windows_writes_it() {
     {
         const std::string text = R"({"plugins":{"enable":true,"rank":"example.rank","next":"example.next"}})";
         write_user(text);
+        const std::string plugins = cxxime::user_data_path("plugins");
+        {   // Not in the plugins folder (a backup brought the choice): not used; the file keeps the choice (1.9.5).
+            ConfigStore store;
+            std::shared_ptr<const cxxime::Config> loaded;
+            CHECK(start(&store, &loaded));
+            CHECK(loaded && loaded->plugins.rank.empty() && loaded->plugins.next.empty());
+            CHECK(nlohmann::json::parse(store.user_config_json()) == nlohmann::json::parse(text));
+        }
+        ::mkdir(plugins.c_str(), 0700);
+        for (const char* id : {"/example.rank", "/example.next"}) CHECK(::mkdir((plugins + id).c_str(), 0700) == 0);
         ConfigStore store;
         std::shared_ptr<const cxxime::Config> loaded;
         CHECK(start(&store, &loaded));
@@ -2486,15 +2601,18 @@ void test_settings_file_read_as_windows_writes_it() {
         CHECK(member(nlohmann::json::parse(loaded ? loaded->to_user_json() : "{}"), "laya", "rank_prior_weight") == 0.4);
     }
 
-    // No settings file yet: the same as the package; nothing is written.
+    // No settings file yet: the same as the package. Written is only that the two switch keys are off (1.9.5),
+    // so that a later start does not take the file for an older one.
     {
         std::remove(user.c_str());
         ConfigStore store;
         std::shared_ptr<const cxxime::Config> loaded;
         CHECK(start(&store, &loaded));
         CHECK(loaded && same_effect(*loaded, package_config));
-        CHECK(nlohmann::json::parse(store.user_config_json()) == nlohmann::json::object());
-        CHECK(!file_exists(user));
+        const nlohmann::json first =
+            nlohmann::json::parse(R"({"shortcuts":{"punct_toggle":"disabled","shape_toggle":"disabled"}})");
+        CHECK(nlohmann::json::parse(store.user_config_json()) == first);
+        CHECK(file_exists(user) && nlohmann::json::parse(read_file(user)) == first);
     }
 
     // What the file already says is kept: its own version (a backup from Windows, migrated as that
@@ -2507,7 +2625,7 @@ void test_settings_file_read_as_windows_writes_it() {
         ConfigStore store;
         std::shared_ptr<const cxxime::Config> loaded;
         CHECK(start(&store, &loaded));
-        CHECK(loaded && loaded->context.rank == 100);
+        CHECK(loaded && loaded->context.rank == 64);  // since 1.9.4 the step below (context_step)
     }
 
     // The old keys of an older Windows file: its context is still migrated from them (64, not the
@@ -2534,7 +2652,7 @@ void test_settings_file_read_as_windows_writes_it() {
         ConfigStore store;
         std::shared_ptr<const cxxime::Config> loaded;
         CHECK(start(&store, &loaded));
-        CHECK(loaded && loaded->context.translate == 200);
+        CHECK(loaded && loaded->context.translate == 128);  // 200 on its step
     }
 
     // A file Windows wrote before the "learning" section existed (it has a version): read as
@@ -2726,9 +2844,9 @@ void test_caps_lock_key_is_eaten() {
 }
 
 // The default switch keys of the macOS port through the whole path, over the default config:
-// Ctrl+; is the style key (Ctrl+Space is the system's, and is not ours), Ctrl+. and Shift+Space
-// switch punctuation and width, and Option / Control combinations nothing else uses go to the
-// application.
+// Ctrl+; is the style key (Ctrl+Space is the system's, and is not ours), and Option / Control combinations
+// nothing else uses go to the application: since 1.9.5 Ctrl+. and Shift+Space too, which switch punctuation and
+// width once they are set, and for a user of an earlier version.
 void test_default_shortcuts_on_macos() {
     World world;
     SessionManager& mgr = world.mgr();
@@ -2774,14 +2892,27 @@ void test_default_shortcuts_on_macos() {
     CHECK(status().english_words() == words);
     CHECK(dispatch_set_chinese_mode(mgr, t.id(), true).status == cxxime::IPCStatus::OK);
 
-    // Shift+Space: full / half width. Ctrl+.: punctuation. Both come back.
+    // Shift+Space and Ctrl+.: no keys of ours in a new installation.
     const bool shape = status().full_shape();
+    const bool punct = status().chinese_punct();
+    for (const auto& [key, modifiers] : {std::pair{VK_SPACE, cxxime::kKeyModifierShift},
+                                         std::pair{VK_OEM_PERIOD, cxxime::kKeyModifierControl}}) {
+        out = t.key(key, modifiers);
+        CHECK(out.result != cxxime::ProcessResult::TOGGLE_SHAPE && out.result != cxxime::ProcessResult::TOGGLE_PUNCT);
+        CHECK(!out.composing);
+        CHECK(status().full_shape() == shape && status().chinese_punct() == punct);
+    }
+
+    // Set (as in the settings of a user of an earlier version): each switches, and comes back.
+    auto with_keys = std::make_shared<cxxime::Config>(*world.config());
+    with_keys->shape_toggle_shortcut = {cxxime::kKeyModifierShift, VK_SPACE};
+    with_keys->punct_toggle_shortcut = {cxxime::kKeyModifierControl, VK_OEM_PERIOD};
+    CHECK(mgr.apply_config(with_keys));
     out = t.key(VK_SPACE, cxxime::kKeyModifierShift);
     CHECK(out.result == cxxime::ProcessResult::TOGGLE_SHAPE);  // the shell eats it by the result
     CHECK(status().full_shape() == !shape);
     t.key(VK_SPACE, cxxime::kKeyModifierShift);
     CHECK(status().full_shape() == shape);
-    const bool punct = status().chinese_punct();
     out = t.key(VK_OEM_PERIOD, cxxime::kKeyModifierControl);
     CHECK(out.result == cxxime::ProcessResult::TOGGLE_PUNCT);
     CHECK(status().chinese_punct() == !punct);
@@ -2951,7 +3082,7 @@ void test_expanded_panel() {
 
     // The capability is kept (start_session) and the view comes with the keys.
     Typist t(mgr, kExpanding);
-    CHECK(mgr.client_capabilities(t.id()) == kExpanding);
+    CHECK(mgr.client_capabilities(t.id()) == (kExpanding | cxxime::kClientCapabilityMixedShortcut));
     t.expand_supported = true;
     t.text("shi");
     CHECK(t.last().composing && t.last().presentation.candidates.items.size() >= 2);
@@ -3324,10 +3455,20 @@ void test_tick_simplified_for_input_source() {
 void test_composition_only_flag() {
     World world;
     SessionManager& mgr = world.mgr();
-    // PR #88: English begun by Shift+letter offers nothing but the letters: flagged for a client
-    // that understands it ...
+    // Issue #120: English begun by Shift+letter offers words, the letters first: a page to show.
     Typist with(mgr, kMacCapabilities | cxxime::kClientCapabilityCompositionOnly);
-    KeyDispatchOutput out = with.key('H', cxxime::kKeyModifierShift);
+    CHECK(dispatch_get_status(mgr, with.id()).ime_status.english_words());
+    with.key('H', cxxime::kKeyModifierShift);
+    KeyDispatchOutput out = with.key('E');
+    CHECK(out.composing && !out.presentation.composition_only);
+    CHECK(out.presentation.candidates.items.size() > 1 && item_texts(out).front() == "He");
+    with.key(VK_ESCAPE);
+    // PR #88: without them (Config::english.completion_in_ascii) nothing but the letters is there: flagged for
+    // a client that understands it ...
+    auto config = std::make_shared<cxxime::Config>(*world.config());
+    config->english.completion_in_ascii = false;
+    CHECK(mgr.apply_config(config));
+    out = with.key('H', cxxime::kKeyModifierShift);
     CHECK(out.status == cxxime::IPCStatus::OK && out.composing);
     CHECK(out.presentation.candidates.items.empty());
     CHECK(out.presentation.composition_only);
@@ -3545,18 +3686,18 @@ void test_corrected_range_and_enter() {
         const KeyDispatchOutput& shown = t.last();
         const PreeditText& display = shown.presentation.display_preedit;
         const PreeditText& logical = shown.presentation.logical_preedit;
-        if (display.corrected_start < display.corrected_end) {
+        if (!display.corrected.empty()) {
             marked = true;
-            std::printf("corrected: preedit %s, range %u..%u (logical %u..%u), highlighted %d\n",
-                        shown.preedit.c_str(), static_cast<unsigned>(display.corrected_start),
-                        static_cast<unsigned>(display.corrected_end),
-                        static_cast<unsigned>(logical.corrected_start),
-                        static_cast<unsigned>(logical.corrected_end),
-                        shown.presentation.candidates.highlighted);
-            CHECK(display.corrected_end <= display.text.size());
-            CHECK(logical.corrected_start < logical.corrected_end &&
-                  logical.corrected_end <= logical.text.size());
-            CHECK(shown.presentation.corrected_end_bytes > shown.presentation.corrected_start_bytes);
+            CHECK(logical.corrected.size() == display.corrected.size() &&
+                  shown.presentation.corrected_bytes.size() == display.corrected.size());
+            for (std::size_t n = 0; n < display.corrected.size() && n < logical.corrected.size(); ++n) {
+                const cxxime::KeyRange on_screen = display.corrected[n], typed = logical.corrected[n];
+                std::printf("corrected: preedit %s, range %zu..%zu (logical %zu..%zu), highlighted %d\n",
+                            shown.preedit.c_str(), on_screen.begin, on_screen.end, typed.begin, typed.end,
+                            shown.presentation.candidates.highlighted);
+                CHECK(on_screen.begin < on_screen.end && on_screen.end <= display.text.size());
+                CHECK(typed.begin < typed.end && typed.end <= logical.text.size());
+            }
             break;
         }
         t.key(VK_DOWN);
@@ -3568,8 +3709,7 @@ void test_corrected_range_and_enter() {
     CHECK(t.committed() == "yinweo");
     // As typed, without a typo: no range.
     t.text("nihao");
-    CHECK(t.last().presentation.display_preedit.corrected_start ==
-          t.last().presentation.display_preedit.corrected_end);
+    CHECK(t.last().presentation.display_preedit.corrected.empty());
     t.key(VK_ESCAPE);
     end_session(world.mgr(), t.id());
 }
@@ -3744,6 +3884,8 @@ int main() {
         {"reload: later page rebuilt", test_reload_walks_to_a_later_page_built_from_the_first},
         {"reload with other dictionaries", test_reload_with_other_dictionaries},
         {"reload keeps an English word", test_reload_keeps_an_english_word},
+        {"reload keeps an ASCII run", test_reload_keeps_an_ascii_run},
+        {"reload keeps an ASCII run after a pick", test_reload_keeps_an_ascii_run_after_a_pick},
         {"config change drops the aux code", test_config_change_drops_the_aux_code},
         {"uppercase aux letters", test_uppercase_aux_letters_in_the_preedit},
         {"shuangpin direct aux codes (#93)", test_shuangpin_direct_aux_codes_through_dispatch},

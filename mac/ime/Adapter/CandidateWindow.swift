@@ -87,12 +87,14 @@ extension CandidateWindow {
     var shownFrame: CGRect? { nil }
 }
 
-/// The short "中" / "英" / "大写" shown by the caret when the state changes (the macOS stand-in for
-/// the Windows taskbar indicator).
+/// The small panel by the caret: the language just switched to (LanguageNotice.swift), and once that
+/// Zhiyi failed to start.
 @MainActor
 protocol StatusIndicator: AnyObject {
     /// Shows `text` by the caret and removes it by itself after a moment (about 0.8 s); a call
     /// while it shows replaces the text and restarts the time.
     func show(_ text: String, caretRect: CGRect, clientWindowLevel: Int)
+    /// The same for the language switched to, for `duration` seconds and in its own look.
+    func showLanguage(_ language: Language, caretRect: CGRect, clientWindowLevel: Int, duration: TimeInterval)
     func hide()
 }

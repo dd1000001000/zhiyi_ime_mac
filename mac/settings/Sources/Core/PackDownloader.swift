@@ -112,9 +112,15 @@ struct PackDownloader: Sendable {
         return found.value
     }
 
+    func checkSpeaker() async throws -> VoiceManifest {
+        var found = try await manifest("voice/" + SpeakerModel.manifestName) { PackManifests.speaker($0) }
+        found.value.checkedFrom = found.source
+        return found.value
+    }
+
     /// A source that still has a version older than `oldest` counts as one without an answer.
-    func checkUni(atLeast oldest: UInt32 = 0) async throws -> UniManifest {
-        var found = try await manifest("advanced/" + UniManifest.fileName) { data in
+    func checkUni(_ kind: UniModelKind = .small, atLeast oldest: UInt32 = 0) async throws -> UniManifest {
+        var found = try await manifest("advanced/" + kind.manifestName) { data in
             PackManifests.uni(data).flatMap { $0.version >= oldest ? $0 : nil }
         }
         found.value.checkedFrom = found.source

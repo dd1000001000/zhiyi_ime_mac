@@ -377,6 +377,15 @@ private:
     void align() {
         engine_->set_pinyin_style(status_.pinyin_style());
         if (engine_->mode() != status_.input_mode) engine_->switch_mode(status_.input_mode);
+        // Then the style's runtime, as the server has one for each: its candidate search reads one way of typing.
+        if (runtime_->config().pinyin_style != status_.pinyin_style()) {
+            cxxime::Config config = runtime_->config();
+            config.pinyin_style = status_.pinyin_style();
+            auto runtime = cxxime::EngineRuntimeState::create(
+                std::move(config), runtime_->pinyin_dict_ptr(), runtime_->wubi_dict_ptr(), runtime_->pinyin_resources_ptr(),
+                runtime_->symbol_table_ptr(), runtime_->shuangpin_resources_ptr());
+            if (runtime && engine_->apply_runtime_state(runtime)) runtime_ = std::move(runtime);
+        }
         cxxime::AsciiComposer& ascii = engine_->ascii_composer();
         if (!ascii.is_temporary_ascii() || !status_.chinese_mode()) {
             ascii.set_ascii_mode(!status_.chinese_mode());

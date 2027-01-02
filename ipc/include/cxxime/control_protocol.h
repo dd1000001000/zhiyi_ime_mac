@@ -37,6 +37,10 @@ enum class ControlMessageType : std::uint16_t {
     kMcpResult = 15,
     kMemoryRequest = 16,
     kMemoryResult = 17,
+    // From here to 19 the Windows program's own (its text service draws the skin itself): reserved on the Mac.
+    kSkinRequest = 18,
+    kSkinPart = 19,
+    kClearAppLanguages = 20,  // empty request, kMutationResult. Leaves the selected scope unchanged.
 #ifndef _WIN32
     // Numbers from 100 on are the Mac's own: those below are the Windows program's, which adds to
     // them. The settings program has the same numbers (mac/settings/Sources/Core/ControlWire.swift).
@@ -55,6 +59,15 @@ enum class ControlMessageType : std::uint16_t {
     // both ways; mac/bridge/ZYBUni.mm). The Windows settings program does this itself.
     kUniRequest = 104,
     kUniResult = 105,
+    // The voice sample of "only my own voice" (own_voice.h) in the macOS input method, which records it: the
+    // microphone's permission is its own (JSON both ways; mac/voice/include/zy_voice_sample.h). The Windows settings
+    // program does this itself.
+    kOwnVoiceRequest = 106,
+    kOwnVoiceResult = 107,
+    // Import of a word list with alternatives in it, and the preview of a phrase template, which need the
+    // engine's own readers (JSON both ways; mac/core/list_tools.h). The Windows settings program has them itself.
+    kListToolsRequest = 108,
+    kListToolsResult = 109,
 #endif
 };
 

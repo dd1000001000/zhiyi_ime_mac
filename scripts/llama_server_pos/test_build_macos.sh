@@ -19,7 +19,8 @@ WORK="$(cd "$WORK" && pwd -P)"
 # build folder (C), carry their own paths (__FILE__) into the binary. The subfolder has its own
 # project(), as ggml has.
 make_stand_in() {
-    mkdir -p "$1/tools/server" "$1/ggml"
+    mkdir -p "$1/tools/server" "$1/ggml" "$1/src/models"
+    echo '    output_b    = create_tensor(); // Zhiyi' > "$1/src/models/qwen3.cpp"
     : > "$1/tools/server/server-pos.cpp"
     : > "$1/tools/server/server-score.cpp"
     : > "$1/tools/server/server-parent.h"
@@ -83,6 +84,14 @@ if "$SCRIPT" "$WORK/old/llama.cpp" > "$WORK/log" 2>&1 || ! grep -q 'server-score
     FAILED=1
 else
     echo "ok   a folder without server-score.cpp is refused"
+fi
+make_stand_in "$WORK/old194/llama.cpp"
+echo '    output      = create_tensor();' > "$WORK/old194/llama.cpp/src/models/qwen3.cpp"
+if "$SCRIPT" "$WORK/old194/llama.cpp" > "$WORK/log" 2>&1 || ! grep -q 'qwen3\.cpp does not read output\.bias' "$WORK/log"; then
+    echo "FAIL a folder patched before 1.9.5 (qwen3.cpp unchanged) was not refused"
+    FAILED=1
+else
+    echo "ok   a folder patched before 1.9.5 (qwen3.cpp unchanged) is refused"
 fi
 
 check "plain folders" "$WORK/plain/llama.cpp" "" "$WORK/plain/out/llama-server"

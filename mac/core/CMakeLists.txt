@@ -4,7 +4,7 @@
 # dispatch of the server and the decoding of its answers, process_key_dispatch.h). Portable C++17
 # with no Cocoa, so that it builds and tests without the shell. Included by cmake/ZhiyiMacos.cmake.
 
-add_library(cxxime-mac-core STATIC process_key_dispatch.cc)
+add_library(cxxime-mac-core STATIC process_key_dispatch.cc list_tools.cc)
 target_include_directories(cxxime-mac-core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(cxxime-mac-core PUBLIC cxxime-session)
 
@@ -235,6 +235,61 @@ if(CXXIME_BUILD_TESTS)
         ENVIRONMENT "ZHIYI_TEST_DATA_DIR=${ZHIYI_TEST_DATA_DIR}"
         TIMEOUT 900
         SKIP_RETURN_CODE 77)
+
+    # An old settings file with "classic" and other settings no longer read, and jyutping without its n-gram.
+    add_executable(mac_core_translators_test tests/translators_test.cc)
+    target_link_libraries(mac_core_translators_test PRIVATE cxxime-mac-core)
+    target_compile_options(mac_core_translators_test PRIVATE ${ZHIYI_W2_WARNINGS})
+    add_test(NAME mac_core_translators_test COMMAND mac_core_translators_test)
+    set_tests_properties(mac_core_translators_test PROPERTIES
+        FIXTURES_REQUIRED mac_core_data
+        ENVIRONMENT "ZHIYI_TEST_DATA_DIR=${ZHIYI_TEST_DATA_DIR}"
+        TIMEOUT 900
+        SKIP_RETURN_CODE 77)
+
+    # Windows 1.9.4: one word of a sentence is changed, zhuyin by word, every ending commits what is shown,
+    # Traditional's own shuangpin scheme, over the dictionaries.
+    add_executable(mac_core_word_editing_test tests/word_editing_test.cc)
+    target_link_libraries(mac_core_word_editing_test PRIVATE cxxime-mac-core)
+    target_compile_options(mac_core_word_editing_test PRIVATE ${ZHIYI_W2_WARNINGS})
+    add_test(NAME mac_core_word_editing_test COMMAND mac_core_word_editing_test)
+    set_tests_properties(mac_core_word_editing_test PROPERTIES
+        FIXTURES_REQUIRED mac_core_data
+        ENVIRONMENT "ZHIYI_TEST_DATA_DIR=${ZHIYI_TEST_DATA_DIR}"
+        TIMEOUT 900
+        SKIP_RETURN_CODE 77)
+
+    # Windows 1.9.6: an input state for each application (app_memory), and the word lists with alternatives in
+    # them, from the file to the settings program's requests (word_followers).
+    foreach(name app_memory word_followers)
+        add_executable(mac_core_${name}_test tests/${name}_test.cc)
+        target_link_libraries(mac_core_${name}_test PRIVATE cxxime-mac-core)
+        target_compile_options(mac_core_${name}_test PRIVATE ${ZHIYI_W2_WARNINGS})
+        add_test(NAME mac_core_${name}_test COMMAND mac_core_${name}_test)
+        set_tests_properties(mac_core_${name}_test PROPERTIES
+            FIXTURES_REQUIRED mac_core_data
+            ENVIRONMENT "ZHIYI_TEST_DATA_DIR=${ZHIYI_TEST_DATA_DIR}"
+            TIMEOUT 900
+            SKIP_RETURN_CODE 77)
+    endforeach()
+
+    # The keys of the second and the third candidate (issue #98), over the dictionaries.
+    add_executable(mac_core_select_keys_test tests/select_keys_test.cc)
+    target_link_libraries(mac_core_select_keys_test PRIVATE cxxime-mac-core)
+    target_compile_options(mac_core_select_keys_test PRIVATE ${ZHIYI_W2_WARNINGS})
+    add_test(NAME mac_core_select_keys_test COMMAND mac_core_select_keys_test)
+    set_tests_properties(mac_core_select_keys_test PROPERTIES
+        FIXTURES_REQUIRED mac_core_data
+        ENVIRONMENT "ZHIYI_TEST_DATA_DIR=${ZHIYI_TEST_DATA_DIR}"
+        TIMEOUT 900
+        SKIP_RETURN_CODE 77)
+
+    # The text before the caret as the models get it: where it is cut, how much of it. No dictionaries.
+    add_executable(mac_core_context_steps_test tests/context_steps_test.cc)
+    target_link_libraries(mac_core_context_steps_test PRIVATE cxxime-mac-core)
+    target_compile_options(mac_core_context_steps_test PRIVATE ${ZHIYI_W2_WARNINGS})
+    add_test(NAME mac_core_context_steps_test COMMAND mac_core_context_steps_test)
+    set_tests_properties(mac_core_context_steps_test PROPERTIES TIMEOUT 300)
 
     # The encodings of the files a user brings (word lists, .scel, phrase files). No dictionaries.
     add_executable(mac_core_text_encoding_test tests/text_encoding_test.cc)

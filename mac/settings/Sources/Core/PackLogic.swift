@@ -17,12 +17,23 @@ enum PackSubject: Hashable, Sendable {
     case glossary(String)  // <source>-<target>
     case translator
     case voice(VoiceModelKind)
+    /// The speaker model of "only my own voice" (settings/web_api_own_voice.cc).
+    case ownVoice
+
+    /// One of the files voice input works with: the texts of the voice models are its too.
+    var isVoice: Bool {
+        switch self {
+        case .voice, .ownVoice: return true
+        case .glossary, .translator: return false
+        }
+    }
 
     var modelSubject: ModelStore.Subject? {
         switch self {
         case .glossary: return nil
         case .translator: return .translator
         case let .voice(kind): return .voice(kind)
+        case .ownVoice: return .ownVoice
         }
     }
 }
@@ -32,6 +43,7 @@ enum PackSubject: Hashable, Sendable {
 /// Windows 1.8.2).
 enum PackImportPlace: String, Sendable {
     case glossary, translator, voice, learning
+    case ownVoice = "own_voice"
     /// 高级模型: imported by its own controller (AdvancedLogic.swift).
     case uni
 
@@ -47,6 +59,7 @@ extension PackageKind {
         case .glossary: return .glossary
         case .translator: return .translator
         case .voice: return .voice
+        case .ownVoice: return .ownVoice
         case .uni: return .uni
         }
     }
@@ -170,9 +183,11 @@ struct ModelCard: Equatable, Sendable {
         }
     }
 
+    /// About what the speaker model is, in MB: said before its manifest is read.
+    static let ownVoiceMB = 115
+
     var status: LocalText {
-        let voice: Bool
-        if case .voice = subject { voice = true } else { voice = false }
+        let voice = subject.isVoice
         var parts: [LocalText]
         switch activity {
         case .checking:
@@ -191,6 +206,8 @@ struct ModelCard: Equatable, Sendable {
                 }
             } else if case .voice(.qwen) = subject {
                 parts = [.key("voice.missing_qwen")]
+            } else if subject == .ownVoice {
+                parts = [.key("learning.status_absent_size", args: [String(Self.ownVoiceMB)])]
             } else {
                 parts = [.key(voice ? "voice.missing" : "learning.translator_missing")]
             }
@@ -236,6 +253,7 @@ final class PackController: ObservableObject {
     @Published private(set) var rows: [PackRow]
     @Published private(set) var translator = ModelCard(subject: .translator)
     @Published private(set) var voices: [VoiceModelKind: ModelCard]
+    @Published private(set) var ownVoice = ModelCard(subject: .ownVoice)
     @Published private(set) var question: PackQuestion?
     @Published var notice: PackNotice?
     /// Why the data folder cannot be used now (or what is wrong in it).
@@ -300,6 +318,7 @@ final class PackController: ObservableObject {
         case .glossary: return nil
         case .translator: return translator
         case let .voice(kind): return voices[kind]
+        case .ownVoice: return ownVoice
         }
     }
 
@@ -379,7 +398,7 @@ final class PackController: ObservableObject {
             let found = try await packOffMain { () -> ([(InstalledGlossary?, UInt32?)], [(InstalledModelRecord?, Bool)], String?) in
                 let store = GlossaryStore(dataFolder: data, builtinFolder: builtin)
                 let packs = pairs.map { (store.installed($0.source, $0.target), store.builtinVersion($0.source, $0.target)) }
-                let subjects: [ModelStore.Subject] = [.translator] + VoiceModelKind.allCases.map { .voice($0) }
+                let subjects: [ModelStore.Subject] = [.translator] + VoiceModelKind.allCases.map { .voice($0) } + [.ownVoice]
                 let models = subjects.map { subject -> (InstalledModelRecord?, Bool) in
                     let model = ModelStore(dataFolder: data, subject: subject)
                     return (model.installed(), model.hasLeftovers)
@@ -401,6 +420,7 @@ final class PackController: ObservableObject {
                 voices[kind]?.installed = found.1[index + 1].0
                 voices[kind]?.hasLeftovers = found.1[index + 1].1
             }
+            if let last = found.1.last { (ownVoice.installed, ownVoice.hasLeftovers) = last }
             dataFolder = data
             ready = true
             problem = found.2.map {
@@ -439,8 +459,7 @@ final class PackController: ObservableObject {
     static func text(for error: Error, subject: PackSubject, importing: Bool) -> LocalText {
         if error is CancellationError { return .key(importing ? "offline.cancelled" : "learning.cancelled") }
         guard let known = error as? PackError else { return .failure(ConfigModel.settingsErrorNonisolated(error)) }
-        let voice: Bool
-        if case .voice = subject { voice = true } else { voice = false }
+        let voice = subject.isVoice
         switch known {
         case .cancelled: return .key(importing ? "offline.cancelled" : "learning.cancelled")
         case .disk: return .key(voice ? "voice.failed_disk" : "learning.failed_disk")
@@ -476,6 +495,7 @@ final class PackController: ObservableObject {
                 change(&card)
                 voices[kind] = card
             }
+        case .ownVoice: change(&ownVoice)
         }
     }
 
@@ -725,6 +745,7 @@ final class PackController: ObservableObject {
             do {
                 let remote = try await packOffMain { () -> (ModelPlan, String) in
                     if case let .voice(kind) = subject { return (ModelPlan(try await downloader.checkVoice(kind)), "") }
+                    if subject == .ownVoice { return (ModelPlan(try await downloader.checkSpeaker()), "") }
                     let manifest = try await downloader.checkTranslator()
                     return (ModelPlan(manifest), manifest.name)
                 }
@@ -799,6 +820,8 @@ final class PackController: ObservableObject {
                         plan = known
                     } else if case let .voice(kind) = subject {
                         plan = ModelPlan(try await downloader.checkVoice(kind))
+                    } else if subject == .ownVoice {
+                        plan = ModelPlan(try await downloader.checkSpeaker())
                     } else {
                         plan = ModelPlan(try await downloader.checkTranslator())
                     }
@@ -808,6 +831,9 @@ final class PackController: ObservableObject {
                     if case let .voice(kind) = subject {
                         release = "voice/"
                         mirrored = (kind == .qwen ? "voice-qwen3-asr" : "voice") + "/v\(plan.version)/"
+                    } else if subject == .ownVoice {
+                        release = "voice/"
+                        mirrored = "voice-own/v\(plan.version)/"
                     } else {
                         release = "translator/"
                         mirrored = "translator/v\(plan.version)/"
@@ -856,6 +882,9 @@ final class PackController: ObservableObject {
             if voices[kind]?.installed == nil { return askRemoveLeftovers(subject) }
             // Which of the two, and what happens when it is the chosen one (R6).
             text = .filled("voice.remove_model_confirm", [.shortName(.key(kind == .qwen ? "models.row_qwen" : "models.row_sensevoice"))])
+        case .ownVoice:
+            if ownVoice.installed == nil { return askRemoveLeftovers(subject) }
+            text = .key("voice.own_remove_confirm")
         }
         question = PackQuestion(kind: .remove(subject), text: text)
     }
@@ -944,6 +973,7 @@ final class PackController: ObservableObject {
         case let .glossary(id): return "glossary/" + id + ".gloss"
         case .translator: return "translator"
         case let .voice(kind): return "local/" + kind.folderName
+        case .ownVoice: return "local/" + SpeakerModel.folderName
         }
     }
 
@@ -954,11 +984,12 @@ final class PackController: ObservableObject {
     /// and the translation model, offline.import_auto.)
     func canImport(_ place: PackImportPlace) -> Bool {
         if importing.contains(place) { return false }
-        if place != .voice && importing.contains(.learning) { return false }
+        if place != .voice && place != .ownVoice && importing.contains(.learning) { return false }
         switch place {
         case .glossary: return true
         case .translator: return isIdle(.translator)
         case .voice: return VoiceModelKind.allCases.allSatisfy { isIdle(.voice($0)) }
+        case .ownVoice: return isIdle(.ownVoice)
         case .uni: return false
         // A language pack can always be imported; the translator says it is busy when it is.
         case .learning: return !importing.contains(.glossary) && !importing.contains(.translator)
@@ -989,6 +1020,7 @@ final class PackController: ObservableObject {
         case .glossary, .learning: return .key("offline.place_glossary")
         case .translator: return .key("offline.place_translator_web", named: ["0": .key("nav.learning")])
         case .voice: return .key("offline.place_voice_web", named: ["0": .key("nav.voice")])
+        case .ownVoice: return .key("offline.place_own_voice_web", named: ["0": .key("nav.voice")])
         case .uni: return .key("offline.place_uni_web", named: ["0": .key("nav.playground")])
         }
     }
@@ -1020,6 +1052,9 @@ final class PackController: ObservableObject {
         let plan: ModelPlan
         if case let .voice(kind) = package.kind, let manifest = package.voice {
             subject = .voice(kind)
+            plan = ModelPlan(manifest)
+        } else if package.kind == .ownVoice, let manifest = package.voice {
+            subject = .ownVoice
             plan = ModelPlan(manifest)
         } else if let manifest = package.translator {
             subject = .translator

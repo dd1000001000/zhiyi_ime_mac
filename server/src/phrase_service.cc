@@ -89,6 +89,7 @@ std::string custom_phrases_path() { return cxxime::user_data_path("phrases/phras
 #endif
 
 void load_custom_phrases() {
+    // The word list store alone owns the private follower snapshot (#135).
     std::string contents;
     std::vector<cxxime::CustomPhrase> phrases;
     if (read_file(custom_phrases_path(), &contents)) phrases = cxxime::parse_custom_phrases(contents);

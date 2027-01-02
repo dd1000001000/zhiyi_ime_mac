@@ -81,16 +81,17 @@ enum ControlRules {
     /// Whether the control of `key` is ever greyed out.
     static func canBeGreyed(_ key: ConfigKey) -> Bool {
         !guardKeys(of: key).isEmpty || needsContextModel(key) || needsTranslator(key) || key == LearningKeys.digits
-            || isVoiceControl(key) || isModelRow(key) || needsAuxCode(key) || featureSwitch(key) != nil
+            || key == LearningKeys.translatorOnly || isVoiceControl(key) || isModelRow(key) || needsAuxCode(key) || featureSwitch(key) != nil
     }
 
     /// Whether the control of `key` is usable, `value` being what the window shows for a key.
     static func isEnabled(_ key: ConfigKey, hasContextModel: Bool = true, translatorReady: Bool = true,
                           voice: () -> VoiceGate = { VoiceGate() }, modelsBusy: () -> Bool = { false },
-                          switchable: (ModelFeature) -> Bool = { _ in true },
+                          switchable: (ModelFeature) -> Bool = { _ in true }, translatorOnly: () -> Bool = { true },
                           value: (ConfigKey) -> JSONValue) -> Bool {
         if isModelRow(key) { return !modelsBusy() }
         if let feature = featureSwitch(key) { return switchable(feature) }
+        if key == LearningKeys.translatorOnly { return translatorOnly() }
         if needsAuxCode(key) { return value(ConfigKey("advanced.aux_code")) == .bool(true) }
         if needsContextModel(key) {
             if !hasContextModel && !servedByPlugin(key, value: value) { return false }
@@ -155,9 +156,15 @@ extension ConfigModel {
     /// Whether the control of `dotted` is usable now.
     func isEnabled(_ dotted: String) -> Bool {
         ControlRules.isEnabled(ConfigKey(dotted), hasContextModel: hasContextModel, translatorReady: translatorCheck(),
-                               voice: voiceGate, modelsBusy: modelsBusy, switchable: canSwitchOn) {
+                               voice: voiceGate, modelsBusy: modelsBusy, switchable: canSwitchOn,
+                               translatorOnly: { self.translatesEverything || self.translatorUsable() }) {
             self.value($0)
         }
+    }
+
+    /// "Use no language packs" as the page shows it: kept while translation is off, but then it does nothing.
+    var translatesEverything: Bool {
+        value(LearningKeys.translatorOnly) == .bool(true) && ModelRules.featureOn(.translate, in: document)
     }
 
     /// Whether the input method has the context recommendation model its configuration names.

@@ -568,7 +568,9 @@ void test_candidates_notification() {
     ZYBSession* session = [service createSessionWithCapabilities:everything];
     CHECK(session != nil);
     const uint64_t kept = [session coreForTesting]->sessions().client_capabilities(session.sessionID);
-    CHECK(kept == (without_refresh | ZYBClientCapabilityCandidateRefresh | ZYBClientCapabilityNextWords));
+    // The bridge adds the key of 混输, which it reads itself (1.9.6).
+    CHECK(kept == (without_refresh | ZYBClientCapabilityCandidateRefresh | ZYBClientCapabilityNextWords |
+                   ZYBClientCapabilityMixedShortcut));
 
     __block int notifications = 0;
     __block BOOL on_main = YES;
@@ -616,7 +618,7 @@ void test_candidates_notification() {
     ZYBSession* plain_session = [plain createSessionWithCapabilities:everything];
     CHECK(plain_session != nil);
     CHECK([plain_session coreForTesting]->sessions().client_capabilities(plain_session.sessionID) ==
-          without_refresh);
+          (without_refresh | ZYBClientCapabilityMixedShortcut));
     [plain stop];
     CHECK(plain.contextReadUnits == 0);
 }
@@ -998,9 +1000,18 @@ void test_languages() {
     }
     CHECK(has_english && !has_traditional && !has_zhuyin);
 
-    // PR #88: Shift+letter begins English with nothing but the letters: composition only.
-    ZYBKeyResult* shifted = typist.key('H', ZYBKeyModifierShift);
-    CHECK(shifted.composing && shifted.compositionOnly && shifted.page.items.count == 0);
+    // Issue #120: Shift+letter begins English with words, the letters typed first.
+    CHECK([session setEnglishWords:YES].imeStatus.englishWords);
+    typist.key('H', ZYBKeyModifierShift);
+    ZYBKeyResult* shifted = typist.key('E');
+    CHECK(shifted.composing && !shifted.compositionOnly && shifted.page.items.count > 1);
+    CHECK([shifted.page.items.firstObject.text isEqualToString:@"He"]);
+    typist.key(VK_ESCAPE);
+    // Letter by letter is a style of English as a language: Shift+letter offers words all the same (1.9.6).
+    CHECK([session setEnglishWords:NO].imeStatus.englishWords == NO);
+    shifted = typist.key('H', ZYBKeyModifierShift);
+    CHECK(shifted.composing && !shifted.compositionOnly && shifted.page.items.count > 1);
+    CHECK([shifted.page.items.firstObject.text isEqualToString:@"H"]);
     typist.key(VK_ESCAPE);
     typist.text("ni");
     CHECK(typist.last.composing && !typist.last.compositionOnly);

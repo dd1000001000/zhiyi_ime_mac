@@ -16,6 +16,11 @@
 //     guessed act on the kept lists (an unknown id ENODATA). Operations "echo" and "slow" (not
 //     real ones) echo the request, "slow" after 1.5 s.
 //   My words: see my_words_answer. The box "fields" is previewed as lines that set every member.
+//   alternatives (Windows 1.9.6): `followers_path` (the engine's own file) is kept with its list, or
+//     takes the place of what the list `id` has; query_followers and set_followers read and change
+//     that, refused with ESTALE when `revision` is not the current one ("r<n>", another after every
+//     change). kListToolsRequest goes to the input method's own ListTools (mac/core/list_tools.cc)
+//     over this service, when the engine's archive was built (ZHIYI_INTEROP_TOOLS).
 //   backups: inspect/import read the file at `path`, which must start with the line
 //     "ZHIYI-INTEROP-BACKUP" (no file ENOENT, another file EILSEQ); export writes that line and the
 //     configuration to `path` with the writer the input method's export uses
@@ -30,7 +35,7 @@
 //         publish <json>       the configuration changed elsewhere: publish_snapshot
 //         dump                 prints "config <json>"
 //         counts               prints "counts lexicon=<n> clear_pinyin=<n> clear_wubi=<n> clear_profile=<n>
-//                              patches=<n>" (clear_profile: clear_profile_stats with the kind and
+//                              patches=<n> clear_apps=<n>" (clear_profile: clear_profile_stats with the kind and
 //                              resource lexicon_control.cc decode_lexicon_request asks for)
 //         lexicon-fail <code>  lexicon results say "failed" with this error code from now on
 //         features             prints "features wordlist" (+ " backup" when the backup codec was
@@ -61,6 +66,11 @@
 #include <cxxime/control_server.h>
 #include <zhiyi/file.h>
 
+#if ZHIYI_INTEROP_TOOLS
+#include <cxxime/word_followers.h>
+#include "list_tools.h"
+#endif
+
 #include "control_socket_posix.h"
 
 #include <unistd.h>
@@ -70,6 +80,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
+#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -136,10 +147,15 @@ struct State {
     int clear_wubi = 0;
     int clear_profile = 0;
     int patches = 0;
+    int clear_apps = 0;
     unsigned long lexicon_fail = 0;
     std::vector<cxxime::WordListInfo> lists;
     std::vector<std::vector<std::pair<std::string, std::string>>> guessed;  // per kept list
     int next_list = 0;
+    int revision = 1;
+#if ZHIYI_INTEROP_TOOLS
+    std::map<std::string, cxxime::WordFollowerTable> followers;  // by list; "my-zh": My words
+#endif
     json last_word_list = nullptr;
     json last_backup = nullptr;
     std::vector<cxxime::MyWordInfo> my_words;  // oldest first
@@ -344,19 +360,66 @@ bool word_list_answer(State& state, const std::string& payload, std::string* res
     for (std::size_t i = 0; i < state.lists.size(); ++i) {
         if (state.lists[i].id == request.id) index = i;
     }
+    const std::string revision = "r" + std::to_string(state.revision);
+    result.revision = revision;
+    if (!request.revision.empty() && request.revision != revision) {
+        fail(ESTALE);
+        result.lists = state.lists;
+        return cxxime::encode_word_list_result(result, response);
+    }
     switch (request.operation) {
     case cxxime::WordListOperation::kList:
         break;
+#if ZHIYI_INTEROP_TOOLS
+    case cxxime::WordListOperation::kQueryFollowers: {
+        std::vector<cxxime::WordFollowerInfo> rows;
+        for (const auto& group : state.followers[request.id].groups()) {
+            const std::string& word = group.first;
+            const int position = state.followers[request.id].position(word);
+            if (!request.anchor.empty() ? word != request.anchor : word.find(request.query) == std::string::npos) continue;
+            if (group.second.empty() || request.position_only) {
+                rows.push_back({word, "", position, group.second.size()});
+                continue;
+            }
+            for (const auto& value : group.second) rows.push_back({word, value, position, group.second.size()});
+        }
+        result.total = rows.size();
+        for (std::size_t i = request.offset; i < rows.size() && i < request.offset + request.limit; ++i) {
+            result.followers.push_back(rows[i]);
+        }
+        break;
+    }
+    case cxxime::WordListOperation::kSetFollowers: {
+        cxxime::WordFollowerTable& table = state.followers[request.id];
+        if (!request.position_only && !table.set_values(request.anchor, request.values)) fail(EILSEQ);
+        if (result.succeeded && !table.set_position(request.anchor, request.position)) fail(EILSEQ);
+        ++state.revision;
+        break;
+    }
+#endif
     case cxxime::WordListOperation::kPreview:
     case cxxime::WordListOperation::kImport: {
         std::string contents;
         unsigned long code = 0;
-        if (!read_file(request.path, &contents, &code)) {
+        if ((!request.path.empty() || request.followers_path.empty()) && !read_file(request.path, &contents, &code)) {
             fail(code);
             break;
         }
         cxxime::WordListInfo info;
-        info.file_name = base_name(request.path);
+#if ZHIYI_INTEROP_TOOLS
+        cxxime::WordFollowerTable table;
+        if (!request.followers_path.empty()) {
+            std::string bytes;
+            if (!read_file(request.followers_path, &bytes, &code) || !cxxime::parse_saved_word_followers(bytes, &table)) {
+                fail(code ? code : EILSEQ);
+                break;
+            }
+            info.followers = table.size();
+            info.groups = table.word_count();
+            info.positions = table.position_count();
+        }
+#endif
+        info.file_name = request.name.empty() ? base_name(request.path) : request.name;
         const std::size_t dot = info.file_name.rfind('.');
         info.name = dot == std::string::npos ? info.file_name : info.file_name.substr(0, dot);
         info.format = "pinyin_text";
@@ -386,19 +449,32 @@ bool word_list_answer(State& state, const std::string& payload, std::string* res
                 guessed.emplace_back(line.substr(1), "a li");
             }
         }
-        if (info.read == 0) {
+        if (info.read == 0 && info.groups == 0) {
             fail(cxxime::kWordListErrorNoWords);
             result.list = info;
             break;
         }
         for (const cxxime::WordListInfo& kept : state.lists) {
-            if (kept.file_name == info.file_name) {
+            if (kept.file_name == info.file_name && kept.id != request.id) {
                 fail(cxxime::kWordListErrorDuplicate);
                 result.existing_name = kept.name;
             }
         }
         if (!result.succeeded) break;
-        if (request.operation == cxxime::WordListOperation::kImport) {
+        result.fingerprint = "f" + std::to_string(contents.size());
+        if (!request.fingerprint.empty() && request.fingerprint != result.fingerprint) {
+            fail(ESTALE);
+            break;
+        }
+        if (request.operation == cxxime::WordListOperation::kImport && index < state.lists.size()) {
+            info.id = request.id;
+            info.imported_at = "2026-12-08 08:00";
+            info.enabled = state.lists[index].enabled;
+            state.lists[index] = info;
+            state.guessed[index] = guessed;
+            ++state.revision;
+        } else if (request.operation == cxxime::WordListOperation::kImport) {
+            ++state.revision;
             info.id = "list-" + std::to_string(++state.next_list);
             info.imported_at = "2026-12-07 14:30";
             state.lists.push_back(info);
@@ -407,6 +483,9 @@ bool word_list_answer(State& state, const std::string& payload, std::string* res
             state.lists.back().unused_pinyin = {};
             state.guessed.push_back(guessed);
         }
+#if ZHIYI_INTEROP_TOOLS
+        if (request.operation == cxxime::WordListOperation::kImport) state.followers[info.id] = table;
+#endif
         result.list = info;
         break;
     }
@@ -511,6 +590,11 @@ int serve(const std::string& socket_path, const std::string& initial) {
     }
     normalise(&state.config);
 
+#if ZHIYI_INTEROP_TOOLS
+    zhiyi::mac::ListTools tools([&state](const std::string& payload, std::string* response) {
+        return word_list_answer(state, payload, response);
+    });
+#endif
     cxxime::ControlServer server;
     const bool started = server.start(
         state.config.dump(),
@@ -542,8 +626,23 @@ int serve(const std::string& socket_path, const std::string& initial) {
             *config_json = state.config.dump();
             return true;
         },
-        [&state](cxxime::ControlMessageType request_type, const std::string& payload,
+        [&](cxxime::ControlMessageType request_type, const std::string& payload,
                  cxxime::ControlMessageType* response_type, std::string* response_payload) {
+            if (request_type == cxxime::ControlMessageType::kClearAppLanguages) {
+                std::lock_guard<std::mutex> lock(state.mutex);
+                ++state.clear_apps;
+                *response_type = cxxime::ControlMessageType::kMutationResult;
+                const cxxime::ControlMutationResult done = {1, 0};
+                response_payload->assign(reinterpret_cast<const char*>(&done), sizeof done);
+                return true;
+            }
+#if ZHIYI_INTEROP_TOOLS
+            if (request_type == cxxime::ControlMessageType::kListToolsRequest) {
+                *response_type = cxxime::ControlMessageType::kListToolsResult;
+                *response_payload = tools.handle(payload);
+                return true;
+            }
+#endif
             json request;
             try {
                 request = json::parse(payload);
@@ -630,7 +729,7 @@ int serve(const std::string& socket_path, const std::string& initial) {
             std::lock_guard<std::mutex> lock(state.mutex);
             std::cout << "counts lexicon=" << state.lexicon_requests << " clear_pinyin=" << state.clear_pinyin
                       << " clear_wubi=" << state.clear_wubi << " clear_profile=" << state.clear_profile
-                      << " patches=" << state.patches << std::endl;
+                      << " patches=" << state.patches << " clear_apps=" << state.clear_apps << std::endl;
         } else if (line.rfind("lexicon-fail ", 0) == 0) {
             std::lock_guard<std::mutex> lock(state.mutex);
             state.lexicon_fail = std::strtoul(line.c_str() + 13, nullptr, 10);

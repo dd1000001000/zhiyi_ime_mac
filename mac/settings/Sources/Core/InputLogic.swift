@@ -95,10 +95,9 @@ enum InputNames {
 
     static func badge(_ language: InputLanguage) -> String {
         switch language {
-        case .hans: return "input.badge_zh_hans"
+        case .hans, .mixed: return "input.badge_zh_hans"  // 混输 is not in the round: never shown
         case .english: return "input.badge_en"
         case .hant: return "input.badge_zh_hant"
-        case .mixed: return "playground.uni.mixed"
         }
     }
 
@@ -170,16 +169,19 @@ enum InputPlaces {
         /// The switch card and the list.
         case page
         case pinyin, shuangpin, zhuyin, jyutping, table, words
+        /// Simplified Wubi 86's own (sentence input).
+        case wubi
         /// Simplified's own panel (its punctuation), Traditional's, English's.
         case hansPanel, hantPanel, englishPanel
     }
 
     static let places: [String: Place] = [
-        "switch-lang": .page, "switch-method": .page, "languages": .page,
+        "language-memory": .page, "switch-lang": .page, "switch-method": .page, "languages": .page,
         "shuangpin-scheme": .shuangpin,
         "fuzzy-enable": .pinyin, "fuzzy-region": .pinyin, "fuzzy-initials": .pinyin, "fuzzy-finals": .pinyin,
         "aux-code": .pinyin, "aux-scheme": .pinyin, "aux-key": .pinyin, "aux-match": .pinyin, "aux-show": .pinyin,
-        "aux-user": .pinyin, "aux-direct": .shuangpin, "aux-direct-sentence": .shuangpin, "aux-gather": .shuangpin,
+        "aux-user": .pinyin, "aux-direct": .shuangpin, "aux-direct-first": .shuangpin,
+        "aux-direct-sentence": .shuangpin, "aux-gather": .shuangpin,
         "tab-key": .pinyin, "shift-letter": .pinyin, "english-candidates": .pinyin, "english-mixed": .pinyin,
         "mixed-space": .pinyin,
         "english-correction": .words, "auto-space": .words,
@@ -187,6 +189,7 @@ enum InputPlaces {
         "hant-variant": .hantPanel, "punctuation-preset": .hantPanel,
         "table-import": .page,
         "table-name": .table, "table-source": .table, "table-max-len": .table, "wubi-auto-commit": .table,
+        "wubi-sentence": .wubi,
         "wubi-overflow": .table, "table-before-empty": .table, "wubi-empty": .table, "table-select-keys": .table,
         "table-short-first": .table, "table-words": .table, "wubi-code-hint": .table, "table-pinyin": .table,
         "table-pinyin-key": .table, "table-make": .table,
@@ -231,7 +234,7 @@ enum InputPlaces {
             case .shuangpin?: return place == .pinyin || place == .shuangpin
             case .zhuyin?: return place == .zhuyin
             case .jyutping?: return place == .jyutping
-            case .table?: return place == .table
+            case .table?: return place == .table || (place == .wubi && panel.language == .hans && panel.method == "wubi")
             case .words?: return place == .words
             default: return false
             }
@@ -243,7 +246,7 @@ enum InputPlaces {
         case .shuangpin: return .some(InputPanel(language: .hans, method: "shuangpin"))
         case .zhuyin: return .some(InputPanel(language: .hant, method: "zhuyin"))
         case .jyutping: return .some(InputPanel(language: .hant, method: "jyutping"))
-        case .table: return .some(InputPanel(language: .hans, method: "wubi"))
+        case .table, .wubi: return .some(InputPanel(language: .hans, method: "wubi"))
         case .words: return .some(InputPanel(language: .english, method: "words"))
         case .hansPanel: return .some(InputPanel(language: .hans, method: nil))
         case .hantPanel: return .some(InputPanel(language: .hant, method: nil))
@@ -272,8 +275,45 @@ final class InputController: ObservableObject {
     /// data/zhuyin_layouts.json as read (nil: none, or not read yet), for the Zhuyin panel's keyboard.
     @Published private(set) var zhuyinLayouts: JSONValue?
 
-    /// 混输 can be typed: the advanced model and its files are there (AdvancedController tells it).
-    @Published var mixedReady = false
+    /// The downloaded model can do 混输 (AdvancedController tells it when it has read the files).
+    @Published var hasMixedModel = false
+    /// 混输 can be typed (uni::mixed_ready): 高级模型 is on, and a plugin or the downloaded model serves
+    /// it. Of the settings as they are now, which may load or change after the files are read.
+    var mixedReady: Bool {
+        guard model.value(AdvancedKeys.enable).boolValue == true else { return false }
+        return hasMixedModel || AdvancedFunction.mixed.role.flatMap { ModelRules.plugin($0, in: model.document) }.map { !isGone($0) } == true
+    }
+    /// The plugin is not on this Mac (AdvancedController.follow): then the downloaded model serves.
+    var isGone: @MainActor (String) -> Bool = { _ in false }
+    /// 混输 is on and can be typed (view.input.mixedOn).
+    var mixedOn: Bool { mixedReady && mixedTicked }
+    /// Its switch, whether or not a model serves it: its key has a row then.
+    var mixedTicked: Bool { InputRules.mixedTicked(state.methods) }
+    /// Why 混输's key does nothing (input.js mixedRow), a text key; nil: it works.
+    var mixedIssue: String? {
+        SwitchKeys(document: model.document).mixedIssue ?? (mixedOn ? nil : "input.mixed_unavailable")
+    }
+    /// Each application has its own input state (Windows 1.9.6): the window then knows the default, not
+    /// what is in use.
+    var perApplication: Bool { value(InputRules.memoryScope) == .string("app") }
+
+    /// "Clear app input records" asks first; what the last clearing said (a text key).
+    @Published var confirmingClear = false
+    @Published private(set) var clearing = false
+    @Published private(set) var clearResult: (key: String, failed: Bool)?
+
+    func clearApplications() async {
+        guard !clearing else { return }
+        clearing = true
+        clearResult = nil
+        do {
+            try await model.backend.perform(.clearAppLanguages)
+            clearResult = ("input.memory_cleared", false)
+        } catch {
+            clearResult = ("input.memory_clear_failed", true)
+        }
+        clearing = false
+    }
 
     private let readAvailability: @Sendable () -> InputDataAvailability
     private let zhuyinLayoutsFile: URL?
@@ -509,6 +549,10 @@ final class InputController: ObservableObject {
         }
         guard show(panel) else { return false }
         pendingAnchor = anchor
+        // Hidden while the switch that includes it is on: that one is shown.
+        if anchor == "aux-direct-sentence", value("methods.\(panel.language.rawValue).shuangpin.aux_direct_first") == .bool(true) {
+            pendingAnchor = "aux-direct-first"
+        }
         return true
     }
 

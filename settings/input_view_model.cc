@@ -5,7 +5,10 @@
 #include <algorithm>
 #include <cstdint>
 #include <optional>
+#include <string_view>
 #include <utility>
+
+#include <cxxime/mixed_shortcut.h>
 
 #include "../engine/src/zhuyin_layout.h"
 #include "aux_code_data.h"
@@ -77,16 +80,17 @@ const std::vector<Field>& fields_of(MethodKind kind) {
         fields.insert(fields.end(), pinyin_fields().begin(), pinyin_fields().end());
         // Issue #93: direct aux codes and the gather key (never the lead key: set_method_path).
         fields.push_back({"aux_direct", FieldKind::kBool, {}});
+        fields.push_back({"aux_direct_first", FieldKind::kBool, {}});     // issue #116: before the usual first
         fields.push_back({"aux_direct_sentence", FieldKind::kBool, {}});  // issue #96: inside a sentence too
         fields.push_back({"aux_gather_key", FieldKind::kEnum, {std::begin(aux_data::kGatherKeyValues),
                                                                      std::end(aux_data::kGatherKeyValues)}});
         return fields;
     }();
-    // A shape-code table's 13 options (issue #76, docs/settings-guide.md "码表"; mix_pinyin comes
-    // with its package).
+    // Shared table settings, plus sentence_input only in Simplified Wubi 86 (see paths).
     static const std::vector<Field> table = {
         {"name", FieldKind::kName, {}},
         {"max_code_len", FieldKind::kCodeLength, {}},
+        {"sentence_input", FieldKind::kBool, {}},
         {"auto_commit_unique", FieldKind::kBool, {}},
         {"commit_on_overflow", FieldKind::kBool, {}},
         {"commit_before_empty_code", FieldKind::kBool, {}},
@@ -220,6 +224,7 @@ nlohmann::json method_values(const InputMethodsConfig& m, Language language, con
                 {"aux_code_show", p.aux_code_show},
                 {"aux_direct", p.aux_direct},
                 {"aux_direct_sentence", p.aux_direct_sentence},
+                {"aux_direct_first", p.aux_direct_first},
                 {"aux_gather_key", p.aux_gather_key},
                 {"mixed_in_chinese", p.mixed_in_chinese},
                 {"mixed_in_sentence", p.mixed_in_sentence},
@@ -234,6 +239,7 @@ nlohmann::json method_values(const InputMethodsConfig& m, Language language, con
         if (const ShapeTable* shape = imported_table(m, language, method)) name = shape->name;
         return {{"name", name},
                 {"max_code_len", t.max_code_len},
+                {"sentence_input", t.sentence_input},
                 {"auto_commit_unique", t.auto_commit_unique},
                 {"commit_on_overflow", t.commit_on_overflow},
                 {"commit_before_empty_code", t.commit_before_empty_code},
@@ -278,6 +284,7 @@ void set_method_field(InputMethodsConfig& m, Language language, const std::strin
             if (field == "aux_code_show") p->aux_code_show = on;
             if (field == "aux_direct") p->aux_direct = on;
             if (field == "aux_direct_sentence") p->aux_direct_sentence = on;
+            if (field == "aux_direct_first") p->aux_direct_first = on;
             if (field == "mixed_in_chinese") p->mixed_in_chinese = on;
             if (field == "mixed_in_sentence") p->mixed_in_sentence = on;
             if (field == "mixed_space") p->mixed_space = on;
@@ -337,6 +344,7 @@ void set_method_field(InputMethodsConfig& m, Language language, const std::strin
         if (field == "max_code_len") t.max_code_len = value.get<int>();
         if (value.is_boolean()) {
             const bool on = value.get<bool>();
+            if (field == "sentence_input") t.sentence_input = on;
             if (field == "auto_commit_unique") t.auto_commit_unique = on;
             if (field == "commit_on_overflow") t.commit_on_overflow = on;
             if (field == "commit_before_empty_code") t.commit_before_empty_code = on;
@@ -588,7 +596,7 @@ std::vector<std::string> paths(bool hant_ready) {
 }
 
 std::vector<std::string> paths(const Config& config, bool hant_ready) {
-    std::vector<std::string> out = {"languages.order", "languages.cycle"};
+    std::vector<std::string> out = {"languages.order", "languages.cycle", "languages.memory_scope"};
     for (Language language : shown_languages(hant_ready)) {
         out.push_back("languages." + id(language) + ".order");
         out.push_back("languages." + id(language) + ".methods");
@@ -602,6 +610,8 @@ std::vector<std::string> paths(const Config& config, bool hant_ready) {
     for (Language language : shown_languages(hant_ready)) {
         for (const std::string& method : methods_of(config, language)) {
             for (const Field& field : fields_of(method_kind(language, method))) {
+                if (std::string_view(field.name) == "sentence_input" &&
+                    (language != Language::kHans || method != "wubi")) continue;
                 out.push_back("methods." + id(language) + "." + method + "." + field.name);
             }
         }
@@ -638,6 +648,7 @@ nlohmann::json value(const Config& config, const std::string& path, bool hant_re
     }
     if (path == "engine.input_style") return current_method(config, Language::kHans);
     if (path == "english.word_mode") return config.english.word_mode;
+    if (path == "languages.memory_scope") return m.memory_scope;
     if (path == "languages.zh_hant.input_style") return m.hant_input_style;
     if (path == "languages.zh_hant.variant") return m.hant_variant;
     std::string method, field;
@@ -662,6 +673,10 @@ bool enabled(const Config& config, const std::string& path) {
         // Built-in tables keep their name; Wubi 86's length and order are its own (shown only).
         if (field == "name") return imported_table(config.input_methods, language, method) != nullptr;
         if (field == "max_code_len" || field == "short_code_first") return method != "wubi";
+        if (field == "auto_commit_unique" || field == "commit_on_overflow" ||
+            field == "commit_before_empty_code" || field == "empty_code") {
+            return !values.value("sentence_input", false);
+        }
         if (field == "pinyin_lookup_key") return values.value("pinyin_lookup", false);
         return true;
     }
@@ -670,7 +685,7 @@ bool enabled(const Config& config, const std::string& path) {
         return field != "initials_only" || values.value("tone", std::string()) == "optional";
     }
     if (field == "lazy_pairs") return values.value("lazy", false);
-    if (field == "aux_gather_key" || field == "aux_direct_sentence") {
+    if (field == "aux_gather_key" || field == "aux_direct_sentence" || field == "aux_direct_first") {
         return values.value("aux_code", false) && values.value("aux_direct", false);
     }
     if (field == "aux_direct") return values.value("aux_code", false);
@@ -693,6 +708,10 @@ general::SetError set(Config& config, const std::string& path, const nlohmann::j
     } else if (path == "english.word_mode") {
         if (!value.is_boolean()) return general::SetError::kWrongType;
         error = set_current(changed, Language::kEnglish, value.get<bool>() ? "words" : "letters");
+    } else if (path == "languages.memory_scope") {
+        if (!value.is_string()) return general::SetError::kWrongType;
+        if (value != "global" && value != "app") return general::SetError::kBadValue;
+        changed.input_methods.memory_scope = value.get<std::string>();
     } else if (path == "languages.zh_hant.variant") {
         // Traditional's punctuation is its own table since #62 (punctuation.zh_hant.*, web_api_basic.cc).
         if (!value.is_string()) return general::SetError::kWrongType;
@@ -722,16 +741,13 @@ general::SetError set(Config& config, const std::string& path, const nlohmann::j
     return general::SetError::kNone;
 }
 
-bool mixed_ticked(const Config& config) {
-    const std::vector<Language>& cycle = config.input_methods.language_cycle;
-    return std::find(cycle.begin(), cycle.end(), Language::kMixed) != cycle.end();
-}
+bool mixed_ticked(const Config& config) { return mixed_wanted(config); }
 
 void tick_mixed(Config& config, bool on) {
     if (mixed_ticked(config) == on) return;
     InputMethodsConfig& m = config.input_methods;
     if (on) {
-        m.language_cycle.push_back(Language::kMixed);  // always the last (normalize_languages)
+        m.language_cycle.push_back(Language::kMixed);  // legacy on-disk flag, outside the switch key's cycle
     } else {
         m.language_cycle.erase(std::remove(m.language_cycle.begin(), m.language_cycle.end(), Language::kMixed),
                                m.language_cycle.end());
@@ -763,6 +779,7 @@ bool copy_from(Config& config, Language language, const std::string& method, Lan
         to = table_options(m, from_language, from_method);
         to.name = kept.name;
         to.max_code_len = kept.max_code_len;
+        to.sentence_input = kept.sentence_input;
         if (method == "wubi") to.short_code_first = kept.short_code_first;
         m.in_user_file = true;
         flat_from_input_methods(config);
@@ -778,6 +795,7 @@ bool copy_from(Config& config, Language language, const std::string& method, Lan
         to->shuangpin_scheme = kept.shuangpin_scheme;
         to->aux_direct = kept.aux_direct;
         to->aux_direct_sentence = kept.aux_direct_sentence;
+        to->aux_direct_first = kept.aux_direct_first;
         to->aux_gather_key = kept.aux_gather_key;
         normalize_aux_gather_key(to->aux_code_key, to->aux_gather_key);
     }
@@ -803,6 +821,7 @@ bool reset(Config& config, Language language, const std::string& method, const C
         // Wubi 86 (either language): data\default.json's; an imported table: reset_table.
         if (!table_id_of(method).empty()) return false;
         table_options_for_edit(m, language, method) = table_options(fresh, Language::kHans, "wubi");
+        if (language != Language::kHans) m.hant_tables["wubi"].sentence_input = false;
         break;
     case MethodKind::kWords:
         m.en_words = fresh.en_words;
@@ -828,6 +847,7 @@ bool reset_table(Config& config, Language language, const std::string& method, c
     }
     TableOptions options = from_file;
     options.name.clear();  // the name stays the "shape_tables" entry's
+    options.sentence_input = false;
     normalize_table_options(options);
     table_options_for_edit(config.input_methods, language, method) = options;
     config.input_methods.in_user_file = true;
@@ -891,16 +911,28 @@ nlohmann::json now_json(const Config& saved, const nlohmann::json& state, bool h
     const std::vector<Language> cycle = usable_cycle(saved, hant_ready);
     Language language = cycle.front();
     std::optional<Language> stored;
-    if (state.is_object() && state.contains("language") && state["language"].is_string()) {
+    if (saved.input_methods.memory_scope == "app") {
+        stored = cycle.front();  // a new app starts on the first ordinary language
+    } else if (state.is_object() && state.contains("language") && state["language"].is_string()) {
         stored = parse_language_id(state["language"].get<std::string>());
     } else if (state.is_object() && state.contains("chinese_mode") && state["chinese_mode"].is_boolean()) {
         stored = state["chinese_mode"].get<bool>() ? Language::kHans : Language::kEnglish;
+    }
+    // A settings preview supplies the readiness of its draft, which may differ from the saved switch.
+    const bool mixed = stored == Language::kMixed && active_mixed_shortcut(saved, mixed_ready).enabled();
+    if (stored == Language::kMixed && state.contains("mixed_return")) {
+        // Mirror the server's return target if the key, model or language is no longer usable.
+        const auto& back = state.at("mixed_return");
+        if (back.is_object() && back.contains("language") && back.at("language").is_string() &&
+            back.contains("full_shape") && back.at("full_shape").is_boolean() &&
+            back.contains("chinese_punct") && back.at("chinese_punct").is_boolean()) {
+            stored = parse_language_id(back.at("language").get<std::string>());
+        }
     }
     if (stored && std::find(cycle.begin(), cycle.end(), *stored) != cycle.end()) language = *stored;
     std::string method = current_method(saved, language);
     const LanguageList& list = list_of(saved.input_methods, language);
     if (!contains(list.methods, method)) method = list.methods.front();  // as zhiyi-server types
-    const bool mixed = stored == Language::kMixed && mixed_ready && mixed_ticked(saved);
     return {{"language", id(language)}, {"method", method}, {"mixed", mixed}};
 }
 

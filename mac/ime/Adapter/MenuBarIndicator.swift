@@ -279,12 +279,6 @@ final class MenuBarIndicator {
         }
     }
 
-    /// The same for the word by the caret, which has no line beneath: "混·英", "混·繁".
-    static func stateText(_ status: ImeStatus) -> String {
-        let title = languageTitle(status)
-        return status.mixedTyping && title != "混" ? "混·" + title : title
-    }
-
     /// Without an engine there are no states to switch: the way to the settings and out. The titles
     /// are ime_menu.h's; the Settings line is added by the menu (App/Menu.swift).
     private func entriesWithoutEngine() -> [InputMethodMenuEntry] {
@@ -321,5 +315,6 @@ final class NoCandidateWindow: CandidateWindow {
 @MainActor
 final class NoStatusIndicator: StatusIndicator {
     func show(_ text: String, caretRect: CGRect, clientWindowLevel: Int) {}
+    func showLanguage(_ language: Language, caretRect: CGRect, clientWindowLevel: Int, duration: TimeInterval) {}
     func hide() {}
 }

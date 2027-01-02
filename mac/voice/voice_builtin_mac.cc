@@ -2,8 +2,9 @@
 //
 // The input method's parts of VoiceService (server/src/voice_service.h), what
 // server/src/voice_builtin.cc is to the Windows server: the bar (VoiceOverlay), the microphone with
-// Silero VAD (VoiceRecorder) and the built-in recognizer (SenseVoice or Qwen3-ASR). Over the
-// recognizer proxy (zy_voice_remote.h) the recognizers run in a child process.
+// Silero VAD (VoiceRecorder), the built-in recognizer (SenseVoice or Qwen3-ASR) and "only my own
+// voice" (OwnVoiceGate). Over the recognizer proxy (zy_voice_remote.h) the recognizers run in a
+// child process; the speaker model runs in this one, as the speech detector does.
 
 #include <chrono>
 #include <memory>
@@ -12,11 +13,12 @@
 #include <vector>
 
 #include <cxxime/logging.h>
+#include <cxxime/own_voice.h>
 #include <cxxime/qwen_asr.h>
 #include <cxxime/voice_files.h>
 #include <cxxime/voice_recognizer.h>
 
-#include "voice_overlay.h"
+#include "voice_overlay_mac.h"
 #include "voice_recorder.h"
 #include "voice_service.h"
 #ifdef ZHIYI_VOICE_REMOTE
@@ -56,6 +58,14 @@ public:
     std::vector<float> stop(bool* heard) override { return recorder_.stop(heard); }
     std::vector<float> snapshot() override { return recorder_.snapshot(); }
     bool recording() const override { return recorder_.recording(); }
+    bool heard(const std::vector<float>& samples) override {
+        constexpr std::size_t kWindow = cxxime::voice::kVadWindow;
+        detector_.reset();
+        for (std::size_t at = 0; at + kWindow <= samples.size() && !detector_.heard(); at += kWindow) {
+            detector_.accept(samples.data() + at);
+        }
+        return detector_.heard();
+    }
     void halt() override { recorder_.halt(); }
     bool stalled() const override { return recorder_.stalled(); }
     bool has_samples() override { return recorder_.has_samples(); }
@@ -113,7 +123,8 @@ public:
             cxxime::voice::parse_language(session.language.empty() ? "auto" : session.language);
         // Qwen after text while speaking: what those steps computed is reused.
         const bool loaded = ensure_recognizer(*session.config, &error);
-        const bool streamed = loaded && qwen_ && streamed_generation_ == session.generation;
+        const bool streamed = loaded && qwen_ && !session.gated && streamed_generation_ == session.generation;
+        const auto recognizing = Clock::now();  // issue #78: the model's time, not its loading
         VoiceOutcome outcome;
         if (!loaded ||
             !(qwen_ ? (streamed ? qwen_->finish(samples.data(), samples.size(), &text, &error)
@@ -129,6 +140,8 @@ public:
                    static_cast<long long>(
                        std::chrono::duration_cast<std::chrono::milliseconds>(last_used_ - start).count()));
         outcome.text = std::move(text);
+        outcome.model_ms = static_cast<std::uint32_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(last_used_ - recognizing).count());
         done(std::move(outcome));
     }
 
@@ -203,8 +216,69 @@ private:
     std::uint64_t streamed_generation_ = 0;
 };
 
+// "Only my own voice" with the downloaded speaker model.
+class OwnVoice : public VoiceGate {
+public:
+    bool prepare(const cxxime::Config& config) override {
+        cxxime::voice::InstalledOwnVoice installed;
+        if (!config.voice_own_voice || !cxxime::voice::find_own_voice_model(&installed) ||
+            !cxxime::voice::read_own_voice_sample(&sample_)) {
+            return false;
+        }
+        model_ = installed.model;
+        options_.threshold = static_cast<float>(config.voice_own_voice_threshold);
+        options_.margin_ms = config.voice_own_voice_margin_ms;
+        options_.fade_ms = config.voice_own_voice_fade_ms;
+        options_.lead_ms = config.voice_own_voice_lead_ms;
+        return true;
+    }
+
+    void load() override {
+        last_used_ = Clock::now();
+        if (gate_.loaded() && loaded_model_ == model_) return;
+        std::string error;
+        if (!gate_.load(model_, cxxime::voice::cpu_threads(), &error)) {
+            CXXIME_LOG(L"voice: speaker model failed to load: %S", error.c_str());
+            return;
+        }
+        loaded_model_ = model_;
+    }
+
+    cxxime::voice::GateResult run(const std::vector<float>& samples, const std::function<bool()>& cancelled,
+                                  std::vector<float>* gated) override {
+        std::string error;
+        const auto start = Clock::now();
+        const auto result = gate_.run(sample_, samples, options_, cancelled, gated, &error);
+        last_used_ = Clock::now();
+        if (result == cxxime::voice::GateResult::kFailed) {
+            CXXIME_LOG(L"voice: only the user's voice failed, the whole recording is recognized: %S", error.c_str());
+        } else {
+            CXXIME_LOG(L"voice: only the user's voice of %.1f s in %lld ms", samples.size() / 16000.0,
+                       static_cast<long long>(
+                           std::chrono::duration_cast<std::chrono::milliseconds>(last_used_ - start).count()));
+        }
+        return result;
+    }
+
+    void cancel() override { gate_.interrupt(); }
+
+    void idle(Clock::time_point now) override {
+        std::vector<float>().swap(sample_);  // read again for the next recording
+        if (!gate_.loaded() || now - last_used_ <= kModelIdle) return;
+        gate_.unload();
+        CXXIME_LOG(L"%s", L"voice: speaker model unloaded (unused)");
+    }
+
+private:
+    cxxime::voice::OwnVoiceGate gate_;
+    cxxime::voice::GateOptions options_;
+    std::vector<float> sample_;
+    std::wstring model_, loaded_model_;
+    Clock::time_point last_used_{};
+};
+
 }  // namespace
 
 VoiceService::VoiceService()
     : VoiceService(std::make_unique<VoiceOverlay>(), std::make_unique<RecorderInput>(),
-                   std::make_unique<BuiltinBackend>()) {}
+                   std::make_unique<BuiltinBackend>(), std::make_unique<OwnVoice>()) {}

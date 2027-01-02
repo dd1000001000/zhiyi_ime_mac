@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
 // Brings the window up to date with the store, on the main thread: apply_state(), the animation
-// timer and the message timer of server/src/voice_overlay.cc.
+// timer and the message timer of server/src/voice_overlay.cc (Windows 1.9.4).
 
 import AppKit
 import Foundation
@@ -84,9 +84,11 @@ final class VoiceOverlayController {
         var content = VoiceOverlayContent()
         content.mode = state.mode
         content.message = state.message
+        content.trouble = state.mode == .message ? voiceOverlaySingleLine(state.trouble) : ""
         content.levels = shownLevels
         let showsText = state.mode == .listening || (state.mode == .recognizing && state.keepsText)
         content.partial = showsText ? voiceOverlaySingleLine(state.partial) : ""
+        content.timeLeft = state.mode == .listening ? state.timeLeft : nil
         content.wait = state.mode == .recognizing ? state.wait : nil
         content.phase = phase
         content.theme = state.config.theme

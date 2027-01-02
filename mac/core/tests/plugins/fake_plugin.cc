@@ -12,8 +12,14 @@
 //                  sleeping, and writes their pids into the report
 //   FAKE_LEAVE   at "shutdown", waits this many milliseconds and then saves a file in its data
 //                folder, which it makes again when it is gone
+//   FAKE_START_MS  answers initialize that many milliseconds late
+//   FAKE_DEAF    does not answer a request that was cancelled
+//   FAKE_CONVERT  a JSON object: the input of "convert" without its spaces -> the text to answer
 //   FAKE_CONNECT   connects to this Unix socket and writes into the report whether the other end
 //                  closed the connection ("closed"), kept it ("open") or was not there ("none")
+// What it is asked may say how to answer (the input, text or context of next, rank, convert, correct and
+// remember): "!error:<code>", "!hang" (until it is cancelled), "!wait:<ms>:" (late), "!raw:<result as JSON>",
+// "!long:<count>" (a text of that many characters).
 
 #include <CoreGraphics/CoreGraphics.h>
 #include <dlfcn.h>
@@ -117,6 +123,17 @@ void report() {
     std::rename((path + ".part").c_str(), path.c_str());
 }
 
+// The words of a request that may hold an instruction.
+std::string instruction(const std::string& method, const Json& params) {
+    const char* member = method == "convert" ? "input" : method == "correct" || method == "remember" ? "text"
+                         : method == "next" || method == "rank" ? "context" : "";
+    const std::string text = params.is_object() ? params.value(member, std::string()) : std::string();
+    const std::size_t at = text.find('!');
+    return at == std::string::npos ? std::string() : text.substr(at);
+}
+
+bool begins(const std::string& text, const char* with) { return text.rfind(with, 0) == 0; }
+
 }  // namespace
 
 int main() {
@@ -149,6 +166,10 @@ int main() {
             }
             continue;
         }
+        if (method == "cancel" && env("FAKE_DEAF").empty()) {
+            send({{"jsonrpc", "2.0"}, {"id", params.value("id", 0)}, {"error", {{"code", -32800}, {"message", "cancelled"}}}});
+            continue;
+        }
         if (method == "initialize") data = params.value("data_dir", std::string());
         if (method == "shutdown") {
             if (!env("FAKE_LEAVE").empty() && !data.empty()) {
@@ -172,6 +193,9 @@ int main() {
         };
         if (method == "initialize") {
             if (mode == "hang_start") continue;
+            if (!env("FAKE_START_MS").empty()) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(std::atoi(env("FAKE_START_MS").c_str())));
+            }
             send({{"jsonrpc", "2.0"}, {"id", id}, {"result", {{"protocol", 0}}}});
             if (mode == "long_line") {
                 const std::string endless(2 * 1024 * 1024, 'a');
@@ -182,6 +206,23 @@ int main() {
         }
         if (mode == "hang") continue;
         if (mode == "crash") return 3;
+        const std::string told = instruction(method, params);
+        if (begins(told, "!hang")) continue;
+        if (begins(told, "!error:")) {
+            send({{"jsonrpc", "2.0"}, {"id", id}, {"error", {{"code", std::atoi(told.c_str() + 7)}, {"message", "asked for"}}}});
+            continue;
+        }
+        if (begins(told, "!raw:")) {
+            send({{"jsonrpc", "2.0"}, {"id", id}, {"result", Json::parse(told.substr(5), nullptr, false)}});
+            continue;
+        }
+        if (begins(told, "!long:")) {
+            std::string text;
+            for (int left = std::atoi(told.c_str() + 6); left > 0; --left) text += "字";
+            send({{"jsonrpc", "2.0"}, {"id", id}, {"result", {{"text", text}}}});
+            continue;
+        }
+        if (begins(told, "!wait:")) std::this_thread::sleep_for(std::chrono::milliseconds(std::atoi(told.c_str() + 6)));
         if (method == "next") {
             answer({{"words", Json::array({{{"text", "好的"}, {"p", 0.9}}, {{"text", "不错"}}})}});
         } else if (method == "rank" || method == "compose") {
@@ -193,6 +234,16 @@ int main() {
                 result["sentences"] = Json::array({{{"text", "插件写的句子"}, {"score", 1.0}}});
             }
             answer(result);
+        } else if (method == "convert") {
+            const std::string input = params.value("input", std::string());
+            std::string keys;
+            for (const char c : input) if (c != ' ') keys += c;
+            const Json lines = Json::parse(env("FAKE_CONVERT"), nullptr, false);
+            answer({{"text", lines.is_object() && lines.contains(keys) ? lines[keys].get<std::string>() : "<" + input + ">"}});
+        } else if (method == "correct") {
+            answer({{"text", "<" + params.value("text", std::string()) + ">"}});
+        } else if (method == "remember") {
+            answer({{"edits", Json::array({{{"op", "add"}, {"text", params.value("text", std::string())}}})}});
         } else if (method == "translate") {
             Json translations = Json::array();
             for (const Json& item : params.value("items", Json::array())) {

@@ -6,6 +6,7 @@
 #include <utility>
 #include <vector>
 
+#include <zhiyi/sha256.h>
 #include <zhiyi/unicode.h>
 #include <zhiyi/vk_codes.h>
 
@@ -68,7 +69,7 @@ bool is_offset(const std::string& text, std::size_t bytes) {
 // The presentation of a composing or predicting answer: ipc_response_builder.cc's checks
 // (fill_process_response_fields), then engine_response.cpp's decode_engine_presentation.
 bool decode_presentation(const ProcessKeyResult& result, DecodedPresentation* out) {
-    const std::string& preedit = result.preedit;
+    std::string preedit = result.preedit;
     std::size_t focused_start = result.focused_preedit_start_bytes;
     std::size_t focused_end = result.focused_preedit_end_bytes;
     if (focused_start == 0 && focused_end == 0) {
@@ -87,12 +88,14 @@ bool decode_presentation(const ProcessKeyResult& result, DecodedPresentation* ou
         cxxime::preedit_presentation_flag(cxxime::PreeditPresentationFlag::NoHighlight);
     constexpr std::uint32_t kCompositionOnlyFlag =
         cxxime::preedit_presentation_flag(cxxime::PreeditPresentationFlag::CompositionOnly);
+    constexpr std::uint32_t kSentenceFlag =
+        cxxime::preedit_presentation_flag(cxxime::PreeditPresentationFlag::Sentence);
     if (result.converted_prefix_bytes > result.preedit_cursor || focused_start > focused_end ||
         focused_start < result.converted_prefix_bytes || focused_end > preedit.size() ||
         !valid_text(preedit) || preedit.size() >= text_field_size(result) ||
         (result.preedit_presentation_flags &
          ~(kSyllableBoundaryFlag | kLetterLabelsFlag | kAuxSuffixFlag | kAuxErrorFlag |
-           kNoHighlightFlag | kCompositionOnlyFlag)) != 0) {
+           kNoHighlightFlag | kCompositionOnlyFlag | kSentenceFlag)) != 0) {
         return false;
     }
     // The aux suffix, as engine_response.cpp checks it: flag and length together (AuxError only
@@ -110,6 +113,7 @@ bool decode_presentation(const ProcessKeyResult& result, DecodedPresentation* ou
         (result.preedit_presentation_flags & kSyllableBoundaryFlag) != 0;
     out->letter_labels = (result.preedit_presentation_flags & kLetterLabelsFlag) != 0;
     out->composition_only = (result.preedit_presentation_flags & kCompositionOnlyFlag) != 0;
+    out->sentence = (result.preedit_presentation_flags & kSentenceFlag) != 0;
 
     // The logical preedit: the display one without the boundary apostrophes after the converted
     // prefix (they are the engine's marks, not typed). `logical_offsets` maps a byte of the display
@@ -122,6 +126,10 @@ bool decode_presentation(const ProcessKeyResult& result, DecodedPresentation* ou
         if (!out->has_syllable_boundaries || index < result.converted_prefix_bytes ||
             index >= preedit.size() - aux_suffix_bytes || preedit[index] != '\'') {
             logical.push_back(preedit[index]);
+        } else if (result.ime_status.input_mode == cxxime::InputMode::WUBI) {
+            // #152: the marker is shared with pinyin. Between groups of Wubi a space is shown; it is no
+            // key and does not get into the logical text, and the byte offsets stay.
+            preedit[index] = ' ';
         }
     }
     logical_offsets[preedit.size()] = logical.size();
@@ -156,24 +164,21 @@ bool decode_presentation(const ProcessKeyResult& result, DecodedPresentation* ou
     out->display_focused_start_bytes = focused_start;
     out->display_focused_end_bytes = focused_end;
     // Issue #64: the faded keys, in the active text before the aux suffix; only a look, so a range
-    // that is not is dropped and the answer stays (ipc_response_builder.cc, engine_response.cpp).
-    std::size_t corrected_start = result.corrected_preedit_start_bytes;
-    std::size_t corrected_end = result.corrected_preedit_end_bytes;
-    if (corrected_start < result.converted_prefix_bytes || corrected_start >= corrected_end ||
-        corrected_end > preedit.size() - aux_suffix_bytes || !is_offset(preedit, corrected_start) ||
-        !is_offset(preedit, corrected_end)) {
-        corrected_start = 0;
-        corrected_end = 0;
-    }
-    out->corrected_start_bytes = corrected_start;
-    out->corrected_end_bytes = corrected_end;
-    if (!prefix_units(preedit, corrected_start, &out->display_preedit.corrected_start) ||
-        !prefix_units(preedit, corrected_end, &out->display_preedit.corrected_end) ||
-        !prefix_units(logical, logical_offsets[corrected_start],
-                      &out->logical_preedit.corrected_start) ||
-        !prefix_units(logical, logical_offsets[corrected_end],
-                      &out->logical_preedit.corrected_end)) {
-        return false;
+    // that is not is dropped and the others stay (ipc_response_builder.cc).
+    const cxxime::KeyRanges corrected = cxxime::key_ranges_within(
+        result.corrected_keys, result.converted_prefix_bytes, preedit.size() - aux_suffix_bytes);
+    for (const cxxime::KeyRange& range : corrected) {
+        if (out->corrected_bytes.size() == 1 + cxxime::kMoreCorrectedKeys) break;  // as many as Windows draws
+        if (!is_offset(preedit, range.begin) || !is_offset(preedit, range.end)) continue;
+        cxxime::KeyRange display, typed;
+        if (!prefix_units(preedit, range.begin, &display.begin) || !prefix_units(preedit, range.end, &display.end) ||
+            !prefix_units(logical, logical_offsets[range.begin], &typed.begin) ||
+            !prefix_units(logical, logical_offsets[range.end], &typed.end)) {
+            return false;
+        }
+        out->corrected_bytes.push_back(range);
+        out->display_preedit.corrected.push_back(display);
+        out->logical_preedit.corrected.push_back(typed);
     }
 
     // The page, counted as the response of the server counts it, and read back as the text
@@ -291,6 +296,10 @@ bool is_key_handled_result(const ProcessKeyResult& r) {
            r.result == cxxime::ProcessResult::CYCLE_INPUT_STYLE;
 }
 
+std::uint64_t switch_flags(bool private_box) {
+    return private_box ? cxxime::kAppLanguagePrivate : 0;
+}
+
 StatusOutput status_output(const std::pair<cxxime::IPCStatus, cxxime::ImeStatus>& answer) {
     StatusOutput out;
     out.status = answer.first;
@@ -298,6 +307,24 @@ StatusOutput status_output(const std::pair<cxxime::IPCStatus, cxxime::ImeStatus>
         out.ime_status = answer.second;
         out.ascii_mode = !answer.second.chinese_mode();
     }
+    return out;
+}
+
+// SWITCH_INPUT_MODE and SET_INPUT_STYLE: with what was being typed, when it goes in (server_app.cc).
+StatusOutput method_output(SessionManager& sessions, uint32_t session_id,
+                           const std::pair<cxxime::IPCStatus, cxxime::ImeStatus>& answer,
+                           const ProcessKeyResult& committed) {
+    StatusOutput out = status_output(answer);
+    if (answer.first != cxxime::IPCStatus::OK || committed.commit_text.empty()) {
+        return out;
+    }
+    KeyDispatchOutput decoded = decode_process_key_result(committed);
+    if (decoded.commit_text.empty()) {
+        out.status = decoded.status;  // no valid text
+        return out;
+    }
+    decoded.ime_status = answer.second;
+    out.committed = with_expanded(sessions, session_id, std::move(decoded));
     return out;
 }
 
@@ -341,7 +368,7 @@ std::optional<cxxime::ExpandedCandidateView> decode_expanded_view(
 }
 
 std::optional<cxxime::MixedView> decode_mixed_view(const cxxime::MixedView& view) {
-    if (!view.open || !valid_text(view.text) || !valid_text(view.keys)) return std::nullopt;
+    if (!view.open || !valid_text(view.text) || !valid_text(view.keys) || !valid_text(view.trouble)) return std::nullopt;
     const auto in = [](const std::string& text, const cxxime::MixedView::Span& span) {
         return span.begin <= span.end && is_offset(text, span.begin) && is_offset(text, span.end);
     };
@@ -425,7 +452,7 @@ KeyDispatchOutput decode_process_key_result(const ProcessKeyResult& result, bool
         out.presentation = DecodedPresentation();
         return finish();
     }
-    out.preedit = result.preedit;
+    out.preedit = platform::utf16_to_utf8(out.presentation.display_preedit.text);  // with the spaces of Wubi
     out.preedit_cursor_bytes = result.preedit_cursor;
     out.converted_prefix_bytes = result.converted_prefix_bytes;
     return finish();
@@ -446,6 +473,19 @@ KeyDispatchOutput dispatch_process_key(SessionManager& sessions, const KeyDispat
         // Like every other answer, it carries the panel view, so an open panel stays drawn.
         return with_expanded(sessions, input.session_id, std::move(out));
     }
+    // The key of 混输 (issue #150). The system says which key down is a repeat, so the answer does not
+    // depend on a key up, which InputMethodKit does not give for such a key.
+    if (!input.event.is_key_up) {
+        const auto mixed = sessions.try_legacy_mixed_key(input.session_id, input.event, input.is_repeat,
+                                                         switch_flags(input.private_box) | cxxime::kLegacyShortcut);
+        if (mixed) {
+            KeyDispatchOutput out = decode_process_key_result(*mixed, mixed->key_handled, input.was_composing);
+            // Not switched: the key is the application's, whatever stays open (the text service's rule).
+            out.eaten = mixed->key_handled || !out.commit_text.empty();
+            if (voice) out.voice_state = voice->state(input.session_id);
+            return with_expanded(sessions, input.session_id, std::move(out));
+        }
+    }
     // The visible candidate count (the server's PROCESS_KEY, with the presenter of this process).
     cxxime::CandidateUiContext ui;
     ui.presenter = input.candidate_panel_visible ? cxxime::CandidateUiContext::Presenter::LOCAL
@@ -453,13 +493,18 @@ KeyDispatchOutput dispatch_process_key(SessionManager& sessions, const KeyDispat
     ui.local_visible_candidate_count = input.shell_visible_count;
     const std::uint32_t visible_candidate_count = cxxime::candidate_ui_visible_count(ui, 0);
 
-    // Issue #87: the arrow keys and Space work on next words only when the shell shows them (the
+    // Normal paging takes one candidate while the window is still being drawn. Next words must not
+    // take that for a page of one word (server_app.cc).
+    const bool estimated_visible_count = input.candidate_panel_visible && input.shell_visible_count == 0;
+    // Issue #87: the arrow keys, Tab and Space work on next words only when the shell shows them (the
     // server's page_shown = presenter != NONE).
     const ProcessKeyResult r = sessions.process_key(input.session_id, input.event,
                                                     visible_candidate_count, input.caret,
                                                     input.expand_supported,
                                                     input.candidate_panel_visible,
-                                                    input.typed_may_be_logged);
+                                                    input.typed_may_be_logged,
+                                                    estimated_visible_count,
+                                                    switch_flags(input.private_box));
 
     const bool key_handled = is_key_handled_result(r);
     // Voice (voice_service.h): the voice key starts or stops recording; Esc while recording drops
@@ -493,9 +538,25 @@ KeyDispatchOutput dispatch_process_key(SessionManager& sessions, const KeyDispat
     return with_expanded(sessions, input.session_id, std::move(out));
 }
 
-SessionStart start_session(SessionManager& sessions, uint64_t client_capabilities) {
+std::string application_key(const std::string& bundle_identifier) {
+    if (bundle_identifier.empty()) return {};
+    // Launch Services does not tell capitals apart in an identifier.
+    std::string name = bundle_identifier;
+    for (char& c : name) {
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    return platform::sha256_hex("bundle:" + name);
+}
+
+void bind_application(SessionManager& sessions, uint32_t session_id, const std::string& app_key) {
+    if (session_id && sessions.app_memory_enabled()) sessions.bind_application(session_id, app_key);
+}
+
+SessionStart start_session(SessionManager& sessions, uint64_t client_capabilities,
+                           const std::string& app_key) {
     SessionStart start;
-    start.session_id = sessions.create_session(client_capabilities);
+    start.session_id = sessions.create_session(
+        client_capabilities | cxxime::kClientCapabilityMixedShortcut, app_key);
     if (start.session_id == 0) {
         start.status = cxxime::IPCStatus::ERR_ENGINE_NOT_INITIALIZED;
         return start;
@@ -581,9 +642,9 @@ KeyDispatchOutput dispatch_set_chinese_mode(SessionManager& sessions, uint32_t s
 }
 
 KeyDispatchOutput dispatch_set_language(SessionManager& sessions, uint32_t session_id,
-                                        cxxime::LanguageCommand language) {
-    return with_expanded(sessions, session_id,
-                         decode_process_key_result(sessions.set_language(session_id, language)));
+                                        cxxime::LanguageCommand language, bool private_box) {
+    const ProcessKeyResult r = sessions.set_language(session_id, language, switch_flags(private_box));
+    return with_expanded(sessions, session_id, decode_process_key_result(r, r.key_handled, false));
 }
 
 cxxime::IPCStatus dispatch_set_text_after_caret(SessionManager& sessions, uint32_t session_id,
@@ -596,25 +657,29 @@ StatusOutput dispatch_get_status(SessionManager& sessions, uint32_t session_id) 
     return status_output(sessions.get_ime_status(session_id));
 }
 
-StatusOutput dispatch_toggle_chinese(SessionManager& sessions, uint32_t session_id) {
-    return status_output(sessions.toggle_chinese(session_id));
+StatusOutput dispatch_toggle_chinese(SessionManager& sessions, uint32_t session_id, bool private_box) {
+    return status_output(sessions.toggle_chinese(session_id, switch_flags(private_box)));
 }
 
-StatusOutput dispatch_toggle_shape(SessionManager& sessions, uint32_t session_id) {
-    return status_output(sessions.toggle_shape(session_id));
+StatusOutput dispatch_toggle_shape(SessionManager& sessions, uint32_t session_id, bool private_box) {
+    return status_output(sessions.toggle_shape(session_id, switch_flags(private_box)));
 }
 
-StatusOutput dispatch_toggle_punct(SessionManager& sessions, uint32_t session_id) {
-    return status_output(sessions.toggle_punct(session_id));
+StatusOutput dispatch_toggle_punct(SessionManager& sessions, uint32_t session_id, bool private_box) {
+    return status_output(sessions.toggle_punct(session_id, switch_flags(private_box)));
 }
 
 StatusOutput dispatch_switch_input_mode(SessionManager& sessions, uint32_t session_id,
-                                        cxxime::InputMode mode) {
-    return status_output(sessions.switch_input_mode(session_id, mode));
+                                        cxxime::InputMode mode, bool private_box) {
+    ProcessKeyResult committed;
+    const auto answer = sessions.switch_input_mode(session_id, mode, &committed,
+                                                   switch_flags(private_box));
+    return method_output(sessions, session_id, answer, committed);
 }
 
 StatusOutput dispatch_set_input_style(SessionManager& sessions, uint32_t session_id,
-                                      uint32_t bits) {
+                                      uint32_t bits, bool private_box) {
+    const std::uint64_t flags = switch_flags(private_box);
     // server_app.cc SET_INPUT_STYLE, in its order. Bit 1 with bit 0 is English word completion;
     // without bit 0 it was the initials style, which Windows 1.8.3 removed (#79): full pinyin.
     const uint32_t table = bits >> 8;
@@ -624,25 +689,28 @@ StatusOutput dispatch_set_input_style(SessionManager& sessions, uint32_t session
         return out;
     }
     if ((bits & 1u) != 0) {
-        return status_output(sessions.set_english_style(session_id, (bits & 2u) != 0));
+        return status_output(sessions.set_english_style(session_id, (bits & 2u) != 0, flags));
     }
-    if ((bits & 32u) != 0) {
-        return status_output(
-            sessions.set_traditional_method(session_id, cxxime::kStatusTableMethods[table]));
-    }
-    if ((bits & 8u) != 0) {
-        return status_output(sessions.set_traditional_method(session_id, "zhuyin"));
-    }
-    if ((bits & 16u) != 0) {
-        return status_output(sessions.set_traditional_method(session_id, "jyutping"));
-    }
-    return status_output(sessions.set_pinyin_style(
-        session_id, (bits & 4u) != 0 ? cxxime::PinyinStyle::kShuangpin : cxxime::PinyinStyle::kFull));
+    ProcessKeyResult committed;
+    const auto answer =
+        (bits & 32u) != 0
+            ? sessions.set_traditional_method(session_id, cxxime::kStatusTableMethods[table], &committed, flags)
+        : (bits & 8u) != 0  ? sessions.set_traditional_method(session_id, "zhuyin", &committed, flags)
+        : (bits & 16u) != 0 ? sessions.set_traditional_method(session_id, "jyutping", &committed, flags)
+                            : sessions.set_pinyin_style(session_id,
+                                                        (bits & 4u) != 0 ? cxxime::PinyinStyle::kShuangpin
+                                                                         : cxxime::PinyinStyle::kFull,
+                                                        &committed, flags);
+    return method_output(sessions, session_id, answer, committed);
 }
 
 StatusOutput dispatch_sync_caps_lock(SessionManager& sessions, uint32_t session_id,
                                      bool caps_lock) {
     return status_output(sessions.sync_caps_lock(session_id, caps_lock));
+}
+
+void dispatch_note_shortcut(SessionManager& sessions, uint32_t session_id) {
+    sessions.note_shortcut(session_id);
 }
 
 cxxime::IPCStatus dispatch_set_input_target(SessionManager& sessions, uint32_t session_id,

@@ -142,11 +142,12 @@ void longest_length() {
     // The default of voice.max_seconds, and 0 meaning at least a second.
     VoiceRecorder recorder;
     Heard heard;
-    start(recorder, heard, 60);
-    g_mic.push(fake::sound(61.0));
+    start(recorder, heard, 120);
+    g_mic.push(fake::sound(121.0));
     CHECK(wait_for([&] { return heard.limits == 1; }));
+    CHECK(heard.windows() == 3750);  // the level of every 32 ms, up to the last
     bool speech = false;
-    CHECK(recorder.stop(&speech).size() == 960000);
+    CHECK(recorder.stop(&speech).size() == 1920000);
     start(recorder, heard, 0);
     g_mic.push(fake::sound(2.0));
     CHECK(wait_for([&] { return heard.limits == 2; }));

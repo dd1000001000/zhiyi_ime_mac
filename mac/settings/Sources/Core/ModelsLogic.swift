@@ -9,7 +9,9 @@
 // nor turns a switch on (R5); a chosen built-in model that is removed hands over to another
 // downloaded one or turns its feature off (R6). The rules are ModelRules.swift, the requests
 // PluginClient.swift; the downloads are PackController's, with VoiceController and
-// LearningController for the voice and translation models. The views are App/ModelsPage.swift and
+// LearningController for the voice and translation models. Which model serves a function of 高级模型
+// (Windows 1.9.4) is chosen by the same rules, in rows on its own page (`ownRow`); what follows from it
+// for the function is AdvancedController's. The views are App/ModelsPage.swift and
 // App/ModelsViews.swift.
 //
 // Not like Windows: the input method does the plugins' file work and shows the consent question in a
@@ -54,6 +56,16 @@ struct ModelRowState: Equatable, Sendable {
     var none: Bool { !gone && usableCount == 0 }
     /// One choice: its name, no menu.
     var plain: Bool { !none && !gone && !notChosen && usableCount <= 1 }
+}
+
+/// "Which model" under a function of 高级模型 (own_row of web_api_models.cc).
+struct OwnModelRowState: Equatable, Sendable {
+    var value: String
+    var items: [RoleItem]
+    /// The Models page has the same plugin for it.
+    var note: LocalText?
+    /// There is something to choose, or something was chosen.
+    var shown: Bool { items.count > 1 }
 }
 
 /// A line under the translation or voice row, or under "Now using" on their pages: what cannot work
@@ -123,6 +135,8 @@ final class ModelsController: ObservableObject {
     @Published private(set) var busy = false
     /// The input method shows its question.
     @Published private(set) var waiting = false
+    /// The row whose plugin is being confirmed.
+    @Published private(set) var choosing: ModelRole?
     /// Bytes copied while a plugin is unpacked; nil: no import.
     @Published private(set) var importing: (done: Int, total: Int)?
     /// What the last operation has to say.
@@ -139,7 +153,17 @@ final class ModelsController: ObservableObject {
     /// until the next one.
     @Published private(set) var featureNotes: [ModelFeature: ModelRowNote] = [:]
 
+    /// Another model was chosen for a function of 高级模型, or a plugin that served some is gone
+    /// (AdvancedController.follow).
+    var ownModelChosen: (@MainActor (ModelRole) -> Void)?
+    var ownModelGone: (@MainActor ([ModelRole]) async -> Void)?
+
+    /// The translation has another plugin, or none: the Learning page drops the languages it lacks.
+    var translatorChosen: (@MainActor () -> Void)?
+
     private var listing = 0
+    /// The last empty patch after a model came or went (the tests wait for it).
+    private(set) var reloading: Task<Void, Never>?
     /// The last operation started by a control (the tests wait for it).
     private(set) var work: Task<Void, Never>?
 
@@ -190,8 +214,11 @@ final class ModelsController: ObservableObject {
     /// runs plugins. Until the list is read nothing is said to be missing.
     func pluginOffers(_ role: ModelRole, _ id: String) -> Bool {
         guard loaded else { return true }
-        return service.available && plugins.contains { $0.id == id && $0.valid && $0.declares.contains(role.rawValue) }
+        return service.available && plugins.contains { $0.id == id && $0.valid && $0.declares.contains(role.capability) }
     }
+
+    /// A chosen plugin that is not on this Mac: the input method uses the built-in model in its place.
+    func isGone(_ id: String) -> Bool { loaded && !plugins.contains { $0.id == id } }
 
     /// A usable choice (value_usable, 3.1): a downloaded built-in model this input method can run, or
     /// a plugin the row can use.
@@ -248,15 +275,17 @@ final class ModelsController: ObservableObject {
     func items(_ role: ModelRole) -> [RoleItem] {
         var out: [RoleItem]
         switch role {
-        case .rank, .compose, .next:
-            out = [RoleItem(value: RoleValue.builtin, title: .key("models.builtin"))]
         case .translate:
             out = canRun(role) && builtinInstalled(RoleValue.translator) ? [builtinItem(RoleValue.translator)] : []
         case .voice:
             out = canRun(role) ? [RoleValue.senseVoice, RoleValue.qwen].filter(builtinInstalled).map(builtinItem) : []
+        default:
+            out = [RoleItem(value: RoleValue.builtin, title: .key("models.builtin"))]
         }
         if service.available {
-            out += plugins.filter { $0.valid && $0.declares.contains(role.rawValue) }
+            // 高级选词 or 高级联想 beside the same plugin on the Models page would change nothing.
+            let twin = ModelRules.sameAsModelsPage(role, in: model.document) ? nil : role.modelsPageTwin.map(shown)
+            out += plugins.filter { $0.valid && $0.declares.contains(role.capability) && $0.id != twin }
                 .map { RoleItem(value: $0.id, title: label($0.id)) }
         }
         let chosen = shown(role)
@@ -264,8 +293,7 @@ final class ModelsController: ObservableObject {
             if role.hasBuiltinModels && RoleValue.isBuiltinModel(chosen) {
                 out.append(RoleItem(value: chosen, title: .key("models.not_chosen"), placeholder: true))
             } else {
-                out.append(RoleItem(value: chosen, title: .joined([label(chosen), .key("models.missing_mark")], separator: ""),
-                                    gone: true))
+                out.append(RoleItem(value: chosen, title: .key("plugins.missing", args: [chosen]), gone: true))
             }
         }
         return out
@@ -285,6 +313,14 @@ final class ModelsController: ObservableObject {
                              hasPlugin: RoleValue.plugin(of: value) != nil)
     }
 
+    /// The number of the row's plugin can be chosen (context_enabled): there is a plugin, and it is not
+    /// asked with the Models page's number.
+    func choosesContext(_ role: ModelRole) -> Bool {
+        role.contextKey != nil && RoleValue.plugin(of: shown(role)) != nil && !ModelRules.sameAsModelsPage(role, in: model.document)
+    }
+
+    private func contextNumber(_ key: ConfigKey) -> Int { ModelRules.contextStep(model.value(key).intValue ?? 0) }
+
     /// The row's explanation, and what its number does.
     func rowNotes(_ role: ModelRole) -> [LocalText] {
         var out: [LocalText] = [.key(role.hintKey)]
@@ -292,12 +328,32 @@ final class ModelsController: ObservableObject {
         if !canRun(role) {
             out.append(.key(role == .voice ? "mac.voice.no_recognizer" : "mac.learning.no_translator"))
         }
-        if let key = role.contextKey,
-           let note = ModelRules.contextNote(role, number: model.value(key).intValue ?? 0,
-                                             hasPlugin: RoleValue.plugin(of: shown(role)) != nil) {
-            out.append(note)
-        }
+        if let key = role.contextKey, choosesContext(role) { out.append(ModelRules.contextNote(contextNumber(key))) }
         return out
+    }
+
+    // MARK: The functions of 高级模型
+
+    func ownRow(_ role: ModelRole) -> OwnModelRowState {
+        OwnModelRowState(value: shown(role), items: items(role),
+                         note: ModelRules.sameAsModelsPage(role, in: model.document) ? .key("playground.uni.same_model") : nil)
+    }
+
+    /// Why the plugin chosen for a function does not work (own_problem); nil when nothing is known
+    /// against it.
+    func ownProblem(_ role: ModelRole) -> LocalText? {
+        guard loaded, let id = RoleValue.plugin(of: shown(role)) else { return nil }
+        if isGone(id) { return .key("playground.uni.own_missing") }
+        guard pluginOffers(role, id), let plugin = plugins.first(where: { $0.id == id }) else {
+            return .key("playground.uni.own_unusable")
+        }
+        let entry = service.plugins.value(at: [id])
+        let state = entry?.value(at: ["state"])?.stringValue ?? ""
+        if !plugin.recorded || state == "needs_consent" || (role.sendsAfter && !plugin.afterRecorded) {
+            return .key("playground.uni.own_unconfirmed")
+        }
+        if state == "disabled" { return .key("playground.uni.own_stopped") }
+        return ModelRules.trouble(entry, role)
     }
 
     /// The page and rows a feature's switch and built-in models are on (PLACE of models.js).
@@ -330,7 +386,9 @@ final class ModelsController: ObservableObject {
     /// or "(not downloaded)".
     func usingText(_ role: ModelRole) -> LocalText {
         let row = row(role)
-        let now = LocalText.filled("models.now_using", [row.text])
+        // The label of a plugin that is not there says so itself: with the mark, its id alone.
+        let listed = !row.gone || plugins.contains { $0.id == row.value }
+        let now = LocalText.filled("models.now_using", [listed ? row.text : .literal(row.value)])
         if row.gone { return .joined([now, .key("models.missing_mark")], separator: "") }
         if row.notChosen { return .joined([now, .key("models.not_downloaded_mark")], separator: "") }
         return now
@@ -379,7 +437,9 @@ final class ModelsController: ObservableObject {
     /// row (serving_plugin: none in a row switched off, Windows 1.9.1).
     var fallbackText: LocalText? {
         let document = model.document
-        let parts = ModelRole.allCases.filter { ModelRules.plugin($0, in: document) != nil && !ModelRules.rowOff($0, in: document) }
+        let parts = ModelRole.modelsPage.filter { role in
+            ModelRules.plugin(role, in: document).map { !isGone($0) } ?? false && !ModelRules.rowOff(role, in: document)
+        }
             .map { LocalText.key($0.fallbackKey) }
         guard !parts.isEmpty else { return nil }
         var all: [LocalText] = [.key("models.fallback_head")]
@@ -393,17 +453,20 @@ final class ModelsController: ObservableObject {
 
     /// The plugin that translates now (the built-in model does not run then).
     var translateProvider: LocalText? {
-        ModelRules.plugin(.translate, in: model.document).map { .filled("models.plugin_provides_translate", [label($0)]) }
+        ModelRules.plugin(.translate, in: model.document).map {
+            isGone($0) ? .key("playground.uni.own_missing") : .filled("models.plugin_provides_translate", [label($0)])
+        }
     }
     /// The plugin, whether it recognizes while the person speaks, and its limit when that is
     /// shorter than the longest recording (web_api_models.cc voice_view). The chosen plugin, also
     /// while voice input is off.
     var voiceProvider: LocalText? {
         guard let id = RoleValue.plugin(of: shown(.voice)) else { return nil }
+        if isGone(id) { return .key("playground.uni.own_missing") }
         let row = plugins.first { $0.id == id && $0.valid }
         let mode = LocalText.key(row?.voiceStream == true ? "models.voice_mode_stream" : "models.voice_mode_final")
         let line = LocalText.filled("models.plugin_provides_voice", [label(id), mode])
-        let longest = model.document.value(at: ["voice", "max_seconds"])?.intValue ?? 60
+        let longest = model.document.value(at: ["voice", "max_seconds"])?.intValue ?? 120
         guard let limit = row?.voiceMaxSeconds, limit < longest else { return line }
         return .joined([line, .filled("models.voice_plugin_max", [.literal(String(limit))])], separator: " ")
     }
@@ -415,7 +478,8 @@ final class ModelsController: ObservableObject {
     /// person first. Only the choice changes (R7): the switches stay.
     func choose(_ role: ModelRole, _ value: String) {
         guard model.loadState == .ready, !busy, question == nil, value != shown(role),
-              let item = items(role).first(where: { $0.value == value }), !item.placeholder, !item.gone else { return }
+              let item = items(role).first(where: { $0.value == value }), !item.placeholder, !item.gone,
+              !role.isAdvanced || model.value(AdvancedKeys.enable) == .bool(true) else { return }
         say(nil)
         if let id = RoleValue.plugin(of: value) {
             // Marked busy here, so a second choice does not start before the first has asked.
@@ -426,16 +490,19 @@ final class ModelsController: ObservableObject {
         }
     }
 
-    /// Writes the choice of a row (write_row): a word row's plugin, or the translation and voice
+    /// Writes the choice of a row (write_row): the plugin of a word row or a function, or the translation and voice
     /// rows' choice alone (write_choice; the built-in translator chosen while translation is on is
     /// tried by LearningController, through ConfigModel.edited).
     private func write(_ role: ModelRole, _ value: String) {
+        let translator = RoleValue.plugin(of: shown(.translate))
+        defer { if RoleValue.plugin(of: shown(.translate)) != translator { translatorChosen?() } }
         if let feature = role.feature {
             model.writeModelChoice(ModelRules.writingChoice(feature, value, in: model.document,
                                                             defaultDevice: ConfigSchema.translatorDevices[0]).edits)
         } else {
             model.writeModelChoice(ModelRules.wordRowChanges(choosing: value, for: role, in: model.document))
         }
+        if role.isAdvanced { ownModelChosen?(role) }
     }
 
     /// "Use this" on the Voice input page: only the choice of the voice row.
@@ -490,6 +557,21 @@ final class ModelsController: ObservableObject {
     /// A built-in model arrived or went (PackEvent). Removed while chosen: R6. Downloaded or
     /// imported: nothing is chosen and no switch moves (R5); the page says what is left to do.
     private func handle(_ event: PackEvent) {
+        changed(event)
+        reloadService(after: event)
+    }
+
+    /// The input method looks at the models again: a file that came or went is no change of a setting.
+    private func reloadService(after event: PackEvent) {
+        let subject: PackSubject
+        switch event {
+        case let .installed(what), let .removed(what): subject = what
+        }
+        guard subject.modelSubject != nil, model.loadState == .ready else { return }
+        reloading = Task { [model] in await model.reloadFiles() }
+    }
+
+    private func changed(_ event: PackEvent) {
         switch event {
         case let .removed(subject):
             guard let value = Self.value(of: subject), let feature = Self.feature(of: subject),
@@ -518,7 +600,7 @@ final class ModelsController: ObservableObject {
         switch subject {
         case .translator: return RoleValue.translator
         case let .voice(kind): return RoleValue.voice(kind)
-        case .glossary: return nil
+        case .glossary, .ownVoice: return nil
         }
     }
 
@@ -526,15 +608,16 @@ final class ModelsController: ObservableObject {
         switch subject {
         case .translator: return .translate
         case .voice: return .voice
-        case .glossary: return nil
+        case .glossary, .ownVoice: return nil
         }
     }
 
     private func choosePlugin(_ role: ModelRole, _ id: String) async {
-        defer { busy = false; waiting = false }
+        defer { busy = false; waiting = false; choosing = nil }
         busy = true
+        choosing = role
         do {
-            let job = try await finish(client.start("confirm", ["id": .string(id)]))
+            let job = try await confirm(id, after: role.sendsAfter)
             guard succeeded(job, "confirm", id) else {
                 await refresh()
                 return
@@ -556,6 +639,13 @@ final class ModelsController: ObservableObject {
     }
 
     // MARK: Jobs
+
+    /// The consent for `id`. `after`: it is to get the text after the caret too, also when it is chosen
+    /// for that already; one that does not say so is asked for again.
+    private func confirm(_ id: String, after: Bool = false) async throws -> PluginJob {
+        let after = after || ModelRole.advanced.contains { $0.sendsAfter && ModelRules.plugin($0, in: model.document) == id }
+        return try await finish(client.start("confirm", ["id": .string(id), "after": .bool(after)]))
+    }
 
     /// Watches the job until it is over (or holds a package that waits for an answer).
     private func finish(_ number: Int) async throws -> PluginJob {
@@ -636,11 +726,12 @@ final class ModelsController: ObservableObject {
 
     /// The rows the plugin `id` (nil: the built-in models) is chosen for (used_for); a row whose
     /// switch is off says so ("Translation (off)"), the word rows by their General page switches
-    /// since Windows 1.9.1 (issue #95, row_off).
+    /// since Windows 1.9.1 (issue #95, row_off). A plugin's functions of 高级模型 too; its own files are
+    /// not this page's.
     private func usedFor(_ id: String?) -> [LocalText] {
         let document = model.document
         var out: [LocalText] = []
-        for role in ModelRole.allCases {
+        for role in id == nil ? ModelRole.modelsPage : ModelRole.allCases {
             let value = shown(role)
             let uses: Bool
             if let id {
@@ -658,13 +749,16 @@ final class ModelsController: ObservableObject {
     }
 
     var installedRows: [InstalledModelRow] {
-        let running = ModelRules.builtinWordModelRunning(in: model.document)
+        let running = builtinRunning
         var out = [InstalledModelRow(id: Self.builtinID, name: .key("models.builtin"), version: "", isInvalid: false,
-                                     capabilities: ModelRole.allCases.map { .key($0.titleKey) },
+                                     capabilities: ModelRole.modelsPage.map { .key($0.titleKey) },
                                      usedFor: usedFor(nil),
                                      unused: running ? .literal("—") : .key("models.used_not_running"))]
         for plugin in plugins {
-            let capabilities = ModelRole.allCases.filter { plugin.valid && plugin.declares.contains($0.rawValue) }
+            // 高级选词 and 高级联想 are "rank" and "next" again: not said twice.
+            let capabilities = ModelRole.allCases.filter {
+                plugin.valid && $0.modelsPageTwin == nil && plugin.declares.contains($0.capability)
+            }
             out.append(InstalledModelRow(id: plugin.id, name: label(plugin.id), version: SkinRules.oneLine(plugin.version),
                                          isInvalid: !plugin.valid, capabilities: capabilities.map { .key($0.titleKey) },
                                          usedFor: usedFor(plugin.id), unused: .literal("—")))
@@ -687,6 +781,9 @@ final class ModelsController: ObservableObject {
 
     // MARK: Status
 
+    /// The built-in word model runs; it serves the rows of a plugin that is not here too.
+    private var builtinRunning: Bool { ModelRules.builtinWordModelRunning(in: model.document, isGone: isGone) }
+
     /// The lines under the table (status_lines of web_api_models.cc).
     var statusLines: [LocalText] {
         let document = model.document
@@ -695,7 +792,7 @@ final class ModelsController: ObservableObject {
             if let id = ModelRules.plugin(role, in: document), !ids.contains(id) { ids.append(id) }
         }
         if selected != Self.builtinID && !ids.contains(selected) { ids.insert(selected, at: 0) }
-        let idle = !ModelRules.builtinWordModelRunning(in: document)
+        let idle = !builtinRunning
         var lines: [LocalText] = []
         if selected == Self.builtinID {
             var parts: [LocalText] = [.key("models.status_builtin")]
@@ -706,7 +803,7 @@ final class ModelsController: ObservableObject {
         if lines.isEmpty {
             lines.append(.key(idle ? "models.builtin_not_running" : "plugins.status_builtin"))
         } else {
-            let builtinServes = [ModelRole.rank, .compose, .next].contains { ModelRules.plugin($0, in: document) == nil }
+            let builtinServes = [ModelRole.rank, .compose, .next].contains { ModelRules.plugin($0, in: document).map(isGone) ?? true }
             if idle && builtinServes && selected != Self.builtinID { lines.append(.key("models.builtin_not_running")) }
             // A chosen plugin whose General page switch is off is not asked (issue #95).
             let offKeys: [ModelRole: String] = [.rank: "plugins.rank_off", .compose: "plugins.compose_off",
@@ -734,6 +831,11 @@ final class ModelsController: ObservableObject {
             }
             calls = [.key("plugins.status_calls", args: [String(count), milliseconds("p50_ms"), milliseconds("p95_ms")])]
         }
+        // Answers that came but could not be used (混输, 改错, 自动记忆).
+        let unused = (entry?.value(at: ["unused"])?.objectValue ?? [:]).values
+            .reduce(0) { $0 + max(0, $1.value(at: ["count"])?.intValue ?? 0) }
+        if unused > 0 { calls.append(.key("plugins.status_unused", args: [String(unused)])) }
+        var troubles: [LocalText] = []
         var detail = ""
         let state: [LocalText]
         switch ModelRules.lineState(valid: plugin?.valid == true, granted: plugin?.recorded == true,
@@ -750,12 +852,21 @@ final class ModelsController: ObservableObject {
         case let .host(name):
             let known = ["idle", "starting", "running", "stopping", "restarting", "disabled"]
             state = [.key(known.contains(name) ? "plugins.state_" + name : "plugins.state_none")] + calls
+            for trouble in ModelRole.allCases.compactMap({ ModelRules.trouble(entry, $0) }) where !troubles.contains(trouble) {
+                troubles.append(trouble)
+            }
             detail = entry?.value(at: ["last_error"])?.stringValue ?? ""
         }
         var line: [LocalText] = [.filled("plugins.status_line", [.literal(id), .joined(state, separator: "")])]
         if plugin == nil { line.append(.joined([.literal(" ("), .key("models.folder_gone"), .literal(")")], separator: "")) }
         let short = String(SkinRules.oneLine(detail).prefix(120))
-        if !short.isEmpty { line.append(.literal(" (\(short))")) }
+        // " (wrong key, timed out: <what the plugin said>)"
+        if !troubles.isEmpty || !short.isEmpty {
+            line.append(.literal(" ("))
+            if !troubles.isEmpty { line.append(.joined(troubles, separator: ", ")) }
+            if !short.isEmpty { line.append(.literal((troubles.isEmpty ? "" : ": ") + short)) }
+            line.append(.literal(")"))
+        }
         return .joined(line, separator: "")
     }
 
@@ -823,6 +934,8 @@ final class ModelsController: ObservableObject {
         await refresh()
         select(id)
         say(.filled("models.imported_note", [label(id)]))
+        // Chosen already, its folder was missing: the input method looks again ("{}" changes no setting).
+        if ModelRules.uses(id, in: model.document) { await model.reloadFiles() }
     }
 
     private func askExists(_ job: Int, _ result: JSONValue) {
@@ -872,6 +985,7 @@ final class ModelsController: ObservableObject {
                 }
             } else if mode == "replace" {
                 await model.reload()
+                await model.reloadFiles()
                 await replaced(id, done.result, wasUsed: wasUsed)
             } else {
                 await imported(done.result.value(at: ["id"])?.stringValue ?? "")
@@ -893,7 +1007,7 @@ final class ModelsController: ObservableObject {
                          : .filled("models.replaced_old_left", [name, .literal(left)]), error: !left.isEmpty)
         guard wasUsed, service.available else { return }
         do {
-            let job = try await finish(client.start("confirm", ["id": .string(id)]))
+            let job = try await confirm(id)
             var confirmed = succeeded(job, "confirm", id)
             if confirmed && job.result.value(at: ["voice_ack_needed"]) == .bool(true)
                 && ModelRules.plugin(.voice, in: model.document) == id {
@@ -905,7 +1019,9 @@ final class ModelsController: ObservableObject {
             }
             confirmed = confirmed || job.error?.code != "declined"
             if !confirmed {
+                let served = advancedRoles(of: id)
                 model.writeModelChoice(ModelRules.clearing(id, in: model.document))
+                await ownModelGone?(served)
                 say(.filled("models.replaced_declined", [name]), error: true)
             }
         } catch {
@@ -933,10 +1049,17 @@ final class ModelsController: ObservableObject {
         return task
     }
 
+    /// The functions of 高级模型 the plugin is chosen for.
+    private func advancedRoles(of id: String) -> [ModelRole] {
+        ModelRole.advanced.filter { ModelRules.plugin($0, in: model.document) == id }
+    }
+
     private func delete(_ id: String) async {
         defer { busy = false }
+        let served = advancedRoles(of: id)
         say(nil)
         let name = label(id)
+        var gone = false
         do {
             await model.flush()
             let job = try await finish(client.start("delete", ["id": .string(id)]))
@@ -949,12 +1072,15 @@ final class ModelsController: ObservableObject {
                 }
                 selected = Self.builtinID
                 details = nil
+                gone = true
             }
         } catch {
             report(error, "delete", id)
         }
         await model.reload()
+        if gone { await model.reloadFiles() }
         await refresh()
+        if gone { await ownModelGone?(served) }
     }
 
     /// "Reload": every chosen plugin whose files changed is asked about again, then the input method
@@ -970,7 +1096,7 @@ final class ModelsController: ObservableObject {
                 if let id = ModelRules.plugin(role, in: model.document), !ids.contains(id) { ids.append(id) }
             }
             for id in ids where service.available && plugins.contains(where: { $0.id == id && $0.valid }) {
-                let job = try await finish(client.start("confirm", ["id": .string(id)]))
+                let job = try await confirm(id)
                 guard succeeded(job, "confirm", id) else { continue }
                 if job.result.value(at: ["voice_ack_needed"]) == .bool(true) && ModelRules.plugin(.voice, in: model.document) == id {
                     _ = succeeded(try await finish(client.start("confirm_voice", ["id": .string(id)])), "confirm_voice", id)

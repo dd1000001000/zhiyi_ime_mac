@@ -233,15 +233,15 @@ func registerInteropTests(server binary: String) {
         TestKit.expectEqual(await SocketTest.error { try await backend.request(.userBackup, payload: Array("{}".utf8)) } as? SettingsError,
                             .errno(ECONNRESET), "the server refuses by closing")
         TestKit.expect(await SocketTest.error { try await backend.perform(.clearLearningData) } == nil)
-        TestKit.expectEqual(await server.ask("counts"), "counts lexicon=2 clear_pinyin=1 clear_wubi=1 clear_profile=0 patches=3")
+        TestKit.expectEqual(await server.ask("counts"), "counts lexicon=2 clear_pinyin=1 clear_wubi=1 clear_profile=0 patches=3 clear_apps=0")
         // The Privacy page's "Clear statistics" (Windows 1.9.0, kClearProfileStats).
         TestKit.expect(await SocketTest.error { try await backend.perform(.clearProfileStats) } == nil)
-        TestKit.expectEqual(await server.ask("counts"), "counts lexicon=3 clear_pinyin=1 clear_wubi=1 clear_profile=1 patches=3")
+        TestKit.expectEqual(await server.ask("counts"), "counts lexicon=3 clear_pinyin=1 clear_wubi=1 clear_profile=1 patches=3 clear_apps=0")
         TestKit.expectEqual(await server.ask("lexicon-fail 5"), "ok")
         TestKit.expectEqual(await SocketTest.error { try await backend.perform(.clearLearningData) } as? SettingsError, .serverError(EIO))
         // ProfileStats::clear failed: the error code reaches the window, nothing is deleted here.
         TestKit.expectEqual(await SocketTest.error { try await backend.perform(.clearProfileStats) } as? SettingsError, .serverError(EIO))
-        TestKit.expectEqual(await server.ask("counts"), "counts lexicon=5 clear_pinyin=1 clear_wubi=1 clear_profile=1 patches=3")
+        TestKit.expectEqual(await server.ask("counts"), "counts lexicon=5 clear_pinyin=1 clear_wubi=1 clear_profile=1 patches=3 clear_apps=0")
 
         // The input method dies (kill -9: its socket file stays) and starts again.
         let oldEpoch = server.epoch
@@ -341,13 +341,80 @@ func registerInteropTests(server binary: String) {
         await lists.setEnabled(id, false)
         TestKit.expectEqual(await last("wordlist"), SocketTest.json(#"{"operation":"set_enabled","path":"","id":"\#(id)","enabled":false}"#))
         TestKit.expectEqual(lists.fileLists.first?.enabled, false)
-        await lists.showReadings(id)
-        guard case .readings? = lists.prompt else { return TestKit.fail("no readings: \(String(describing: lists.prompt))") }
+        lists.openList(id)
+        guard case let .edit(shown)? = lists.myWordsDialog else { return TestKit.fail("Manage opened nothing") }
+        await shown.showReadings()
+        guard case .readings? = shown.prompt else { return TestKit.fail("no readings: \(String(describing: shown.prompt))") }
+        lists.myWordsDialog = nil
         TestKit.expectEqual(try? await backend.guessedReadings(id: id).map(\.text), ["朝阳"])
         lists.askRemove(id)
         await lists.remove(id)
         TestKit.expectEqual(await last("wordlist"), SocketTest.json(#"{"operation":"remove","path":"","id":"\#(id)","enabled":true}"#))
         TestKit.expect(lists.fileLists.isEmpty && lists.prompt == nil, "\(String(describing: lists.prompt))")
+        // A mixed file, through the input method's own list tools (mac/core/list_tools.cc, Windows 1.9.6): the
+        // lines it asks about, a place, the import, its groups, one changed, and the list replaced.
+        let grouped = source.appendingPathComponent("表情.txt")
+        writeFile("开心\t开心😄 😄\n难过\t难过\n", to: grouped)
+        await lists.beginImport(from: grouped)
+        guard case let .mixed(rows)? = lists.myWordsDialog, let place = rows.rows.first(where: { $0.word != nil }) else {
+            return TestKit.fail("not a mixed file: \(String(describing: lists.prompt)) \(String(describing: lists.myWordsDialog?.id))")
+        }
+        TestKit.expectEqual(place.word, "难过")
+        rows.place(place, at: 3)
+        await rows.preview()
+        TestKit.expect(rows.finished, "\(String(describing: rows.failure))")
+        await lists.closeMyWordsDialog()
+        lists.dialogIsGone()
+        guard case .confirmImport? = lists.prompt else { return TestKit.fail("no question: \(String(describing: lists.prompt))") }
+        await lists.confirmImport()
+        TestKit.expect(lists.prompt == nil, "\(String(describing: lists.prompt))")
+        guard let kept = lists.fileLists.first else { return TestKit.fail("no list") }
+        TestKit.expectEqual([kept.groups, kept.followers, kept.positions], [2, 2, 1])
+        lists.openList(kept.id)
+        guard case let .groups(groups)? = lists.myWordsDialog else { return TestKit.fail("not the groups") }
+        await groups.reload()
+        TestKit.expect(groups.prompt == nil, "\(String(describing: groups.prompt))")
+        TestKit.expectEqual(Set(groups.groups.map(\.word)), ["开心", "难过"])
+        TestKit.expectEqual(groups.groups.first { $0.word == "开心" }?.items, ["开心😄", "😄"])
+        groups.select(groups.groups.firstIndex { $0.word == "开心" })
+        await lists.openGroup()
+        guard case let .group(edit, _)? = lists.myWordsDialog else { return TestKit.fail("no group open") }
+        edit.position = 5
+        await edit.save()
+        TestKit.expect(edit.finished, "\(String(describing: edit.prompt))")
+        await lists.closeMyWordsDialog()
+        await groups.reload()
+        TestKit.expectEqual(groups.groups.first { $0.word == "开心" }?.position, 5)
+        await lists.closeMyWordsDialog()
+        await lists.beginImport(from: grouped, replacing: kept.id)
+        guard case let .mixed(again)? = lists.myWordsDialog else { return TestKit.fail("not mixed: \(String(describing: lists.prompt))") }
+        TestKit.expectEqual(again.rows.map { again.position(of: $0) }, [3], "the place it had")
+        await again.preview()
+        await lists.closeMyWordsDialog()
+        lists.dialogIsGone()
+        guard case .confirmReplace? = lists.prompt else { return TestKit.fail("no question: \(String(describing: lists.prompt))") }
+        await lists.confirmImport()
+        TestKit.expect(lists.prompt == nil && lists.fileLists.map(\.id) == [kept.id], "\(String(describing: lists.prompt))")
+        let after = try? await backend.queryGroups(id: kept.id, query: "", offset: 0)
+        TestKit.expectEqual(after?.groups.first { $0.word == "开心" }?.position, 5, "also of a line that was not asked about")
+        await lists.remove(kept.id)
+        // Templates: the forms the date editor writes are ones the engine reads.
+        for text in ["${let d = weekday(1, 2)}", "${let d = addDays(today(), -30)}"] {
+            let answer = try? await backend.evaluateTemplate(text: text, outputs: [#"${format(d, "YYYY-MM-DD")}"#, #"$$ ${format(d, "M月D日 dddd")}!"#],
+                                                             date: "2026-12-31")
+            TestKit.expectEqual(answer?.problem, nil, text)
+            TestKit.expectEqual(answer?.texts, text.contains("weekday") ? ["2027-01-05", "$ 1月5日 星期二!"] : ["2026-12-01", "$ 12月1日 星期二!"])
+        }
+        for language in ["zh-CN", "zh-TW", "en-US"] {
+            let strings = UIStrings.load(language: language, from: URL(fileURLWithPath: TestKit.stagedStringsDirectory))
+            let outputs = TemplateSource.formats(strings).map { TemplateSource.output(.init(format: $0.format)) }
+            let answer = try? await backend.evaluateTemplate(text: "${let d = weekday(0, 1)}", outputs: outputs)
+            TestKit.expect(answer?.problem == nil && answer?.texts.count == outputs.count, "\(language): \(String(describing: answer))")
+        }
+        let wrong = try? await backend.evaluateTemplate(text: "", outputs: ["a", "${x}"])
+        TestKit.expect(wrong?.problem?.output == 2 && wrong?.problem?.key.hasPrefix("phrases.template_error_") == true, "\(String(describing: wrong))")
+        TestKit.expect(await SocketTest.error { try await backend.perform(.clearAppLanguages) } == nil)
+        TestKit.expect(await server.ask("counts")?.hasSuffix("clear_apps=1") == true)
         // What a file left out and why, the tables it misses (Windows 1.9.3), through the C++ codec.
         let mixed = source.appendingPathComponent("mixed.txt")
         writeFile("你好\n!one\n!two\n?长安\n@地名\n", to: mixed)
@@ -356,10 +423,10 @@ func registerInteropTests(server binary: String) {
         leftOut.missingTables = ["地名"]
         leftOut.unusedPinyin = WordListSkip(count: 1, example: "长安")
         let mixedAnswer = try? await backend.previewWordList(path: mixed.path)
-        TestKit.expectEqual(mixedAnswer?.skips, leftOut.skips)
-        TestKit.expectEqual(mixedAnswer?.missingTables, leftOut.missingTables)
-        TestKit.expectEqual(mixedAnswer?.unusedPinyin, leftOut.unusedPinyin)
-        TestKit.expectEqual(mixedAnswer?.invalid, 2)
+        TestKit.expectEqual(mixedAnswer?.list.skips, leftOut.skips)
+        TestKit.expectEqual(mixedAnswer?.list.missingTables, leftOut.missingTables)
+        TestKit.expectEqual(mixedAnswer?.list.unusedPinyin, leftOut.unusedPinyin)
+        TestKit.expectEqual(mixedAnswer?.list.invalid, 2)
         let tablesOnly = source.appendingPathComponent("tables.txt")
         writeFile("@地名\n", to: tablesOnly)
         let noWords = await SocketTest.error { try await backend.previewWordList(path: tablesOnly.path) } as? WordListRefusal

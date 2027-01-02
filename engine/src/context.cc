@@ -65,7 +65,8 @@ bool Context::start_composition(CompositionScheme scheme, std::string text,
     if (text.empty() || cursor > text.size() ||
         (scheme == CompositionScheme::kSymbol && (text.front() != kSymbolPrefix || cursor == 0)) ||
         (scheme == CompositionScheme::kUvMode &&
-         ((text.front() != kUModePrefix && text.front() != kVModePrefix) || cursor == 0)) ||
+         ((uv_lookup_key(text.front()) != kUModePrefix && uv_lookup_key(text.front()) != kVModePrefix) ||
+          cursor == 0)) ||
         (scheme == CompositionScheme::kTablePinyin && cursor == 0)) {
         return false;
     }
@@ -138,8 +139,8 @@ void Context::clear_preedit() {
     composition_origin_.reset();
 }
 
-bool Context::insert_preedit(char ch) {
-    return composition_.insert(ch);
+bool Context::insert_preedit(char ch, bool upper) {
+    return composition_.insert(ch, upper);
 }
 
 bool Context::erase_preedit_before_cursor() {
@@ -205,6 +206,8 @@ bool Context::edit_preedit(const KeyEvent& event) {
 }
 
 void Context::reset() {
+    committed_phrase = false;
+    committed_follower = false;
     clear_preedit();
     committed_text.clear();
     clear_translation();
@@ -228,10 +231,14 @@ bool Context::commit_entry(const CandidateEntry& entry) {
     if (!action || action->consumed_input_bytes != active_input().size()) {
         return false;
     }
-    CommitLearningPlan learning_plan = make_candidate_learning_plan(composition_, *action);
+    const bool phrase = !entry.raw_input && entry.candidate.source == CandidateSource::kPhrase && !entry.candidate.literal_letters;
+    const bool follower = entry.candidate.word_follower;
+    CommitLearningPlan learning_plan = (entry.raw_input || phrase) ? CommitLearningPlan{} : entry_learning_plan(entry, *action);
     if (!commit_selection(*action)) {
         return false;
     }
+    committed_phrase |= phrase;
+    committed_follower |= follower;
     commit_learning_plan_ = std::move(learning_plan);
     return true;
 }
@@ -247,7 +254,39 @@ bool Context::commit_selection(const TextSelectionAction& action) {
     return true;
 }
 
+bool Context::commit_zhuyin() {
+    if (!composing_zhuyin()) return false;
+    const std::string shown = zhuyin_shown_text(*this);
+    if (zhuyin.window_open) {
+        zhuyin_pick(zhuyin, zhuyin.pick_first + static_cast<std::size_t>((std::max)(highlighted(), 0)));
+    }
+    const CandidateEntry* entry = candidate_entry(zhuyin_shown_candidate(*this));
+    if (entry && commit_entry(*entry)) {
+        zhuyin = {};
+        return true;
+    }
+    std::vector<ConvertedSegment> segments = composition_.converted_segments();
+    for (const auto& lock : zhuyin.locks) {
+        ConvertedSegment segment;
+        segment.text = lock.text;
+        segment.raw_input = zhuyin_keys(zhuyin, lock.first, lock.count);
+        segment.variants = lock.selection.variants;
+        segment.primary_variant = lock.selection.primary_variant;
+        segments.push_back(std::move(segment));
+    }
+    std::string text = composition_.converted_text(WordSpacing{word_spacing_.on, {}}) + shown;
+    reset();
+    committed_text = std::move(text);
+    commit_source_ = CommitSource::kRawCodePretransformed;
+    commit_learning_plan_ = make_segments_learning_plan(segments, false);
+    return true;
+}
+
 bool Context::finalize_raw(CommitSource source) {
+    if (commit_zhuyin()) {
+        commit_source_ = source;  // no candidate picked: no next words follow
+        return true;
+    }
     const bool converted = only_converted();
     CommitLearningPlan learning_plan = converted ? make_converted_learning_plan(composition_) : raw_learning_plan();
     if (!composition_.finalize_raw(committed_text, word_spacing_)) {
@@ -291,6 +330,7 @@ std::string Context::commit() {
 
 std::pair<std::string, CommitSource> Context::commit_with_source(const CandidateEntry* chosen) {
     std::string text;
+    if (committed_text.empty()) commit_zhuyin();
     CommitSource source = commit_source_;
     bool finalized = false;
     bool generated_learning_plan = false;
@@ -322,10 +362,14 @@ CommitLearningPlan learning_plan;
             entry ? std::get_if<TextSelectionAction>(&entry->selection) : nullptr;
         if (action) {
             if (action->consumed_input_bytes == active_input().size()) {
-                learning_plan = make_candidate_learning_plan(composition_, *action);
+                learning_plan = entry_learning_plan(*entry, *action);
             }
             if (action->consumed_input_bytes == active_input().size() &&
                 composition_.finalize_candidate(*action, text, word_spacing_)) {
+                committed_phrase |= !entry->raw_input && entry->candidate.source == CandidateSource::kPhrase &&
+                                    !entry->candidate.literal_letters;
+                committed_follower |= entry->candidate.word_follower;
+                if (entry->raw_input || committed_phrase) learning_plan = {};
                 source = CommitSource::kCandidate;
                 finalized_candidate = true;
                 finalized = true;
@@ -381,6 +425,20 @@ void Context::note_commit(std::string_view text) {
 
 void Context::update_candidates(CandidatePage&& page) {
     update_translation(make_translation_result(std::move(page), active_input().size()));
+}
+
+CommitLearningPlan Context::entry_learning_plan(const CandidateEntry& entry, const TextSelectionAction& action) const {
+    CommitLearningPlan plan = make_candidate_learning_plan(composition_, action);
+    const std::vector<CandidateEntry>& first_page = first_page_translation().entries;
+    // A gathered code is absent from active_input(). Saving the preference under
+    // that shorter key would change the order for a different, unmarked input.
+    if (!composition_.active().has_codes() && entry.candidate.source == CandidateSource::kPinyin &&
+        !entry.aux_longer && !first_page.empty() &&
+        entry.aux_reading != first_page.front().aux_reading) {
+        plan.aux_choice = active_input();
+        plan.aux_reading_picked = entry.aux_reading;
+    }
+    return plan;
 }
 
 CommitLearningPlan Context::raw_learning_plan() const {

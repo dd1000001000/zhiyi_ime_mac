@@ -146,6 +146,53 @@ private struct Page {
 
 @MainActor
 func registerLearningTests() {
+    TestKit.test("learning: the translator for everything needs no language pack (Windows 1.9.5, #125)") {
+        let on: JSONValue = ConfigSchema.defaultDocument()
+        let none = await Page.make()
+        TestKit.expect(!none.model.isEnabled("learning.translator_only"))
+        TestKit.expectEqual(none.learning.translatorOnlyHint, "learning.translator_only_needs_model")
+        let page = await Page.make(translatorInstalled: true, initial: on)
+        TestKit.expectEqual(page.learning.translatorOnlyHint, "learning.translator_only_needs_on")
+        TestKit.expect(!page.model.isEnabled("learning.translator_only"))
+        TestKit.expectEqual(page.learning.targetHint, .key("learning.need_lang_pack"))
+        page.model.set("learning.translator", .bool(true))
+        page.model.set("learning.translator_device", .string("cpu"))
+        TestKit.expect(page.model.isEnabled("learning.translator_only") && page.learning.translatorOnlyHint == "learning.translator_only_desc")
+        TestKit.expect(!page.learning.translatorHasAll)
+        let binding = page.model.translatorOnlyBinding("learning.translator_only")
+        binding.wrappedValue = true
+        TestKit.expect(page.learning.translatorHasAll && binding.wrappedValue)
+        // Every language can be chosen, without a mark; nothing asks for a pack.
+        @MainActor func menu() -> [LanguageChoice] {
+            LearningMenus.languages(source: "zh", selected: "", installed: page.packs.installedTargets(of: "zh"), ready: true,
+                                    byTranslator: page.learning.translatorHasAll, translationOff: !page.learning.translationOn)
+        }
+        TestKit.expect(menu().allSatisfy(\.enabled) && menu()[1].title == .joined([.key("lang.en")], separator: ""), "\(menu())")
+        TestKit.expectEqual(page.learning.targetHint, .key("learning.need_target"))
+        page.model.set("learning.chinese_target", .string("ja"))
+        page.model.set("learning.digits_type_translation", .bool(true))
+        TestKit.expect(page.learning.missingPacks.isEmpty && page.learning.targetHint == nil)
+        // A removed pack takes nothing away.
+        page.learning.handle(.removed(.glossary("zh-ja")))
+        TestKit.expectEqual(page.string("learning.chinese_target"), "ja")
+        // Translation off: it reads as off, its languages stay, marked so.
+        page.model.set("learning.translator", .bool(false))
+        TestKit.expect(!binding.wrappedValue && page.bool("learning.translator_only") && page.learning.translatorHasAll)
+        TestKit.expectEqual(menu()[1].title, .joined([.key("lang.en"), .key("learning.target_translate_off")], separator: ""))
+        page.model.set("learning.translator", .bool(true))
+        // Off: a language without its pack goes, and the number keys with it.
+        binding.wrappedValue = false
+        TestKit.expectEqual(page.string("learning.chinese_target"), "")
+        TestKit.expect(!page.bool("learning.digits_type_translation"))
+        // One with its pack stays.
+        let packed = await Page.make([("zh-en", chineseSample)], translatorInstalled: true, initial: on)
+        packed.model.set("learning.translator", .bool(true))
+        packed.model.set("learning.chinese_target", .string("en"))
+        packed.model.translatorOnlyBinding("learning.translator_only").wrappedValue = true
+        packed.model.translatorOnlyBinding("learning.translator_only").wrappedValue = false
+        TestKit.expectEqual(packed.string("learning.chinese_target"), "en")
+    }
+
     TestKit.test("learning: the languages, devices and names are the engine's and the Windows program's") {
         let engine = readText(TestKit.repositoryRoot + "/engine/src/glossary.cc")
         for (source, name, targets) in [("zh", "chinese", ConfigSchema.chineseTargets), ("en", "english", ConfigSchema.englishTargets)] {

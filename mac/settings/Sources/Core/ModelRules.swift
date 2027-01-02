@@ -1,22 +1,62 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
 // The rules of the Models page (ports of settings/models_util.h): which model serves each of the
-// five rows, what choosing one writes, the numbers of the text before the caret, what the status
-// line of a plugin says, and the words for what went wrong. The page's keys are SchemaModels.swift,
+// five rows, and each function of 高级模型 (five more, Windows 1.9.4, drawn on its own page), what
+// choosing one writes, how much text before the caret a plugin gets, what the status line of a
+// plugin says, and the words for what went wrong. The page's keys are SchemaModels.swift,
 // what it does Core/ModelsLogic.swift.
 
 import Foundation
 
-/// The rows of "Which model to use", in the page's order.
+/// What a model is chosen for (kRows of models_settings.cc): the rows of "Which model to use", in the
+/// page's order, then the functions of 高级模型, whose rows are on its page (AdvancedViews.swift).
 enum ModelRole: String, CaseIterable, Sendable {
     case rank, compose, next, translate, voice
+    case convert, correct, remember
+    case advancedRank = "advanced_rank", advancedNext = "advanced_next"
+
+    static let modelsPage: [ModelRole] = [.rank, .compose, .next, .translate, .voice]
+    static let advanced: [ModelRole] = [.convert, .correct, .remember, .advancedRank, .advancedNext]
+    var isAdvanced: Bool { Self.advanced.contains(self) }
+
+    /// What a plugin declares to be offered here: 高级选词 and 高级联想 are "rank" and "next" again.
+    var capability: String {
+        switch self {
+        case .advancedRank: return ModelRole.rank.rawValue
+        case .advancedNext: return ModelRole.next.rawValue
+        default: return rawValue
+        }
+    }
+    /// The Models page's row for the same (高级选词, 高级联想): its plugin is asked already.
+    var modelsPageTwin: ModelRole? { self == .advancedRank ? .rank : self == .advancedNext ? .next : nil }
+    /// The plugin also gets the text after the caret, which a consent given before 1.9.4 did not say.
+    var sendsAfter: Bool { modelsPageTwin != nil }
 
     /// plugins.<role>: the plugin that serves it, "" for none.
     var pluginKey: ConfigKey { ConfigKey("plugins." + rawValue) }
-    /// context.<role>; nil for voice, which reads no text.
-    var contextKey: ConfigKey? { self == .voice ? nil : ConfigKey("context." + rawValue) }
-    var titleKey: String { "models." + rawValue }
-    /// What the row decides; the translation and voice rows say which model is chosen for what.
+    /// How much text before the caret its plugin gets; nil for voice, which reads no text, and for 改错
+    /// and 自动记忆, whose length is fixed.
+    var contextKey: ConfigKey? {
+        switch self {
+        case .rank, .compose, .next, .translate: return ConfigKey("context." + rawValue)
+        case .convert: return AdvancedKeys.convertChars
+        case .advancedRank: return AdvancedKeys.rankChars
+        case .advancedNext: return AdvancedKeys.nextChars
+        case .voice, .correct, .remember: return nil
+        }
+    }
+    var titleKey: String {
+        switch self {
+        case .convert: return "playground.uni.mixed"
+        case .correct: return "playground.uni.correct"
+        case .remember: return "playground.uni.memory_auto"
+        case .advancedRank: return "playground.uni.choice"
+        case .advancedNext: return "playground.uni.predict"
+        default: return "models." + rawValue
+        }
+    }
+    /// What a row of the Models page decides; the translation and voice rows say which model is chosen
+    /// for what.
     var hintKey: String { hasBuiltinModels ? "models.\(rawValue)_choice_hint" : "models.\(rawValue)_hint" }
     var fallbackKey: String { "models.fallback_" + rawValue }
     /// The translation and voice rows: their built-in choices are models to download, and each has a
@@ -30,13 +70,13 @@ enum ModelRole: String, CaseIterable, Sendable {
 
     /// The General page's switch of a word row (Windows 1.9.1, issue #95: laya.rank, laya.compose,
     /// laya.next_words), which holds the built-in model and the row's plugin alike; nil for the
-    /// translation and voice rows, which have their own (`feature`).
+    /// translation and voice rows, which have their own (`feature`), and the advanced ones.
     var generalSwitch: ConfigKey? {
         switch self {
         case .rank: return ConfigKey("laya.rank")
         case .compose: return ConfigKey("laya.compose")
         case .next: return ConfigKey("laya.next_words")
-        case .translate, .voice: return nil
+        default: return nil
         }
     }
 
@@ -45,7 +85,7 @@ enum ModelRole: String, CaseIterable, Sendable {
         switch self {
         case .translate: return .translate
         case .voice: return .voice
-        case .rank, .compose, .next: return nil
+        default: return nil
         }
     }
 }
@@ -112,13 +152,13 @@ enum ModelRules {
     }
 
     /// What the row shows (row_value): a word row's plugin as the rows show them (none with plugins
-    /// off), else its built-in model; the translation and voice rows' choice, the switch aside
-    /// (choice_value).
+    /// off), else its built-in model, and an advanced row's alike; the translation and voice rows'
+    /// choice, the switch aside (choice_value).
     static func value(_ role: ModelRole, in document: JSONValue) -> String {
         switch role {
-        case .rank, .compose, .next: return plugin(role, in: document) ?? RoleValue.builtin
         case .translate: return choiceValue(.translate, in: document)
         case .voice: return choiceValue(.voice, in: document)
+        default: return plugin(role, in: document) ?? RoleValue.builtin
         }
     }
 
@@ -128,7 +168,14 @@ enum ModelRules {
         ModelRole.allCases.contains { plugin($0, in: document) == id }
     }
 
-    /// The edits of choosing `value` in a word row (write_row): every scenario as the rows show
+    /// 高级选词 or 高级联想 with the plugin the Models page has for the same (same_as_models_page): it is
+    /// asked once, with the Models page's numbers.
+    static func sameAsModelsPage(_ role: ModelRole, in document: JSONValue) -> Bool {
+        guard let twin = role.modelsPageTwin, let id = plugin(role, in: document) else { return false }
+        return plugin(twin, in: document) == id
+    }
+
+    /// The edits of choosing `value` in a word row or an advanced one (write_row): every scenario as the rows show
     /// them (with plugins off the stored ids show as nothing and must not come back), the row's
     /// plugin or none, and plugins.enable as they say. The translation and voice rows are
     /// `writingChoice`.
@@ -216,23 +263,36 @@ enum ModelRules {
         }
     }
 
-    /// The switch as the engine acts on the file (feature_on): translation = a chosen plugin, or
-    /// learning.translator with a device; voice = voice.enable.
     /// Whether a row is switched off (web_api_models.cc row_off): a word row by its General page
-    /// switch, translation and voice by theirs. A switched-off row is served by nothing, its plugin
+    /// switch, translation and voice by theirs, an advanced one by its function's (advanced_row_on). A switched-off row is served by nothing, its plugin
     /// included. A switch the document lacks has the schema's default, as the page shows it.
     static func rowOff(_ role: ModelRole, in document: JSONValue) -> Bool {
         if let feature = role.feature { return !featureOn(feature, in: document) }
-        guard let key = role.generalSwitch else { return false }
-        return current(key, document)?.boolValue != true
+        func on(_ key: ConfigKey) -> Bool { current(key, document)?.boolValue == true }
+        if let key = role.generalSwitch { return !on(key) }
+        guard on(AdvancedKeys.enable) else { return true }
+        switch role {
+        case .convert:
+            let cycle = current(ConfigKey("languages.cycle"), document)?.arrayValue ?? []
+            return !cycle.contains(.string(InputLanguage.mixed.rawValue))
+        case .correct: return !on(AdvancedKeys.correct)
+        case .remember: return !on(AdvancedKeys.memory) || current(AdvancedKeys.modelAccess, document)?.stringValue == "read"
+        case .advancedRank: return !on(ConfigKey("laya.rank")) || !on(AdvancedKeys.choice)
+        case .advancedNext: return !on(ConfigKey("laya.next_words")) || !on(AdvancedKeys.predict)
+        default: return false
+        }
     }
 
     /// The built-in word model runs (web_api_models.cc builtin_running, the engine's laya_needs): a
-    /// word row it serves (no plugin chosen there) is switched on.
-    static func builtinWordModelRunning(in document: JSONValue) -> Bool {
-        [ModelRole.rank, .compose, .next].contains { plugin($0, in: document) == nil && !rowOff($0, in: document) }
+    /// word row it serves (no plugin chosen there, or one that is not on this Mac) is switched on.
+    static func builtinWordModelRunning(in document: JSONValue, isGone: (String) -> Bool = { _ in false }) -> Bool {
+        [ModelRole.rank, .compose, .next].contains { role in
+            (plugin(role, in: document).map(isGone) ?? true) && !rowOff(role, in: document)
+        }
     }
 
+    /// The switch as the engine acts on the file (feature_on): translation = a chosen plugin, or
+    /// learning.translator with a device; voice = voice.enable.
     static func featureOn(_ feature: ModelFeature, in document: JSONValue) -> Bool {
         let state = FeatureState(document)
         switch feature {
@@ -392,45 +452,31 @@ enum ModelRules {
 
     // MARK: The text before the caret
 
-    static let mostContext = 1024
-    /// About how many characters the built-in model really uses (cxxime::approx_builtin_chars).
-    static let builtinChars: [ModelRole: Int] = [.rank: 170, .compose: 200, .next: 170, .translate: 120]
+    /// What the menus offer (cxxime::kContextSteps); 0 sends none.
+    static let contextSteps = [0, 32, 64, 128, 256, 512, 1024]
 
-    /// What a box's text stands for (parse_context_edit): digits, full-width too; blank or
-    /// anything else keeps `previous`; more than 1024 is 1024.
-    static func contextValue(_ text: String, previous: Int) -> Int {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty { return previous }
-        var value = 0
-        for scalar in trimmed.unicodeScalars {
-            let digit: Int
-            switch scalar.value {
-            case 0x30...0x39: digit = Int(scalar.value) - 0x30
-            case 0xFF10...0xFF19: digit = Int(scalar.value) - 0xFF10
-            default: return previous
-            }
-            value = min(value * 10 + digit, mostContext + 1)
-        }
-        return min(value, mostContext)
+    /// The step a number of an older file stands on, as the engine reads it (context_step): the largest
+    /// that is not more.
+    static func contextStep(_ number: Int) -> Int { contextSteps.last { $0 <= number } ?? 0 }
+
+    static func contextTitle(_ step: Int) -> LocalText {
+        step == 0 ? .key("models.context_none") : .key("models.context_chars", args: [String(step)])
     }
 
-    /// What a row says about its number (nil: the built-in model serves it and can use all of it).
-    static func contextNote(_ role: ModelRole, number: Int, hasPlugin: Bool) -> LocalText? {
-        if hasPlugin {
-            return number <= 0 ? .key("models.context_plugin_none") : .key("models.context_plugin", args: [String(number)])
-        }
-        guard let builtin = builtinChars[role], number > builtin else { return nil }
-        return .key("models.context_builtin_cap", args: [String(builtin)])
+    /// What a row with a plugin says about its number.
+    static func contextNote(_ number: Int) -> LocalText {
+        number <= 0 ? .key("models.context_plugin_none") : .key("models.context_plugin", args: [String(number)])
     }
 
     /// A patch that sets one of the numbers says all four, as the window shows them: a "context"
     /// section stops the input method from reading the package's numbers for it
     /// (ConfigStore::engine_user_json), and the roles a partial section leaves out would be migrated
-    /// from the older keys instead (32 characters for a role a plugin serves).
+    /// from the older keys instead (32 characters for a role a plugin serves). Those of the advanced
+    /// rows are no part of it.
     static func completing(_ patch: JSONValue, from document: JSONValue) -> JSONValue {
         guard patch.value(at: ["context"])?.objectValue != nil else { return patch }
         var out = patch
-        for key in ModelRole.allCases.compactMap(\.contextKey) {
+        for key in ModelRole.modelsPage.compactMap(\.contextKey) {
             if let value = document.value(at: key.path) { out = out.setting(key.path, to: value) }
         }
         return out
@@ -453,6 +499,17 @@ enum ModelRules {
         if withdrawn && !granted && (hostState == "running" || hostState == "starting") { return .consentWithdrawn }
         if !granted { return chosen ? .needsConsent : .notUsed }
         return needsVoiceAck ? .needsVoiceAck : .host(hostState)
+    }
+
+    // MARK: What does not work
+
+    /// The words of plugins.error_* (plugin_host.h Reason) for what plugin_status.json has under "trouble".
+    static let troubleReasons = ["key", "connect", "model", "quota", "timeout", "stopped", "other"]
+
+    /// Why the plugin of `entry` last failed in `role`; nil while it works.
+    static func trouble(_ entry: JSONValue?, _ role: ModelRole) -> LocalText? {
+        guard let reason = entry?.value(at: ["trouble", role.rawValue])?.stringValue, !reason.isEmpty else { return nil }
+        return .key("plugins.error_" + (troubleReasons.contains(reason) ? reason : "other"))
     }
 
     // MARK: Words

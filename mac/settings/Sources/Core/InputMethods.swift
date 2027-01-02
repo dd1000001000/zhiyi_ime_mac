@@ -4,7 +4,7 @@
 // the configuration holds them (engine/include/cxxime/input_methods.h, a port of its
 // InputMethodsConfig and of load_input_methods / write_input_methods / normalize_languages):
 //
-//   "languages": {"order", "cycle", "zh_hans": {"order", "methods"}, "en": {...},
+//   "languages": {"order", "cycle", "memory_scope", "zh_hans": {"order", "methods"}, "en": {...},
 //                 "zh_hant": {"order", "methods", "input_style", "variant", "auto_variant"},
 //                 "mixed": {"input_style"}}
 //   "methods":   {"zh_hans": {"full", "shuangpin", "wubi", "table:<id>"}, "en": {"words"},
@@ -30,8 +30,9 @@ enum InputLanguage: String, CaseIterable, Sendable {
     case hans = "zh_hans"
     case english = "en"
     case hant = "zh_hant"
-    /// 混输, the advanced model's: Chinese of the ticked scripts and English in one input. Always the
-    /// last; its tick is the switch on its own page (Core/AdvancedLogic.swift).
+    /// 混输, the advanced model's: Chinese of the ticked scripts and English in one input. Its tick is
+    /// the switch on its own page (Core/AdvancedLogic.swift); it is not in the switch key's round but has
+    /// a key of its own (SwitchSlot.mixed, Windows 1.9.6).
     case mixed
 
     var id: String { rawValue }
@@ -56,6 +57,8 @@ struct PinyinMethodSettings: Equatable, Sendable {
     var auxGatherKey = "/"
     /// Issue #96, shuangpin only: that letter also after a syllable inside the sentence.
     var auxDirectSentence = false
+    /// Issue #116: the best word of a letter inside the sentence comes first.
+    var auxDirectFirst = false
     var mixedInChinese = true
     var mixedInSentence = false
     var mixedSpace = true
@@ -109,6 +112,9 @@ struct TableMethodOptions: Equatable, Sendable {
     var pinyinLookup = true
     var pinyinLookupKey = "`"
     var mixPinyin = false
+    /// Simplified Wubi 86 only (Windows 1.9.6): codes typed on and on make a sentence. No other table
+    /// ever has it.
+    var sentenceInput = false
 }
 
 /// 混输's own settings (methods.mixed).
@@ -141,6 +147,8 @@ struct InputMethods: Equatable, Sendable {
 
     var languageOrder: [InputLanguage] = [.hans, .english, .hant, .mixed]
     var languageCycle: [InputLanguage] = [.hans, .english]
+    /// "app" (Windows 1.9.6): each application has its own input state; "global": one for all.
+    var memoryScope = "global"
     var hans = LanguageMethodList(order: hansBuiltin, methods: hansBuiltin)
     var english = LanguageMethodList(order: englishBuiltin, methods: englishBuiltin)
     var hant = LanguageMethodList(order: hantBuiltin, methods: ["full"])
@@ -232,6 +240,7 @@ struct InputMethods: Equatable, Sendable {
         if let languages {
             Self.readLanguages(languages["order"], into: &languageOrder)
             Self.readLanguages(languages["cycle"], into: &languageCycle)
+            if let scope = languages["memory_scope"] { memoryScope = scope == .string("app") ? "app" : "global" }
             Self.readList(languages["zh_hans"], into: &hans)
             Self.readList(languages["en"], into: &english)
             Self.readList(languages["zh_hant"], into: &hant)
@@ -246,7 +255,10 @@ struct InputMethods: Equatable, Sendable {
         if let methods {
             if let hansObject = methods["zh_hans"]?.objectValue {
                 Self.readPinyinMethods(hansObject, into: &hansPinyin)
-                if let wubi = hansObject["wubi"]?.objectValue { Self.readTable(wubi, into: &hansWubi) }
+                if let wubi = hansObject["wubi"]?.objectValue {
+                    Self.readTable(wubi, into: &hansWubi)
+                    Self.read(wubi["sentence_input"], into: &hansWubi.sentenceInput)
+                }
                 Self.readTableMethods(hansObject, into: &hansTables, withWubi: false)
             }
             if let words = methods["en"]?.value(at: ["words"])?.objectValue {
@@ -269,6 +281,7 @@ struct InputMethods: Equatable, Sendable {
         } else {
             hantPinyin = hansPinyin
             hantTables["wubi"] = hansWubi
+            hantTables["wubi"]?.sentenceInput = false
         }
         inUserFile = languages != nil || methods != nil || shapes != nil
         normalize()
@@ -292,6 +305,7 @@ struct InputMethods: Equatable, Sendable {
         p.auxDirect = bool("advanced.aux_direct", defaults.auxDirect)
         p.auxGatherKey = string("advanced.aux_gather_key", defaults.auxGatherKey)
         p.auxDirectSentence = bool("advanced.aux_direct_sentence", defaults.auxDirectSentence)
+        p.auxDirectFirst = bool("advanced.aux_direct_first", defaults.auxDirectFirst)
         // config.cc reads them so (normalize_aux_gather_key after the lead key's own check).
         var lead = p.auxCodeKey
         Self.keep(&lead, oneOf: ["`", "/"])
@@ -359,6 +373,7 @@ struct InputMethods: Equatable, Sendable {
         read(j["aux_direct"], into: &p.auxDirect)
         read(j["aux_gather_key"], into: &p.auxGatherKey)
         read(j["aux_direct_sentence"], into: &p.auxDirectSentence)
+        read(j["aux_direct_first"], into: &p.auxDirectFirst)
         if p.auxCodeScheme.isEmpty { p.auxCodeScheme = PinyinMethodSettings().auxCodeScheme }
         keep(&p.auxCodeKey, oneOf: ["`", "/"])
         keep(&p.auxCodeMatch, oneOf: ["last", "any"])
@@ -502,10 +517,12 @@ struct InputMethods: Equatable, Sendable {
         var order: [InputLanguage] = []
         for language in languageOrder where !order.contains(language) { order.append(language) }
         for language in InputLanguage.allCases where !order.contains(language) { order.append(language) }
-        // 混输 is always the last: no list shows it to be moved.
+        // 混输 is always the last: no list shows it to be moved, and the switch key passes it by.
         order = order.filter { $0 != .mixed } + [.mixed]
         var cycle = order.filter(languageCycle.contains)
         if cycle.isEmpty { cycle = [.hans] }
+        // 混输 alone (older settings): its key must have a language to go back to.
+        if cycle == [.mixed] { cycle = [.hans, .mixed] }
         languageOrder = order
         languageCycle = cycle
 
@@ -570,6 +587,7 @@ struct InputMethods: Equatable, Sendable {
             j["aux_direct"] = .bool(p.auxDirect)
             j["aux_gather_key"] = .string(p.auxGatherKey)
             j["aux_direct_sentence"] = .bool(p.auxDirectSentence)
+            j["aux_direct_first"] = .bool(p.auxDirectFirst)
         }
         return .object(j)
     }
@@ -608,6 +626,7 @@ struct InputMethods: Equatable, Sendable {
         let languages: JSONValue = .object([
             "order": Self.strings(languageOrder.map(\.id)),
             "cycle": Self.strings(languageCycle.map(\.id)),
+            "memory_scope": .string(memoryScope),
             "zh_hans": .object(Self.listJSON(hans)),
             "en": .object(Self.listJSON(english)),
             "zh_hant": .object(hantList),
@@ -616,7 +635,7 @@ struct InputMethods: Equatable, Sendable {
         var hansJSON: [String: JSONValue] = [
             "full": Self.pinyinJSON(hansPinyin["full"] ?? PinyinMethodSettings(), shuangpin: false),
             "shuangpin": Self.pinyinJSON(hansPinyin["shuangpin"] ?? PinyinMethodSettings(), shuangpin: true),
-            "wubi": Self.tableJSON(hansWubi),
+            "wubi": Self.tableJSON(hansWubi).setting(["sentence_input"], to: .bool(hansWubi.sentenceInput)),
         ]
         for (method, options) in hansTables { hansJSON[method] = Self.tableJSON(options) }
         var hantJSON: [String: JSONValue] = [
@@ -651,6 +670,7 @@ struct InputMethods: Equatable, Sendable {
             ("advanced.aux_direct", .bool(p.auxDirect)),
             ("advanced.aux_gather_key", .string(p.auxGatherKey)),
             ("advanced.aux_direct_sentence", .bool(p.auxDirectSentence)),
+            ("advanced.aux_direct_first", .bool(p.auxDirectFirst)),
             ("english.mixed_in_chinese", .bool(p.mixedInChinese)),
             ("english.mixed_in_sentence", .bool(p.mixedInSentence)),
             ("engine.shuangpin_scheme", .string(hansPinyin["shuangpin"]?.shuangpinScheme ?? PinyinMethodSettings().shuangpinScheme)),

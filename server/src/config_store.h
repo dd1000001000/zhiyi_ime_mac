@@ -29,6 +29,10 @@ struct PreparedConfigUpdate {
     std::string user_config_json;
 };
 
+// Takes the chosen plugins that are not on this computer (their folder under plugins\ is not there) out
+// of `config`, so that the built-in models serve in their place. Their ids.
+std::vector<std::string> take_out_missing_plugins(cxxime::Config* config);
+
 // The user's settings file (user default.json) over the package settings and the themes.
 //
 // Threads (macOS, where the input method calls this in its own process): initialize() runs once

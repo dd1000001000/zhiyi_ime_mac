@@ -695,6 +695,11 @@ void test_basic_requests() {
     CHECK_EQ(static_cast<int>(ControlMessageType::kPluginResult), 103);
     CHECK_EQ(static_cast<int>(ControlMessageType::kUniRequest), 104);
     CHECK_EQ(static_cast<int>(ControlMessageType::kUniResult), 105);
+    CHECK_EQ(static_cast<int>(ControlMessageType::kOwnVoiceRequest), 106);
+    CHECK_EQ(static_cast<int>(ControlMessageType::kOwnVoiceResult), 107);
+    CHECK_EQ(static_cast<int>(ControlMessageType::kClearAppLanguages), 20);
+    CHECK_EQ(static_cast<int>(ControlMessageType::kListToolsRequest), 108);
+    CHECK_EQ(static_cast<int>(ControlMessageType::kListToolsResult), 109);
 
     // Every request kind reaches the request handler and comes back as its result kind.
     const std::pair<ControlMessageType, ControlMessageType> kinds[] = {
@@ -705,7 +710,9 @@ void test_basic_requests() {
         {ControlMessageType::kMemoryRequest, ControlMessageType::kMemoryResult},
         {ControlMessageType::kDataFolderRequest, ControlMessageType::kDataFolderResult},
         {ControlMessageType::kPluginRequest, ControlMessageType::kPluginResult},
-        {ControlMessageType::kUniRequest, ControlMessageType::kUniResult}};
+        {ControlMessageType::kUniRequest, ControlMessageType::kUniResult},
+        {ControlMessageType::kOwnVoiceRequest, ControlMessageType::kOwnVoiceResult},
+        {ControlMessageType::kListToolsRequest, ControlMessageType::kListToolsResult}};
     for (const auto& kind : kinds) {
         CHECK(send_control_request(kind.first, "hello", kind.second, &response, &error, 3000,
                                    f.dir.sock(), 0, &f.options));
@@ -816,6 +823,12 @@ void test_subscribers() {
     CHECK_EQ(published.revision, 2);
     msleep(50);
     CHECK_EQ(a.count(), before);
+
+    // The dictionaries changed, the settings did not: the same ones again, as a new revision.
+    CHECK(f.server.republish_snapshot());
+    CHECK_EQ(f.server.generation().revision, 3);
+    CHECK(wait_until(5000, [&] { return a.last_generation().revision == 3 && b.last_generation().revision == 3; }));
+    CHECK(a.last_json() == R"({"v":1})");
 
     // A patch from one client: the handler gets it as a merge patch and everyone hears the result.
     ca.patch_user_config(R"({"p":1})");

@@ -21,6 +21,10 @@
 # 粵拼.
 {menu:traditional}{menu:jyutping}neihou
 {menu:traditional}{menu:jyutping}neihou{space}
+# (Windows 1.9.4) Another method of Traditional's chosen while something is typed: it goes in as typed.
+{menu:traditional}toufa{menu:zhuyin}
+{menu:traditional}toufa{menu:cangjie5}
+{menu:traditional}{menu:jyutping}neihou{menu:pinyin}
 @config
 # Traditional not ticked: the menu's Traditional changes nothing.
 {menu:traditional}toufa

@@ -76,5 +76,17 @@ bool user_interface_is_chinese() {
     return chinese;
 }
 
+std::string user_interface_language() {
+    CFArrayRef languages = CFLocaleCopyPreferredLanguages();
+    if (!languages) return "en-US";
+    char name[128] = {};
+    if (CFArrayGetCount(languages) > 0) {
+        const auto first = static_cast<CFStringRef>(CFArrayGetValueAtIndex(languages, 0));
+        if (!CFStringGetCString(first, name, sizeof(name), kCFStringEncodingUTF8)) name[0] = '\0';
+    }
+    CFRelease(languages);
+    return name[0] ? name : "en-US";
+}
+
 } // namespace platform
 } // namespace zhiyi

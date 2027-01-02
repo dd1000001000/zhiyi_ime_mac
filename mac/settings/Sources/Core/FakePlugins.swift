@@ -15,6 +15,8 @@ struct FakePlugin: Sendable {
     var declares: [String]
     var summary = ""
     var recorded = false
+    /// The consent also says that the text after the caret is sent; one given before 1.9.4 does not.
+    var afterRecorded = true
     var voiceRecorded = false
     var voiceStream = false
     var voiceMaxSeconds = 300
@@ -84,7 +86,8 @@ extension FakeBackend {
                     "id": .string(plugin.id), "valid": .bool(true), "name": .string(plugin.name),
                     "version": .string(plugin.version), "description": .string(plugin.summary),
                     "declares": .array(plugin.declares.map(JSONValue.string)),
-                    "recorded": .bool(plugin.recorded), "voice_recorded": .bool(plugin.voiceRecorded)]
+                    "recorded": .bool(plugin.recorded),
+                    "after_recorded": .bool(plugin.recorded && plugin.afterRecorded), "voice_recorded": .bool(plugin.voiceRecorded)]
                 if plugin.declares.contains("voice") {
                     row["voice_stream"] = .bool(plugin.voiceStream)
                     row["voice_max_seconds"] = .int(plugin.voiceMaxSeconds)
@@ -120,12 +123,14 @@ extension FakeBackend {
         case "confirm":
             guard pluginStore.unavailable.isEmpty else { return refused("unavailable", pluginStore.unavailable) }
             guard let index else { return refused("not_found") }
-            if pluginStore.plugins[index].recorded {
+            let after = request.value(at: ["after"]) == .bool(true)
+            if pluginStore.plugins[index].recorded && (!after || pluginStore.plugins[index].afterRecorded) {
                 let needsVoice = pluginStore.plugins[index].declares.contains("voice") && !pluginStore.plugins[index].voiceRecorded
                 return job([finished(["id": .string(id), "asked": .bool(false), "voice_ack_needed": .bool(needsVoice)])])
             }
             if pluginStore.refuses { return asked(failed("declined")) }
             pluginStore.plugins[index].recorded = true
+            pluginStore.plugins[index].afterRecorded = true
             return asked(finished(["id": .string(id), "asked": .bool(true),
                                    "voice_ack_needed": .bool(pluginStore.plugins[index].declares.contains("voice"))]))
         case "confirm_voice":
@@ -136,10 +141,7 @@ extension FakeBackend {
         case "delete":
             guard index != nil else { return refused("not_found") }
             pluginStore.plugins.removeAll { $0.id == id }
-            var next = config
-            for role in ModelRole.allCases where next.value(at: role.pluginKey.path)?.stringValue == id {
-                next = next.setting(role.pluginKey.path, to: .string(""))
-            }
+            let next = ModelRules.clearing(id, in: config).reduce(config) { $0.setting($1.0.path, to: $1.1) }
             if next != config { pushExternalChange(next) }
             return job([finished(["id": .string(id)])])
         case "import":

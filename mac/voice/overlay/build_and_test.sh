@@ -32,7 +32,7 @@ xcrun --sdk macosx clang $c_flags -std=c11 -fsyntax-only "$here/Tests/header_che
 xcrun --sdk macosx clang++ $c_flags -std=c++17 -c "$here/Tests/overlay_check.cc" -o "$out/overlay_check.o"
 
 # 2. The sources and the tests, then run (the argument is the repository root: tests read
-#    server/src/voice_overlay.{h,cc} and data/themes.json).
+#    server/src/voice_{ui.h,bar_text.cc} and data/themes.json).
 # shellcheck disable=SC2086
 xcrun --sdk macosx swiftc -sdk "$sdk" -swift-version 6 -target "$target" -warnings-as-errors \
     ${OVERLAY_SWIFT_FLAGS:--O} -module-cache-path "$out/modules" -module-name VoiceOverlayTests \

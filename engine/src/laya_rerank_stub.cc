@@ -28,7 +28,7 @@ std::unique_ptr<SpanScorer> LayaRerank::span_scorer(const Config&, const std::st
 }
 
 bool LayaRerank::prepare_sentences(const Config&, const std::string&, const std::string&, const TranslationResult&,
-                                   SpanScorer&, const FuzzyPinyin*, const AuxConstraint*, const SlotAuxConstraint*) {
+                                   SpanScorer&, const FuzzyPinyin*) {
     return false;
 }
 
@@ -37,7 +37,7 @@ std::shared_ptr<const ContinuationWork> LayaRerank::take_continuation_work(SpanS
 }
 
 bool LayaRerank::apply_english(const Config&, const std::string&, const std::string&,
-                               std::vector<EnglishWord>&, bool, const SecondScores&) {
+                               std::vector<EnglishWord>&, bool, const SecondScores&, std::string*) {
     return false;
 }
 
@@ -59,6 +59,21 @@ bool LayaRerank::compute_continuation(const Config&, const ContinuationWork&, co
 }
 
 void LayaRerank::set_capture(CaptureFn) {}
+
+// The candidate search is in this build too (engine/CMakeLists.txt), by the words' frequencies alone.
+std::string LayaRerank::ngram_file(const Config&) {
+    return {};
+}
+
+std::vector<double> LayaRerank::word_scores(const Config&, const std::string&, const std::string&, const std::string&,
+                                            const std::vector<std::string>&, bool, std::string*) {
+    return {};
+}
+
+std::vector<std::vector<LayaRerank::PathSentence>> LayaRerank::sentence_scores(
+    const Config&, const std::string&, const std::vector<SentencePath>& paths, std::shared_ptr<const ContinuationWork>*) {
+    return std::vector<std::vector<PathSentence>>(paths.size());
+}
 
 std::vector<std::string> LayaRerank::next_words(const Config&, const std::string&, const std::string&,
                                                 size_t, bool, std::vector<ProposedWord>*, int) {

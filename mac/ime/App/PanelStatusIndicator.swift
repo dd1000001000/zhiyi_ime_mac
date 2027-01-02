@@ -1,10 +1,14 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
-// The short "中" / "英" / "大写" by the caret when the state changes: the macOS stand-in for the
-// Windows taskbar indicator. One small non-activating panel for the whole process, shown for about
-// 0.8 seconds; a call while it shows replaces the text and restarts the time.
+// The small panel by the caret. One non-activating panel for the whole process, shown for a moment; a
+// call while it shows replaces the text and restarts the time. It shows
 //
-// It looks like the candidate window: the same glass (a material under a scrim of the theme's
+// - the language just switched to (issue #128, style.language_notice): a small box in the colour of
+//   the language, light or dark by the candidate window's background, without a border or a shadow
+//   (Adapter/LanguageNotice.swift), with "Increase contrast" in the system's highlight colours;
+// - once, that Zhiyi failed to start.
+//
+// The second looks like the candidate window: the same glass (a material under a scrim of the theme's
 // background colour, the appearance of the theme) and the colours of the chosen theme. With "Reduce
 // transparency" or "Increase contrast" it is what it was before the glass: the window colour of the
 // system at 95 % and a thin separator line. The options are read each time it shows.
@@ -14,7 +18,7 @@ import Foundation
 
 @MainActor
 final class PanelStatusIndicator: StatusIndicator {
-    /// How long the text stays.
+    /// How long a text stays (the language: style.language_notice_ms).
     static let displayDuration: TimeInterval = 0.8
 
     private let panel: IndicatorPanel
@@ -54,21 +58,76 @@ final class PanelStatusIndicator: StatusIndicator {
     private static let opaqueCornerRadius: CGFloat = 6
 
     func show(_ text: String, caretRect: CGRect, clientWindowLevel: Int) {
-        generation += 1
-        let current = generation
-
         label.stringValue = text
+        label.font = NSFont.systemFont(ofSize: 16, weight: .medium)
         let textSize = label.intrinsicContentSize
         let size = CGSize(width: ceil(max(textSize.width + 20, 36)), height: ceil(textSize.height + 12))
         label.frame = CGRect(x: 10, y: 6, width: size.width - 20, height: textSize.height)
         panel.setContentSize(size)
+        box.layer?.borderWidth = 0.5
+        panel.hasShadow = true
         applyLook()
+        putUp(at: CaretFallback.resolved(caretRect), size: size, clientWindowLevel: clientWindowLevel,
+              duration: Self.displayDuration)
+    }
 
+    func showLanguage(_ language: Language, caretRect: CGRect, clientWindowLevel: Int, duration: TimeInterval) {
+        guard LanguageNoticeLook.takes(caret: caretRect, screens: NSScreen.screens.map(\.frame)) else { return hide() }
+        layOut(language)
+        putUp(at: caretRect, size: LanguageNoticeLook.size, clientWindowLevel: clientWindowLevel, duration: duration)
+    }
+
+    private func layOut(_ language: Language) {
+        let notice = LanguageNoticeLook(language, dark: LanguageNoticeLook.isDark(look().background))
+        let size = LanguageNoticeLook.size
+        label.stringValue = notice.text
+        label.font = NSFont.systemFont(ofSize: LanguageNoticeLook.textSize)
+        let textHeight = label.intrinsicContentSize.height
+        label.frame = CGRect(x: 0, y: (size.height - textHeight) / 2, width: size.width, height: textHeight)
+        panel.setContentSize(size)
+        backdrop.apply(surface: .opaque)
+        if panel.appearance != nil { panel.appearance = nil }
+        panel.hasShadow = false
+        if let layer = box.layer {
+            layer.cornerRadius = LanguageNoticeLook.cornerRadius
+            layer.borderWidth = 0
+            if displayOptions().increaseContrast {
+                label.textColor = .alternateSelectedControlTextColor
+                panel.effectiveAppearance.performAsCurrentDrawingAppearance {
+                    layer.backgroundColor = NSColor.selectedContentBackgroundColor.cgColor
+                }
+            } else {
+                label.textColor = notice.color.nsColor
+                layer.backgroundColor = notice.background.nsColor.cgColor
+            }
+        }
+    }
+
+    /// For the self test: the notice drawn into a picture of 2 pixels a point, no window shown.
+    func picture(of language: Language) -> NSBitmapImageRep? {
+        layOut(language)
+        let size = LanguageNoticeLook.size
+        guard let picture = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(size.width) * 2, pixelsHigh: Int(size.height) * 2, bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0,
+            bitsPerPixel: 0) else { return nil }
+        picture.size = size
+        backdrop.layoutSubtreeIfNeeded()
+        box.cacheDisplay(in: box.bounds, to: picture)
+        return picture
+    }
+
+    var isShown: Bool { panel.isVisible }
+    var canTakeFocus: Bool { panel.canBecomeKey || panel.canBecomeMain }
+
+    private func putUp(at anchor: CGRect, size: CGSize, clientWindowLevel: Int, duration: TimeInterval) {
+        generation += 1
+        let current = generation
         panel.level = NSWindow.Level(rawValue: max(clientWindowLevel + 1, NSWindow.Level.floating.rawValue))
-        panel.setFrameOrigin(origin(for: caretRect, size: size))
+        panel.setFrameOrigin(origin(for: anchor, size: size))
         panel.orderFrontRegardless()
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.displayDuration) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, self.generation == current else { return }
                 self.panel.orderOut(nil)
@@ -109,12 +168,11 @@ final class PanelStatusIndicator: StatusIndicator {
         panel.invalidateShadow()
     }
 
-    /// Just below the caret line, left aligned with it; above it when there is no room below; by the
-    /// pointer when the application gave no usable rectangle; kept inside the visible part of the
+    /// Just below the caret line, left aligned with it; above it when there is no room below; kept inside the visible part of the
     /// screen. The rules are `calculateIndicatorOrigin` (mac/candidate, unit tested): this only
     /// supplies the screens.
     private func origin(for caretRect: CGRect, size: CGSize) -> CGPoint {
-        let anchor = CaretFallback.resolved(caretRect).standardized
+        let anchor = caretRect.standardized
         let screens = NSScreen.screens
         let scale = screenIndex(for: anchor, in: screens.map(\.frame)).map { screens[$0].backingScaleFactor } ?? 1
         return calculateIndicatorOrigin(caretRect: anchor, size: size, screens: screens.map(\.frame),

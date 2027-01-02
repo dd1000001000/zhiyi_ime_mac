@@ -63,17 +63,22 @@ NSString* context_tail(NSString* text) {
     void (^_candidatesDidChange)(void);
     void (^_correctionApplyRequested)(void);
     std::string _correctionText;  // of the last -beginCorrection...
+    std::string _application;     // application_key; "": not known
+    BOOL _privateBox;             // the box last reported is private
 }
 
 @synthesize sessionID = _sessionID;
 @synthesize candidatesDidChange = _candidatesDidChange;
 @synthesize correctionApplyRequested = _correctionApplyRequested;
 
-- (instancetype)initWithCore:(std::shared_ptr<zyb::Core>)core sessionID:(uint32_t)sessionID {
+- (instancetype)initWithCore:(std::shared_ptr<zyb::Core>)core
+                   sessionID:(uint32_t)sessionID
+                 application:(std::string)application {
     self = [super init];
     if (self) {
         _core = std::move(core);
         _sessionID = sessionID;
+        _application = std::move(application);
     }
     return self;
 }
@@ -114,13 +119,29 @@ NSString* context_tail(NSString* text) {
     return [self isEnded] ? nullptr : _core->voice();
 }
 
+// Issue #134, before every request as server_app.cc does: the setting may have been switched on since.
+- (SessionManager&)boundSessions {
+    SessionManager& sessions = _core->sessions();
+    zhiyi::mac::bind_application(sessions, _sessionID, _application);
+    return sessions;
+}
+
+- (void)setApplicationIdentifier:(NSString*)applicationIdentifier {
+    try {
+        _application = zhiyi::mac::application_key(zyb::utf8_from_ns(applicationIdentifier));
+    } catch (...) {
+        _application.clear();
+        zyb::log_error("setApplicationIdentifier failed: exception");
+    }
+}
+
 // ---- The shared way of answering ----
 
 - (ZYBKeyResult*)keyResultFrom:(const KeyCall&)call {
     if ([self isEnded]) return zyb::failed_key_result(ZYBStatusInvalidSession);
     CallScope scope(&_callDepth);
     try {
-        return zyb::key_result_from(call(_core->sessions()));
+        return zyb::key_result_from(call([self boundSessions]));
     } catch (const std::exception&) {
         zyb::log_error("session call failed: exception");
     } catch (...) {
@@ -133,7 +154,7 @@ NSString* context_tail(NSString* text) {
     if ([self isEnded]) return zyb::failed_status_result(ZYBStatusInvalidSession);
     CallScope scope(&_callDepth);
     try {
-        return zyb::status_result_from(call(_core->sessions()));
+        return zyb::status_result_from(call([self boundSessions]));
     } catch (const std::exception&) {
         zyb::log_error("session call failed: exception");
     } catch (...) {
@@ -170,6 +191,28 @@ NSString* context_tail(NSString* text) {
                       caretText:(ZYBCaretText)caretText
          expandedPanelSupported:(BOOL)expandedPanelSupported
                typedMayBeLogged:(BOOL)typedMayBeLogged {
+    return [self processKeyCode:keyCode
+                      modifiers:modifiers
+                        isKeyUp:isKeyUp
+                       isRepeat:NO
+         candidateWindowVisible:candidateWindowVisible
+          visibleCandidateCount:visibleCandidateCount
+                   wasComposing:wasComposing
+                      caretText:caretText
+         expandedPanelSupported:expandedPanelSupported
+               typedMayBeLogged:typedMayBeLogged];
+}
+
+- (ZYBKeyResult*)processKeyCode:(uint32_t)keyCode
+                      modifiers:(ZYBKeyModifiers)modifiers
+                        isKeyUp:(BOOL)isKeyUp
+                       isRepeat:(BOOL)isRepeat
+         candidateWindowVisible:(BOOL)candidateWindowVisible
+          visibleCandidateCount:(uint32_t)visibleCandidateCount
+                   wasComposing:(BOOL)wasComposing
+                      caretText:(ZYBCaretText)caretText
+         expandedPanelSupported:(BOOL)expandedPanelSupported
+               typedMayBeLogged:(BOOL)typedMayBeLogged {
     zhiyi::mac::KeyDispatchInput input;
     input.session_id = _sessionID;
     input.event.keycode = keyCode;
@@ -187,6 +230,8 @@ NSString* context_tail(NSString* text) {
     input.caret.after = input.caret.readable ? caretText.after : 0;
     input.expand_supported = expandedPanelSupported;
     input.typed_may_be_logged = typedMayBeLogged;
+    input.is_repeat = isRepeat;
+    input.private_box = _privateBox;
     zhiyi::mac::VoiceHooks* voice = [self voiceInput];
     return [self keyResultFrom:[input, voice](SessionManager& sessions) {
       return zhiyi::mac::dispatch_process_key(sessions, input, voice);
@@ -273,8 +318,9 @@ NSString* context_tail(NSString* text) {
 - (ZYBKeyResult*)setLanguage:(ZYBLanguage)language {
     const uint32_t id = _sessionID;
     const auto command = static_cast<cxxime::LanguageCommand>(language);
-    return [self keyResultFrom:[id, command](SessionManager& sessions) {
-      return zhiyi::mac::dispatch_set_language(sessions, id, command);
+    const bool private_box = _privateBox;
+    return [self keyResultFrom:[id, command, private_box](SessionManager& sessions) {
+      return zhiyi::mac::dispatch_set_language(sessions, id, command, private_box);
     }];
 }
 
@@ -287,22 +333,25 @@ NSString* context_tail(NSString* text) {
 
 - (ZYBStatusResult*)toggleChinese {
     const uint32_t id = _sessionID;
-    return [self statusResultFrom:[id](SessionManager& sessions) {
-      return zhiyi::mac::dispatch_toggle_chinese(sessions, id);
+    const bool private_box = _privateBox;
+    return [self statusResultFrom:[id, private_box](SessionManager& sessions) {
+      return zhiyi::mac::dispatch_toggle_chinese(sessions, id, private_box);
     }];
 }
 
 - (ZYBStatusResult*)toggleFullShape {
     const uint32_t id = _sessionID;
-    return [self statusResultFrom:[id](SessionManager& sessions) {
-      return zhiyi::mac::dispatch_toggle_shape(sessions, id);
+    const bool private_box = _privateBox;
+    return [self statusResultFrom:[id, private_box](SessionManager& sessions) {
+      return zhiyi::mac::dispatch_toggle_shape(sessions, id, private_box);
     }];
 }
 
 - (ZYBStatusResult*)togglePunctuation {
     const uint32_t id = _sessionID;
-    return [self statusResultFrom:[id](SessionManager& sessions) {
-      return zhiyi::mac::dispatch_toggle_punct(sessions, id);
+    const bool private_box = _privateBox;
+    return [self statusResultFrom:[id, private_box](SessionManager& sessions) {
+      return zhiyi::mac::dispatch_toggle_punct(sessions, id, private_box);
     }];
 }
 
@@ -311,8 +360,9 @@ NSString* context_tail(NSString* text) {
     const cxxime::InputMode engine_mode = mode == ZYBInputModeWubi    ? cxxime::InputMode::WUBI
                                           : mode == ZYBInputModeMixed ? cxxime::InputMode::MIXED
                                                                       : cxxime::InputMode::PINYIN;
-    return [self statusResultFrom:[id, engine_mode](SessionManager& sessions) {
-      return zhiyi::mac::dispatch_switch_input_mode(sessions, id, engine_mode);
+    const bool private_box = _privateBox;
+    return [self statusResultFrom:[id, engine_mode, private_box](SessionManager& sessions) {
+      return zhiyi::mac::dispatch_switch_input_mode(sessions, id, engine_mode, private_box);
     }];
 }
 
@@ -321,8 +371,9 @@ NSString* context_tail(NSString* text) {
     // it is full pinyin.
     const uint32_t bits = style == ZYBPinyinStyleShuangpin ? 4u : 0u;
     const uint32_t id = _sessionID;
-    return [self statusResultFrom:[id, bits](SessionManager& sessions) {
-      return zhiyi::mac::dispatch_set_input_style(sessions, id, bits);
+    const bool private_box = _privateBox;
+    return [self statusResultFrom:[id, bits, private_box](SessionManager& sessions) {
+      return zhiyi::mac::dispatch_set_input_style(sessions, id, bits, private_box);
     }];
 }
 
@@ -330,8 +381,9 @@ NSString* context_tail(NSString* text) {
     // SET_INPUT_STYLE bits: bit 0 English style, bit 1 word completion.
     const uint32_t bits = 1u | (wordCompletion ? 2u : 0u);
     const uint32_t id = _sessionID;
-    return [self statusResultFrom:[id, bits](SessionManager& sessions) {
-      return zhiyi::mac::dispatch_set_input_style(sessions, id, bits);
+    const bool private_box = _privateBox;
+    return [self statusResultFrom:[id, bits, private_box](SessionManager& sessions) {
+      return zhiyi::mac::dispatch_set_input_style(sessions, id, bits, private_box);
     }];
 }
 
@@ -345,8 +397,9 @@ NSString* context_tail(NSString* text) {
     }
     const uint32_t bits = method == ZYBTraditionalMethodZhuyin ? 8u : 16u;
     const uint32_t id = _sessionID;
-    return [self statusResultFrom:[id, bits](SessionManager& sessions) {
-      return zhiyi::mac::dispatch_set_input_style(sessions, id, bits);
+    const bool private_box = _privateBox;
+    return [self statusResultFrom:[id, bits, private_box](SessionManager& sessions) {
+      return zhiyi::mac::dispatch_set_input_style(sessions, id, bits, private_box);
     }];
 }
 
@@ -356,8 +409,9 @@ NSString* context_tail(NSString* text) {
     const uint32_t bits =
         32u | (static_cast<uint32_t>(std::min<NSUInteger>(table, 0xFFFFu)) << 8);
     const uint32_t id = _sessionID;
-    return [self statusResultFrom:[id, bits](SessionManager& sessions) {
-      return zhiyi::mac::dispatch_set_input_style(sessions, id, bits);
+    const bool private_box = _privateBox;
+    return [self statusResultFrom:[id, bits, private_box](SessionManager& sessions) {
+      return zhiyi::mac::dispatch_set_input_style(sessions, id, bits, private_box);
     }];
 }
 
@@ -366,6 +420,16 @@ NSString* context_tail(NSString* text) {
     return [self statusResultFrom:[id, on](SessionManager& sessions) {
       return zhiyi::mac::dispatch_sync_caps_lock(sessions, id, on);
     }];
+}
+
+- (void)noteShortcut {
+    if ([self isEnded]) return;
+    CallScope scope(&_callDepth);
+    try {
+        zhiyi::mac::dispatch_note_shortcut(_core->sessions(), _sessionID);
+    } catch (...) {
+        zyb::log_error("noteShortcut failed: exception");
+    }
 }
 
 // ---- Context and privacy ----
@@ -378,7 +442,8 @@ NSString* context_tail(NSString* text) {
         const uint32_t flags = (textRead ? cxxime::kContextTextRead : 0u) |
                                (newInputBox ? cxxime::kContextNewInputBox : 0u);
         const std::string text = textRead ? zyb::utf8_from_ns(context_tail(textBeforeCaret)) : std::string();
-        return zhiyi::mac::dispatch_set_context(_core->sessions(), _sessionID, text, flags) ==
+        _privateBox = NO;
+        return zhiyi::mac::dispatch_set_context([self boundSessions], _sessionID, text, flags) ==
                cxxime::IPCStatus::OK;
     } catch (...) {
         zyb::log_error("setContext failed: exception");
@@ -403,11 +468,12 @@ NSString* context_tail(NSString* text) {
 - (BOOL)setPrivateInput:(BOOL)isPrivate {
     if ([self isEnded]) return NO;
     CallScope scope(&_callDepth);
+    _privateBox = isPrivate;
     try {
         // As the Windows text service reports a password box: read, empty, private.
         const uint32_t flags = isPrivate ? cxxime::kContextTextRead | cxxime::kContextPrivate
                                          : cxxime::kContextNewInputBox;
-        return zhiyi::mac::dispatch_set_context(_core->sessions(), _sessionID, std::string(), flags) ==
+        return zhiyi::mac::dispatch_set_context([self boundSessions], _sessionID, std::string(), flags) ==
                cxxime::IPCStatus::OK;
     } catch (...) {
         zyb::log_error("setPrivateInput failed: exception");
@@ -452,6 +518,7 @@ NSString* context_tail(NSString* text) {
                        textRect:(NSRect)textRect
               clientWindowLevel:(NSInteger)level {
     if ([self isEnded]) return;
+    [self noteShortcut];  // server_app.cc CORRECTION, kStart
     CallScope scope(&_callDepth);
     try {
         const cxxime::CorrectionStart start =
@@ -531,15 +598,22 @@ NSString* context_tail(NSString* text) {
 
 // ---- Voice input ----
 
-- (ZYBVoiceStatus*)takeVoiceStatus {
+- (ZYBVoiceStatus*)takeVoiceStatusWithTextInBox:(BOOL)textInBox {
     uint32_t state = cxxime::kVoiceIdle;
     std::string text;
     if (zyb::VoiceFeature* voice = [self voiceInput]) {
         CallScope scope(&_callDepth);
         try {
             zyb::VoiceRecognizer recognizer;
-            state = voice->take_status(_sessionID, &text, &recognizer);
-            if ((state == cxxime::kVoiceDone || state == cxxime::kVoiceDoneCommit) && !text.empty()) {
+            state = voice->take_status(_sessionID, &text, &recognizer, textInBox == YES);
+            // As long as the Windows answer can hold; before it is done, `text` is the text so far.
+            if (text.size() > cxxime::kMaxVoiceTextBytes) {
+                text.clear();
+                if (state == cxxime::kVoiceDone || state == cxxime::kVoiceDoneCommit) state = cxxime::kVoiceIdle;
+            }
+            // A voice plugin's text in a private box is not counted.
+            if ((state == cxxime::kVoiceDone || state == cxxime::kVoiceDoneCommit) && !text.empty() &&
+                (!recognizer.plugin || _core->sessions().ordinary_box(_sessionID))) {
                 // Issue #78 (server_app.cc VOICE_STATUS): counted for the Profile page, with the
                 // built-in model's recognition time.
                 _core->sessions().count_voice_commit(
@@ -549,7 +623,7 @@ NSString* context_tail(NSString* text) {
                     recognizer.name, recognizer.model_ms);
             }
         } catch (...) {
-            zyb::log_error("takeVoiceStatus failed: exception");
+            zyb::log_error("takeVoiceStatusWithTextInBox failed: exception");
         }
     }
     return [[ZYBVoiceStatus alloc] initWithState:state text:zyb::ns_from_utf8(text)];

@@ -32,7 +32,8 @@ struct LanguagePicker: View {
     private var items: [LanguagePopUp.Item] {
         LearningMenus.languages(source: source, selected: selection.wrappedValue,
                                 installed: packs.installedTargets(of: source), ready: packs.ready,
-                                byPlugin: learning.pluginTargets(of: source), translationOff: !learning.translationOn)
+                                byPlugin: learning.pluginTargets(of: source), byTranslator: learning.translatorHasAll,
+                                translationOff: !learning.translationOn)
             .map { LanguagePopUp.Item(code: $0.code, title: $0.title.resolve(text.strings), enabled: $0.enabled) }
     }
 }

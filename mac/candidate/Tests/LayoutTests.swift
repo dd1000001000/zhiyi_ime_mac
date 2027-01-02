@@ -307,9 +307,27 @@ func registerLayoutTests() {
         T.expectEqual(none.glossLines, 0)
         T.expectEqual(kept.glossLines, 1)
         T.expectEqual(kept.height - none.height, 19)
-        T.expectEqual(kept.rows[0].highlightRect.bottom - none.rows[0].highlightRect.bottom, 19)
+        // The line is only kept: the row is centred in the height and its box does not reach over it.
+        let was = none.rows[1], now = kept.rows[1]
+        for part in [\CandidateRow.labelRect, \.textRect, \.highlightRect] {
+            T.expectEqual(now[keyPath: part], was[keyPath: part].offsetBy(dx: 0, dy: 9))
+        }
         T.expectEqual(kept.rows[0].gloss, "")
         T.expectEqual(kept.width, none.width)
+    }
+
+    T.test("horizontal: of the lines kept the page's own are highlighted, the others are spare height around the row") {
+        var item = CandidateItem(text: "你好")
+        item.gloss = "int.\u{1F}hello"
+        let alone = horizontal([item])
+        let kept = horizontal([item], minGlossLines: 3)
+        T.expectEqual(kept.glossLines, 3)
+        T.expectEqual(kept.height - alone.height, 38)
+        let was = alone.rows[0], now = kept.rows[0]
+        for part in [\CandidateRow.labelRect, \.textRect, \.glossRect, \.highlightRect] {
+            T.expectEqual(now[keyPath: part], was[keyPath: part].offsetBy(dx: 0, dy: 19))
+        }
+        T.expectEqual(now.commentRect, .zero)
     }
 
     T.test("horizontal: a single shortened candidate's box still covers its translation") {

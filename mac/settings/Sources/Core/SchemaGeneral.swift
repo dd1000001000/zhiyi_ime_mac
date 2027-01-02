@@ -27,6 +27,11 @@ extension ConfigSchema {
     static let generalSpecs: [ConfigKeySpec] = [
         .init("ui.language", .languageCode, default: .string("auto"), from: .defaultsFile),
         .init("ui.settings_theme", .choice(settingsThemes), default: .string(""), from: .defaultsFile),
+        // The language under the caret after it changed, for less than a second (Windows 1.9.5).
+        .init("style.language_notice", .bool, default: .bool(false), from: .defaultsFile),
+        // Plugins also where nothing may leave the computer: password boxes and private windows (Windows 1.9.5).
+        .init("plugins.in_private_boxes", .bool, default: .bool(false),
+              from: .engineCode(structName: "PluginsConfig", member: "in_private_boxes")),
         .init("engine.emoji_candidates", .bool, default: .bool(true), from: .defaultsFile),
         // "/" opens the symbol input; off, it types a slash (issue #63's neighbour, config.h).
         .init("engine.slash_symbols", .bool, default: .bool(true), from: .defaultsFile),

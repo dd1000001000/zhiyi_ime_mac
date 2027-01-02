@@ -37,6 +37,7 @@ enum DiagnosticsFilters {
         "the settings file path is not valid UTF-8",
         "input_state.json is not valid JSON; defaults used",
         "no dictionaries are loaded",
+        "Traditional user data could not be saved; dictionaries kept open",
         "the input engine cannot be set up with these settings",
         "the dictionaries were reloaded meanwhile (saving again works)",
         "the prepared settings could not be applied",

@@ -22,7 +22,8 @@ NSUInteger ZYBMenuCommandTableNumber(ZYBMenuCommand command) {
 }
 
 static_assert(static_cast<int>(ZYBMixedHintCorrecting) == static_cast<int>(cxxime::MixedView::Hint::kCorrecting) &&
-                  static_cast<int>(ZYBMixedNoticeNotUsed) == static_cast<int>(cxxime::MixedView::Notice::kNotUsed),
+                  static_cast<int>(ZYBMixedNoticeNotUsed) == static_cast<int>(cxxime::MixedView::Notice::kNotUsed) &&
+                  static_cast<int>(ZYBMixedNoticeStarting) == static_cast<int>(cxxime::MixedView::Notice::kStarting),
               "ZYBMixedHint and ZYBMixedNotice follow mixed_view.h");
 
 namespace {
@@ -154,8 +155,13 @@ private:
         _focusedStart = preedit.focused_start;
         _focusedEnd = preedit.focused_end;
         _auxSuffix = preedit.aux_suffix;
-        _correctedStart = preedit.corrected_start;
-        _correctedEnd = preedit.corrected_end;
+        NSMutableArray<NSValue*>* corrected = [NSMutableArray arrayWithCapacity:preedit.corrected.size()];
+        for (const cxxime::KeyRange& range : preedit.corrected) {
+            [corrected addObject:[NSValue valueWithRange:NSMakeRange(range.begin, range.end - range.begin)]];
+        }
+        _correctedRanges = [corrected copy];
+        _correctedStart = preedit.corrected.empty() ? 0 : preedit.corrected.front().begin;
+        _correctedEnd = preedit.corrected.empty() ? 0 : preedit.corrected.front().end;
     }
     return self;
 }
@@ -238,6 +244,7 @@ private:
         _changed = ranges(view.changed);
         _hint = static_cast<ZYBMixedHint>(view.hint);
         _notice = static_cast<ZYBMixedNotice>(view.notice);
+        _trouble = zyb::ns_from_utf8(view.trouble);
     }
     return self;
 }
@@ -262,6 +269,7 @@ private:
         _hasSyllableBoundaries = output.presentation.has_syllable_boundaries;
         _auxError = output.presentation.aux_error;
         _compositionOnly = output.presentation.composition_only;
+        _sentence = output.presentation.sentence;
         _page = [[ZYBCandidatePage alloc] initWithPresentation:output.presentation];
         _candidateRevision = output.candidate_revision;
         _imeStatus = zyb::ime_status_from(output.ime_status);
@@ -283,6 +291,7 @@ private:
     if (self) {
         _status = zyb::zyb_status(output.status);
         _imeStatus = zyb::ime_status_from(output.ime_status);
+        _committed = output.committed ? zyb::key_result_from(*output.committed) : nil;
     }
     return self;
 }

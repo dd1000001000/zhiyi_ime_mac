@@ -231,11 +231,7 @@ func registerMixedTests() {
             T.expectEqual(bar.item.title, title)
             T.expectEqual(bar.item.lined, lined, title)
         }
-        var capital = mixedStatus(english: true)
-        capital.capsLock = true
         T.expectEqual(MenuBarIndicator.languageTitle(mixedStatus()), "混")
-        T.expectEqual(MenuBarIndicator.stateText(capital), "混·英")
-        T.expectEqual(MenuBarIndicator.stateText(ImeStatus()), "中")
     }
 
     T.test("mixed: the next language commits an open line") {

@@ -4,12 +4,14 @@
 // ending the server that runs before its files change, and the speed test. The input method has the
 // program and the prompts, so the test runs there.
 //
-//   {"op":"status"} {"op":"unload"} {"op":"cancel"} {"op":"test","device":"metal"|"cpu","threads":4}
+//   {"op":"status","large":B} {"op":"unload"} {"op":"cancel"}
+//   {"op":"test","large":B,"device":"metal"|"cpu","threads":4,"context_tokens":N}
 //     -> {"ok":true,"installed":B,"version":N,"loaded":B,"test":"none"|"running"|"done"|"failed"|
 //         "cancelled","device":"metal","device_ms":N,"cpu_ms":N}
 //      | {"ok":false,"error":"invalid"|"not_installed"|"busy"|"stopped"}
 //
-// A test answers "running" at once; "status" is asked until it is over.
+// "large": the 1.7B; "context_tokens" is of the 1.7B only (playground.uni.large.context_tokens). "unload"
+// and "cancel" end whichever model runs. A test answers "running" at once; "status" is asked until it is over.
 
 import Foundation
 
@@ -20,18 +22,33 @@ struct UniTrial: Equatable, Sendable {
     var cpuMs = 0
 }
 
+/// What a test runs, and how.
+struct UniTestRequest: Equatable, Sendable {
+    var kind = UniModelKind.small
+    var device: String
+    var threads: Int
+    /// The 1.7B's; the 0.5B is loaded by its slots.
+    var contextTokens = 6144
+
+    var json: [String: JSONValue] {
+        var request: [String: JSONValue] = ["large": .bool(kind == .large), "device": .string(device), "threads": .int(threads)]
+        if kind == .large { request["context_tokens"] = .int(contextTokens) }
+        return request
+    }
+}
+
 struct UniService: Sendable {
     /// Ends the server that runs, also a test's; returns when it is gone or after a moment. An input
     /// method that does not answer runs none.
     var endServers: @Sendable () async -> Void
     /// Throws when the input method does not answer or the test was cancelled.
-    var test: @Sendable (_ device: String, _ threads: Int) async throws -> UniTrial
+    var test: @Sendable (UniTestRequest) async throws -> UniTrial
 
     /// Over the control channel.
     static func control(_ requester: any ControlRequester, poll: Duration = .milliseconds(200),
                         testLimit: Duration = .seconds(300)) -> UniService {
         let client = UniClient(requester: requester, poll: poll, testLimit: testLimit)
-        return UniService(endServers: { await client.endServers() }, test: { try await client.test(device: $0, threads: $1) })
+        return UniService(endServers: { await client.endServers() }, test: { try await client.test($0) })
     }
 }
 
@@ -73,9 +90,10 @@ struct UniClient: Sendable {
         }
     }
 
-    func test(device: String, threads: Int) async throws -> UniTrial {
+    func test(_ asked: UniTestRequest) async throws -> UniTrial {
         let deadline = ContinuousClock.now + testLimit
-        let request: [String: JSONValue] = ["device": .string(device), "threads": .int(threads)]
+        let request = asked.json
+        let large: [String: JSONValue] = ["large": .bool(asked.kind == .large)]
         var now: Status?
         while now == nil {
             do {
@@ -95,7 +113,7 @@ struct UniClient: Sendable {
                 return UniTrial()
             }
             try await Task.sleep(for: poll)
-            now = try await ask("status")
+            now = try await ask("status", large)
         }
         guard let ended = now, ended.test != "cancelled", ended.test != "none" else { throw CancellationError() }
         return UniTrial(works: ended.test == "done", deviceMs: ended.deviceMs, cpuMs: ended.cpuMs)

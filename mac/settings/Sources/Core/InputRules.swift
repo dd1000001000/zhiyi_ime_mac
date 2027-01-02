@@ -4,6 +4,8 @@
 // the Windows program: the page's settings as paths with their checks.
 //
 //   languages.order / languages.cycle                  the language list and the ticked languages
+//   languages.memory_scope                             one input state for all ("global") or one per
+//                                                      application ("app")
 //   languages.<l>.order / languages.<l>.methods        a language's method list and ticked methods
 //   engine.input_style / english.word_mode /           the method each language uses now
 //   languages.zh_hant.input_style
@@ -33,12 +35,15 @@ struct InputState: Equatable, Sendable {
     var wordMode: Bool
     /// style.layout is horizontal: the vertical layout has no panel for 混输's down key.
     let horizontal: Bool
+    /// 混输's key can be used (SwitchKeys.mixedIssue): without it 混输 is never in use.
+    let mixedKeyWorks: Bool
 
     init(document: JSONValue) {
         methods = InputMethods(config: document)
         hansStyle = document.value(at: ["engine", "input_style"])?.stringValue ?? "full"
         wordMode = document.value(at: ["english", "word_mode"])?.boolValue ?? true
         horizontal = document.value(at: ["style", "layout"])?.stringValue ?? "horizontal" == "horizontal"
+        mixedKeyWorks = SwitchKeys(document: document).mixedIssue == nil
     }
 
     /// `document` with this state written in: the methods (InputMethods.writing) when they differ
@@ -119,12 +124,16 @@ enum InputRules {
         case .pinyin: return pinyinFields
         case .shuangpin:
             // Issue #93: direct aux codes and the gather key (never the lead key: setMethodPath); issue
-            // #96: direct aux codes inside a sentence too.
+            // #116: their word before the usual first; issue #96: direct aux codes inside a sentence too,
+            // which the switch before includes (Windows 1.9.5).
             return [Field(name: "shuangpin_scheme", kind: .scheme(.shuangpin))] + pinyinFields
-                + [Field(name: "aux_direct", kind: .bool), Field(name: "aux_direct_sentence", kind: .bool),
+                + [Field(name: "aux_direct", kind: .bool), Field(name: "aux_direct_first", kind: .bool),
+                   Field(name: "aux_direct_sentence", kind: .bool),
                    Field(name: "aux_gather_key", kind: .choice(ConfigSchema.auxGatherKeys))]
         case .table:
+            // sentence_input is Simplified Wubi 86's alone (paths).
             return [Field(name: "name", kind: .name), Field(name: "max_code_len", kind: .codeLength),
+                    Field(name: "sentence_input", kind: .bool),
                     Field(name: "auto_commit_unique", kind: .bool), Field(name: "commit_on_overflow", kind: .bool),
                     Field(name: "commit_before_empty_code", kind: .bool),
                     Field(name: "empty_code", kind: .choice(["hint", "keep", "clear"])),
@@ -183,6 +192,11 @@ enum InputRules {
         "methods.\(language.id).\(method).\(field)"
     }
 
+    static let memoryScope = "languages.memory_scope"
+    static let memoryScopes = ["global", "app"]
+    /// What sentence input of Wubi 86 suspends: no code is committed or thrown away by itself then.
+    static let suspendedBySentence: Set<String> = ["auto_commit_unique", "commit_on_overflow", "commit_before_empty_code", "empty_code"]
+
     /// 混输's settings, in the order of its page.
     static let mixedHans = "methods.mixed.hans", mixedEnglish = "methods.mixed.en", mixedHant = "methods.mixed.hant"
     static let mixedSpace = "methods.mixed.space", mixedExpand = "methods.mixed.expand_on_down"
@@ -190,7 +204,7 @@ enum InputRules {
 
     /// Every path of the page; Traditional's only when hantReady.
     static func paths(_ state: InputState, hantReady: Bool) -> [String] {
-        var out = ["languages.order", "languages.cycle"]
+        var out = ["languages.order", "languages.cycle", memoryScope]
         for language in shownLanguages(hantReady: hantReady) {
             out += ["languages.\(language.id).order", "languages.\(language.id).methods"]
         }
@@ -198,7 +212,8 @@ enum InputRules {
         if hantReady { out += ["languages.zh_hant.input_style", "languages.zh_hant.variant"] }
         for language in shownLanguages(hantReady: hantReady) {
             for method in state.methods.list(language).order {
-                for field in fields(InputMethodKind(language, method)) { out.append(methodPath(language, method, field.name)) }
+                for field in fields(InputMethodKind(language, method))
+                where field.name != "sentence_input" || (language == .hans && method == "wubi") { out.append(methodPath(language, method, field.name)) }
             }
         }
         return out + mixedPaths.filter { $0 != mixedHant || hantReady }
@@ -238,13 +253,14 @@ enum InputRules {
                     "aux_code_key": .string(ConfigSchema.auxCodeKeys.contains(p.auxCodeKey) ? p.auxCodeKey : "`"),
                     "aux_code_match": .string(ConfigSchema.auxCodeMatches.contains(p.auxCodeMatch) ? p.auxCodeMatch : "last"),
                     "aux_code_show": .bool(p.auxCodeShow), "aux_direct": .bool(p.auxDirect),
-                    "aux_direct_sentence": .bool(p.auxDirectSentence),
+                    "aux_direct_sentence": .bool(p.auxDirectSentence), "aux_direct_first": .bool(p.auxDirectFirst),
                     "aux_gather_key": .string(p.auxGatherKey), "mixed_in_chinese": .bool(p.mixedInChinese),
                     "mixed_in_sentence": .bool(p.mixedInSentence), "mixed_space": .bool(p.mixedSpace),
                     "shift_letter": .string(p.shiftLetter), "tab_key": .string(p.tabKey)]
         case .table:
             let t = tableOptions(m, language, method)
             return ["name": .string(importedName(m, language, method) ?? ""), "max_code_len": .int(t.maxCodeLen),
+                    "sentence_input": .bool(t.sentenceInput),
                     "auto_commit_unique": .bool(t.autoCommitUnique), "commit_on_overflow": .bool(t.commitOnOverflow),
                     "commit_before_empty_code": .bool(t.commitBeforeEmptyCode), "empty_code": .string(t.emptyCode),
                     "select_keys": .string(t.selectKeys), "select_keys_custom": .string(t.selectKeysCustom),
@@ -306,6 +322,7 @@ enum InputRules {
         switch path {
         case "engine.input_style": return .string(currentMethod(state, .hans))
         case "english.word_mode": return .bool(state.wordMode)
+        case memoryScope: return .string(m.memoryScope)
         case "languages.zh_hant.input_style": return .string(m.hantInputStyle)
         case "languages.zh_hant.variant": return .string(m.hantVariant)
         case mixedHans: return .string(m.mixed.hans)
@@ -333,13 +350,14 @@ enum InputRules {
             // Built-in tables keep their name; Wubi 86's length and order are its own.
             if field == "name" { return importedName(state.methods, language, method) != nil }
             if field == "max_code_len" || field == "short_code_first" { return method != "wubi" }
+            if suspendedBySentence.contains(field) { return values["sentence_input"] != .bool(true) }
             if field == "pinyin_lookup_key" { return values["pinyin_lookup"] == .bool(true) }
             return true
         }
         // Zhuyin's initials alone end no syllable while the tone must be typed.
         if kind == .zhuyin { return field != "initials_only" || values["tone"] == .string("optional") }
         if field == "lazy_pairs" { return values["lazy"] == .bool(true) }
-        if field == "aux_gather_key" || field == "aux_direct_sentence" {
+        if field == "aux_gather_key" || field == "aux_direct_sentence" || field == "aux_direct_first" {
             return values["aux_code"] == .bool(true) && values["aux_direct"] == .bool(true)
         }
         if field == "aux_direct" { return values["aux_code"] == .bool(true) }
@@ -468,6 +486,7 @@ enum InputRules {
             case "aux_code_show": p.auxCodeShow = value.boolValue ?? p.auxCodeShow
             case "aux_direct": p.auxDirect = value.boolValue ?? p.auxDirect
             case "aux_direct_sentence": p.auxDirectSentence = value.boolValue ?? p.auxDirectSentence
+            case "aux_direct_first": p.auxDirectFirst = value.boolValue ?? p.auxDirectFirst
             case "mixed_in_chinese": p.mixedInChinese = value.boolValue ?? p.mixedInChinese
             case "mixed_in_sentence": p.mixedInSentence = value.boolValue ?? p.mixedInSentence
             case "mixed_space": p.mixedSpace = value.boolValue ?? p.mixedSpace
@@ -528,6 +547,7 @@ enum InputRules {
             var t = tableOptions(m, language, method)
             switch field {
             case "max_code_len": t.maxCodeLen = value.intValue ?? t.maxCodeLen
+            case "sentence_input": t.sentenceInput = value.boolValue ?? t.sentenceInput
             case "auto_commit_unique": t.autoCommitUnique = value.boolValue ?? t.autoCommitUnique
             case "commit_on_overflow": t.commitOnOverflow = value.boolValue ?? t.commitOnOverflow
             case "commit_before_empty_code": t.commitBeforeEmptyCode = value.boolValue ?? t.commitBeforeEmptyCode
@@ -632,7 +652,7 @@ enum InputRules {
 
     static func mixedTicked(_ m: InputMethods) -> Bool { m.languageCycle.contains(.mixed) }
 
-    /// "mixed" in languages.cycle; the other languages and those in use stay.
+    /// "mixed" in languages.cycle (the switch key does not go there); the other languages and those in use stay.
     static func tickMixed(_ state: inout InputState, _ on: Bool) {
         guard mixedTicked(state.methods) != on else { return }
         if on {
@@ -656,6 +676,11 @@ enum InputRules {
         } else if path == "english.word_mode" {
             guard let on = value.boolValue else { return .wrongType }
             error = setCurrent(&changed, .english, on ? "words" : "letters")
+        } else if path == memoryScope {
+            guard let text = value.stringValue else { return .wrongType }
+            guard memoryScopes.contains(text) else { return .badValue }
+            changed.methods.memoryScope = text
+            error = nil
         } else if path == "languages.zh_hant.variant" {
             guard let text = value.stringValue else { return .wrongType }
             // "auto" is what a new user has; the page only shows it, an AI app can put it back.
@@ -696,6 +721,7 @@ enum InputRules {
             var to = tableOptions(m, fromLanguage, fromMethod)
             to.name = kept.name
             to.maxCodeLen = kept.maxCodeLen
+            to.sentenceInput = kept.sentenceInput
             if method == "wubi" { to.shortCodeFirst = kept.shortCodeFirst }
             setTableOptions(&m, language, method, to)
         } else {
@@ -709,6 +735,7 @@ enum InputRules {
                 to.auxDirect = kept.auxDirect
                 to.auxGatherKey = kept.auxGatherKey
                 to.auxDirectSentence = kept.auxDirectSentence
+                to.auxDirectFirst = kept.auxDirectFirst
                 InputMethods.normalizeAuxGatherKey(lead: to.auxCodeKey, &to.auxGatherKey)
             }
             if language == .hant { m.hantPinyin[method] = to } else { m.hansPinyin[method] = to }
@@ -749,7 +776,9 @@ enum InputRules {
             if language == .hant { m.hantPinyin[method] = fresh } else { m.hansPinyin[method] = fresh }
         case .table:
             guard m.list(language).order.contains(method), InputMethods.tableID(of: method).isEmpty else { return false }
-            setTableOptions(&m, language, method, tableOptions(defaults, .hans, "wubi"))
+            var fresh = tableOptions(defaults, .hans, "wubi")
+            if language != .hans { fresh.sentenceInput = false }
+            setTableOptions(&m, language, method, fresh)
         case .words:
             m.wordsCorrection = defaults.wordsCorrection
             m.wordsAutoSpace = defaults.wordsAutoSpace
@@ -776,19 +805,27 @@ enum InputRules {
 
     /// The language and method in use. `state`: input_state.json as the input method writes it
     /// ({"language": "zh_hans"} or, before 1.9, {"chinese_mode": true}); a language not ticked or not
-    /// usable reads as the first ticked one. mixed: 混输 is in use, so none of the page's languages is.
+    /// usable reads as the first ticked one. mixed: 混输 is in use, so none of the page's languages is; once it
+    /// cannot be used, the one it was entered from ("mixed_return") is. With a state per application this is
+    /// what a new application starts with, whatever the file says.
     static func now(_ input: InputState, saved: JSONValue?, hantReady: Bool,
                     mixedReady: Bool = false) -> (language: InputLanguage, method: String, mixed: Bool) {
         let cycle = usableCycle(input.methods, hantReady: hantReady)
         var language = cycle[0]
         var stored: InputLanguage?
-        if let id = saved?.value(at: ["language"])?.stringValue {
+        if input.methods.memoryScope == "app" {
+            stored = cycle[0]
+        } else if let id = saved?.value(at: ["language"])?.stringValue {
             stored = InputLanguage(rawValue: id)
         } else if let chinese = saved?.value(at: ["chinese_mode"])?.boolValue {
             stored = chinese ? .hans : .english
         }
+        let mixed = stored == .mixed && mixedReady && mixedTicked(input.methods) && input.mixedKeyWorks
+        if stored == .mixed, let back = saved?.value(at: ["mixed_return"]), let id = back.value(at: ["language"])?.stringValue,
+           back.value(at: ["full_shape"])?.boolValue != nil, back.value(at: ["chinese_punct"])?.boolValue != nil {
+            stored = InputLanguage(rawValue: id)
+        }
         if let stored, cycle.contains(stored) { language = stored }
-        let mixed = stored == .mixed && mixedReady && mixedTicked(input.methods)
         var method = currentMethod(input, language)
         let list = input.methods.list(language)
         if !list.methods.contains(method) { method = list.methods[0] }

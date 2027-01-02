@@ -26,7 +26,15 @@ bool MachineTranslator::cached(const std::string&, const std::string&, const std
     return false;
 }
 
-void MachineTranslator::request(std::vector<cxxime::mt::Item>, std::string, Provider, cxxime::mt::PosLabels) {}
+void MachineTranslator::request(std::vector<cxxime::mt::Item>, std::string, Provider, cxxime::mt::PosLabels,
+                                std::optional<Glosses>, Shown) {}
+
+// "Translate everything with the model": never ready here, so the language packs translate as without the switch.
+bool MachineTranslator::ready(const Provider&) { return false; }
+
+void MachineTranslator::leave_to_pack(const std::vector<cxxime::mt::Item>&, const std::string&, Provider) {}
+
+void MachineTranslator::forget_expired() {}
 
 void MachineTranslator::stop() {}
 

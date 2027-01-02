@@ -84,8 +84,9 @@ macOS 版另外只使用系统自带的框架。设置程序不含第三方代�
 | 五笔 86（繁體）`wubi86-hant.*`（由 rime-wubi86-jidian 和繁體拼音词库生成） | GPL-3.0-only | 包内 `rime-ice-GPL-3.0.txt`、`Apache-2.0.txt` |
 | 倉頡五代（rime-cangjie）、倉頡三代和速成（ibus-table-chinese）、行列 30（rime-array） | 倉頡五代按 GPL-3.0 分发；倉頡三代、速成“可自由再分发”；行列 30 为 GPL-3.0 加行列输入法公共许可 | 包内 `rime-ice-GPL-3.0.txt`、`Array-Input-Method-Public-License.txt`，详情在 `THIRD_PARTY_NOTICES.txt` |
 | 繁體词 n-gram `zh-Hant.ngram`（和推荐模型一起带） | Apache-2.0 | 包内 `Apache-2.0.txt`、`ngram-hant-NOTICE.txt`（含 jieba 的 MIT 许可），说明在 `THIRD_PARTY_NOTICES.txt` |
+| 粵语词 n-gram `zh-yue.ngram`（粵拼用，和推荐模型一起带；由 FineWeb-2 粵语网页的计数、粵拼词库的权重和繁體 n-gram 合成，不含原文） | CC BY 4.0；网页计数的来源 FineWeb-2 为 ODC-By 1.0 | 包内 `CC-BY-4.0.txt`，来源和署名在 `THIRD_PARTY_NOTICES.txt` |
 
-推荐模型现在是 zhen-feather-1222（1.9.3 起）。来历、训练数据和各版本的署名在 `THIRD_PARTY_NOTICES.txt` 的
+推荐模型现在是 zhen-feather-1225（1.9.5 起）。来历、训练数据和各版本的署名在 `THIRD_PARTY_NOTICES.txt` 的
 “Laya decision model”一节，要点是：
 
 - 这一系列模型登记的上游是 Laya（`convaiinnovations/laya`，Apache-2.0）；1121 起是知意自己的较小模型。
@@ -194,9 +195,12 @@ SkyPile-150B 的科技类网页（Skywork Community License）、C4 中文部分
 | 内容 | 许可 | 许可文本 |
 |---|---|---|
 | 其他语言包 | GPL-3.0-only | 应用内 `LICENSE`；应用内的 `glossary-NOTICE.txt` 只写了中英两个包 |
-| 知意翻译模型 V5 | Apache-2.0（见 `NOTICE`）；底座 NiuTrans LMT-60-0.6B 标注 Apache-2.0；蒸馏所用译文来自 Hy-MT2，v5 另有 Qwen3.8-27B 写的译文（均标注 Apache-2.0） | 下载不带许可文件；应用内有 `zhiyi-mt-NOTICE.txt` |
+| 知意翻译模型 V5、V5-1226 | Apache-2.0（见 `NOTICE`）；底座 NiuTrans LMT-60-0.6B 标注 Apache-2.0；蒸馏所用译文来自 Hy-MT2，v5 另有 Qwen3.8-27B 写的译文，V5-1226 还有 Hy-MT3-7B 写的译文（均标注 Apache-2.0） | 下载不带许可文件；应用内有 `zhiyi-mt-NOTICE.txt` |
 | SenseVoice-Small | FunASR Model Open Source License 1.1（仓库里只有链接） | 随下载的 `LICENSE-SenseVoice.txt`；应用内 `voice-models-NOTICE.txt` 有链接 |
 | Qwen3-ASR-0.6B（知意导出为 ONNX 并量化） | Apache-2.0 | 随下载的 `LICENSE-Qwen3-ASR.txt` |
+| Nemotron 3 Diarization（NVIDIA；onnx-community 导出的 int8 ONNX，权重未改，只在 `.onnx` 里给 MatMulNBits 节点设了 `accuracy_level=4`；“只输入我自己说的话”用） | OpenMDW 1.1 | 随下载的 `LICENSE-Nemotron-3-Diarization.txt` |
+| 高级模型 0.5B（底座和各功能的 LoRA；知意在 Qwen2.5-0.5B 上继续训练，转成 GGUF 并量化） | Apache-2.0 | 随下载的 `LICENSE-Qwen2.5.txt` |
+| 高级模型 1.7B（同上，在 Qwen3-1.7B-Base 上训练） | Apache-2.0 | 随下载的 `LICENSE-Qwen3.txt` |
 | Silero VAD v4 | MIT | 应用内 `silero-vad-MIT.txt` 和 `voice-models-NOTICE.txt` 都有全文 |
 
 按下载清单：SenseVoice 的下载带 `LICENSE-SenseVoice.txt` 和 `LICENSE-silero-vad.txt`；

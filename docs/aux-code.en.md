@@ -56,12 +56,13 @@ tabumianzaixiang gives 他不免在想; move the cursor into ta and type `n: 她
 - When no sentence fits the code and the other characters, the others change too. While the last syllable is unfinished, the last character is not fixed.
 - Backspace right after a correction goes back into the code; once the code and the lead key are deleted, the old sentence is back.
 - Characters locked with Tab ("Tab key" set to "Lock the characters so far") must be let go with Backspace first.
+- You can also correct without a code: in full pinyin and shuangpin, press `↑` while the first candidate is highlighted to [change one word of the sentence](settings-guide.md#只改句子里的一个词) (in Chinese). Its word list takes no shape codes; once you have changed a word, the codes typed before are dropped and the characters already shown stay.
 
 ## Keys
 
 | Key | What it does |
 |---|---|
-| Space, number keys | Commit a candidate |
+| Space, number keys | Commit a candidate. Left and right Shift or Control also do when set as the [keys for the 2nd and 3rd candidate](settings-guide.md#第二三候选键) (in Chinese); `;` and `'` do not here |
 | Letters | After a full code, the next letter starts the next syllable |
 | Backspace (Delete) | Delete the letter before the cursor; when the code letters are gone, once more deletes the lead key and you are back in plain pinyin |
 | `←`, `→` | Move the cursor; codes stay. `fn + ←` goes to the front |
@@ -79,7 +80,7 @@ While aux codes are on, the lead key no longer commits `·` or `/` in the middle
 
 ## Shuangpin direct aux codes
 
-Shuangpin only, off by default. With "Direct aux codes" on, you can type codes without the lead key. The examples use Xiaohe shuangpin with "Part initials":
+Shuangpin only, off by default. With "Direct aux codes" on, you can type codes without the lead key. A direct code applies only to the syllable it follows, even if "Which character" is set to "Any character of the word". The examples use Xiaohe shuangpin with "Part initials":
 
 ```
 vfj        vf = zhen, the extra j is a code: the first candidate stays, 镇(j) and 针(j) come 2nd and 3rd
@@ -106,12 +107,42 @@ wosmf      wo + code s, mf: 我们(s)
 wosmfr     one letter for each of two characters: 我们(sr)
 ```
 
-- **The first candidate does not change.** Readings with codes only take 2nd and 3rd place, with the code letters in parentheses.
-- With one code letter, up to 25 keys (12 syllables); with two, which must belong to two different characters, up to 16 keys (7 syllables).
+You can mix a one-letter code with a two-letter code followed by the gather key. With Xiaohe shuangpin and the Xiaohe shape table (事 = al, 实 = bd), and "Words with an aux code first" on, 事实 can be typed like this:
+
+| Keys | First character | Second character |
+|---|---|---|
+| `uiauibd/` | `uia`: one code letter for 事 | `uibd/`: two code letters for 实, gathered |
+| `uial/uib` | `uial/`: two code letters for 事, gathered | `uib`: one code letter for 实 |
+
+Space commits the whole word. Backspace undoes the gather key at the end or deletes the last code letter. Return commits all the keys as typed, the gather key included. After an odd number of keys `/` is the gather key only when direct codes in the sentence fit the syllables before it.
+
+- **The whole sentence decides** which letter is a shape code and which keys are a syllable, however long the sentence is and however many characters have a letter. A letter counts only if it really is in the code of that character.
+- **The first candidate does not change.** Readings with codes only take 2nd and 3rd place, with the code letters in parentheses. Only when the plain reading needs one key corrected does the reading with codes come first. To have it in front always, see [the next section](#words-with-an-aux-code-first).
 - In short sentences such a reading may show up in 2nd or 3rd place when you did not mean one.
-- In the middle of a sentence only common characters appear, and words you have picked, added or pinned. For rare characters use the lead key or the gather key.
-- For three or more letters, or two for one character, use the lead key or the gather key.
+- **One letter is a hint, not a lock**: among characters with the same sound and the same letter the sentence still chooses. To fix a character, type two code letters and the gather key, or use the lead key; the model does not change it either when it writes the sentence.
 - Input that already has a code from the lead key or the gather key, or an uppercase letter, is not read this way.
+
+### Words with an aux code first
+
+A switch below "Direct aux codes", off by default, for people who are used to typing shape codes: an extra letter is read as a shape code first, and the words with a code come in front. It also allows letters inside a sentence; "Direct aux codes in sentences" need not be on. The examples are Xiaohe shuangpin with the Xiaohe shape table (事 = al, 实 = bd, 针 = ju, 线 = sj):
+
+```
+uia        事(a)
+vfxms      阵线(s), 针线(s)   one letter, after any character
+vfjxm      针线(j)
+uiauib     事实(ab)      one after each character
+```
+
+- **A letter can follow any character, and any number of them**, in a sentence of any length. The best plain reading comes second.
+- **A single letter inside the sentence is no longer an initial**, and one left over at the end is a shape code first. So this is not for you if you often type only initials.
+- **The whole sentence decides which reading is in front.** Readings with codes stand only slightly behind plain full syllables. When the keys also spell a very common word or sentence in full syllables, that one stays first and the one with codes is second.
+- **English words keep their place**: one that came first anyway, such as `forward` or `publish`, stays first, and the words with a code follow it, also after you picked one of them. The exception is a picked word that self-learning puts before the English word anyway, with this switch off too.
+- **Two code letters for one character are not read directly**: `uial` and `vfju` are read as plain pinyin. Add the gather key to use both letters: `uial/` gives 事, `vfju/` gives 针. The lead key works too.
+- **It follows your choice**, except for those English words: pick the reading that was not first, and it comes first the next time you type the same keys; pick the other one and it changes back. Delete right after the pick undoes this. Nothing is remembered with "Self-learning" off.
+- Without shape codes, once both keys of every syllable are typed, the first candidate hardly ever changes.
+- Space and punctuation commit the word shown first. When the model finishes its sentence, only another one that fits the same codes can take its place.
+- A word you fixed in first place yourself, and a custom phrase whose code is exactly these keys, still come before it.
+- `↑` on such a word does not let you [change one word of the sentence](settings-guide.md#只改句子里的一个词) (in Chinese).
 
 ## Shape codes
 
@@ -196,7 +227,8 @@ The settings are in `default.json`, in each pinyin method's own section, such as
 | Which character | `aux_code_match`: `last` or `any` | `last` |
 | Show the code after single-character candidates (needs aux codes on) | `aux_code_show` | off |
 | Direct aux codes (shuangpin) | `aux_direct` | off |
-| Direct aux codes in sentences (shuangpin) | `aux_direct_sentence` | off |
+| Words with an aux code first (shuangpin, needs direct aux codes) | `aux_direct_first` | off |
+| Direct aux codes in sentences (shuangpin, needs direct aux codes; included, and no longer shown, with "Words with an aux code first" on) | `aux_direct_sentence` | off |
 | Gather key (shuangpin) | `aux_gather_key`: `/`, `` ` `` or `,` | `/` |
 
 These are only in the file, not in Settings, and all methods share them:
@@ -204,10 +236,7 @@ These are only in the file, not in Settings, and all methods share them:
 | Key | What it does | Default |
 |---|---|---|
 | `advanced.aux_direct_slots` | Most candidates with an unmarked code, 0-3 | 2 |
-| `advanced.aux_direct_budget_ms` | Most milliseconds per key for the extra reading, 0-100, 0 = no limit of its own; past it, what has been read is used | 8 |
-| `advanced.aux_direct_max_keys` | Most keys read when only direct aux codes are on, 0 = no limit | 15 |
-| `advanced.aux_sentence_max_keys` | Most keys with one code letter in a sentence, 3-64 | 25 |
-| `advanced.aux_sentence_two_max_keys` | Most keys with two code letters in a sentence, 0-64, 0 = two letters are not read | 16 |
+| `lattice.aux_letter` / `aux_letter_first` | What a word with direct codes costs, once however many of its characters have a letter; the second is used with "Words with an aux code first" on | 3.0 / 1.0 |
 | `laya.compose_in_aux` | Let the model write sentences when there are codes | on |
 
 The lead key and the gather key go by their **position** on the keyboard. On German, French, Japanese and other keyboards they are the keys where a US keyboard has the backtick, slash or comma; Settings shows the character that key types on your keyboard.
@@ -220,6 +249,10 @@ While you type pinyin, shuangpin or Wubi, a letter typed with Shift stays upperc
 - **Aux codes on**: uppercase letters at the end are first read as a code, see [Typing](#typing); in the middle of a sentence they are still the letters themselves.
 
 Return commits the letters as typed, case kept.
+
+## Reference
+
+The rules for shuangpin (the whole sentence splits three-key syllables, four keys and a gather key fix a character) follow [Wanxiang Pinyin](https://github.com/amzxyz/rime-wanxiang), Shuishan and Qingjian; the code is Zhiyi's own.
 
 ## Sources
 

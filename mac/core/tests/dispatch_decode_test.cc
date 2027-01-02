@@ -66,6 +66,17 @@ void test_preedit_offsets() {
     CHECK(!out.presentation.letter_labels);
     CHECK(out.preedit == "ni'hao");
 
+    // Wubi (Windows 1.9.6): the same marks between the codes are drawn as spaces and are no keys.
+    ProcessKeyResult wubi = composing_answer("wq'vb'gg");
+    wubi.preedit_presentation_flags = kBoundaries;
+    wubi.ime_status.input_mode = cxxime::InputMode::WUBI;
+    wubi.preedit_cursor = 5;
+    out = decode_process_key_result(wubi);
+    CHECK(out.status == cxxime::IPCStatus::OK);
+    CHECK(out.presentation.display_preedit.text == u"wq vb gg" && out.preedit == "wq vb gg");
+    CHECK(out.presentation.display_preedit.cursor == 5 && out.preedit_cursor_bytes == 5);
+    CHECK(out.presentation.logical_preedit.text == u"wqvbgg" && out.presentation.logical_preedit.cursor == 4);
+
     // A cursor before the second syllable: "ni'|hao".
     r.preedit_cursor = 3;
     r.focused_preedit_start_bytes = 0;
@@ -140,8 +151,8 @@ void test_invalid_answers() {
     CHECK(fails(r));
 
     r = composing_answer("nihao");
-    // A flag nobody knows (1 << 4 is NoHighlight, #87; 1 << 5 CompositionOnly, PR #88).
-    r.preedit_presentation_flags = 1u << 6;
+    // A flag nobody knows (1 << 4 is NoHighlight, #87; 1 << 5 CompositionOnly, PR #88; 1 << 6 Sentence, #103).
+    r.preedit_presentation_flags = 1u << 7;
     CHECK(fails(r));
 
     // The aux-code suffix: its flag and its length together, the error flag only with them.
@@ -421,6 +432,21 @@ void test_long_text() {
 }
 
 // The line of 混输: every offset is on a character of its text, or the window gets none.
+// Issue #103: a sentence whose words are edited. The flag alone, with the marked word as the focus.
+void test_sentence_flag() {
+    ProcessKeyResult r = composing_answer("今天中國");
+    CHECK(!decode_process_key_result(r).presentation.sentence);
+    r.converted_prefix_bytes = 0;
+    r.focused_preedit_start_bytes = 6;
+    r.focused_preedit_end_bytes = 12;
+    r.preedit_presentation_flags = cxxime::preedit_presentation_flag(cxxime::PreeditPresentationFlag::Sentence);
+    const KeyDispatchOutput out = decode_process_key_result(r);
+    CHECK(out.status == cxxime::IPCStatus::OK && out.presentation.sentence);
+    CHECK(!out.presentation.composition_only && !out.presentation.letter_labels);
+    CHECK(out.presentation.display_preedit.focused_start == 2 && out.presentation.display_preedit.focused_end == 4);
+    CHECK(out.presentation.logical_preedit.text == u"今天中國");
+}
+
 void test_mixed_view() {
     using cxxime::MixedView;
     MixedView view;
@@ -440,6 +466,7 @@ void test_mixed_view() {
         spoil(bad);
         return !zhiyi::mac::decode_mixed_view(bad);
     };
+    CHECK(refused([](MixedView& bad) { bad.trouble = "\xFF"; }));
     CHECK(refused([](MixedView& bad) { bad.caret = 4; }));
     CHECK(refused([](MixedView& bad) { bad.caret = 8; }));
     CHECK(refused([](MixedView& bad) { bad.keys_caret = 7; }));
@@ -454,76 +481,73 @@ void test_mixed_view() {
 }
 
 // Issue #64: the corrected keys in both preedits (the logical one through the boundaries that are
-// left out); a range that is not inside the active text before the aux suffix, or not on a
+// left out), one or several; a range that is not inside the active text before the aux suffix, or not on a
 // character, is dropped and the answer stays OK (ipc_response_builder.cc, engine_response.cpp).
 void test_corrected_range() {
+    using Ranges = cxxime::KeyRanges;
     // "wo'men'shi": "men" is read as other letters.
     ProcessKeyResult r = composing_answer("wo'men'shi");
     r.preedit_presentation_flags = kBoundaries;
-    r.corrected_preedit_start_bytes = 3;
-    r.corrected_preedit_end_bytes = 6;
+    r.corrected_keys = {{3, 6}};
     KeyDispatchOutput out = decode_process_key_result(r);
     CHECK(out.status == cxxime::IPCStatus::OK);
-    CHECK(out.presentation.corrected_start_bytes == 3 && out.presentation.corrected_end_bytes == 6);
-    CHECK(out.presentation.display_preedit.corrected_start == 3);
-    CHECK(out.presentation.display_preedit.corrected_end == 6);
+    CHECK((out.presentation.corrected_bytes == Ranges{{3, 6}}));
+    CHECK((out.presentation.display_preedit.corrected == Ranges{{3, 6}}));
     CHECK(out.presentation.logical_preedit.text == u"womenshi");
-    CHECK(out.presentation.logical_preedit.corrected_start == 2);
-    CHECK(out.presentation.logical_preedit.corrected_end == 5);
+    CHECK((out.presentation.logical_preedit.corrected == Ranges{{2, 5}}));
 
     // After a converted prefix of two characters (six bytes, two units).
     r = composing_answer("\xE6\x88\x91\xE4\xBB\xAC" "shi'jie");
     r.preedit_presentation_flags = kBoundaries;
     r.converted_prefix_bytes = 6;
-    r.corrected_preedit_start_bytes = 10;
-    r.corrected_preedit_end_bytes = 13;
+    r.corrected_keys = {{10, 13}};
     out = decode_process_key_result(r);
     CHECK(out.status == cxxime::IPCStatus::OK);
-    CHECK(out.presentation.display_preedit.corrected_start == 6);
-    CHECK(out.presentation.display_preedit.corrected_end == 9);
-    CHECK(out.presentation.logical_preedit.corrected_start == 5);
-    CHECK(out.presentation.logical_preedit.corrected_end == 8);
+    CHECK((out.presentation.display_preedit.corrected == Ranges{{6, 9}}));
+    CHECK((out.presentation.logical_preedit.corrected == Ranges{{5, 8}}));
 
     // Dropped: in the converted prefix, empty, reversed, past the text, inside the aux suffix,
     // inside a character.
     const auto dropped = [](const ProcessKeyResult& answer) {
         const KeyDispatchOutput decoded = decode_process_key_result(answer);
         return decoded.status == cxxime::IPCStatus::OK && decoded.composing &&
-               decoded.presentation.corrected_start_bytes == 0 &&
-               decoded.presentation.corrected_end_bytes == 0 &&
-               decoded.presentation.display_preedit.corrected_start ==
-                   decoded.presentation.display_preedit.corrected_end &&
-               decoded.presentation.logical_preedit.corrected_start ==
-                   decoded.presentation.logical_preedit.corrected_end &&
+               decoded.presentation.corrected_bytes.empty() &&
+               decoded.presentation.display_preedit.corrected.empty() &&
+               decoded.presentation.logical_preedit.corrected.empty() &&
                decoded.presentation.candidates.items.size() == 2;
     };
     ProcessKeyResult bad = r;
-    bad.corrected_preedit_start_bytes = 3;
-    bad.corrected_preedit_end_bytes = 9;
+    bad.corrected_keys = {{3, 9}};
     CHECK(dropped(bad));
-    bad.corrected_preedit_start_bytes = 8;
-    bad.corrected_preedit_end_bytes = 8;
+    bad.corrected_keys = {{8, 8}};
     CHECK(dropped(bad));
-    bad.corrected_preedit_start_bytes = 10;
-    bad.corrected_preedit_end_bytes = 8;
+    bad.corrected_keys = {{10, 8}};
     CHECK(dropped(bad));
-    bad.corrected_preedit_start_bytes = 10;
-    bad.corrected_preedit_end_bytes = 40;
+    bad.corrected_keys = {{10, 40}};
     CHECK(dropped(bad));
     bad = composing_answer("ni'hao`n");
     bad.preedit_presentation_flags = kBoundaries | kAuxSuffix;
     bad.aux_suffix_bytes = 2;
-    bad.corrected_preedit_start_bytes = 3;
-    bad.corrected_preedit_end_bytes = 7;
+    bad.corrected_keys = {{3, 7}};
     CHECK(dropped(bad));
-    bad.corrected_preedit_end_bytes = 6;  // up to the suffix: kept
+    bad.corrected_keys = {{3, 6}};  // up to the suffix: kept
     out = decode_process_key_result(bad);
-    CHECK(out.presentation.display_preedit.corrected_start == 3 &&
-          out.presentation.display_preedit.corrected_end == 6);
+    CHECK((out.presentation.display_preedit.corrected == Ranges{{3, 6}}));
     bad = composing_answer("\xE6\x88\x91" "men");
-    bad.corrected_preedit_start_bytes = 1;
-    bad.corrected_preedit_end_bytes = 6;
+    bad.corrected_keys = {{1, 6}};
     CHECK(dropped(bad));
+
+    // Several: the bad one goes, the others stay in order; no more than the Windows answer holds.
+    r = composing_answer("wo'men'shi");
+    r.preedit_presentation_flags = kBoundaries;
+    r.corrected_keys = {{0, 2}, {5, 5}, {3, 6}, {8, 40}, {9, 10}};
+    out = decode_process_key_result(r);
+    CHECK((out.presentation.corrected_bytes == Ranges{{0, 2}, {3, 6}, {9, 10}}));
+    CHECK((out.presentation.display_preedit.corrected == Ranges{{0, 2}, {3, 6}, {9, 10}}));
+    CHECK((out.presentation.logical_preedit.corrected == Ranges{{0, 2}, {2, 5}, {7, 8}}));
+    r = composing_answer("abcdefghijklmnopqrst");
+    for (std::size_t at = 0; at < 20; at += 2) r.corrected_keys.push_back({at, at + 1});
+    CHECK(decode_process_key_result(r).presentation.corrected_bytes.size() == 8);
 }
 
 // Issue #63: the caret shift as the text service takes it (caret_shift_after_commit): only after a
@@ -675,7 +699,7 @@ void test_composition_only() {
     CHECK(!decode_process_key_result(r).presentation.composition_only);
     // With an unknown flag next to it, the answer still fails.
     r.preedit_presentation_flags =
-        cxxime::preedit_presentation_flag(cxxime::PreeditPresentationFlag::CompositionOnly) | (1u << 6);
+        cxxime::preedit_presentation_flag(cxxime::PreeditPresentationFlag::CompositionOnly) | (1u << 7);
     out = decode_process_key_result(r);
     CHECK(out.status == cxxime::IPCStatus::ERR_ENGINE_PROCESS_FAILED &&
           out.presentation.candidates.items.empty() && !out.presentation.composition_only);
@@ -697,6 +721,7 @@ int main() {
     test_expanded_view();
     test_composition_only();
     test_long_text();
+    test_sentence_flag();
     test_mixed_view();
     if (test_support::failures().load() != 0) {
         std::printf("%d check(s) failed\n", test_support::failures().load());

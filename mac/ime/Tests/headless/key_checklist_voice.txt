@@ -100,3 +100,43 @@ ni{f8}{voice:speak}{f8}{wait:voice}{enter}
 # V12. "Hold" with nothing that can be held: the shortcut starts and stops, and a pause ends it.
 @config {"voice":{"enable":true,"key_mode":"hold","auto_stop_ms":500},"shortcuts":{"voice_input":"F8"}}
 {f8}{voice:speak}{voice:quiet:3000}{wait:voice}
+
+# V13. The text in the input box while speaking (issue #117), with a recognizer that has one. The
+# final text takes its place and waits for a key.
+@config {"voice":{"enable":true,"auto_stop_ms":0,"model":"qwen3-asr","text_in_box":true},"shortcuts":{"voice_input":"F8"},"ascii_composer":{"switch_key":{"Control_R":"toggle_voice"}}}
+{f8}{voice:hears:one too}{voice:speak}{wait:live}
+{text:ab}{f8}{voice:hears:one too}{voice:speak}{wait:live}{voice:hears:one two}{f8}{wait:voice}
+{text:ab}{rctrl}{voice:speak}{wait:live}{rctrl}{wait:voice}{enter}
+# No key keeps it: typing does nothing, a shortcut of the application finds it gone, Esc drops it.
+{text:ab}{f8}{voice:speak}{wait:live}abc 1{enter}
+{text:ab}{f8}{voice:speak}{wait:live}{shift}
+{text:ab}{f8}{voice:speak}{wait:live}{cmd+c}
+{text:ab}{f8}{voice:speak}{wait:live}{hold:cmd}{idle:300}
+{text:ab}{f8}{voice:speak}{wait:live}{hold:cmd}{idle:300}{release:cmd}{wait:live}
+{text:ab}{f8}{voice:speak}{wait:live}{esc}
+# Every way out of the box takes it away.
+{text:ab}{f8}{voice:speak}{wait:live}{blur}
+{text:ab}{f8}{voice:speak}{wait:live}{commit}
+{text:ab}{f8}{voice:speak}{wait:live}{menu:english}
+{text:ab}{f8}{voice:speak}{wait:live}{secure:on}{idle:300}
+# The caret moved out of it: gone, and the recording goes on with its text on the voice bar.
+{text:abcd}{caret:2}{f8}{voice:speak}{wait:live}{caret:0}{idle:300}
+{text:abcd}{caret:2}{f8}{voice:speak}{wait:live}{caret:0}{idle:300}{f8}{wait:voice}
+# Selected text and a field that keeps no marked text: on the voice bar only.
+{text:ab}{selectleft:1}{f8}{voice:speak}{idle:500}
+{nomarked}{text:ab}{f8}{voice:speak}{idle:500}
+{nomarked}{text:ab}{f8}{voice:speak}{f8}{wait:voice}
+# Not asked for, and a recognizer that hears only whole recordings.
+@config {"voice":{"enable":true,"auto_stop_ms":0,"model":"qwen3-asr"},"shortcuts":{"voice_input":"F8"}}
+{text:ab}{f8}{voice:speak}{idle:500}
+@config {"voice":{"enable":true,"auto_stop_ms":0,"text_in_box":true},"shortcuts":{"voice_input":"F8"}}
+{text:ab}{f8}{voice:speak}{idle:500}{f8}{wait:voice}
+# A pause inserts over it.
+@config {"voice":{"enable":true,"auto_stop_ms":500,"model":"qwen3-asr","text_in_box":true},"shortcuts":{"voice_input":"F8"}}
+{text:ab}{f8}{voice:speak}{wait:live}{voice:quiet:3000}{wait:voice}
+
+# V14. The key that speaks gives way to picking the second or third candidate while there are any.
+@config {"voice":{"enable":true,"auto_stop_ms":0},"shortcuts":{"select_second_third":"ctrl"},"ascii_composer":{"switch_key":{"Control_R":"toggle_voice"}}}
+nihao{rctrl}
+nihao{ctrl}
+{rctrl}{voice:speak}{rctrl}{wait:voice}

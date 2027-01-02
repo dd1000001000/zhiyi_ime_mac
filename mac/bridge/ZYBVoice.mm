@@ -82,6 +82,7 @@ ZYBVoiceDevices* ZYBSystemVoiceDevices(void) { return nil; }
     if (std::shared_ptr<const cxxime::Config> config = core->config()) {
         if (_keys) _keys->configure(*config);  // presses stay while its settings do
     }
+    if (_keys) _keys->set_candidates_to_pick(_candidatesToPick == YES);
     return _keys.get();
 }
 

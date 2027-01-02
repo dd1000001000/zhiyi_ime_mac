@@ -24,7 +24,7 @@ int main() {
 
     std::atomic<int> arrived{0};
     MachineTranslator::instance().set_callback(
-        [&arrived](const std::vector<std::pair<std::string, std::string>>&) { ++arrived; });
+        [&arrived](const MachineTranslator::Glosses&, const MachineTranslator::Shown&) { ++arrived; });
     {
         WorldOptions options;
         options.tweak = [](cxxime::Config& config) {

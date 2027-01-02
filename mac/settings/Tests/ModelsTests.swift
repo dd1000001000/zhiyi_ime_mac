@@ -268,25 +268,41 @@ func registerModelsTests() {
         TestKit.expectEqual(cpuOn.value(at: ["learning", "translator_device"]), .string("cpu"))
     }
 
-    TestKit.test("models: the number of characters before the caret") {
-        let cases: [(String, Int)] = [("200", 200), (" 7 ", 7), ("０１２", 12), ("", 128), ("  ", 128), ("-1", 128), ("12a", 128),
-                                      ("1.5", 128), ("1024", 1024), ("1025", 1024), ("999999999999999999999999", 1024), ("0", 0)]
-        for (typed, number) in cases { TestKit.expectEqual(ModelRules.contextValue(typed, previous: 128), number, typed) }
-        TestKit.expectEqual(ModelRules.contextNote(.rank, number: 170, hasPlugin: false), nil)
-        TestKit.expectEqual(ModelRules.contextNote(.rank, number: 171, hasPlugin: false), .key("models.context_builtin_cap", args: ["170"]))
-        TestKit.expectEqual(ModelRules.contextNote(.translate, number: 0, hasPlugin: true), .key("models.context_plugin_none"))
-        TestKit.expectEqual(ModelRules.contextNote(.compose, number: 900, hasPlugin: true), .key("models.context_plugin", args: ["900"]))
-        // The engine's own numbers.
+    // Windows 1.9.4: a menu with the engine's steps, shown only for a plugin.
+    TestKit.test("models: the text before the caret is chosen in steps") {
+        // The engine's own.
         let budget = readText(TestKit.repositoryRoot + "/engine/include/cxxime/context_budget.h")
-        TestKit.expect(budget.contains("kMaxContextChars = \(ModelRules.mostContext)"), "the most the engine takes")
-        for number in ModelRules.builtinChars.values { TestKit.expect(budget.contains("\(number)"), "\(number)") }
+        let list = ModelRules.contextSteps.dropLast().map(String.init).joined(separator: ", ")
+        TestKit.expect(budget.contains("kContextSteps[] = {\(list), kMaxContextChars};"), "kContextSteps")
+        TestKit.expect(budget.contains("kMaxContextChars = \(ModelRules.contextSteps.last!);"), "the most the engine takes")
+        for (number, step) in [(-1, 0), (0, 0), (31, 0), (32, 32), (170, 128), (255, 128), (256, 256), (1023, 512), (1024, 1024), (9999, 1024)] {
+            TestKit.expectEqual(ModelRules.contextStep(number), step, "\(number)")
+        }
+        TestKit.expectEqual(ModelRules.contextTitle(0), .key("models.context_none"))
+        TestKit.expectEqual(ModelRules.contextTitle(64), .key("models.context_chars", args: ["64"]))
+
+        // A number of an older file shows on its step and stays in the file until one is chosen.
+        let bench = await ModelsBench.make([plugin("one", recorded: true), plugin("ear", ["voice"])], settings: ["context.rank": .int(200)])
+        TestKit.expect(!bench.models.choosesContext(.rank), "the built-in model's is fixed")
+        TestKit.expectEqual(bench.models.rowNotes(.rank), [.key("models.rank_hint")])
+        await bench.choose(.rank, "one")
+        TestKit.expect(bench.models.choosesContext(.rank) && !bench.models.choosesContext(.compose))
+        let binding = bench.model.contextBinding(ConfigKey("context.rank"))
+        TestKit.expectEqual(binding.wrappedValue, 128)
+        TestKit.expectEqual(bench.model.int("context.rank"), 200)
+        TestKit.expectEqual(bench.models.rowNotes(.rank).last, .key("models.context_plugin", args: ["128"]))
+        binding.wrappedValue = 0
+        TestKit.expectEqual(bench.model.int("context.rank"), 0)
+        TestKit.expectEqual(bench.models.rowNotes(.rank).last, .key("models.context_plugin_none"))
+        await bench.choose(.voice, "ear")
+        TestKit.expect(!bench.models.choosesContext(.voice), "voice reads no text")
     }
 
     TestKit.test("models: a changed number is saved with all four") {
         let bench = await ModelsBench.make()
-        TestKit.expectEqual(bench.model.request("context.rank", .int(300)), .done)
+        bench.model.contextBinding(ConfigKey("context.rank")).wrappedValue = 512
         let sent = await bench.sent()
-        TestKit.expectEqual(sent, .object(["context": .object(["rank": .int(300), "compose": .int(128), "next": .int(256),
+        TestKit.expectEqual(sent, .object(["context": .object(["rank": .int(512), "compose": .int(128), "next": .int(256),
                                                               "translate": .int(32)])]))
         TestKit.expectEqual(bench.model.request("context.rank", .int(2000)), .refused)
     }
@@ -490,6 +506,28 @@ func registerModelsTests() {
         TestKit.expectEqual(gone.string("plugins.voice"), "")
     }
 
+    // plugins.missing says it already: no "(missing)" after it.
+    TestKit.test("models: a chosen plugin that cannot be used is marked once") {
+        var broken = plugin("broken")
+        broken.error = "bad_json"
+        let bench = await ModelsBench.make([broken, plugin("other", ["next"])],
+                                           settings: ["plugins.enable": .bool(true), "plugins.voice": .string("ear"),
+                                                      "voice.enable": .bool(true)])
+        let strings = english()
+        for role in [ModelRole.rank, .convert, .correct, .remember, .advancedRank, .advancedNext] {
+            for id in ["ghost", "broken", "other"] where !(id == "other" && role == .advancedNext) {
+                bench.model.set(role.pluginKey, .string(id))
+                let last = bench.models.items(role).last
+                TestKit.expect(last?.value == id && last?.gone == true, "\(role) \(id)")
+                TestKit.expectEqual(last?.title.resolve(strings), "\(id) (unavailable)", "\(role)")
+            }
+        }
+        // "Now using" has its own mark: with it, the id alone, or the name of one that is there.
+        TestKit.expectEqual(bench.models.usingText(.voice).resolve(strings), "Now using: ear (missing)")
+        bench.model.set(ModelRole.voice.pluginKey, .string("other"))
+        TestKit.expectEqual(bench.models.usingText(.voice).resolve(strings), "Now using: Other (missing)")
+    }
+
     TestKit.test("models: without the program a built-in model is not offered") {
         let bench = await ModelsBench.make(translator: false, recognizer: false, voiceInstalled: [.senseVoice])
         TestKit.expectEqual(bench.titles(.translate), [RoleValue.translator])
@@ -588,11 +626,11 @@ func registerModelsTests() {
 
     TestKit.test("models: the voice plugin's line says how it recognizes and how long it listens") {
         let strings = english()
-        @MainActor func line(stream: Bool, longest: Int, limit: Int = 60) async -> String {
+        @MainActor func line(stream: Bool, longest: Int, limit: Int? = 60) async -> String {
             var ear = plugin("ear", ["voice"], recorded: true)
             ear.voiceStream = stream
             ear.voiceMaxSeconds = longest
-            let bench = await ModelsBench.make([ear], settings: ["voice.max_seconds": .int(limit)])
+            let bench = await ModelsBench.make([ear], settings: limit.map { ["voice.max_seconds": .int($0)] } ?? [:])
             await bench.choose(.voice, "ear")
             return bench.models.voiceProvider?.resolve(strings) ?? ""
         }
@@ -606,6 +644,11 @@ func registerModelsTests() {
         TestKit.expect(!same.contains("at most"), same)
         let longer = await line(stream: false, longest: 90, limit: 120)
         TestKit.expect(longer.hasSuffix(strings.format("models.voice_plugin_max", ["90"])), longer)
+        // Nothing in the document: the engine's default, 120 since Windows 1.9.4.
+        TestKit.expectEqual((try? JSONValue.parse(readText(TestKit.repositoryRoot + "/data/default.json")))?.value(at: ["voice", "max_seconds"]), .int(120))
+        let unset = await line(stream: false, longest: 90, limit: nil), whole = await line(stream: false, longest: 120, limit: nil)
+        TestKit.expect(unset.hasSuffix(strings.format("models.voice_plugin_max", ["90"])), unset)
+        TestKit.expect(!whole.contains("at most"), whole)
     }
 
     TestKit.test("models: importing copies the zip into plugins/.incoming and says what happened") {
@@ -771,6 +814,109 @@ func registerModelsTests() {
             TestKit.expectEqual(ModelRules.lineState(valid: args.0, granted: args.1, chosen: args.2, withdrawn: args.3,
                                                      hostState: args.4, needsVoiceAck: args.5), expected, "\(args)")
         }
+    }
+
+    // MARK: The functions of 高级模型 (Windows 1.9.4)
+
+    TestKit.test("models: a function's row offers the plugins that can do it, and not the Models page's again") {
+        let bench = await ModelsBench.make([plugin("all", ["rank", "next", "convert", "correct", "remember"], recorded: true),
+                                            plugin("words", ["rank", "next"], recorded: true)],
+                                           settings: ["playground.uni.enable": .bool(true)])
+        for role in [ModelRole.convert, .correct, .remember] { TestKit.expectEqual(bench.titles(role), ["", "all"], role.rawValue) }
+        TestKit.expectEqual(bench.titles(.advancedRank), ["", "all", "words"])
+        TestKit.expect(bench.models.ownRow(.convert).shown && bench.models.ownRow(.advancedNext).shown)
+        await bench.choose(.rank, "words")
+        TestKit.expectEqual(bench.titles(.advancedRank), ["", "all"], "it is asked already")
+        TestKit.expectEqual(bench.titles(.advancedNext), ["", "all", "words"], "only for word choice")
+        await bench.choose(.advancedRank, "all")
+        TestKit.expect(bench.models.ownRow(.advancedRank).note == nil && bench.models.choosesContext(.advancedRank))
+        // The Models page takes the same plugin later.
+        await bench.choose(.rank, "all")
+        TestKit.expectEqual(bench.titles(.advancedRank), ["", "all", "words"])
+        TestKit.expectEqual(bench.models.ownRow(.advancedRank).note, .key("playground.uni.same_model"))
+        TestKit.expect(!bench.models.choosesContext(.advancedRank), "asked once, with the Models page's number")
+        // Nothing to choose: no row. A chosen plugin that is gone keeps it.
+        await bench.backend.setPlugins([])
+        await bench.models.refresh()
+        TestKit.expect(!bench.models.ownRow(.convert).shown && bench.models.ownRow(.advancedRank).shown)
+        // Windows 1.9.5 says that it is gone, not only that it cannot be used.
+        TestKit.expectEqual(bench.models.ownProblem(.advancedRank), .key("playground.uni.own_missing"))
+        // Refused while the main switch is off.
+        await bench.backend.setPlugins([plugin("all", ["convert"], recorded: true)])
+        await bench.models.refresh()
+        bench.model.set("playground.uni.enable", .bool(false))
+        await bench.choose(.convert, "all")
+        TestKit.expectEqual(bench.shown(.convert), "")
+    }
+
+    TestKit.test("models: 高级选词 and 高级联想 need a consent that names the text after the caret") {
+        var old = plugin("mine", ["rank", "next", "convert"], recorded: true)
+        old.afterRecorded = false
+        let bench = await ModelsBench.make([old], settings: ["playground.uni.enable": .bool(true)])
+        await bench.backend.changePlugins { $0.refuses = true }
+        await bench.choose(.convert, "mine")
+        TestKit.expectEqual(bench.shown(.convert), "mine", "the old consent covers it")
+        TestKit.expectEqual(bench.models.ownProblem(.convert), nil)
+        await bench.choose(.advancedRank, "mine")
+        TestKit.expectEqual(bench.shown(.advancedRank), "", "asked again, and refused")
+        // Set by hand or by an earlier version: the page says so, and "Reload" asks.
+        bench.model.set("plugins.advanced_next", .string("mine"))
+        TestKit.expectEqual(bench.models.ownProblem(.advancedNext), .key("playground.uni.own_unconfirmed"))
+        await bench.backend.changePlugins { $0.refuses = false }
+        await bench.models.reloadPlugins()
+        TestKit.expectEqual(bench.models.ownProblem(.advancedNext), nil)
+        await bench.choose(.advancedRank, "mine")
+        TestKit.expectEqual(bench.shown(.advancedRank), "mine")
+        let after = await bench.backend.requests.filter { $0.kind == .plugin && $0.value.value(at: ["op"]) == .string("confirm") }
+            .map { $0.value.value(at: ["after"]) == .bool(true) }
+        TestKit.expectEqual(after, [false, true, true, true])
+    }
+
+    TestKit.test("models: a plugin's trouble and unused answers are said, on its line and for the function") {
+        let bench = await ModelsBench.make([plugin("mine", ["rank", "convert", "correct"], recorded: true)],
+                                           settings: ["playground.uni.enable": .bool(true)])
+        await bench.choose(.convert, "mine")
+        await bench.choose(.correct, "mine")
+        let strings = english()
+        @MainActor func say(_ entry: String) async -> String {
+            let state = SocketTest.json(entry)
+            await bench.backend.changePlugins { $0.states = ["mine": state] }
+            await bench.models.refresh()
+            return bench.models.statusLines.map { $0.resolve(strings) }.first { $0.hasPrefix("mine: ") } ?? ""
+        }
+        var line = await say(#"{"state":"running","calls":3,"p50_ms":5,"p95_ms":9,"last_error":"HTTP 401","trouble":{"convert":"key","correct":"key"},"unused":{"convert":{"count":2,"reason":"x"},"correct":{"count":1}}}"#)
+        TestKit.expectEqual(line, "mine: running, 3 requests, median 5 ms, 95% 9 ms, 3 answers not used (wrong key: HTTP 401)")
+        TestKit.expectEqual(bench.models.ownProblem(.convert), .key("plugins.error_key"))
+        line = await say(#"{"state":"running","trouble":{"convert":"timeout","rank":"new_reason"}}"#)
+        TestKit.expectEqual(line, "mine: running (error, timed out)", "in the rows' order; a reason of a later version is an error")
+        TestKit.expectEqual(bench.models.ownProblem(.correct), nil, "only what fails says so")
+        _ = await say(#"{"state":"disabled","trouble":{"convert":"stopped"}}"#)
+        TestKit.expectEqual(bench.models.ownProblem(.convert), .key("playground.uni.own_stopped"))
+        _ = await say(#"{"state":"needs_consent"}"#)
+        TestKit.expectEqual(bench.models.ownProblem(.convert), .key("playground.uni.own_unconfirmed"))
+        // The host's names (server/src/plugin_host).
+        for reason in ModelRules.troubleReasons { TestKit.expect(strings.resolution(of: "plugins.error_" + reason).layer != nil, reason) }
+    }
+
+    TestKit.test("models: the list says a plugin's functions of 高级模型, and that they are off") {
+        let bench = await ModelsBench.make([plugin("mine", ["rank", "next", "correct", "convert"], recorded: true)],
+                                           settings: ["playground.uni.enable": .bool(true), "languages.cycle": .array([.string("zh-Hans")])])
+        let row = { @MainActor in bench.models.installedRows[1] }
+        TestKit.expectEqual(row().capabilities, [.key("models.rank"), .key("models.next"), .key("playground.uni.mixed"), .key("playground.uni.correct")],
+                            "高级选词 is word choice again")
+        TestKit.expectEqual(bench.models.installedRows[0].capabilities.count, 5)
+        await bench.choose(.correct, "mine")
+        await bench.choose(.convert, "mine")
+        TestKit.expectEqual(row().usedFor, [.filled("models.used_off", [.key("playground.uni.mixed")]),
+                                            .filled("models.used_off", [.key("playground.uni.correct")])])
+        bench.model.set("playground.uni.correct.enable", .bool(true))
+        TestKit.expectEqual(row().usedFor.last, .key("playground.uni.correct"))
+        TestKit.expect(bench.models.fallbackText == nil, "the Models page's rows only")
+        // Deleted: out of these rows too.
+        bench.models.select("mine")
+        bench.models.askDelete()
+        await bench.models.answerDelete(true)?.value
+        TestKit.expect(bench.shown(.correct) == "" && bench.shown(.convert) == "" && !bench.bool("plugins.enable"))
     }
 
     TestKit.test("models: errors are said in words") {

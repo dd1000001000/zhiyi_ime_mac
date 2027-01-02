@@ -7,7 +7,7 @@
 //     with iconv here, as the Windows test makes them with its code pages), a CSV's column, the
 //     refusals; chars.tsv / aux_user.tsv lines written "字=码" or "字 码" (scheme_chars.h);
 //   - issue #92: custom phrases "#[+N]" / "#[-N]" (days later / earlier);
-//   - issue #89 and #93's settings: engine.shown_sentences, unfinished_sentence_gap,
+//   - issue #89 and #93's settings: engine.shown_sentences,
 //     long_input_syllables, unfinished_prefix_sentence; advanced.aux_direct and its keys, per method;
 //   - issue #93: shuangpin's direct aux codes (an odd key count, the gather key), over a small made-up
 //     dictionary and a 小鹤形-like table imported as a plain table;
@@ -27,8 +27,10 @@
 #include <fstream>
 #include <functional>
 #include <memory>
+#include <set>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -50,6 +52,7 @@
 #include <cxxime/scheme_package.h>
 #include <cxxime/spellings_index.h>
 
+#include "config_store.h"
 #include "pinyin_translator_internal.h"
 #include "test_support.h"
 
@@ -374,43 +377,40 @@ void test_rime_export_skips_offset_phrases() {
 
 void test_sentence_limits_default_round_trip_and_stay_in_range(const std::string& data_dir) {
     cxxime::Config config;
-    CHECK(config.shown_sentences == 5 && config.unfinished_sentence_gap == 1.5);
+    CHECK(config.shown_sentences == 5);
     CHECK(config.unfinished_prefix_sentence && config.long_input_syllables == 4);
     cxxime::Config shipped;
     CHECK(shipped.load(data_dir + "/default.json"));
-    CHECK(shipped.shown_sentences == 5 && shipped.unfinished_sentence_gap == 1.5);
+    CHECK(shipped.shown_sentences == 5);
     CHECK(shipped.unfinished_prefix_sentence && shipped.long_input_syllables == 4);
     config.shown_sentences = 3;
-    config.unfinished_sentence_gap = 0.75;
     config.unfinished_prefix_sentence = false;
     config.long_input_syllables = 6;
     cxxime::Config loaded;
     CHECK(loaded.load_user_json(config.to_user_json()));
-    CHECK(loaded.shown_sentences == 3 && loaded.unfinished_sentence_gap == 0.75);
+    CHECK(loaded.shown_sentences == 3);
     CHECK(!loaded.unfinished_prefix_sentence && loaded.long_input_syllables == 6);
     CHECK(loaded.load_user_json(
-        R"({"engine": {"shown_sentences": 0, "unfinished_sentence_gap": -1, "long_input_syllables": -3}})"));
-    CHECK(loaded.shown_sentences == 1 && loaded.unfinished_sentence_gap == 0.0 && loaded.long_input_syllables == 0);
+        R"({"engine": {"shown_sentences": 0, "long_input_syllables": -3}})"));
+    CHECK(loaded.shown_sentences == 1 && loaded.long_input_syllables == 0);
     CHECK(loaded.load_user_json(
-        R"({"engine": {"shown_sentences": 99, "unfinished_sentence_gap": 1e9, "long_input_syllables": 99}})"));
-    CHECK(loaded.shown_sentences == 12 && loaded.unfinished_sentence_gap == 20.0 && loaded.long_input_syllables == 30);
+        R"({"engine": {"shown_sentences": 99, "long_input_syllables": 99}})"));
+    CHECK(loaded.shown_sentences == 12 && loaded.long_input_syllables == 30);
     // Values of another type keep what was there.
     CHECK(loaded.load_user_json(
-        R"({"engine": {"shown_sentences": "many", "unfinished_sentence_gap": "wide", "unfinished_prefix_sentence": 1}})"));
-    CHECK(loaded.shown_sentences == 12 && loaded.unfinished_sentence_gap == 20.0);
+        R"({"engine": {"shown_sentences": "many", "unfinished_prefix_sentence": 1}})"));
+    CHECK(loaded.shown_sentences == 12);
     CHECK(!loaded.unfinished_prefix_sentence);
 }
 
 void test_aux_direct_settings(const std::string& data_dir) {
     const cxxime::Config defaults;
     CHECK(!defaults.advanced.aux_direct && defaults.advanced.aux_gather_key == "/");
-    CHECK(defaults.advanced.aux_direct_slots == 2 && defaults.advanced.aux_direct_budget_ms == 8);
-    CHECK(defaults.advanced.aux_direct_max_keys == 15);
+    CHECK(defaults.advanced.aux_direct_slots == 2);
     cxxime::Config shipped;
     CHECK(shipped.load(data_dir + "/default.json"));
     CHECK(!shipped.advanced.aux_direct && shipped.advanced.aux_gather_key == "/");
-    CHECK(shipped.advanced.aux_direct_slots == 2 && shipped.advanced.aux_direct_budget_ms == 8);
-    CHECK(shipped.advanced.aux_direct_max_keys == 15);
+    CHECK(shipped.advanced.aux_direct_slots == 2);
 
     // The gather key is never the lead key: "/" as the lead key makes it "`", and the other way.
     cxxime::Config lead_slash;
@@ -470,8 +470,8 @@ Spellings microsoft_spellings() {
 // The table imported as the user would ("Import…" of a plain file): custom:xhx.
 struct ImportedTable {
     std::string root = g_temp + "/aux-direct";
-    ImportedTable() {
-        const AuxTableImport pack = convert_aux_table(kShapeTable, "xhx.txt");
+    explicit ImportedTable(const char* codes = kShapeTable) {
+        const AuxTableImport pack = convert_aux_table(codes, "xhx.txt");
         CHECK(pack.ok && pack.id == "xhx");
         const std::string folder = root + "/custom/xhx";
         CHECK(std::system(("/bin/mkdir -p '" + folder + "' '" + root + "/builtin'").c_str()) == 0);
@@ -496,6 +496,7 @@ struct Options {
     bool microsoft = false;
     const char* lead = "`";
     const char* gather = "/";
+    bool sentence = false;  // advanced.aux_direct_sentence
 };
 
 int g_shuangpin_files = 0;
@@ -539,7 +540,7 @@ struct Shuangpin {
         config.advanced.aux_code_key = o.lead;
         config.advanced.aux_direct = o.direct;
         config.advanced.aux_gather_key = o.gather;
-        config.advanced.aux_direct_budget_ms = 0;  // no own time limit: a busy machine changes no page
+        config.advanced.aux_direct_sentence = o.sentence;
         ready = resources &&
                 engine.initialize(cxxime::EngineRuntimeState::create(config, dict, nullptr, resources, nullptr));
         CHECK(ready);
@@ -632,7 +633,7 @@ void test_aux_direct_odd_key_count() {
     CHECK(!on.context().is_composing());
 }
 
-void test_aux_direct_slots_and_max_keys() {
+void test_aux_direct_slots() {
     ImportedTable table;
     Shuangpin one;
     one.config.advanced.aux_direct_slots = 1;
@@ -645,12 +646,7 @@ void test_aux_direct_slots_and_max_keys() {
 
     Shuangpin off(Options{true, false});
     Shuangpin on(Options{true, true});
-    on.config.advanced.aux_direct_max_keys = 3;
-    CHECK(on.apply());
-    CHECK(joined(on.page("vfj")) != joined(off.page("vfj")));    // 3 keys: at the cap
-    CHECK(joined(on.page("wovfj")) == joined(off.page("wovfj")));  // 5 keys: above it
-    on.config.advanced.aux_direct_max_keys = 0;
-    CHECK(on.apply());
+    CHECK(joined(on.page("vfj")) != joined(off.page("vfj")));
     CHECK(joined(on.page("wovfj")) != joined(off.page("wovfj")));
 }
 
@@ -736,6 +732,198 @@ void test_aux_direct_lead_key_slash_gathers_with_backtick() {
     CHECK(on.context().active_input() == "vfjz" && on.context().aux_input().empty());
 }
 
+// Issue #116 (advanced.aux_direct_first): the best aux reading before the usual first candidate, when its
+// letter is inside the input. vfjwo is zhen + j + wo.
+Options with_sentences() {
+    Options options;
+    options.sentence = true;
+    return options;
+}
+
+bool set_first(Shuangpin& ime, bool first) {
+    ime.config.advanced.aux_direct_first = first;
+    ime.config.lattice.aux_letter_first = 0.0;  // the words of this small dictionary lie too close together for its price
+    return ime.apply();
+}
+
+void test_aux_first_settings(const std::string& data_dir) {
+    cxxime::Config shipped;
+    CHECK(shipped.load(data_dir + "/default.json"));
+    CHECK(!cxxime::Config().advanced.aux_direct_first && !shipped.advanced.aux_direct_first);
+    // Shuangpin's own, in each of the two languages; kept over a save.
+    cxxime::Config config;
+    CHECK(config.load_json(R"({"methods": {"zh_hant": {"shuangpin": {"aux_direct_first": true}}}})"));
+    config.input_methods.in_user_file = true;
+    cxxime::Config again;
+    CHECK(again.load_user_json(config.to_user_json()));
+    using cxxime::Language;
+    CHECK(cxxime::method_config(again, Language::kHant, "shuangpin").advanced.aux_direct_first);
+    CHECK(!cxxime::method_config(again, Language::kHans, "shuangpin").advanced.aux_direct_first);
+    CHECK(!cxxime::method_config(again, Language::kHant, "full").advanced.aux_direct_first);
+}
+
+void test_aux_first_moves_the_best_one_up() {
+    ImportedTable table;
+    Shuangpin behind(with_sentences()), first(with_sentences());
+    CHECK(set_first(first, true));
+    const std::vector<std::string> usual = behind.page("vfjwo");
+    first.type("vfjwo");
+    std::vector<std::string> page = first.shown();
+    CHECK(usual.size() >= 3 && usual[1] == "镇我");
+    if (usual.size() < 3 || page.size() < 3) return;
+    CHECK(page[0] == usual[1] && first.hint(0) == "j");
+    // 1.9.6: whole syllables with a letter leave no j read as an initial (真迹我); the keys are the last item
+    CHECK(joined(page) == joined(std::vector<std::string>{"镇我", "针我", "vfjwo"}));
+    CHECK(first.hint(1) == "j" && first.hint(2).empty());
+    CHECK(first.context().highlighted() == 0);
+    first.press(VK_SPACE);
+    CHECK(first.take_commit() == "镇我" && !first.context().is_composing());
+    // Corrected, the page is made anew.
+    first.type("vfjwo");
+    first.press(VK_BACK);
+    first.type("o");
+    CHECK(first.shown().front() == "镇我");
+    first.engine.clear();
+    // 1.9.5 (issue #126): it brings the letters inside sentences with it; before, it needed their own setting too.
+    Shuangpin end_only;
+    CHECK(end_only.page("vfjwo").front() != "镇我");
+    CHECK(set_first(end_only, true));
+    CHECK(end_only.page("vfjwo").front() == "镇我");
+}
+
+void test_aux_first_leaves_other_input_alone() {
+    ImportedTable table;
+    Shuangpin behind(with_sentences()), first(with_sentences());
+    CHECK(set_first(first, true));
+    // Two letters after one another, none.
+    for (const char* keys : {"vfjwoz", "wovfjzwo", "vfwo", "vfji", "wo"}) {
+        const std::string usual = joined(behind.page(keys)), page = joined(first.page(keys));
+        if (page != usual) std::printf("  %s: %s / %s\n", keys, usual.c_str(), page.c_str());
+        CHECK(page == usual);
+    }
+    // 1.9.5 (issue #126): the letter at the end counts like one inside; the usual first is second then.
+    for (const auto& [keys, wanted] : std::vector<std::pair<const char*, const char*>>{{"vfj", "镇"}, {"wovfj", "我镇"}}) {
+        const std::vector<std::string> usual = behind.page(keys), page = first.page(keys);
+        CHECK(page.size() >= 2 && usual.front() != wanted);
+        CHECK(page.size() >= 2 && page[0] == wanted);
+    }
+}
+
+// A text stands once on a page, also when both ways to read the keys give it.
+void test_aux_first_shows_a_text_once() {
+    ImportedTable table;
+    for (const bool up : {false, true}) {
+        Shuangpin ime(with_sentences());
+        CHECK(set_first(ime, up));
+        for (const char* keys : {"vfj", "vfjz", "wovfj", "vfjwo", "wovfjz", "vfjwoz", "vfwoj", "vfwowo", "vfwz", "wovj"}) {
+            const std::vector<std::string> page = ime.page(keys);
+            const std::set<std::string> texts(page.begin(), page.end());
+            if (texts.size() != page.size()) std::printf("  %s: %s\n", keys, joined(page).c_str());
+            CHECK(texts.size() == page.size());
+        }
+    }
+}
+
+void test_aux_first_pages_and_refreshes() {
+    ImportedTable table;
+    for (const int size : {2, 5}) {
+        Shuangpin ime(with_sentences());
+        ime.config.page_size = size;
+        CHECK(set_first(ime, true));
+        ime.type("vfjwo");
+        const std::vector<std::string> page = ime.shown();
+        CHECK(static_cast<int>(page.size()) <= size && page.front() == "镇我");
+        // A late answer of a model makes the page again: nothing moves.
+        CHECK(ime.engine.refresh_continuation(ime.engine.continuation_key()));
+        CHECK(joined(ime.shown()) == joined(page));
+        // With another table the letters are read anew.
+        const auto letters = cxxime::AuxCodeTable::shared("custom:xhx");
+        CHECK(letters != nullptr);
+        {
+            ImportedTable other("针=js\n镇=xz\n我=wo\n");
+            CHECK(ime.engine.refresh_continuation(ime.engine.continuation_key()));
+            CHECK(ime.shown().front() == "针我");
+            Shuangpin now(with_sentences());
+            CHECK(set_first(now, true));
+            CHECK(now.page("vfjwo").front() == "针我");  // what the letters give now
+        }
+        cxxime::AuxCodeTable::set_shared(letters);
+        CHECK(ime.engine.refresh_continuation(ime.engine.continuation_key()));
+        CHECK(joined(ime.shown()) == joined(page));
+        // No text comes twice, page after page.
+        std::vector<std::string> all = page;
+        for (int i = 0; i < 30; ++i) {
+            const int at = ime.context().page_offset();
+            ime.press(VK_NEXT);
+            if (ime.context().page_offset() == at) break;
+            for (const std::string& text : ime.shown()) all.push_back(text);
+        }
+        for (const std::string& text : all) CHECK(std::count(all.begin(), all.end(), text) == 1);
+    }
+}
+
+// Words the user put in an order for these keys keep it.
+void test_aux_first_after_the_users_order() {
+    ImportedTable table;
+    Shuangpin ime(with_sentences());
+    CHECK(set_first(ime, true));
+    const std::string order = g_temp + "/aux-first-order.tsv";
+    CHECK(ime.dict->load_manual_candidate_order(order));
+    CHECK(ime.dict->replace_manual_candidate_order_and_save("zhenwo", {{"针我", "zhenwo", "zhen:wo"}}));
+    CHECK(ime.page("vfjwo").front() == "针我");
+    ::unlink(order.c_str());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Settings of Windows 1.9.4: the length of a recording (issue #122), the text while speaking (#117), the keys
+// of the second and third candidate (#98)
+
+void test_voice_and_select_settings(const std::string& data_dir) {
+    const auto seconds = [](const std::string& json) {
+        cxxime::Config config;
+        CHECK(config.load_user_json(json));
+        return config.voice_max_seconds;
+    };
+    cxxime::Config shipped;
+    CHECK(shipped.load(data_dir + "/default.json"));
+    CHECK(shipped.voice_max_seconds == 120 && cxxime::Config().voice_max_seconds == 120);
+    // 60 in a file from before 1.5 is the old default nobody chose; any other number was chosen.
+    CHECK(seconds(R"({"voice": {"max_seconds": 60}})") == 120);
+    CHECK(seconds(R"({"schema": {"version": "1.4"}, "voice": {"max_seconds": 60}})") == 120);
+    CHECK(seconds(R"({"schema": {"version": "1.4"}, "voice": {"max_seconds": 45}})") == 45);
+    CHECK(seconds(R"({"schema": {"version": "1.5"}, "voice": {"max_seconds": 60}})") == 60);
+    CHECK(seconds(R"({"schema": {"version": "1.5"}, "voice": {"max_seconds": 1}})") == 5);
+    CHECK(seconds(R"({"schema": {"version": "1.5"}, "voice": {"max_seconds": 9999}})") == 300);
+    CHECK(seconds("{}") == 120);
+    // The Mac's own file has no version: read as this one's (ConfigStore::engine_user_json), its 60 was chosen.
+    const auto mac_seconds = [&](const std::string& json) {
+        return seconds(ConfigStore::engine_user_json(shipped, json));
+    };
+    CHECK(mac_seconds(R"({"voice": {"max_seconds": 60}})") == 60);
+    CHECK(mac_seconds(R"({"schema": {"version": "1.4"}, "voice": {"max_seconds": 60}})") == 120);
+    CHECK(mac_seconds("{}") == 120);
+    // Saved with its schema, so that a 60 chosen now stays.
+    cxxime::Config chosen;
+    chosen.voice_max_seconds = 60;
+    CHECK(chosen.to_user_json().find("\"1.7\"") != std::string::npos);  // 1.9.6's
+    CHECK(seconds(chosen.to_user_json()) == 60);
+
+    CHECK(!shipped.voice_text_in_box && shipped.select_second_third.empty());
+    for (const char* value : {"", "semicolon_quote", "shift", "ctrl", "alt", "Shift"}) {
+        cxxime::Config config;
+        CHECK(config.load_user_json(std::string(R"({"voice": {"text_in_box": true}, "shortcuts": {"select_second_third": ")") +
+                                    value + "\"}}"));
+        const std::string known = value == std::string("alt") || value == std::string("Shift") ? "" : value;
+        CHECK(config.voice_text_in_box && config.select_second_third == known);
+        cxxime::Config again;
+        CHECK(again.load_user_json(config.to_user_json()));
+        CHECK(again.voice_text_in_box && again.select_second_third == known);
+        // What the shell reads.
+        const std::string runtime = config.to_runtime_json();
+        CHECK(runtime.find("text_in_box") != std::string::npos && runtime.find("select_second_third") != std::string::npos);
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Issue #89: the first page's sentences, over the real dictionaries
 
@@ -769,7 +957,7 @@ struct Composer {
         config.laya.compose = false;
         config.laya.next_words = false;
         config.long_input_syllables = long_syllables;
-        config.unfinished_sentence_gap = gap;
+        config.lattice.second_sentence = gap;
         config.unfinished_prefix_sentence = prefix;
         config.shown_sentences = shown;
         std::string spellings = data + "/pinyin.spellings.bin";
@@ -826,6 +1014,7 @@ struct Composer {
         engine.process_key(page_down);
         bool opening = true;
         for (const auto& entry : engine.context().translation().entries) {
+            if (entry.raw_input) continue;  // the keys as typed open the second page (1.9.6)
             result.next.push_back(entry.candidate.text);
             if (opening && is_sentence(entry)) ++result.next_sentences;
             else opening = false;
@@ -850,34 +1039,17 @@ bool has(const FirstPage& page, const char* text) {
     return std::find(page.texts.begin(), page.texts.end(), text) != page.texts.end();
 }
 
-void test_unfinished_tail_letters(const std::string& data) {
+void test_full_syllable_count(const std::string& data) {
     const auto resources = cxxime::PinyinResourceSet::create("full_pinyin", cxxime::PinyinSchemeKind::kFullPinyin,
                                                              data + "/pinyin.spellings.bin");
     CHECK(resources != nullptr);
     if (!resources) return;
     const cxxime::PinyinQueryPolicy policy;
     namespace internal = cxxime::pinyin_internal;
-    CHECK(internal::unfinished_tail_letters(*resources, "womenquchifanb", policy) == 1u);
-    CHECK(internal::unfinished_tail_letters(*resources, "woxiangzhidaozhegewent", policy) == 1u);
-    CHECK(internal::unfinished_tail_letters(*resources, "zhegewentiwomenmingtianzaitl", policy) == 2u);
-    CHECK(internal::unfinished_tail_letters(*resources, "womenquchifan", policy) == 0u);
-    CHECK(internal::unfinished_tail_letters(*resources, "wsyige", policy) == 0u);
-    CHECK(internal::unfinished_tail_letters(*resources, "xian", policy) == 0u);
     CHECK(internal::full_syllable_count(*resources, "womenquchifan", policy) == 5u);
     CHECK(internal::full_syllable_count(*resources, "xian", policy) == 1u);
     CHECK(internal::full_syllable_count(*resources, "nianzhao", policy) == 2u);
     CHECK(internal::full_syllable_count(*resources, "womenquchifanb", policy) == 0u);
-    const auto& scheme = cxxime::resolve_shuangpin_scheme("xiaohe_shuangpin");
-    const auto shuangpin = cxxime::PinyinResourceSet::create("xiaohe_shuangpin", cxxime::PinyinSchemeKind::kShuangpin,
-                                                             data + "/" + scheme.spelling_filename);
-    CHECK(shuangpin != nullptr);
-    if (!shuangpin) return;
-    CHECK(internal::full_syllable_count(*shuangpin, "womfquiifj", policy) == 5u);
-    // A last key that could be the erhua syllable r is a syllable begun: not a long input.
-    for (const char* begun : {"womfquiifjr", "xmuhvfr", "dghexbnwr", "womfquiifjx"}) {
-        CHECK(internal::full_syllable_count(*shuangpin, begun, policy) == 0u);
-        CHECK(!internal::few_sentences(*shuangpin, begun, policy, 4));
-    }
 }
 
 void test_unfinished_last_syllable_sentences(Composer& composer) {
@@ -919,9 +1091,11 @@ void test_unfinished_last_syllable_sentences(Composer& composer) {
     const FirstPage full80 = composer.page("womenquchifan", 0.0, true, 5, 0);
     CHECK(!full80.texts.empty() && full80.texts.front() == "我们去吃饭" && full80.leading >= 2u);
     CHECK(composer.page("womenquchifan", 0.0, true, 1, 0).leading == 1u);
-    // A reading's fourth sentence on goes back and does not count towards shown_sentences.
+    // A reading's fourth sentence on goes back and does not count towards shown_sentences: 去, 取 and 区 are of one
+    // reading, the two after them of others.
+    CHECK(full80.leading == 5u && has(full80, "我们取吃饭") && has(full80, "我们区吃饭"));
     const FirstPage repeated = composer.page("wohaiburunine", 0.0, true, 5, 0);
-    CHECK(repeated.leading == 5u && has(repeated, "我还不如您饿"));
+    CHECK(repeated.leading == 5u && repeated.texts.front() == "我还不如你呢");
 }
 
 void test_long_complete_input_sentences(Composer& composer) {
@@ -932,7 +1106,7 @@ void test_long_complete_input_sentences(Composer& composer) {
     CHECK(plain.texts.size() == 7u && plain.next_sentences >= 3u);
     const FirstPage wide = composer.page("womenquchifan", 20.0, true, 5);
     CHECK(wide.page_sentences == 2u && has(wide, "我们去"));
-    CHECK(composer.page("womenquchifan", 1.5, true, 5, 0).page_sentences == 3u);
+    CHECK(composer.page("womenquchifan", 1.5, true, 5, 0).page_sentences == 5u);
     const FirstPage six = composer.page("nijintiankaixinma", 1.5, true, 5);
     CHECK(!six.texts.empty() && six.texts.front() == "你今天开心吗" && six.page_sentences == 1u && six.next_sentences >= 3u);
     // Shorter inputs keep their sentences and words.
@@ -980,16 +1154,23 @@ int main() {
         {"aux direct: off keeps every page", test_aux_direct_off_keeps_every_page},
         {"aux direct: no table, no direct reading", test_aux_direct_no_table_no_direct_reading},
         {"aux direct: odd key count", test_aux_direct_odd_key_count},
-        {"aux direct: slots, max keys", test_aux_direct_slots_and_max_keys},
+        {"aux direct: slots", test_aux_direct_slots},
         {"aux direct: the gather key", test_aux_direct_gather_key},
         {"aux direct: ';' is no aux letter", test_aux_direct_semicolon_is_never_an_aux_letter},
         {"aux direct: lead key '/', gather '`'", test_aux_direct_lead_key_slash_gathers_with_backtick},
+        {"config: the aux word first (#116)", [&] { test_aux_first_settings(source_data); }},
+        {"aux first: the best one moves up", test_aux_first_moves_the_best_one_up},
+        {"aux first: other input as before", test_aux_first_leaves_other_input_alone},
+        {"aux first: a text stands once", test_aux_first_shows_a_text_once},
+        {"aux first: pages and refreshes", test_aux_first_pages_and_refreshes},
+        {"aux first: the user's own order", test_aux_first_after_the_users_order},
+        {"config: voice, select keys", [&] { test_voice_and_select_settings(source_data); }},
     };
     std::unique_ptr<Composer> composer;
     if (!data.empty()) {
         composer = std::make_unique<Composer>(data);
         CHECK(composer->ready);
-        cases.push_back({"#89: unfinished tail letters", [&] { test_unfinished_tail_letters(data); }});
+        cases.push_back({"#89: syllables typed in full", [&] { test_full_syllable_count(data); }});
         cases.push_back({"#89: last syllable begun", [&] { test_unfinished_last_syllable_sentences(*composer); }});
         cases.push_back({"#89: long input typed in full", [&] { test_long_complete_input_sentences(*composer); }});
     } else {

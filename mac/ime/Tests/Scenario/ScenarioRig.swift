@@ -16,7 +16,8 @@ enum KC {
     static let escape: UInt16 = 53
     static let comma: UInt16 = 43, period: UInt16 = 47
     static let pageUp: UInt16 = 116, pageDown: UInt16 = 121
-    static let left: UInt16 = 123, down: UInt16 = 125
+    static let left: UInt16 = 123, right: UInt16 = 124, down: UInt16 = 125, up: UInt16 = 126
+    static let home: UInt16 = 115, end: UInt16 = 119, forwardDelete: UInt16 = 117
     // Keys with no engine code.
     static let fn: UInt16 = 63, eisu: UInt16 = 102, kana: UInt16 = 104
     // Modifier keys (flagsChanged).

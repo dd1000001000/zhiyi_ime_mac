@@ -54,7 +54,7 @@ using Clock = std::chrono::steady_clock;
 constexpr double kSenseVoiceLimit = 15.0;       // voice.itn on, the default
 constexpr double kSenseVoicePlainLimit = 10.0;  // voice.itn off
 constexpr double kQwenLimit = 6.0;
-constexpr double kCappedSeconds = 60.0;  // voice.max_seconds' default
+constexpr double kCappedSeconds = 60.0;  // longer clips also cut here (voice.max_seconds' default is 120)
 
 int g_failures = 0;
 

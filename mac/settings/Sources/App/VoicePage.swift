@@ -1,8 +1,9 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
 // The Voice input page (settings/web/pages/voice.js, Windows 1.8.2): the voice.enable switch and what
-// recognizes now, the voice key (moved here from the Keys page) with how it is pressed, the two
-// built-in voice models (download, update, cancel, remove, "Use this"; one at a time), the
+// recognizes now, the voice key (moved here from the Keys page) with how it is pressed, where the
+// text while speaking is shown, the two built-in voice models (download, update, cancel, remove, "Use this"; one at a time),
+// "only my own voice" (OwnVoiceViews.swift, Windows 1.9.5), the
 // recognition settings shared by the models and the plugins, and where the microphone is allowed.
 // The switch never changes the choice and a download never chooses (R5, R7). The parts are
 // VoiceViews.swift; what they do is Core/VoiceLogic.swift and Core/ModelsLogic.swift.
@@ -41,6 +42,10 @@ struct VoicePage: View {
                         .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                 }
                 HintText(text.tr("voice.usage"))
+                // Issue #117: also with SenseVoice, which only gives its text at the end.
+                HintedToggle(title: text.tr("voice.text_in_box"), hint: text.tr("voice.text_in_box_hint"),
+                             isOn: model.boolBinding("voice.text_in_box"))
+                    .searchAnchor("voice-text-in-box")
             }
             Section {
                 VoiceModelRows()
@@ -50,6 +55,7 @@ struct VoicePage: View {
             } footer: {
                 HintText(text.tr("voice.card_builtin_hint"))
             }
+            OwnVoiceSection()
             Section(text.tr("voice.card_recognize")) {
                 Picker(text.tr("voice.language"), selection: model.choiceBinding("voice.language")) {
                     Text(text.tr("voice.lang_auto")).tag("auto")

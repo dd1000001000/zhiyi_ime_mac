@@ -276,14 +276,13 @@ func registerPlaygroundTests() {
                 for key in [method.titleKey, method.descKey] { TestKit.expect(strings.resolution(of: key).layer != nil, "\(language) \(key)") }
             }
             for tab in PlaygroundController.Tab.allCases { TestKit.expect(strings.resolution(of: tab.titleKey).layer != nil, tab.titleKey) }
-            TestKit.expect(strings("playground.mcp.change_privacy_desc").contains("Mac"), language)
             TestKit.expect(!strings("playground.mcp.change_keys_desc").contains("Caps"), language)
         }
         // What the page says is sent, word for word where it matters: the typed text is not.
         TestKit.expect(PlaygroundTest.text("en-US").strings("playground.mcp.sent").contains("does not give it what you type"))
         TestKit.expect(PlaygroundTest.text("zh-CN").strings("playground.mcp.sent").contains("不会通过 MCP 给它你打的字"))
         // It is always on the page, not only while the switch is on.
-        let page = readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/PlaygroundPage.swift")
+        let page = readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/AdvancedPage.swift")
         TestKit.expect(page.contains(#"HintText(text.tr("playground.mcp.sent"))"#) && !page.contains("if model."))
         let views = readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/PlaygroundViews.swift")
         TestKit.expect(views.contains("Toggle(isOn: model.boolBinding(key))") && views.contains(".disabled(!model.isEnabled(key))"))

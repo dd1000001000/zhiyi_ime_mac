@@ -52,9 +52,12 @@ struct ImeMenuChoices;
 }  // namespace cxxime
 #endif
 #include "memory_worker.h"
+#include "plugin_trouble.h"
 #include "uni_scorer.h"
 
 class MixedSession;  // mixed_session.h
+class OwnModel;      // own_model.h
+class WordListApplier;  // word_list_service.h
 
 struct SharedResourceSnapshot {
     std::shared_ptr<const cxxime::EngineRuntimeState> runtime;
@@ -107,6 +110,7 @@ private:
     std::shared_ptr<cxxime::Dict> hant_dict;
     std::string hant_variant;
     bool hant_failed = false;
+    bool hant_release_pending = false;  // reload_mutex_: retry on the next preferences save
     std::mutex hant_load_mutex;  // the dictionary opened once
     // Issue #62 Z4: the manifest zhuyin's tone table was read with (null: not read; hant_load_mutex).
     std::shared_ptr<const cxxime::DictionaryManifest> zhuyin_tones_manifest;
@@ -130,7 +134,7 @@ public:
     // with that method's settings on its flat fields (cxxime::method_config), sharing its
     // dictionaries and tables. Simplified full pinyin's is the loaded runtime itself when the saved
     // style is full pinyin (its flat fields are that method's); another is made the first time it is
-    // asked for.
+    // asked for, outside `mutex`: indexing the words for the candidate search takes a third of a second.
     SharedResourceSnapshot snapshot_for(cxxime::Language chinese, const std::string& method);
     std::shared_ptr<cxxime::Dict> dict_for_kind(cxxime::UserDictKind kind) const;
     // Issue #62: a language's dictionary of that kind: Simplified's as dict_for_kind; Traditional's
@@ -177,6 +181,8 @@ public:
     bool commit_prepared_config(const std::shared_ptr<const cxxime::Config>& next_config);
     void cancel_prepared_config();
     bool reload_dictionaries();
+    // After the sessions switch away from Traditional. A failed save keeps the dictionaries open.
+    bool release_disabled_hant();
     cxxime::IPCStatus add_user_entry(cxxime::UserDictKind kind,
         const std::string& text, const std::string& code,
         const std::string& syllables = {});
@@ -224,10 +230,52 @@ public:
     bool close_english_learning();
 };
 
+// Only enduring input choices. Caps Lock is physical, temporary English and
+// compositions belong to the active editing context, never to this record.
+struct RememberedInput {
+    cxxime::InputMode input_mode = cxxime::InputMode::PINYIN;
+    bool english_words = true;  // English mode style (config english.word_mode)
+    // Pinyin style (config engine.input_style with input_mode); kept while in Wubi mode.
+    cxxime::PinyinStyle pinyin_style = cxxime::PinyinStyle::kFull;
+    // 混输's script (languages.mixed.input_style; one of mixed_scripts): kHans, kHant or kEnglish.
+    cxxime::Language mixed_script = cxxime::Language::kHans;
+    // Traditional's method (languages.zh_hant.input_style); Simplified's is input_mode and
+    // pinyin_style above, with hans_table its table while input_mode is WUBI ("wubi" or
+    // "table:<id>", engine.input_style).
+    std::string hant_method = "full";
+    std::string hans_table = "wubi";
+    bool full_shape = false;
+    bool chinese_punct = true;
+    cxxime::Language language = cxxime::Language::kHans;
+    cxxime::Language last_chinese = cxxime::Language::kHans;
+    // #150. The methods above remain the ordinary ones while 混输 uses its own. Only the
+    // active language and marks are shared with 混输 and need a separate return value.
+    struct MixedReturn {
+        cxxime::Language language;
+        bool full_shape;
+        bool chinese_punct;
+        bool operator!=(const MixedReturn& rhs) const {
+            return language != rhs.language || full_shape != rhs.full_shape || chinese_punct != rhs.chinese_punct;
+        }
+    };
+    std::optional<MixedReturn> mixed_return;
+};
+
 struct SessionEntry {
     SessionEntry();
     ~SessionEntry();
 
+    std::uint32_t id = 0;
+    // A digest of the pipe client's application, separate from optional input collection.
+    std::string app_key;
+    struct TemporaryInput {
+        RememberedInput visible;
+        // Only a program's conversion-mode request in a non-private field
+        // retains the original defaults for the first user preference.
+        std::optional<RememberedInput> before_conversion;
+        uint64_t generation = 0;
+    };
+    std::optional<TemporaryInput> temporary_input;
     std::unique_ptr<cxxime::Engine> engine;
     std::chrono::steady_clock::time_point last_activity;
     cxxime::ImeStatus ime_status;
@@ -256,9 +304,14 @@ struct SessionEntry {
     std::string next_lang;
     std::string next_provider;  // issue #78: who the next words are asked of (model_provider_key)
     uint64_t next_generation = 0;
-    // The word the arrow keys moved the highlight to (Space types it); -1: no arrow key since the
-    // page came in (no highlight).
+    // The page made again after it was shown (a late answer of 高级联想's plugin): in its place at the client's next
+    // REFRESH_CANDIDATES, so that a digit typed before that picks from the page the client shows.
+    std::vector<std::string> next_words_again;
+    uint64_t next_again_generation = 0;
+    // Space types the highlighted word. Tab also picks the first word with no highlight (-1).
     int next_highlight = -1;
+    uint32_t next_visible_count = 0;  // last measured count for this page, including during key repeats
+    uint32_t next_edge_key = 0;  // #144: VK_LEFT or VK_RIGHT pressed once past that end of the page
     // Model plugins (docs/model-plugins.md): the client has reported its input box (SET_CONTEXT)
     // and it is not a private one; a new session gets nothing before that.
     bool context_reported = false;
@@ -276,29 +329,48 @@ struct SessionEntry {
     cxxime::ExperienceLog* experience() const {
         return private_input ? nullptr : &cxxime::ExperienceLog::instance();
     }
-    // What is typed here may go to a model of 高级模型 (uni_queue.h) or a plugin: only in a box the client has reported
-    // and that is not private. The one question for all of them.
+    // What is typed here may go to a model of 高级模型 (uni_queue.h): only in a box the client has reported and that is
+    // not private. The one question for all of them.
     bool may_use_model() const { return context_reported && !private_input; }
+    // The same for the user's plugins, his own models in 高级模型's place among them: his switch opens the other boxes.
 #ifndef _WIN32
+    // Never in a terminal, whatever the switch says.
+    bool may_use_plugins(const cxxime::Config& config) const {
+        return plugins_allowed && cxxime::plugins_allowed(config, may_use_model());
+    }
     // 自动记忆: nothing typed in a terminal is kept.
     MemoryWorker* memory() const { return may_use_model() && plugins_allowed ? &MemoryWorker::instance() : nullptr; }
 #else
+    bool may_use_plugins(const cxxime::Config& config) const { return cxxime::plugins_allowed(config, may_use_model()); }
     MemoryWorker* memory() const { return may_use_model() ? &MemoryWorker::instance() : nullptr; }  // 自动记忆
 #endif
     // 混输's line, beside the engine's own composition (at most one of the two composes), and its requests in the queue.
     std::unique_ptr<MixedSession> mixed;
-    UniQueue::Ticket mixed_ticket = 0;
+    UniQueue::Ticket mixed_ticket = 0;  // or OwnModel's
     UniQueue::Ticket mixed_read_ahead = 0;
     // The session composes: the engine, or a line of 混输 is open.
     bool composing() const;
+    // What `mixed` holds: a line of 混输, or the sentence of ordinary pinyin whose words are edited (issue #103). The
+    // composition of that one is set aside in the engine (Engine::begin_word_editing).
+    bool mixed_line() const;
+    bool word_editing() const;
+    // Up is held down: its repeats begin no word editing and do not open the letters of a word.
+    bool up_held = false;
+    uint32_t mixed_key_held = 0;  // 1.9.5 clients send no key-repeat flag
     int plugin_refreshes = 0;    // plugin questions asked again after a refresh, since the key
     // F8 §4.4: a scheme that failed to load is named once in the candidate window: the failure
     // shown in the current composition, and the one whose composition has ended (not again).
     mutable std::string scheme_notice_shown;
     mutable std::string scheme_notice_done;
-    // Issue #69, learning mode: the expanded panel's revision whose highlighted row was last
-    // given to the translator (asked once a highlight, not again with every request).
-    std::uint64_t expanded_gloss_revision = 0;
+    // And so is a plugin that does not work (plugin_trouble.h).
+    cxxime::plugin::Notices* plugin_notices = nullptr;
+    mutable cxxime::plugin::Notices::Told plugin_told;
+    // Issue #69, learning mode: the expanded panel's revision and candidate revision whose highlighted
+    // row was last given to the translator (asked once a highlight, not again with every request).
+    std::pair<std::uint64_t, std::uint64_t> expanded_gloss_revision;
+    // Learning mode: the text before the caret and the words whose translations were looked up last
+    // (forget_expired_for).
+    mutable std::string gloss_page;
 };
 
 void apply_resource_snapshot(SessionEntry& entry, const SharedResourceSnapshot& resources);
@@ -317,10 +389,7 @@ struct ProcessKeyResult {
     // Aux codes: the lead key and letters at the end of `preedit` (PreeditPresentationFlag::
     // AuxSuffix), only for a client with kClientCapabilityAuxCode; 0 otherwise.
     size_t aux_suffix_bytes = 0;
-    // Issue #64: the keys the highlighted candidate reads as other letters, bytes
-    // [start, end) of `preedit` (drawn faded); equal: none.
-    size_t corrected_preedit_start_bytes = 0;
-    size_t corrected_preedit_end_bytes = 0;
+    cxxime::KeyRanges corrected_keys;  // issue #64: bytes of `preedit`
     cxxime::CandidatePresentationPage presentation;
     uint64_t candidate_revision = 0;
     cxxime::ImeStatus ime_status;
@@ -346,6 +415,7 @@ class PluginNextWords;
 }  // namespace cxxime
 namespace cxxime::plugin {
 class Host;
+struct NextRequest;
 class Ranking;
 class RankWorker;
 }  // namespace cxxime::plugin
@@ -359,6 +429,7 @@ struct MixedModel {
                                    std::function<void(cxxime::uni::Written)> done)>
         write;
     std::function<void(UniQueue::Ticket ticket)> cancel;
+    std::function<bool(const cxxime::Config& config)> reads_code;  // uni::mixed_reads_code; empty: it does
 };
 
 // The sessions of the input method, the dictionaries and settings they share, and the work that
@@ -400,9 +471,9 @@ struct MixedModel {
 //    the RefreshNotifier.
 //
 // Long holds that remain (measured on Apple Silicon, generated bundle): reload_mutex_ across
-// reload_dictionaries (120-150 ms with no word list; the time of applying the word lists grows
-// with them, about 1.4 s for one of 300,000 words; plus the F_FULLFSYNC saves of the
-// dictionaries it replaces), across the final write and apply of a word list import or change
+// reload_dictionaries (120-150 ms; plus the F_FULLFSYNC saves of the dictionaries it replaces;
+// the word lists are applied after it, by the WordListApplier's own thread: about 1.4 s for one
+// of 300,000 words), across the removal of a word list or of words of My words
 // (WordListService), across a user dictionary import or merge (seconds for a large file) and across each
 // user dictionary edit (one F_FULLFSYNC, 25-30 ms); nothing on the main thread's list waits for
 // it. A session's mutex is held for one key (translation, bounded by the engine's query
@@ -415,9 +486,8 @@ struct MixedModel {
 //   reload_mutex_ > mutex_ > entry->mutex > state_mutex_ > SharedResources::mutex >
 //   continuation_mutex_ (no code holds mutex_ while taking entry->mutex except
 //   cleanup_idle_sessions, which nothing calls on macOS). The word list store's mutex
-//   (word_list_service.cc, private) comes after reload_mutex_ and is a leaf otherwise: a reload
-//   takes it for apply_word_lists while it holds reload_mutex_, so WordListService takes
-//   reload_mutex_ (lock_reload) first whenever it applies a list to the live dictionaries.
+//   (word_list_service.cc, private) comes after reload_mutex_ and is a leaf otherwise: the
+//   WordListApplier's thread takes it to read the lists, with none of these locks held then.
 class SessionManager {
 public:
     // Called from the main thread with a session's lock held (a style key, a language switch):
@@ -441,7 +511,10 @@ public:
     bool initialize(const std::string& dict_path,
                     const std::shared_ptr<const cxxime::Config>& config =
                     std::make_shared<const cxxime::Config>());
-    uint32_t create_session(uint64_t client_capabilities = 0);
+    uint32_t create_session(uint64_t client_capabilities = 0, std::string app_key = {});
+    bool app_memory_enabled() const { return app_memory_.load(); }
+    void bind_application(uint32_t id, const std::string& key);
+    bool clear_app_languages();
     void destroy_session(uint32_t id);
 
     size_t cleanup_idle_sessions(uint32_t timeout_ms);
@@ -454,7 +527,8 @@ public:
     bool apply_config(const std::shared_ptr<const cxxime::Config>& config);
     void set_config_patch_handler(ConfigPatchHandler handler);
     void set_input_switch_handler(InputSwitchHandler handler);
-    cxxime::IPCStatus reload_dictionaries();
+    // The monitor retries ERR_ENGINE_PROCESS_FAILED after an active composition ends.
+    cxxime::IPCStatus reload_dictionaries(bool defer_composition = false);
 
     std::pair<cxxime::IPCStatus, cxxime::ImeStatus> get_ime_status(uint32_t id);
     // F8 GET_SCHEME_NAME: the session's status and the short names (Chinese, English) of the
@@ -487,40 +561,51 @@ public:
     LanguageTick tick_language(cxxime::Language language, bool write);
 #endif
     // TOGGLE_CHINESE (the language bar's button): the next ticked language.
-    std::pair<cxxime::IPCStatus, cxxime::ImeStatus> toggle_chinese(uint32_t id);
+    std::pair<cxxime::IPCStatus, cxxime::ImeStatus> toggle_chinese(uint32_t id, uint64_t switch_flags = 0);
     // Chinese (the last Chinese language typed) or English.
     ProcessKeyResult set_chinese_mode(uint32_t id, bool chinese_mode);
     // Issue #62 SET_LANGUAGE: a language, or the next ticked one. A language not ticked (or
     // Traditional without its data) changes nothing.
-    ProcessKeyResult set_language(uint32_t id, cxxime::LanguageCommand language);
-    std::pair<cxxime::IPCStatus, cxxime::ImeStatus> toggle_shape(uint32_t id);
-    std::pair<cxxime::IPCStatus, cxxime::ImeStatus> toggle_punct(uint32_t id);
-    std::pair<cxxime::IPCStatus, cxxime::ImeStatus> switch_input_mode(uint32_t id, cxxime::InputMode mode);
-    // English style (true: word completion), shared by all sessions and saved like the style
+    ProcessKeyResult set_language(uint32_t id, cxxime::LanguageCommand language, uint64_t switch_flags = 0);
+    // IMM does not cache the configuration. Unrelated combinations continue through process_key.
+    std::optional<ProcessKeyResult> try_legacy_mixed_key(uint32_t id, const cxxime::KeyEvent& key,
+                                                         bool repeat, uint64_t switch_flags);
+    std::pair<cxxime::IPCStatus, cxxime::ImeStatus> toggle_shape(uint32_t id, uint64_t switch_flags = 0);
+    std::pair<cxxime::IPCStatus, cxxime::ImeStatus> toggle_punct(uint32_t id, uint64_t switch_flags = 0);
+    // `committed` (here, set_pinyin_style and set_traditional_method): when another method is chosen while something is typed, that goes in
+    // as typed, as when the language changes; it gets the text. Null, or a client without kClientCapabilityMethodCommit:
+    // the engine keeps what it can of the letters.
+    std::pair<cxxime::IPCStatus, cxxime::ImeStatus> switch_input_mode(uint32_t id, cxxime::InputMode mode,
+                                                                     ProcessKeyResult* committed = nullptr, uint64_t switch_flags = 0);
+    // English style (true: word completion), saved in the active scope like the style
     // shortcut.
-    std::pair<cxxime::IPCStatus, cxxime::ImeStatus> set_english_style(uint32_t id, bool value);
-    // Pinyin style (full pinyin or shuangpin), shared and saved as above.
+    std::pair<cxxime::IPCStatus, cxxime::ImeStatus> set_english_style(uint32_t id, bool value, uint64_t switch_flags = 0);
+    // Pinyin style (full pinyin or shuangpin), saved as above.
     std::pair<cxxime::IPCStatus, cxxime::ImeStatus> set_pinyin_style(uint32_t id,
-                                                                    cxxime::PinyinStyle style);
+                                                                    cxxime::PinyinStyle style,
+                                                                    ProcessKeyResult* committed = nullptr, uint64_t switch_flags = 0);
     // Issue #62 Z7: Traditional's method ("full", "shuangpin", "zhuyin", "jyutping"; from the
-    // taskbar menu), shared and saved (languages.zh_hant.input_style); one not ticked or not usable
+    // taskbar menu), saved in the active scope; one not ticked or not usable
     // gives way to the first ticked one. In Traditional set_pinyin_style comes here too.
     std::pair<cxxime::IPCStatus, cxxime::ImeStatus> set_traditional_method(uint32_t id,
-                                                                          const std::string& method);
+                                                                          const std::string& method,
+                                                                          ProcessKeyResult* committed = nullptr, uint64_t switch_flags = 0);
     std::pair<cxxime::IPCStatus, cxxime::ImeStatus> sync_caps_lock(uint32_t id, bool caps_lock);
 
     // caret: the text around the caret the client read with the key (issue #63, pairing symbols).
     // expand_supported (issue #69): the server's window draws this session's candidates, so Down
     // may open the expanded panel (Engine::set_expand_supported). page_shown: the client shows
-    // candidates (its presenter is not NONE); only then do the arrow keys and Space work on the next
+    // candidates (its presenter is not NONE); only then do the arrows, Space and Tab work on the next
     // words (a page the client does not show leaves them to the program). typed_may_be_logged:
-    // kKeyTypedMayBeLogged; without it the diagnostic log gets no code.
+    // kKeyTypedMayBeLogged; without it the diagnostic log gets no code. estimated_visible_count
+    // distinguishes the one-item fallback during a redraw from a measured one-item page.
     ProcessKeyResult process_key(uint32_t id, const cxxime::KeyEvent& event,
                                  uint32_t visible_candidate_count = 0,
                                  const cxxime::CaretText& caret = {},
                                  bool expand_supported = false,
                                  bool page_shown = false,
-                                 bool typed_may_be_logged = false);
+                                 bool typed_may_be_logged = false,
+                                 bool estimated_visible_count = false, uint64_t switch_flags = 0);
     cxxime::CandidatePage search_candidates(const std::string& input);
     bool record_search_result(const std::string& input, const std::string& result);
     // global (issue #69, SELECT_GLOBAL_CANDIDATE): `index` is a global index of the expanded
@@ -546,6 +631,8 @@ public:
     bool set_context(uint32_t id, const std::string& text, uint32_t flags);
     // SET_TEXT_AFTER_CARET, right after SET_CONTEXT: for 高级模型's functions. Dropped where may_use_model() is false.
     bool set_text_after_caret(uint32_t id, const std::string& text);
+    // A shortcut the client runs itself was pressed: the Shift or Ctrl held with it is no tapped one.
+    void note_shortcut(uint32_t id);
     // 混输's line as the session's window draws it (closed: none is open); false: no such session.
     bool mixed_view(uint32_t id, cxxime::MixedView* view);
     // 改错 (correction_service.h): SessionEntry::may_use_model(), whether Traditional is typed, and the text after the
@@ -563,8 +650,10 @@ public:
     bool set_voice_capture(uint32_t id, bool capturing);
     // What the session's client can do (kClientCapability*); 0 when there is no such session.
     uint64_t client_capabilities(uint32_t id);
-    // F3 (10.2 rule 5): a voice plugin may hear session `id`: its box was reported and is not private.
+    // F3 (10.2 rule 5): a voice plugin may hear session `id` (SessionEntry::may_use_plugins).
     bool voice_plugin_allowed(uint32_t id);
+    // The box of session `id` was reported and is not private.
+    bool ordinary_box(uint32_t id);
 #ifndef _WIN32
     // macOS: whether a plugin may be given anything of session `id` (word choice, composition, next
     // words, translation, voice). False until the shell says so; it says no for terminals. False when
@@ -581,7 +670,7 @@ public:
     // without data/punctuation.json. In English (typing_english): voice_english_punctuation.
     std::shared_ptr<const cxxime::PunctMapping> punctuation_table(uint32_t id);
     // Whether English is the language typed now (issue #62: English's punctuation table).
-    bool typing_english();
+    bool typing_english(uint32_t id = 0);
     // The language typed now; in 混输 its script, never kMixed.
     cxxime::Language typing_language();
 #ifndef _WIN32
@@ -616,6 +705,9 @@ public:
     void set_next_words_ask_source(std::function<std::vector<std::string>(const cxxime::NextWordsAsk& ask)> source);
     // Tests: another model for 混输. Set before create_session.
     void set_mixed_model(MixedModel model);
+    // The user's own model for 混输 (plugins.convert); none by default. Asked in place of the one above when the settings
+    // choose it. Set before create_session; `own` must outlive this object, or be stopped before it goes.
+    void set_own_model(OwnModel* own) { own_model_ = own; }
     // The user's model plugins (plugin_host.h); none by default. A rank (word choice) or compose
     // (sentence composition) plugin's answer arrives like the continuation model's sentences
     // (start_background_continuation); a next-words plugin takes the place of the source above
@@ -623,7 +715,8 @@ public:
     // back to it). None gets anything from a private input box. Set before create_session and start_background_continuation; `host`
     // must outlive this object and be stopped before stop_background_continuation.
     void set_plugin_host(cxxime::plugin::Host* host);
-    // 高级选词 and 高级联想 (uni_scorer.h): where the 0.5B's scores come from; none by default. A page is shown in the
+    // 高级选词 and 高级联想 (uni_scorer.h): where the 0.5B's scores come from; none by default. It is not asked for the one
+    // that has a plugin (plugins.advanced_rank / advanced_next, of set_plugin_host's host). A page is shown in the
     // present order first and again when the scores are in (as a rank plugin's answer); next words wait for them a
     // moment (playground.uni.predict.wait_ms). The hooks of 记忆 that `model` leaves empty ask MemoryStore. Set before
     // start_background_continuation.
@@ -720,15 +813,18 @@ public:
     // The settings file still holds "initial_state" from an older version (its values went into
     // input_state.json when that did not exist yet): remove it.
     void drop_legacy_initial_state();
+    // The word lists changed (word_list_service.h): they reach the dictionaries a little later, a long one after seconds.
+    void apply_word_lists(bool rebuild = true, bool refresh = false);
+    void wait_for_word_lists();  // until then (tests)
     // The dictionary the sessions use now (word lists are applied to it).
     std::shared_ptr<cxxime::Dict> dictionary(cxxime::UserDictKind kind) const {
         return shared_.dict_for_kind(kind);
     }
 #ifndef _WIN32
-    // macOS: reload_mutex_ taken, for what must act on the dictionaries that stay live (a word
-    // list applied to them): while it is held no reload swaps them, so a dictionary() read after
-    // it is the one the sessions use until the lock is let go. Control threads only, never the
-    // main thread; see the lock order above.
+    // macOS: reload_mutex_ taken, for what must act on the dictionaries that stay live (what was
+    // learned of a removed list's words, forgotten in them): while it is held no reload swaps
+    // them, so a dictionary() read after it is the one the sessions use until the lock is let go.
+    // Control threads only, never the main thread; see the lock order above.
     std::unique_lock<std::mutex> lock_reload() { return std::unique_lock<std::mutex>(reload_mutex_); }
 #endif
     // Issue #62: a language's (SharedResources::dict_for).
@@ -737,34 +833,12 @@ public:
     }
 
 private:
-    struct GlobalVisibleState {
+    struct GlobalVisibleState : RememberedInput {
+        uint64_t generation = 0;  // invalidate a pending language change on clear or scope change
         bool caps_lock = false;
-        cxxime::InputMode input_mode = cxxime::InputMode::PINYIN;
-        bool english_words = true;  // English mode style (config english.word_mode)
-        // Pinyin style (config engine.input_style with input_mode); kept while in Wubi mode.
-        cxxime::PinyinStyle pinyin_style = cxxime::PinyinStyle::kFull;
-        // The language, full/half width and Chinese/English punctuation are shared by every
-        // program too (issue #23) and saved (save_input_state); a new install starts in
-        // Simplified Chinese with Chinese punctuation and half width.
-        // The switched language (issue #62); Caps Lock and temporary ASCII aside.
-        cxxime::Language language = cxxime::Language::kHans;
-        // The Chinese language English goes back to (SET_CHINESE_MODE, Chinese punctuation).
-        cxxime::Language last_chinese = cxxime::Language::kHans;
-        // 混输's script (languages.mixed.input_style; one of mixed_scripts): kHans, kHant or kEnglish.
-        cxxime::Language mixed_script = cxxime::Language::kHans;
-        // Traditional's method (languages.zh_hant.input_style); Simplified's is input_mode and
-        // pinyin_style above, with hans_table its table while input_mode is WUBI ("wubi" or
-        // "table:<id>", engine.input_style).
-        std::string hant_method = "full";
-        std::string hans_table = "wubi";
-        bool full_shape = false;
-        bool chinese_punct = true;
 
         bool chinese() const { return language != cxxime::Language::kEnglish; }
-        // The Chinese typed now, or in English the one to go back to, is 混输.
-        bool chinese_is_mixed() const {
-            return (chinese() ? language : last_chinese) == cxxime::Language::kMixed;
-        }
+        bool chinese_is_mixed() const { return language == cxxime::Language::kMixed; }
         // The Chinese language typed now, or in English the one to go back to; 混输's script, never kMixed. Its 英文 has
         // the dictionary and the punctuation table of 简体, which it does not use.
         cxxime::Language chinese_language() const {
@@ -796,6 +870,7 @@ private:
             std::string hans_table = "wubi";
             bool full_shape = false;
             bool chinese_punct = true;
+            std::optional<MixedReturn> mixed_return;
         } seen;
 #endif
     };
@@ -811,6 +886,20 @@ private:
     static std::string write_input_state(const GlobalVisibleState& state);
     GlobalVisibleState snapshot_global_state();
     void commit_global_state(GlobalVisibleState next);
+    GlobalVisibleState session_state(const SessionEntry& entry);
+    GlobalVisibleState begin_switch(SessionEntry& entry, bool remember);
+    struct InputFallbacks {
+        bool changed = false;
+        bool language_key = false;
+        bool style_key = false;
+        bool english_key = false;
+    };
+    InputFallbacks apply_fallbacks(GlobalVisibleState& state, const cxxime::EngineRuntimeState* runtime,
+                                   bool first, bool align_styles);
+    enum class Selection { kNone, kLanguage, kMode, kPinyin, kTraditional, kEnglish, kConversion };
+    void commit_session_state(SessionEntry& entry, const GlobalVisibleState& before,
+                              const GlobalVisibleState& after, bool remember = true, Selection selected = Selection::kNone);
+    void configure_app_memory(bool enabled);
     void align_session_to_global(SessionEntry& entry);
 
     // engine.input_style from the shared input mode and pinyin style (the older
@@ -865,14 +954,19 @@ private:
                       const std::string& text);
     // Calls the InputSwitchHandler (after the persist_* of a method switch).
     void tell_input_switched();
-    // The languages the switch keys go round (languages.cycle, Traditional only with its data).
+    // The languages the switch keys go round (Traditional only with its data, never 混输).
     std::vector<cxxime::Language> switch_languages(const cxxime::EngineRuntimeState* runtime);
+    static cxxime::Language return_language(const GlobalVisibleState& state,
+                                            const std::vector<cxxime::Language>& usable);
+    static bool align_language(GlobalVisibleState& state, const std::vector<cxxime::Language>& usable,
+                               bool allow_mixed, bool first = false);
     // The state's language becomes `to` when `to` is among `usable`; false: no change.
     static bool switch_language(GlobalVisibleState& state, cxxime::Language to,
                                 const std::vector<cxxime::Language>& usable);
-    // SET_CHINESE_MODE and SET_LANGUAGE: the letters typed are committed as they are when the
-    // language changes. No language (nullopt): the next ticked one.
-    ProcessKeyResult change_language(uint32_t id, std::optional<cxxime::Language> to);
+    // SET_CHINESE_MODE has no user gesture. SET_LANGUAGE carries flags (zero for older clients).
+    ProcessKeyResult change_language(uint32_t id, cxxime::LanguageCommand command,
+                                     std::optional<uint64_t> switch_flags, bool restore_chinese = false, bool repeat = false,
+                                     uint32_t raw_key = 0);
     // The style key in Chinese mode: the next of the Chinese language's ticked methods
     // (languages.zh_hans.methods, in list order; by default full pinyin -> Wubi -> shuangpin),
     // skipping Wubi without its dictionary, shuangpin without its spelling table and a table that
@@ -894,7 +988,7 @@ private:
     // 混输 (mixed_session.h); all of them under the session's lock.
     // The key-down goes to 混输: its line is open, or it is the language typed and the engine composes nothing.
     bool mixed_takes_key(const SessionEntry& s, const cxxime::KeyEvent& event);
-    void prepare_mixed(SessionEntry& s);
+    void prepare_mixed(SessionEntry& s, bool ordinary = false);  // `ordinary`: MixedSession::Setup::ordinary
     // Whether the words of a group may open over several rows, and how many of them the window shows (0: not known).
     void set_mixed_window(SessionEntry& s, bool expand_supported, uint32_t visible);
     // The text the program gets for a commit of the line: counted, learned, and the context of what follows.
@@ -906,23 +1000,44 @@ private:
     // After a key or a pick: the commit (behind `committed_before`), the model's questions, the next words.
     ProcessKeyResult mixed_answer(uint32_t id, SessionEntry& s, const cxxime::MixedInput::Outcome& outcome,
                                   std::string committed_before, const cxxime::OutputOptions& opts);
+    // Word editing in ordinary pinyin (issue #103), under the session's lock too. It has only the keys of
+    // MixedSession::word_key; for any other the engine gets the composition back first, and the key then is typed as
+    // ever. So every commit is the engine's.
+    // Up on the first candidate; false: not offered here, nothing changed.
+    bool begin_word_editing(SessionEntry& s, const cxxime::KeyEvent& event, uint32_t visible);
+    // The engine has the composition again: as the sentence, its caret at the end or where it was, or as letters.
+    enum class WordsBack { kSentence, kCaretBack, kLetters };
+    static void leave_word_editing(SessionEntry& s, WordsBack how);
+    // Before a key-down is looked at: whether it was one that word editing does not have.
+    static bool leave_word_editing_for(SessionEntry& s, const cxxime::KeyEvent& event);
+    // The sentence (word editing's, 注音's) ends as it stands: another language or method, voice input. Counted as
+    // ordinary typing.
+    std::string commit_words(SessionEntry& s, const cxxime::OutputOptions& opts);
+    // Another language or method follows: what is being typed goes in, a sentence as shown, letters as typed.
+    void commit_as_typed(SessionEntry& s, ProcessKeyResult& result);
+    // The same when `to` has another method that can be used, for a client that takes the text (switch_input_mode).
+    void commit_before_method(SessionEntry& s, const GlobalVisibleState& to, ProcessKeyResult* committed);
+    // After a key, a click or an action of the panel (`key` 0): the line stays, or the engine has it again.
+    ProcessKeyResult word_editing_answer(uint32_t id, SessionEntry& s, uint32_t key);
     void ask_mixed_model(uint32_t id, SessionEntry& s);
     void mixed_done(uint32_t id, std::uint64_t request, const cxxime::uni::Written& written);
     // A request without an answer: the model is loaded, and has read `prompt` when the question comes.
     void read_ahead(SessionEntry& s, const UniQueue::Options& options, cxxime::uni::Prompt prompt, int timeout_ms);
     // 混输 came on, or a session in it got the focus.
     void load_mixed_model(SessionEntry& s);
-    void cancel_request(UniQueue::Ticket& ticket);
+    void cancel_request(UniQueue::Ticket& ticket);  // of either model
 
     // After a key or a pick: the composition's continuation work to the worker, if any.
     void schedule_continuation(uint32_t id, SessionEntry& entry);
     void continuation_done(uint32_t id, const std::string& key);
     // After a translation: the rank plugin's and the compose plugin's questions, each to its own
     // worker, if any (true when either was submitted); one waiting for an earlier composition is
-    // dropped.
-    bool schedule_plugin_rank(uint32_t id, SessionEntry& entry);
+    // dropped. `refresh`: no key was pressed, so a question that has failed is not asked again.
+    bool schedule_plugin_rank(uint32_t id, SessionEntry& entry, bool refresh = false);
+    // At the start of a composition: why the 0.5B is not asked about its pages (model_trace.h).
+    void trace_choice_not_asked(const SessionEntry& entry);
     // The same for 高级选词's question; schedule_plugin_rank calls it.
-    bool schedule_choice(uint32_t id, SessionEntry& entry);
+    bool schedule_choice(uint32_t id, SessionEntry& entry, bool refresh);
     // 记忆 for 高级选词 and 高级联想 (ScoreModel's hooks). Not on a key's thread: the first call reads a dictionary.
     void add_notes(cxxime::uni::Lora lora, const cxxime::PluginRankQuery& asked, cxxime::FoundMemories* notes);
     std::vector<std::string> words_of_notes(const cxxime::PluginRankQuery& asked, const std::vector<std::string>& notes);
@@ -938,23 +1053,27 @@ private:
     void update_plugin_access(SessionEntry& entry);
     // The one rule for anything that sends the text of the user's box out of the process (a plugin of
     // any scenario): only a client that can fetch a page without a key (else it would show one thing
-    // and commit another), once it has said its input box is not private. The built-in model never
-    // asks this: it runs in process, and a private box just gives it no context. A scenario a plugin
-    // serves gets nothing in a private box (no built-in model takes its place).
-    static bool external_provider_allowed(const SessionEntry& entry);
-#ifndef _WIN32
-    // macOS: the 0.5B runs on this computer: also in a terminal, where plugins get nothing.
-    static bool uni_model_allowed(const SessionEntry& entry);
-#endif
+    // and commit another), where the settings of now let plugins be used (SessionEntry::may_use_plugins). The
+    // built-in model never asks this: it runs in process, and a private box just gives it no context. A scenario a
+    // plugin serves gets nothing where it is not allowed (no built-in model takes its place).
+    bool external_provider_allowed(const SessionEntry& entry) const;
+    // The same for the 0.5B (高级选词, 高级联想), which is never asked in a private box.
+    static bool advanced_model_allowed(const SessionEntry& entry);
     // Next words: after a word was committed in `lang`, asks for the words that may follow
     // (clients with kClientCapabilityNextWords, a model with the decoder, laya.next_words on).
     // In a private box only `committed`, the word just committed, is the context: nothing of
-    // the box is kept, and no plugin is asked.
+    // the box is kept.
     void schedule_next_words(uint32_t id, SessionEntry& entry, const std::string& lang,
                              const std::string& committed);
+    // Who does 高级选词 under these settings: the 0.5B (choice_scorer_, which knows its own switches) or the user's own model
+    // (choice_ranking_); null: nobody, also when that plugin ranks the page already as the one of 选词.
+    cxxime::PluginRanker* choice_ranker(const cxxime::Config& config);
     // 高级联想's question after `committed`, without its words; null when it is not asked here (switches, private box).
     std::shared_ptr<cxxime::PluginRankQuery> next_words_question(SessionEntry& entry, const cxxime::Config& config,
                                                                  const std::string& committed);
+    // The same to the user's own model.
+    std::shared_ptr<const cxxime::plugin::NextRequest> own_next_question(SessionEntry& entry, const cxxime::Config& config,
+                                                                         const std::string& committed);
     // At the start of a composition: 高级联想 reads the text before it, so that the page after the commit is in time.
     void read_ahead_for_next_words(uint32_t id, SessionEntry& entry);
     void next_words_done(uint32_t id, uint64_t generation, std::vector<std::string> words);
@@ -963,14 +1082,21 @@ private:
                                       const cxxime::OutputOptions& opts);
 
     cxxime::plugin::Host* plugin_host_ = nullptr;
+    std::unique_ptr<cxxime::plugin::Notices> plugin_notices_;
     // Before sessions_: engines use them.
     std::unique_ptr<cxxime::plugin::Ranking> plugin_ranking_;
     std::unique_ptr<cxxime::plugin::Ranking> plugin_composing_;
+    std::unique_ptr<cxxime::plugin::Ranking> choice_ranking_;  // 高级选词 by the user's own model
     UniScorer choice_scorer_{cxxime::uni::Lora::kChoice};
     UniScorer predict_scorer_{cxxime::uni::Lora::kPredict};
     SharedResources shared_;
     std::unordered_map<uint32_t, std::shared_ptr<SessionEntry>> sessions_;
     GlobalVisibleState global_state_;
+    std::atomic<bool> app_memory_{false};
+    std::map<std::string, RememberedInput> app_languages_;  // state_mutex_, never part of a backup
+    bool app_languages_loaded_ = false;
+    bool app_languages_writable_ = true;
+    bool app_languages_dirty_ = false;
     bool input_state_dirty_ = false;  // under state_mutex_: switched since save_input_state
     uint32_t next_id_ = 1;
     std::mutex mutex_;
@@ -992,7 +1118,11 @@ private:
     std::unique_ptr<cxxime::BuiltinNextWords> next_words_builtin_;  // under continuation_mutex_
     std::unique_ptr<cxxime::PluginNextWords> next_words_plugin_;
     MixedModel mixed_model_;
+    void refresh_word_lists();
+    std::unique_ptr<WordListApplier> word_lists_;
+    OwnModel* own_model_ = nullptr;
     std::atomic<bool> mixed_ready_{false};
+    std::atomic<bool> mixed_reads_code_{true};
 #ifndef _WIN32
     std::atomic<std::int64_t> query_deadline_ms_{-1};  // set_query_deadline_ms; -1: not set
 
@@ -1006,6 +1136,8 @@ private:
     // looks at the files a focus change or the start of a composition may find changed: those of
     // 高级模型, and the table's own words.
     std::atomic<bool> score_model_set_{false};  // the worker may ask choice_scorer_
+    // The global state and, with an input state per application, theirs: one of each way to type, as typed now.
+    std::vector<GlobalVisibleState> states_to_warm_up(const cxxime::EngineRuntimeState* runtime);
     void warm_up_resources();          // opens them on the calling thread (never the main one)
     void request_resource_warm_up();   // asks the worker to (any thread; never waits)
     // The words file of the table typed with, when it changed (造词, table_words.h).

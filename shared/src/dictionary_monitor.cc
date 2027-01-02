@@ -16,6 +16,7 @@ namespace {
 struct FileSignature {
     bool exists = false;
     ULONGLONG size = 0;
+    FILETIME created = {};
     FILETIME last_write = {};
 };
 
@@ -103,6 +104,7 @@ FileSignature read_signature(const std::wstring& path) {
 
     sig.exists = true;
     sig.size = (static_cast<ULONGLONG>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
+    sig.created = data.ftCreationTime;
     sig.last_write = data.ftLastWriteTime;
     return sig;
 }
@@ -110,6 +112,7 @@ FileSignature read_signature(const std::wstring& path) {
 bool operator==(const FileSignature& a, const FileSignature& b) {
     return a.exists == b.exists &&
            a.size == b.size &&
+           CompareFileTime(&a.created, &b.created) == 0 &&
            a.last_write.dwLowDateTime == b.last_write.dwLowDateTime &&
            a.last_write.dwHighDateTime == b.last_write.dwHighDateTime;
 }
@@ -140,6 +143,10 @@ std::vector<std::wstring> watched_dirs_for(const std::vector<WatchedPath>& paths
     std::vector<std::wstring> dirs;
     dirs.reserve(paths.size());
     for (const auto& path : paths) {
+        // A Traditional pack is replaced by renaming its entire generation. A
+        // notification handle on any child directory prevents that on Windows.
+        // Keep polling the individual signatures, including the installation marker.
+        if (path.path.find(L"\\maintenance\\hant\\") != std::wstring::npos) continue;
         append_unique_path(dirs, directory_of(path.path));
     }
     return dirs;
@@ -159,7 +166,11 @@ std::vector<DirectoryWatch> open_directory_watches(const std::vector<WatchedPath
             dir.c_str(), FALSE,
             FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE);
         if (handle == INVALID_HANDLE_VALUE) {
-            CXXIME_LOG(L"DictionaryMonitor: cannot watch dir=%s", dir.c_str());
+            // A not-yet-installed package has no directory. Poll its marker below.
+            const auto error = GetLastError();
+            if (error != ERROR_PATH_NOT_FOUND && error != ERROR_FILE_NOT_FOUND) {
+                CXXIME_LOG(L"DictionaryMonitor: cannot watch dir error=%lu", error);
+            }
             continue;
         }
         watches.push_back({dir, handle});
@@ -205,6 +216,10 @@ DWORD wait_for_change(HANDLE stop_event,
 
 } // namespace
 
+struct DictionaryMonitor::WatchState {
+    std::vector<WatchedPath> watched;
+};
+
 DictionaryMonitor::DictionaryMonitor() = default;
 
 DictionaryMonitor::~DictionaryMonitor() {
@@ -214,20 +229,40 @@ DictionaryMonitor::~DictionaryMonitor() {
 bool DictionaryMonitor::start(const std::vector<std::string>& paths,
                               ChangeCallback on_change,
                               DictionaryMonitorOptions options) {
+    if (!on_change) return false;
+    return start(paths, [change = std::move(on_change)] {
+        return change() ? ReloadResult::kApplied : ReloadResult::kFailed;
+    }, options);
+}
+
+bool DictionaryMonitor::start(const std::vector<std::string>& paths,
+                              ReloadCallback on_change,
+                              DictionaryMonitorOptions options) {
+    prepare(paths);
+    return start_prepared(std::move(on_change), options);
+}
+
+void DictionaryMonitor::prepare(const std::vector<std::string>& paths) {
+    if (running()) return;
+    baseline_ = std::make_unique<WatchState>();
+    baseline_->watched = make_watched_paths(paths);
+}
+
+bool DictionaryMonitor::start_prepared(ReloadCallback on_change, DictionaryMonitorOptions options) {
     if (running_.load(std::memory_order_acquire))
         return true;
-    if (paths.empty() || !on_change)
+    if (!baseline_ || baseline_->watched.empty() || !on_change)
         return false;
 
     stop_event_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!stop_event_)
         return false;
 
-    paths_ = paths;
     on_change_ = std::move(on_change);
     options_ = options;
     running_.store(true, std::memory_order_release);
-    watcher_thread_ = std::thread([this] { watcher_func(); });
+    watcher_thread_ = std::thread(&DictionaryMonitor::watcher_func, this, std::move(*baseline_));
+    baseline_.reset();
     return true;
 }
 
@@ -248,8 +283,8 @@ bool DictionaryMonitor::running() const {
     return running_.load(std::memory_order_acquire);
 }
 
-void DictionaryMonitor::watcher_func() {
-    auto watched = make_watched_paths(paths_);
+void DictionaryMonitor::watcher_func(WatchState state) {
+    auto& watched = state.watched;
     auto watches = open_directory_watches(watched);
 
     uint32_t remaining_retries = 0;
@@ -270,7 +305,10 @@ void DictionaryMonitor::watcher_func() {
         if (notification) {
             DWORD watch_index = wait_result - WAIT_OBJECT_0 - 1;
             if (watch_index < watches.size()) {
-                FindNextChangeNotification(watches[watch_index].handle);
+                if (!FindNextChangeNotification(watches[watch_index].handle)) {
+                    FindCloseChangeNotification(watches[watch_index].handle);
+                    watches.erase(watches.begin() + watch_index);  // keep polling the path
+                }
             }
             if (WaitForSingleObject(stop_event_, options_.debounce_ms) == WAIT_OBJECT_0)
                 break;
@@ -283,12 +321,15 @@ void DictionaryMonitor::watcher_func() {
         if (changed) {
             remaining_retries = options_.max_retries;
             retry_pending = false;
+            CXXIME_LOG(L"%s", L"DictionaryMonitor: dictionary files changed");
         }
 
-        CXXIME_LOG(L"%s", L"DictionaryMonitor: dictionary files changed");
-        bool ok = on_change_();
-        if (ok) {
-            refresh_signatures(watched);
+        const auto result = on_change_();
+        if (result == ReloadResult::kDeferred) {
+            retry_pending = true;
+        } else if (result == ReloadResult::kApplied) {
+            // Do not acknowledge a second publication made during this reload.
+            // Its marker still differs from the pre-reload sample on the next poll.
             retry_pending = false;
             remaining_retries = 0;
             CXXIME_LOG(L"%s", L"DictionaryMonitor: reload succeeded");
@@ -388,6 +429,10 @@ bool refresh_signatures(std::vector<WatchedPath>& watched) {
 
 } // namespace
 
+struct DictionaryMonitor::WatchState {
+    std::vector<WatchedPath> watched;
+};
+
 DictionaryMonitor::DictionaryMonitor() = default;
 
 DictionaryMonitor::~DictionaryMonitor() {
@@ -397,20 +442,40 @@ DictionaryMonitor::~DictionaryMonitor() {
 bool DictionaryMonitor::start(const std::vector<std::string>& paths,
                               ChangeCallback on_change,
                               DictionaryMonitorOptions options) {
+    if (!on_change) return false;
+    return start(paths, [change = std::move(on_change)] {
+        return change() ? ReloadResult::kApplied : ReloadResult::kFailed;
+    }, options);
+}
+
+bool DictionaryMonitor::start(const std::vector<std::string>& paths,
+                              ReloadCallback on_change,
+                              DictionaryMonitorOptions options) {
+    prepare(paths);
+    return start_prepared(std::move(on_change), options);
+}
+
+void DictionaryMonitor::prepare(const std::vector<std::string>& paths) {
+    if (running()) return;
+    baseline_ = std::make_unique<WatchState>();
+    baseline_->watched = make_watched_paths(paths);
+}
+
+bool DictionaryMonitor::start_prepared(ReloadCallback on_change, DictionaryMonitorOptions options) {
     if (running_.load(std::memory_order_acquire))
         return true;
-    if (paths.empty() || !on_change)
+    if (!baseline_ || baseline_->watched.empty() || !on_change)
         return false;
 
     {
         std::lock_guard<std::mutex> lock(stop_mutex_);
         stop_requested_ = false;
     }
-    paths_ = paths;
     on_change_ = std::move(on_change);
     options_ = options;
     running_.store(true, std::memory_order_release);
-    watcher_thread_ = std::thread([this] { watcher_func(); });
+    watcher_thread_ = std::thread(&DictionaryMonitor::watcher_func, this, std::move(*baseline_));
+    baseline_.reset();
     return true;
 }
 
@@ -430,8 +495,8 @@ bool DictionaryMonitor::running() const {
     return running_.load(std::memory_order_acquire);
 }
 
-void DictionaryMonitor::watcher_func() {
-    auto watched = make_watched_paths(paths_);
+void DictionaryMonitor::watcher_func(WatchState state) {
+    auto& watched = state.watched;
 
     uint32_t remaining_retries = 0;
     bool retry_pending = false;
@@ -460,12 +525,15 @@ void DictionaryMonitor::watcher_func() {
             refresh_signatures(watched);
             remaining_retries = options_.max_retries;
             retry_pending = false;
+            CXXIME_LOG(L"%s", L"DictionaryMonitor: dictionary files changed");
         }
 
-        CXXIME_LOG(L"%s", L"DictionaryMonitor: dictionary files changed");
-        bool ok = on_change_();
-        if (ok) {
-            refresh_signatures(watched);
+        const auto result = on_change_();
+        if (result == ReloadResult::kDeferred) {
+            retry_pending = true;
+        } else if (result == ReloadResult::kApplied) {
+            // Do not acknowledge a second publication made during this reload.
+            // Its marker still differs from the pre-reload sample on the next poll.
             retry_pending = false;
             remaining_retries = 0;
             CXXIME_LOG(L"%s", L"DictionaryMonitor: reload succeeded");

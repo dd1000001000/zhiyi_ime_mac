@@ -224,9 +224,9 @@ func parseScript(_ line: String) throws -> [Step] {
                 }
                 steps.append(.key(keyCode: key, modifiers: modifiers, repeats: repeats))
             } else {
-                let known = ["menu:", "select:", "wait:", "voice:", "secure:", "lose:"]
+                let known = ["menu:", "select:", "wait:", "voice:", "secure:", "lose:", "caret:"]
                 if name == "caps" || name == "blur" || name == "focus" || name == "commit"
-                    || name == "nomarked" || known.contains(where: { name.hasPrefix($0) }) {
+                    || name == "nomarked" || name == "mouse" || known.contains(where: { name.hasPrefix($0) }) {
                     throw ScriptError(message: "{\(written)} is a step of the headless runner, not a key: "
                         + "do it by hand (menu items, candidate clicks, Caps Lock)")
                 }

@@ -2,6 +2,7 @@
 
 #include "config_store.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -17,7 +18,11 @@
 
 #include <json.hpp>
 
+#include <cxxime/data_path.h>
+#include <cxxime/machine_translation.h>
+#include <cxxime/model_provider.h>
 #include <cxxime/problem_log.h>
+#include <cxxime/uni_model.h>
 
 namespace {
 
@@ -130,8 +135,9 @@ bool atomic_write_file(const std::wstring& path, const std::string& contents,
 // who used an earlier version (settings or learned words in the user folder) and never chose
 // the pairs keeps the old ones: they are written into the user's settings once. For a new user
 // "none" is written, so the files typing makes do not pass for an earlier version's at the next
-// start. False: the settings have the pairs already.
-bool settle_fuzzy_pairs(const std::wstring& user_path, nlohmann::json* user_config) {
+// start; so are the keys for punctuation and full/half width, which a file without them has from
+// before 1.9.5 (Config::load_user). False: the settings have the pairs already.
+bool settle_first_settings(const std::wstring& user_path, nlohmann::json* user_config) {
     if (user_config->contains("engine") && (*user_config)["engine"].is_object() &&
         (*user_config)["engine"].contains("fuzzy_groups")) {
         return false;
@@ -148,6 +154,9 @@ bool settle_fuzzy_pairs(const std::wstring& user_path, nlohmann::json* user_conf
     }
     (*user_config)["engine"]["fuzzy_groups"] =
         earlier_user ? nlohmann::json::array({"en_eng", "in_ing"}) : nlohmann::json::array();
+    if (!earlier_user) {
+        (*user_config)["shortcuts"] = {{"punct_toggle", "disabled"}, {"shape_toggle", "disabled"}};
+    }
     return true;
 }
 
@@ -184,13 +193,28 @@ bool valid_utf8_path(const std::string& path) {
     return !path.empty() && zhiyi::platform::utf8_to_utf16_strict(path, &converted);
 }
 
-// The migration settle_fuzzy_pairs of the Windows version is not ported. It treats the
-// settings file itself as proof of an earlier version (the file it looks for is
-// default.json, which is the file being read), so a user of a new installation whose settings
-// were saved once without a fuzzy_groups entry would get en=eng and in=ing switched on at the
-// next start (since 1.9.3 Windows writes "none" for a new user at the first start, but Mac
-// installations made before have no such entry). A Mac installation has no versions before
-// 1.5.16 to carry over, and settings without the entry have no pairs on here.
+// The new user's half of the Windows version's settle_first_settings: at the first start of a new
+// installation (none of these files in the user folder) the file is written with no keys for punctuation and
+// full/half width, which a file without them has from before 1.9.5 (Config::load_user). A user who has any of
+// the files keeps the keys he had. False: nothing to write.
+//
+// The other half, the fuzzy pairs of before 1.5.16, is not ported. It treats the settings file itself
+// as proof of an earlier version, so a user of a new installation whose settings were saved once
+// without a fuzzy_groups entry would get en=eng and in=ing switched on at the next start (since 1.9.3
+// Windows writes "none" for a new user at the first start, but Mac installations made before have no
+// such entry). A Mac installation has no versions before 1.5.16 to carry over, and settings without
+// the entry have no pairs on here.
+bool settle_first_settings(const std::string& user_path, nlohmann::json* user_config) {
+    const std::string folder = user_path.substr(0, user_path.find_last_of('/') + 1);
+    zhiyi::platform::FileInfo info;
+    if (zhiyi::platform::get_file_info(user_path, &info, nullptr)) return false;
+    for (const char* name : {"default.json", "learning_pinyin.tsv", "user_pinyin.tsv", "learning_english.json",
+                             "input_state.json"}) {
+        if (zhiyi::platform::get_file_info(folder + name, &info, nullptr)) return false;
+    }
+    (*user_config)["shortcuts"] = {{"punct_toggle", "disabled"}, {"shape_toggle", "disabled"}};
+    return true;
+}
 
 // The Windows settings editor writes the whole configuration, so a settings file there always has
 // schema.version, a "learning" section and a "context" section. The engine reads a file without
@@ -214,6 +238,35 @@ bool has_member(const nlohmann::json& j, const char* section, const char* key) {
 #endif  // _WIN32
 
 } // namespace
+
+std::vector<std::string> take_out_missing_plugins(cxxime::Config* config) {
+    cxxime::Config::PluginsConfig& plugins = config->plugins;
+    const bool plugin_translated = cxxime::translate_plugin_chosen(*config);
+    std::vector<std::string> missing;
+    for (std::string* id : {&plugins.rank, &plugins.compose, &plugins.next, &plugins.translate,
+                            &plugins.translate_paused, &plugins.voice, &plugins.voice_paused, &plugins.convert,
+                            &plugins.correct, &plugins.remember, &plugins.advanced_rank, &plugins.advanced_next}) {
+        if (!cxxime::valid_plugin_id_syntax(*id)) continue;
+#ifdef _WIN32
+        const DWORD attributes = GetFileAttributesW(utf8_to_wide(cxxime::user_data_path("plugins") + "\\" + *id).c_str());
+        if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
+#else
+        zhiyi::platform::FileInfo folder;
+        if (zhiyi::platform::get_file_info(cxxime::user_data_path("plugins") + "/" + *id, &folder, nullptr) &&
+            folder.is_directory) {
+            continue;
+        }
+#endif
+        if (std::find(missing.begin(), missing.end(), *id) == missing.end()) missing.push_back(*id);
+        id->clear();
+    }
+    // Settings switches the built-in translator off when a plugin is chosen, and it may never have had a device.
+    if (plugin_translated && plugins.translate.empty()) {
+        config->mt_enable = true;
+        if (config->mt_device.empty()) config->mt_device = cxxime::mt::kCpuDevice;
+    }
+    return missing;
+}
 
 bool ConfigStore::initialize(const std::string& base_config_path,
                              const std::string& user_config_path, const std::string& themes_path,
@@ -296,17 +349,17 @@ bool ConfigStore::initialize(const std::string& base_config_path,
             return false;
         }
 #ifdef _WIN32
-        const bool settled_fuzzy_pairs = settle_fuzzy_pairs(user_path, &parsed);
+        const bool settled = settle_first_settings(user_path, &parsed);
+#else
+        const bool settled = settle_first_settings(user_config_path, &parsed);
+        const std::string& user_path = user_config_path;
+#endif
         user_json = parsed.dump(4);
         unsigned long write_error = ERROR_SUCCESS;
-        if (settled_fuzzy_pairs && !atomic_write_file(user_path, user_json + "\n", &write_error)) {
+        if (settled && !atomic_write_file(user_path, user_json + "\n", &write_error)) {
             cxxime::log_problem("config", "cannot write " + user_config_path + ": " +
                                               cxxime::windows_error_text(write_error));
         }
-#else
-        // settle_fuzzy_pairs is not ported (see above): nothing is written here.
-        user_json = parsed.dump(4);
-#endif
     } catch (const nlohmann::json::exception&) {
         set_failure(failure, ConfigStoreFailure::kUserConfig);
         if (error_code) {
@@ -525,6 +578,14 @@ bool ConfigStore::build_effective_config(const std::string& user_config_json,
         }
         return false;
     }
+    // The user's file keeps the choice: the plugin serves again once it is imported and confirmed.
+    take_out_missing_plugins(candidate.get());
+    // Resolve collisions before filtering unavailable actions, including an older 改错 binding.
+    // Leave the original setting in the user file for the conflict warning and future reactivation.
+    candidate->mixed_shortcut = cxxime::usable_mixed_shortcut(*candidate);
+    // The text services take this key from the program in front: not while 改错 cannot work. Settings has the
+    // configuration built again when a model comes or goes.
+    if (!cxxime::uni::correct_ready(*candidate)) candidate->correct_shortcut = {};
     skin_loader_.apply(candidate.get());  // never fails a save
     set_failure(failure, ConfigStoreFailure::kNone);
     *config = std::move(candidate);

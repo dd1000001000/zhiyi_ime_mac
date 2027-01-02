@@ -55,6 +55,11 @@ func registerPhraseViewTests() {
         TestKit.expect(text.contains("phrases.editor?.position = new") && text.contains("phrases.editor?.text = new"))
         TestKit.expect(text.contains(".disabled(phrases.busy || phrases.editor?.canSave != true)"), "Add / Save needs letters and text")
         TestKit.expect(text.contains("await phrases.saveEditor()"))
+        // "Insert date" and what the phrase types now (Windows 1.9.5).
+        TestKit.expect(text.contains("Menu(text.tr(\"phrases.insert_date\"))") && text.contains("insertDate(item.variables)"))
+        TestKit.expect(text.contains("PhraseDates.items(language: text.strings.language)"), "the dates of the window's language")
+        TestKit.expect(text.contains("PhraseDates.preview(typed)") && text.contains("phrases.now"))
+        TestKit.expectEqual(allMatches(#"\.focused\(\$writing\)"#, in: text).count, 2, "both boxes of the phrase")
         TestKit.expect(text.contains("ForEach(1...CustomPhrases.maxPosition"), "places 1 to 9")
         TestKit.expect(text.contains(".task { await phrases.load() }"), "the page reads the file")
         TestKit.expect(text.contains("if let key = phrases.emptyTextKey"), "the empty text only when there are none")
@@ -62,6 +67,41 @@ func registerPhraseViewTests() {
         TestKit.expect(text.contains("Array(phrases.rows.enumerated())") && text.contains("if phrases.hasMore"))
         for word in ["requestJSON", "SocketBackend", "FakeBackend", "PhraseFile", "PhraseDocument", "FileManager", "Data("] {
             TestKit.expect(!text.contains(word), "PhraseViews.swift uses \(word)")
+        }
+    }
+
+    TestKit.test("phrases: \"Insert date\" goes to the caret, never before the #, and says what it types") {
+        func inserted(_ text: String, _ at: Int, _ length: Int = 0, _ variables: String = "$week") -> String {
+            let place = PhraseDates.insertion(in: text, selection: NSRange(location: at, length: length))
+            let marked = (place.addsMark ? "#" + text : text) as NSString
+            return marked.replacingCharacters(in: place.range, with: variables)
+        }
+        TestKit.expectEqual(inserted("", 0), "#$week")
+        TestKit.expectEqual(inserted("第周", 1), "#第$week周")
+        TestKit.expectEqual(inserted("#第周", 2), "#第$week周")
+        TestKit.expectEqual(inserted("#ab", 0), "#$weekab")
+        TestKit.expectEqual(inserted("#[+1]ab", 3), "#[+1]$weekab")
+        TestKit.expectEqual(inserted("#[+1ab", 1), "#$week[+1ab", "no day offset")
+        TestKit.expectEqual(inserted("abc", 1, 1), "#a$weekc", "over what is selected")
+        TestKit.expectEqual(inserted("#abc", 0, 2), "#$weekbc", "the # stays")
+        TestKit.expectEqual(inserted("a", 99), "#a$week")
+        let now = PhraseTime(year: 2027, month: 1, day: 3, hour: 9, minute: 5)
+        func types(_ language: String) -> [String] {
+            PhraseDates.items(language: language).map { PhraseDates.preview("#" + $0.variables, at: now) ?? "-" }
+        }
+        TestKit.expectEqual(types("zh-CN"), ["2027年1月3日", "1月3日", "20270103", "53", "星期日", "09:05"])
+        TestKit.expectEqual(types("en-US"), ["2027-01-03", "01-03", "20270103", "53", "星期日", "09:05"])
+        TestKit.expectEqual(PhraseDates.preview("#[+1]$week", at: now), "01")
+        for plain in ["", "a", "$year", "#", "#abc", "#$nothing"] { TestKit.expectEqual(PhraseDates.preview(plain, at: now), nil, plain) }
+        let windows = readText(TestKit.repositoryRoot + "/settings/web/pages/phrases.js")
+        if !windows.isEmpty {
+            for language in ["zh-CN", "en-US"] {
+                for item in PhraseDates.items(language: language) { TestKit.expect(windows.contains("\"\(item.variables)\""), item.variables) }
+            }
+        }
+        for language in ["zh-CN", "zh-TW", "en-US"] {
+            let strings = UIStrings.load(language: language, from: URL(fileURLWithPath: TestKit.stagedStringsDirectory))
+            for item in PhraseDates.items(language: language) { TestKit.expect(strings.resolution(of: item.titleKey).layer != nil, item.titleKey) }
         }
     }
 

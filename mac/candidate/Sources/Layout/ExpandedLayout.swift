@@ -197,15 +197,16 @@ func calculateExpandedLayout(_ request: ExpandedLayoutRequest,
     let glossFont = FontSpec(name: request.fontName, typographicPoints: glossFontPoint(fontSize: request.fontSize))
     let glossLineHeight = m.lineHeight(glossFont)
     var glosses = [[String]](repeating: [], count: cellCount)
-    var glossLines = max(0, request.minGlossLines)
+    var shownLines = 0  // of the row's longest translation: its boxes reach over these only
     for i in 0..<cellCount {
         guard highlightRow >= 0, view.places[i].row == highlightRow, !view.cells[i].gloss.isEmpty else { continue }
         let span = min(max(view.places[i].span, 1), columns)
         let width = CGFloat(span) * cellWidth - innerGap - cfg.hilitePaddingX * 2 - slack
         glosses[i] = wrapGlossLines(glossAllSenses(view.cells[i].gloss),
                                     width: max(1, (width * 20 / 21).rounded(.down))) { m.width($0, glossFont) }
-        glossLines = max(glossLines, glosses[i].count)
+        shownLines = max(shownLines, glosses[i].count)
     }
+    let glossLines = max(shownLines, request.minGlossLines)
     let glossHeight = CGFloat(glossLines) * glossLineHeight
 
     // Rows on screen: row 0 and gridRows rows under it, fewer when the list has fewer. The whole
@@ -267,9 +268,9 @@ func calculateExpandedLayout(_ request: ExpandedLayoutRequest,
     }
 
     // The rows one pitch apart from the top, the gloss band under the highlighted row (its boxes
-    // reach down over it). Scrolled, the rows start at the top and the panel keeps its height. Row
-    // 0's page candidates go by their place on the page (as the closed bar's); every other cell by
-    // its global index.
+    // reach down over its translations). Scrolled, the rows start at the top and the panel keeps its
+    // height. Row 0's page candidates go by their place on the page (as the closed bar's); every
+    // other cell by its global index.
     let pitch = rh + cfg.hilitePaddingY * 2 + cfg.rowSpacing
     result.gridRowPitch = pitch
     let bandAfter = highlightRow >= first ? highlightRow - first : shownRows
@@ -296,7 +297,8 @@ func calculateExpandedLayout(_ request: ExpandedLayoutRequest,
                                     bottom: top + rh + CGFloat(glosses[i].count) * glossLineHeight)
         }
         if place.row == highlightRow {
-            cell.highlightRect = cell.highlightRect.settingBottom(cell.highlightRect.bottom + glossHeight)
+            cell.highlightRect = cell.highlightRect.settingBottom(
+                cell.highlightRect.bottom + CGFloat(shownLines) * glossLineHeight)
         }
         if global == view.highlighted { result.highlighted = result.rows.count }
         result.rows.append(cell)

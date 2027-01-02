@@ -43,6 +43,13 @@ struct CandidateRow: Equatable {
     /// Issue #69: the expanded panel labels only the highlight's row; the others keep the room.
     var labelHidden = false
 
+    /// Every rectangle of the row moved down by `dy`.
+    mutating func moveDown(_ dy: CGFloat) {
+        for part in [\CandidateRow.labelRect, \.textRect, \.commentRect, \.highlightRect, \.markRect, \.glossRect] {
+            self[keyPath: part] = self[keyPath: part].shiftedDown(dy)
+        }
+    }
+
     /// Where each line of the translation is drawn: the vertical layout's one line in `glossRect`,
     /// or the horizontal layout's lines one under another (gloss_lines, render_context.h).
     var glossLines: [(text: String, rect: CGRect)] {
@@ -196,7 +203,8 @@ func truncateMiddle(_ text: String, font: FontSpec, availableWidth: CGFloat,
 ///
 /// Learning mode translations go under their candidates, wrapped onto more lines when long; the
 /// page gets the lines its longest one needs, at least `minGlossLines` (the window keeps the height
-/// while typing). No translation on the page and `minGlossLines` 0: no gloss lines.
+/// while typing). Kept lines the page does not use are spare height: the row is centred over them
+/// and the highlight does not cover them. No translation on the page and `minGlossLines` 0: no gloss lines.
 /// `expandButtonWidth` > 0 (issue #69): room for the expanded panel's open / close button after the
 /// page buttons, kept like theirs.
 func calculateHorizontalLayout(items: [CandidateItem], fontName: String, fontSize: Int,
@@ -241,7 +249,7 @@ func calculateHorizontalLayout(items: [CandidateItem], fontName: String, fontSiz
     let glossFont = FontSpec(name: fontName, typographicPoints: glossFontPoint(fontSize: fontSize))
     let glossLineHeight = m.lineHeight(glossFont)
     let glossWrapWidth = glossLineHeight * 10
-    var glossLines = max(0, minGlossLines)
+    var shownLines = 0  // of the page's longest translation
 
     var x = cfg.marginX
     let y = cfg.marginY
@@ -289,7 +297,7 @@ func calculateHorizontalLayout(items: [CandidateItem], fontName: String, fontSiz
             row.glossLineHeight = glossLineHeight
             row.glossRect = CGRect(left: x, top: y + rh, right: x + glossWidth,
                                    bottom: y + rh + CGFloat(gloss.count) * glossLineHeight)
-            glossLines = max(glossLines, gloss.count)
+            shownLines = max(shownLines, gloss.count)
         }
         let bounds = CGRect(left: row.labelRect.left, top: y, right: max(right + markWidth, row.glossRect.right),
                             bottom: y + rh)
@@ -298,11 +306,15 @@ func calculateHorizontalLayout(items: [CandidateItem], fontName: String, fontSiz
         x += totalWidth + cfg.candidateSpacing
     }
 
-    // Every candidate's box takes the page's gloss lines, its own translation at their top.
+    // Every candidate's box takes the page's gloss lines, its own translation at their top. The
+    // lines only kept (minGlossLines) are spare height: the row is centred in it.
+    let glossLines = max(shownLines, minGlossLines)
     let glossHeight = CGFloat(glossLines) * glossLineHeight
+    let rowOffset = (CGFloat(glossLines - shownLines) * glossLineHeight / 2).rounded(.down)
     for i in result.rows.indices {
         result.rows[i].highlightRect = result.rows[i].highlightRect.settingBottom(
-            result.rows[i].highlightRect.bottom + glossHeight)
+            result.rows[i].highlightRect.bottom + CGFloat(shownLines) * glossLineHeight)
+        result.rows[i].moveDown(rowOffset)
     }
     result.glossLines = glossLines
 

@@ -160,6 +160,8 @@ final class CorrectionPanelView: NSView {
         var keyWidth: CGFloat
         var labelWidth: CGFloat
         var rect = CGRect.zero
+        /// A notice on lines of its own.
+        var wraps = false
     }
     private var row: [Part] = []
     private var layout: CorrectionLayout?
@@ -222,10 +224,25 @@ final class CorrectionPanelView: NSView {
                                      height: CorrectionLayout.rowHeight)
             x += key + gap + part.labelWidth + CorrectionLayout.buttonGap
         }
-        let rowWidth = max(0, x - CorrectionLayout.buttonGap - CorrectionLayout.padding.width)
-        let result = CorrectionLayout(text: laidOut, textSize: textSize, rowWidth: rowWidth, screen: screen)
+        var rowWidth = max(0, x - CorrectionLayout.buttonGap - CorrectionLayout.padding.width)
+        var rowHeight = CorrectionLayout.rowHeight
+        // A long notice (why a plugin did not work): it wraps above the keys, so that both are seen.
+        let room = CorrectionLayout.textWidth(screenWidth: screen.width)
+        if rowWidth > room, let notice = row.first, notice.part.key.isEmpty, notice.labelWidth > 0 {
+            let height = rowText(notice.part.label, .black).boundingRect(
+                with: CGSize(width: room, height: .greatestFiniteMagnitude), options: Self.wrapping).height.rounded(.up)
+            let left = row.dropFirst().first.map { $0.rect.minX - CorrectionLayout.padding.width } ?? 0
+            for index in row.indices.dropFirst() { row[index].rect.origin.x -= left }
+            row[0].wraps = true
+            row[0].rect.size = CGSize(width: room, height: height)
+            rowWidth = room
+            rowHeight = CorrectionLayout.rowHeight(wrappedNotice: height, keys: row.count > 1)
+        }
+        let result = CorrectionLayout(text: laidOut, textSize: textSize, rowWidth: rowWidth, rowHeight: rowHeight,
+                                      screen: screen)
+        let bottom = result.size.height - CorrectionLayout.padding.height
         for index in row.indices {
-            row[index].rect.origin.y = result.size.height - CorrectionLayout.padding.height - CorrectionLayout.rowHeight
+            row[index].rect.origin.y = row[index].wraps ? bottom - rowHeight : bottom - CorrectionLayout.rowHeight
         }
         layout = result
         let boxes = boxes(of: content.current)
@@ -266,6 +283,8 @@ final class CorrectionPanelView: NSView {
         }
         return text
     }
+
+    private static let wrapping: NSString.DrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
 
     private func rowText(_ text: String, _ color: NSColor) -> NSAttributedString {
         let font = CandidateFontCache.shared.font(for: FontSpec(name: theme.fontName, size: CorrectionLayout.rowFontSize))
@@ -349,7 +368,8 @@ final class CorrectionPanelView: NSView {
         }
         // A notice that is the whole window reads as text, the row's words as hints.
         if part.labelWidth > 0 {
-            word(rowText(part.part.label, lit || shown.shownText.isEmpty ? theme.text.nsColor : grey))
+            let text = rowText(part.part.label, lit || shown.shownText.isEmpty ? theme.text.nsColor : grey)
+            if part.wraps { text.draw(with: part.rect, options: Self.wrapping) } else { word(text) }
         }
     }
 

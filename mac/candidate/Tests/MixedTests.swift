@@ -223,9 +223,11 @@ func registerMixedTests() {
         T.expectEqual(hints(layout(view)), "EnterInsert← → ↓Change word↑Fix letters")
         T.expectEqual(hints(layout(view, minWidth: 700)), "EnterInsert← → ↓Change word↑Fix lettersEscBack to letters")
         view.notice = .loading
-        T.expectEqual(hints(layout(view)), "Advanced model loadingEnterInsert← → ↓Change word")
+        T.expectEqual(hints(layout(view)), "Waiting for the advanced modelEnterInsert← → ↓Change word")
         view.notice = .notUsed
         T.expectEqual(hints(layout(view, minWidth: 900)), "Advanced model not used this timeEnterInsert← → ↓Change word↑Fix letters")
+        view.notice = .starting
+        T.expectEqual(hints(layout(view, minWidth: 900)), "The plugin is still startingEnterInsert← → ↓Change word↑Fix letters")
         view.notice = .none
         view.hint = .correcting
         T.expectEqual(hints(layout(view)), "TabDoneEscCancel")
@@ -234,6 +236,64 @@ func registerMixedTests() {
         view.hint = .converted
         let narrow = layout(view, maxWidth: 200)
         T.expect(narrow.width <= 200 && narrow.texts.allSatisfy { $0.rect.right <= 200 }, hints(narrow))
+    }
+
+    T.test("mixed: why the user's own model does not work stands where a notice would") {
+        let trouble = "⚠ 我的模型：连不上"
+        var view = converted("明天的例会")
+        view.trouble = trouble
+        T.expectEqual(hints(layout(view, minWidth: 900)), trouble + "EnterInsert← → ↓Change word↑Fix letters", "with no notice")
+        view.notice = .notUsed
+        T.expect(hints(layout(view)).hasPrefix(trouble), "in its place")
+        view.notice = .loading
+        T.expect(hints(layout(view)).hasPrefix("Waiting for the advanced modelEnter"), "loading comes first")
+        view.notice = .starting
+        T.expectEqual(hints(layout(view, minWidth: 900)), "The plugin is still startingEnterInsert← → ↓Change word↑Fix letters",
+                      "the trouble is of the run before")
+        view.notice = .none
+        view.hint = .convert
+        T.expectEqual(hints(layout(view)), trouble + "TabConvert")
+        // 64 bytes at most come from the engine: whole in any usual window, its middle gone in a narrow one.
+        view.trouble = "⚠ " + String(repeating: "长", count: 20)
+        T.expect(hints(layout(view, maxWidth: 958)).hasPrefix(view.trouble))
+        let narrow = layout(view, maxWidth: 200)
+        T.expect(hints(narrow).hasPrefix("⚠ 长") && hints(narrow).contains("…"), hints(narrow))
+        T.expect(narrow.width <= 200 && narrow.texts.allSatisfy { $0.rect.right <= 200 })
+        view.hint = .none
+        T.expectEqual(hints(layout(view)), "", "no row without hints")
+    }
+
+    T.test("mixed: a line of text alone, without letters, hints or words") {
+        for orientation in [CandidateOrientation.horizontal, .vertical] {
+            var view = CandidateMixedView()
+            view.open = true
+            view.text = "明天的例會"
+            view.focus = span("例會", in: view.text)
+            let alone = window(windowInput(view), orientation)
+            let mixed = alone.mixed!
+            T.expectEqual(mixed.texts.map(\.text), ["明天的", "例會"])
+            T.expectEqual(rects(mixed.behind, .pill).count, 1)
+            T.expect(rects(mixed.over, .divider).isEmpty && !alone.isEmpty && alone.rows.isEmpty)
+            T.expect(alone.size.height > 23 && alone.size.width >= mixed.width, "\(alone.size)")
+            let listed = window(windowInput(view, words: ["例會", "立會"]), orientation)
+            T.expectEqual(rects(listed.mixed!.over, .divider).count, 1, "above the words")
+            T.expectEqual(listed.rows.count, 2)
+        }
+    }
+
+    T.test("comments: why a plugin does not work is drawn whole after its candidate") {
+        let comment = "⚠ 我的翻译插件：连不上服务器 · good"
+        for orientation in [CandidateOrientation.horizontal, .vertical] {
+            var input = windowInput(nil, words: ["好", "号", "浩"])
+            input.page.items[0].comment = comment
+            let l = window(input, orientation)
+            let row = l.rows[0]
+            T.expectEqual(row.comment, " (" + comment + ")")
+            let needed = CGFloat(row.comment.count) * 8
+            T.expect(row.commentRect.width >= needed && row.commentRect.right <= l.size.width, "\(row.commentRect) \(l.size)")
+            T.expectEqual(l.rows.count, 3)
+            T.expect(l.size.width <= 960, "\(l.size)")
+        }
     }
 
     T.test("mixed: the caret in the letters, in every row of them") {
@@ -263,9 +323,11 @@ func registerMixedTests() {
     }
 
     T.test("mixed: the words of the hint row by their keys") {
-        let texts = CandidateMixedTexts { ["mixed.hint_convert": "转换", "mixed.notice_loading": "高级模型加载中", "mixed.hint_done": ""][$0] }
+        let texts = CandidateMixedTexts { ["mixed.hint_convert": "转换", "mixed.notice_loading": "高级模型加载中",
+                                           "mixed.notice_starting": "插件还在启动", "mixed.hint_done": ""][$0] }
         T.expectEqual(texts.convert, "转换")
         T.expectEqual(texts.loading, "高级模型加载中")
+        T.expectEqual(texts.starting, "插件还在启动")
         T.expectEqual(texts.done, "Done", "an empty text is none")
         for language in ["zh-CN", "zh-TW", "en-US"] {
             let url = URL(fileURLWithPath: T.repositoryRoot).appendingPathComponent("data/ui.\(language).json")

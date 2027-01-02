@@ -64,7 +64,7 @@ func registerPageTests() {
         // With the section views of its own keys (ViewWiringTests pageSections).
         let bodies = pageControlBodies()
         // A page writes a key through a binding or `model.set`; it may also read others to enable controls.
-        let writes = try! NSRegularExpression(pattern: #"(?:boolBinding|choiceBinding|inputStyleBinding|fuzzyRegionBinding|intBinding|memberBinding|fontSizeBinding|settingsThemeBinding|roleBinding|featureBinding|traceBinding|model\.set)\("([A-Za-z_.]+)""#)
+        let writes = try! NSRegularExpression(pattern: #"(?:boolBinding|choiceBinding|inputStyleBinding|fuzzyRegionBinding|intBinding|memberBinding|fontSizeBinding|settingsThemeBinding|roleBinding|featureBinding|translatorOnlyBinding|traceBinding|model\.set)\("([A-Za-z_.]+)""#)
         let reads = try! NSRegularExpression(pattern: #"model\.(?:bool|string|int|stringList)\("([A-Za-z_.]+)""#)
         func keys(_ expression: NSRegularExpression, in body: String) -> Set<String> {
             Set(expression.matches(in: body, range: NSRange(body.startIndex..., in: body)).map {
@@ -78,7 +78,7 @@ func registerPageTests() {
             }
             let owned = Set(PageRegistry.info(for: page).configKeys.map(\.description))
             // The rows of the Models page are a view of their own (ModelRoleRow, over plugins.<role>)
-            // and write more than their key (plugins.enable, the paused keys); the number box is a
+            // and write more than their key (plugins.enable, the paused keys); the context menu is a
             // view of its own. "Use this" of a voice model writes voice.model. The skin list writes
             // `theme` when a built-in look is chosen (SkinLogic.swift); Windows 1.8.3 has no control
             // of its own for it any more.
@@ -89,11 +89,11 @@ func registerPageTests() {
                 TestKit.expect(body.contains("InputSwitchCard()") && body.contains("InputPanelView(panel: panel)"), "InputPage shows its parts")
                 continue
             }
-            // The methods' switches of the Playground page are a view of their own (McpMethodRow), and
+            // The methods' switches of the Advanced page (Windows 1.9.6) are a view of their own (McpMethodRow), and
             // 高级模型 writes its keys through its rules (AdvancedController, AdvancedTests).
-            let byRows: Set<String> = page == .playground ? Set(ConfigSchema.mcpMethods.map(\.key.description) + ConfigSchema.uniSpecs.map(\.key.description)) : page == .skin ? ["theme"] : page == .voice ? ["voice.model"] : page != .models ? [] :
+            let byRows: Set<String> = page == .advanced ? Set(ConfigSchema.mcpMethods.map(\.key.description)) : page == .playground ? Set(ConfigSchema.uniSpecs.map(\.key.description)) : page == .skin ? ["theme"] : page == .voice ? ["voice.model"] : page != .models ? [] :
                 Set(["plugins.enable", "plugins.translate_paused", "plugins.voice_paused"]
-                    + ModelRole.allCases.map(\.pluginKey.description) + ModelRole.allCases.compactMap { $0.contextKey?.description })
+                    + ModelRole.allCases.map(\.pluginKey.description) + ModelRole.modelsPage.compactMap { $0.contextKey?.description })
             TestKit.expectEqual(keys(writes, in: body).union(byRows), owned, "configuration keys written by \(name)")
             TestKit.expect(keys(reads, in: body).isSubset(of: owned), "\(name) reads a key of another page: \(keys(reads, in: body).subtracting(owned))")
         }

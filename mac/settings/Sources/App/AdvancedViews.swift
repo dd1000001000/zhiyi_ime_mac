@@ -43,6 +43,7 @@ struct OpenPlaceButton: View {
 
 /// The card on the page: its switch, and the way to the sub-page, which turning it on opens too.
 struct AdvancedModelCard: View {
+    @EnvironmentObject var model: ConfigModel
     @EnvironmentObject var text: Localizer
     @EnvironmentObject var advanced: AdvancedController
 
@@ -52,8 +53,7 @@ struct AdvancedModelCard: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Button(text.tr("playground.uni.title")) { advanced.show(.model) }
                         .buttonStyle(.plain)
-                    DescribedHint(description: text.tr("playground.uni.desc"),
-                                  hint: advanced.absentNote.map { AdvancedController.Hint(text: $0) })
+                    HintText(text.tr(advanced.descriptionKey))
                 }
                 Spacer()
                 AdvancedSwitch(opens: true)
@@ -65,6 +65,7 @@ struct AdvancedModelCard: View {
 
 /// The main switch.
 struct AdvancedSwitch: View {
+    @EnvironmentObject var model: ConfigModel
     @EnvironmentObject var text: Localizer
     @EnvironmentObject var advanced: AdvancedController
     var opens = false
@@ -124,6 +125,7 @@ struct AdvancedPlaceView: View {
 struct AdvancedModelRows: View {
     @EnvironmentObject var model: ConfigModel
     @EnvironmentObject var text: Localizer
+    @EnvironmentObject var input: InputController
     @EnvironmentObject var advanced: AdvancedController
 
     var body: some View {
@@ -131,14 +133,15 @@ struct AdvancedModelRows: View {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(text.tr("playground.uni.title"))
-                    HintText(text.tr("playground.uni.desc"))
+                    HintText(text.tr(advanced.descriptionKey))
                 }
                 Spacer()
                 AdvancedSwitch()
             }
             .searchAnchor("uni-enable")
             if !advanced.available { HintText(text.tr("mac.uni.no_program")) }
-            AdvancedFilesRow().searchAnchor("uni-model")
+            AdvancedKindRow().searchAnchor("uni-model")
+            AdvancedFilesRow().searchAnchor("uni-files")
             HStack {
                 OfflinePackagesLink()
                 Spacer()
@@ -152,16 +155,39 @@ struct AdvancedModelRows: View {
         }
         Section(text.tr("playground.uni.functions")) {
             AdvancedFunctionRow(function: .mixed, opens: .mixed).searchAnchor("uni-mixed")
+            if input.mixedTicked { MixedKeyRows().searchAnchor("uni-mixed-key") }
+            OwnModelRow(function: .mixed)
             AdvancedFunctionRow(function: .correct).searchAnchor("uni-correct")
             if advanced.isOn(.correct) { SwitchKeysCard(page: .playground) }
+            OwnModelRow(function: .correct)
             AdvancedFunctionRow(function: .memory, opens: .memory).searchAnchor("uni-memory")
             AdvancedFunctionRow(function: .choice).searchAnchor("uni-choice")
+            OwnModelRow(function: .choice)
             AdvancedFunctionRow(function: .predict).searchAnchor("uni-predict")
+            OwnModelRow(function: .predict)
         }
     }
 }
 
-/// The model's files: their state, progress, download, update, check or cancel, remove, licenses.
+/// The 0.5B or the 1.7B, for all functions.
+struct AdvancedKindRow: View {
+    @EnvironmentObject var model: ConfigModel
+    @EnvironmentObject var text: Localizer
+    @EnvironmentObject var advanced: AdvancedController
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Picker(text.tr("playground.uni.model"), selection: Binding(get: { advanced.kind }, set: { advanced.choose($0) })) {
+                ForEach(UniModelKind.allCases, id: \.self) { Text(text.tr($0.titleKey)).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .disabled(!advanced.canChooseKind)
+            HintText(text.strings.format("playground.uni.model_desc", UniModelKind.allCases.map(\.diskGB)))
+        }
+    }
+}
+
+/// The chosen model's files: their state, progress, download, update, check or cancel, remove, licenses.
 struct AdvancedFilesRow: View {
     @EnvironmentObject var text: Localizer
     @EnvironmentObject var advanced: AdvancedController
@@ -169,7 +195,7 @@ struct AdvancedFilesRow: View {
     var body: some View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(text.tr("playground.uni.model"))
+                Text(text.tr(advanced.kind.titleKey))
                 Text(advanced.ready ? advanced.status.resolve(text.strings) : advanced.note?.resolve(text.strings) ?? "")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 ProgressLine(activity: advanced.activity)
@@ -196,6 +222,7 @@ struct AdvancedFilesRow: View {
 
 /// Where the model runs, how fast it is there, and how long it stays in memory.
 struct AdvancedDeviceRows: View {
+    @EnvironmentObject var model: ConfigModel
     @EnvironmentObject var text: Localizer
     @EnvironmentObject var advanced: AdvancedController
 
@@ -241,6 +268,7 @@ struct AdvancedFunctionRow: View {
     @EnvironmentObject var model: ConfigModel
     @EnvironmentObject var text: Localizer
     @EnvironmentObject var advanced: AdvancedController
+    @EnvironmentObject var models: ModelsController  // what is wrong with its plugin
     let function: AdvancedFunction
     var opens: AdvancedPlace?
 
@@ -257,6 +285,38 @@ struct AdvancedFunctionRow: View {
                 .toggleStyle(.switch)
                 .disabled(!advanced.canSwitch(function))
             if let opens { OpenPlaceButton(place: opens) }
+        }
+    }
+}
+
+/// Which model the function uses, and how much text before the caret a plugin gets. Shown when a plugin
+/// can do it. A plugin is chosen after the input method has asked in its own window.
+struct OwnModelRow: View {
+    @EnvironmentObject var model: ConfigModel
+    @EnvironmentObject var text: Localizer
+    @EnvironmentObject var advanced: AdvancedController
+    @EnvironmentObject var models: ModelsController
+    let function: AdvancedFunction
+
+    var body: some View {
+        if let role = function.role {
+            let row = models.ownRow(role)
+            if row.shown {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Picker(text.tr("playground.uni.own_model"),
+                               selection: Binding(get: { row.value }, set: { advanced.chooseModel(function, $0) })) {
+                            ForEach(row.items) { Text($0.title.resolve(text.strings)).tag($0.value) }
+                        }
+                        .disabled(!advanced.canChooseModel(function))
+                        .accessibilityLabel(text.tr(role.titleKey) + " " + text.tr("playground.uni.own_model"))
+                        ContextMenu(role: role)
+                    }
+                    if let note = row.note { HintText(note.resolve(text.strings)) }
+                    if models.waiting && models.choosing == role { HintText(text.tr("mac.models.waiting")) }
+                }
+                .padding(.leading, 16)
+            }
         }
     }
 }
@@ -291,36 +351,6 @@ struct MixedTypingRows: View {
             Toggle(text.tr("playground.uni.mixed_expand"), isOn: input.flag("methods.mixed.expand_on_down"))
                 .disabled(!input.enabled("methods.mixed.expand_on_down"))
                 .searchAnchor("uni-mixed-expand")
-        }
-    }
-}
-
-/// 混输 in the list of the Languages & input page, while the model can do it: its tick, and the way
-/// to its settings. It has no place of its own: in the switching order it is always the last.
-struct MixedLanguageRow: View {
-    @EnvironmentObject var model: ConfigModel
-    @EnvironmentObject var text: Localizer
-    @EnvironmentObject var input: InputController
-    @EnvironmentObject var advanced: AdvancedController
-    @EnvironmentObject var router: Router
-
-    var body: some View {
-        if input.mixedReady {
-            let name = text.tr("playground.uni.mixed")
-            let open = text.strings.format("input.open_settings", [name])
-            let ticked = advanced.isOn(.mixed)
-            HStack {
-                Toggle(name, isOn: Binding(get: { ticked }, set: { advanced.turn(.mixed, $0) }))
-                    .labelsHidden()
-                    .disabled(!advanced.canSwitch(.mixed))
-                    .help(name)
-                Button(name) { router.show(.playground, anchor: "uni-mixed-hans") }
-                    .buttonStyle(.plain).font(.headline).help(open)
-                if !ticked { Text(text.tr("input.not_in_cycle")).font(.callout).foregroundStyle(.secondary) }
-                Spacer()
-                Button { router.show(.playground, anchor: "uni-mixed-hans") } label: { Image(systemName: "chevron.right") }
-                    .buttonStyle(.borderless).accessibilityLabel(open)
-            }
         }
     }
 }

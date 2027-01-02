@@ -63,7 +63,7 @@ public:
     // recognizer processes) a new object may be started, and the proxy serves again: the engine
     // of a data folder move. One at a time in a process. The audio source must be set before
     // (cxxime::voice::set_audio_source_factory).
-    bool start(VoiceService::Sessions sessions, const std::shared_ptr<const cxxime::Config>& config);
+    void start(VoiceService::Sessions sessions, const std::shared_ptr<const cxxime::Config>& config);
     // Drops what is going on, frees the sessions' keys, ends the recognizer processes and joins
     // the service's thread. Call it before the SessionManager goes.
     void stop();
@@ -79,9 +79,10 @@ public:
     void session_ended(uint32_t session_id) override;
 
     // The pipe's VOICE_STATUS: kVoice*, and when done the text (UTF-8), once, and who recognized
-    // it when `recognizer` is given (issue #78).
+    // it when `recognizer` is given (issue #78). text_in_box (kVoiceStatusTextInBox, issue #117): the
+    // client shows the text while speaking itself: it is given while listening and recognizing too.
     uint32_t take_status(uint32_t session_id, std::string* text,
-                         VoiceService::Recognizer* recognizer = nullptr);
+                         VoiceService::Recognizer* recognizer = nullptr, bool text_in_box = false);
     // Where the caret is (screen coordinates, y upward) and the level of the client's window,
     // before a voice key is handled.
     void set_anchor(double x, double y, double width, double height, int32_t window_level);

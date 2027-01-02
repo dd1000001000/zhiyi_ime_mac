@@ -14,6 +14,10 @@
 // other four on the Keys page; each page restores its own (`restoringDefaults(slots:)`). voice.key_mode,
 // tapped or held, is not here.
 //
+// 混输's own key (Windows 1.9.6, shortcuts.mixed) gets in and out of it, so it is always a combination and
+// cannot be cleared; Control with a digit picks a translation. The engine does not count it in the set that
+// must be valid: a key another switch has only stops 混输's (`mixedIssue`).
+//
 // What differs from the Windows program, which writes every box when Apply is clicked (and so drops
 // every tap that no box shows): here a change of one switch rewrites the keys that switch had or
 // gets, and every other action stays as it is written (a hand-written "inline_ascii" on Shift
@@ -81,6 +85,9 @@ struct KeyShortcut: Equatable, Sendable {
         if modifiers == Self.shift && virtualKey == Self.space { return true }
         return modifiers & (Self.control | Self.option) != 0
     }
+
+    /// is_reserved_mixed_shortcut: Control and a digit picks a translation, so 混输 cannot have it.
+    var isReservedForMixed: Bool { modifiers == Self.control && (0x30...0x39).contains(virtualKey) }
 
     /// keyboard_shortcut_string: how the file spells it ("Ctrl+Alt+Shift+E", "disabled").
     var configString: String {
@@ -174,15 +181,15 @@ enum TapSide: CaseIterable, Sendable { case either, left, right }
 
 /// A switch, in the box order of the Windows page.
 enum SwitchSlot: Int, CaseIterable, Sendable, Identifiable {
-    case chineseEnglish, inputStyle, punctuation, width, voice, correct
+    case chineseEnglish, inputStyle, punctuation, width, voice, correct, mixed
 
     var id: Int { rawValue }
 
     /// The page the box is on (slot_page of basic_view_model.cc).
-    var page: SettingsPage { self == .voice ? .voice : self == .correct ? .playground : .keys }
+    var page: SettingsPage { self == .voice ? .voice : self == .correct || self == .mixed ? .playground : .keys }
 
-    /// The boxes a page shows and restores.
-    static func boxes(on page: SettingsPage) -> [SwitchSlot] { allCases.filter { $0.page == page } }
+    /// The boxes the card of a page shows and restores. 混输's has buttons of its own (MixedKeyRows).
+    static func boxes(on page: SettingsPage) -> [SwitchSlot] { allCases.filter { $0.page == page && $0 != .mixed } }
 
     /// The boxes of the Keys page.
     static let keysPage: [SwitchSlot] = [.chineseEnglish, .inputStyle, .punctuation, .width]
@@ -196,6 +203,7 @@ enum SwitchSlot: Int, CaseIterable, Sendable, Identifiable {
         case .width: return "shape_toggle"
         case .voice: return "voice_input"
         case .correct: return "correct"
+        case .mixed: return "mixed"
         }
     }
 
@@ -209,6 +217,7 @@ enum SwitchSlot: Int, CaseIterable, Sendable, Identifiable {
         case .width: return "toggle_shape"
         case .voice: return "toggle_voice"
         case .correct: return "toggle_correct"  // never written: 改错 has combinations only
+        case .mixed: return "toggle_mixed"  // nor this one
         }
     }
 
@@ -220,6 +229,7 @@ enum SwitchSlot: Int, CaseIterable, Sendable, Identifiable {
         case .width: return "keys.shape"
         case .voice: return "keys.voice"
         case .correct: return "keys.correct"
+        case .mixed: return "playground.uni.mixed_key"
         }
     }
 
@@ -228,21 +238,27 @@ enum SwitchSlot: Int, CaseIterable, Sendable, Identifiable {
         case .chineseEnglish: return "keys.switch_hint"
         case .inputStyle: return "keys.style_hint"
         case .voice: return "mac.keys.voice_hint"
+        case .mixed: return "playground.uni.mixed_key_hint"
         case .punctuation, .width, .correct: return nil
         }
     }
 
-    /// The default of the macOS build (cxxime::Config under __APPLE__: the style key is Control+;
-    /// because macOS takes Control+Space).
+    /// What a file without the key means in the macOS build (cxxime::Config under __APPLE__: the style
+    /// key is Control+; because macOS takes Control+Space). The punctuation and width keys are the old
+    /// ones for such a file: since Windows 1.9.5 none is the default (`restoredShortcut`).
     var defaultShortcut: KeyShortcut {
         switch self {
         case .inputStyle: return KeyShortcut(modifiers: KeyShortcut.control, virtualKey: 0xBA)
         case .punctuation: return KeyShortcut(modifiers: KeyShortcut.control, virtualKey: 0xBE)
         case .width: return KeyShortcut(modifiers: KeyShortcut.shift, virtualKey: KeyShortcut.space)
         case .correct: return KeyShortcut(modifiers: KeyShortcut.control | KeyShortcut.option, virtualKey: KeyShortcut.letter("G"))
+        case .mixed: return KeyShortcut(modifiers: KeyShortcut.control | KeyShortcut.option, virtualKey: KeyShortcut.letter("M"))
         case .chineseEnglish, .voice: return .disabled
         }
     }
+
+    /// What Restore defaults gives (reset_switch_keys): no punctuation nor width key since Windows 1.9.5.
+    var restoredShortcut: KeyShortcut { self == .punctuation || self == .width ? .disabled : defaultShortcut }
 
     /// The switch a switch_key action belongs to: noop is none, and any action but the four toggles
     /// taps the Chinese/English switch (code, inline_ascii, clear, set_ascii_mode ...).
@@ -289,6 +305,8 @@ struct SwitchKeys: Equatable, Sendable {
     let activateIME: KeyShortcut
     /// 改错 or 高级模型 is off: its key, even the default one, is in nobody's way.
     let correctResting: Bool
+    /// The same for 混输's key.
+    let mixedResting: Bool
 
     init(document: JSONValue) {
         var texts: [SwitchSlot: String] = [:]
@@ -306,9 +324,28 @@ struct SwitchKeys: Equatable, Sendable {
             .flatMap(KeyShortcut.parse) ?? .disabled
         correctResting = !(document.value(at: AdvancedKeys.enable.path)?.boolValue == true
             && document.value(at: AdvancedKeys.correct.path)?.boolValue == true)
+        mixedResting = !(document.value(at: AdvancedKeys.enable.path)?.boolValue == true
+            && document.value(at: ["languages", "cycle"])?.arrayValue?.contains(.string(InputLanguage.mixed.id)) == true)
     }
 
-    private func resting(_ slot: SwitchSlot) -> Bool { slot == .correct && correctResting }
+    private func resting(_ slot: SwitchSlot) -> Bool {
+        slot == .correct ? correctResting : slot == .mixed && mixedResting
+    }
+
+    /// Whether `other`'s key is kept from `slot` (reserves_key). 混输 takes no key at all that a switch has,
+    /// also one that rests: the input method would then let nobody out of it.
+    private func reserves(_ other: SwitchSlot, from slot: SwitchSlot) -> Bool {
+        other != slot && (slot == .mixed || !resting(other))
+    }
+
+    /// Why 混输's key does not work now, a text key; nil: it does (usable_mixed_shortcut).
+    var mixedIssue: String? {
+        guard let mine = shortcuts[.mixed].flatMap(KeyShortcut.parse) else { return "keys.mixed_required" }
+        if mine.isReservedForMixed { return "keys.mixed_reserved" }
+        if !mine.isEnabled || !mine.isValidSwitchKey { return "keys.mixed_required" }
+        let others = SwitchSlot.allCases.filter { $0 != .mixed }.compactMap { shortcuts[$0].flatMap(KeyShortcut.parse) }
+        return others.contains(mine) || mine == activateIME ? "keys.mixed_conflict" : nil
+    }
 
     // MARK: Reading (switch_key_choice)
 
@@ -340,17 +377,21 @@ struct SwitchKeys: Equatable, Sendable {
         case activateShortcut
         /// Not a key a switch may have.
         case notASwitchKey
-        /// 改错 has no key tapped alone.
+        /// 改错 and 混输 have no key tapped alone.
         case needsCombination
+        /// 混输 cannot be without a key.
+        case mixedNeedsKey
+        /// Control and a digit.
+        case reservedForTranslations
     }
 
     /// Why `slot` may not have `choice` (nil: it may). Taking a key away is always allowed.
     func refusal(_ slot: SwitchSlot, _ choice: KeyChoice) -> Refusal? {
         switch choice {
-        case .none: return nil
+        case .none: return slot == .mixed ? .mixedNeedsKey : nil
         case .unknown: return .notASwitchKey
         case let .tap(family, _):
-            if slot == .correct { return .needsCombination }
+            if slot == .correct || slot == .mixed { return .needsCombination }
             for other in SwitchSlot.allCases where other != slot && choice.clashes(with: self.choice(other)) {
                 return .takenBy(other)
             }
@@ -366,7 +407,8 @@ struct SwitchKeys: Equatable, Sendable {
             }
         case let .combo(shortcut):
             if !shortcut.isEnabled || !shortcut.isValidSwitchKey { return .notASwitchKey }
-            for other in SwitchSlot.allCases where other != slot && !resting(other) && choice.clashes(with: self.choice(other)) {
+            if slot == .mixed && shortcut.isReservedForMixed { return .reservedForTranslations }
+            for other in SwitchSlot.allCases where reserves(other, from: slot) && choice.clashes(with: self.choice(other)) {
                 return .takenBy(other)
             }
             if shortcut == activateIME { return .activateShortcut }
@@ -380,6 +422,12 @@ struct SwitchKeys: Equatable, Sendable {
         if case .unknown = choice { return self }
         guard choice != self.choice(slot) else { return self }
         var result = self
+        // 混输's key alone changes: a hand-written tap stays (set_choice).
+        if slot == .mixed {
+            guard case let .combo(shortcut) = choice else { return self }
+            result.shortcuts[.mixed] = shortcut.configString
+            return result
+        }
         if case let .combo(shortcut) = choice {
             result.shortcuts[slot] = shortcut.configString
         } else {
@@ -404,7 +452,7 @@ struct SwitchKeys: Equatable, Sendable {
     /// or 高级模型 on does.
     func givingWay() -> SwitchKeys {
         guard let mine = shortcuts[.correct].flatMap(KeyShortcut.parse), mine.isEnabled else { return self }
-        let others = SwitchSlot.allCases.filter { $0 != .correct }.compactMap { shortcuts[$0].flatMap(KeyShortcut.parse) }
+        let others = SwitchSlot.allCases.filter { $0 != .correct && $0 != .mixed }.compactMap { shortcuts[$0].flatMap(KeyShortcut.parse) }
         guard others.contains(mine) || mine == activateIME else { return self }
         var result = self
         result.shortcuts[.correct] = "disabled"
@@ -452,7 +500,7 @@ struct SwitchKeys: Equatable, Sendable {
     func restoringDefaults() -> SwitchKeys {
         var result = self
         for slot in SwitchSlot.allCases where slot != .correct {
-            let shortcut = slot.defaultShortcut
+            let shortcut = slot.restoredShortcut
             result.shortcuts[slot] = shortcut == activateIME ? "disabled" : shortcut.configString
         }
         for name in Self.tapNames {
@@ -462,34 +510,60 @@ struct SwitchKeys: Equatable, Sendable {
         return result.givingWay()
     }
 
+    /// What a restore did: the keys, and the boxes of another page it cleared, in box order.
+    struct Restored: Equatable, Sendable {
+        var keys: SwitchKeys
+        var cleared: [SwitchSlot] = []
+        /// The box that could not have its default because another has that key (nil: the "switch to the
+        /// input method" shortcut). Then nothing changed.
+        var blocked: Blocked?
+    }
+
+    struct Blocked: Equatable, Sendable {
+        let slot: SwitchSlot
+        let other: SwitchSlot?
+    }
+
     /// Only the boxes `slots` at their defaults (restore_defaults of basic_view_model.cc, Windows
     /// 1.8.2: the Keys page restores its four, the Voice input page the voice key). A box of the other
-    /// page left with a key a restored box now has is cleared (two boxes never share a key): `cleared`,
-    /// in box order. The other boxes keep their keys and any hand-written action stays where it is
-    /// (`setting`).
-    func restoringDefaults(slots: [SwitchSlot]) -> (keys: SwitchKeys, cleared: [SwitchSlot]) {
+    /// page left with a key a restored box now has is cleared (two boxes never share a key): `cleared`.
+    /// The other boxes keep their keys and any hand-written action stays where it is (`setting`).
+    /// Where 混输 is one of the two, nothing is restored (Windows 1.9.6): neither the key out of it
+    /// nor the one that has its default is cleared without a word.
+    func restoringDefaults(slots: [SwitchSlot]) -> Restored {
+        let defaults = restoringDefaults()
         // 改错 alone: its default key, or none when another switch has it.
         if slots == [.correct] {
             var result = self
             result.shortcuts[.correct] = SwitchSlot.correct.defaultShortcut.configString
-            return (result.givingWay(), [])
+            if !mixedResting && result.choice(.correct).clashes(with: choice(.mixed)) {
+                return Restored(keys: self, blocked: Blocked(slot: .correct, other: .mixed))
+            }
+            return Restored(keys: result.givingWay())
         }
-        let defaults = restoringDefaults()
+        if slots.contains(.mixed) && SwitchSlot.mixed.defaultShortcut == activateIME {
+            return Restored(keys: self, blocked: Blocked(slot: .mixed, other: nil))
+        }
         var cleared: [SwitchSlot] = []
         var result = self
-        for other in SwitchSlot.allCases where !slots.contains(other) && !resting(other) {
+        for other in SwitchSlot.allCases where !slots.contains(other) {
             let kept = choice(other)
-            if kept != .none && slots.contains(where: { kept.clashes(with: defaults.choice($0)) }) {
-                result = result.setting(other, to: .none)
-                cleared.append(other)
+            guard kept != .none,
+                  let slot = SwitchSlot.allCases.first(where: {
+                      slots.contains($0) && reserves(other, from: $0) && kept.clashes(with: defaults.choice($0))
+                  }) else { continue }
+            if slot == .mixed || other == .mixed {
+                return Restored(keys: self, blocked: Blocked(slot: slot, other: other))
             }
+            result = result.setting(other, to: .none)
+            cleared.append(other)
         }
         for slot in SwitchSlot.allCases where slots.contains(slot) {
             // Emptied first: the default action goes on the default key (and a box with text the page
             // cannot read is written over).
             result = result.setting(slot, to: .none).setting(slot, to: defaults.choice(slot))
         }
-        return (result.givingWay(), cleared)
+        return Restored(keys: slots == [.mixed] ? result : result.givingWay(), cleared: cleared)
     }
 
     // MARK: Writing

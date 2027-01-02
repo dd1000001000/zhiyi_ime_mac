@@ -62,8 +62,9 @@
 # sources (mcp_checks.sh) or lacks the word lists of mixed typing (data_checks.sh), a program made for the tests, code
 # without the hardened runtime or with other entitlements than signing.sh gives it, debug symbols
 # that are not those of the binaries, and in the release channel no SOURCE_URL, no debug symbols or an
-# app without all of the Traditional Chinese data (data_checks.sh zy_app_hant_missing; a developer
-# package without it is made, with a warning).
+# app without all of the Traditional Chinese data (data_checks.sh zy_app_hant_missing), or with the
+# recommendation model but not zh-Hant.ngram and zh-yue.ngram (a developer package without them is
+# made, with a warning).
 #
 # Debug symbols: when <folder of the app>/dSYMs is there (build_app.sh makes it), every native
 # binary of the app must have its dSYM in it; they are copied to
@@ -181,6 +182,21 @@ if [ -n "$hant_missing" ]; then
     warn "this developer package has NO Traditional Chinese data (or only a part of it): missing in Contents/Resources/$DATA_SUBDIR: $hant_list"
 else
     echo "  Traditional Chinese data: all there"
+fi
+# With the recommendation model, the word n-grams of Traditional Chinese and Cantonese (jyutping) go
+# with it. Without one the input method only falls back to a worse order and says nothing.
+if [ -e "$APP/Contents/Resources/laya" ]; then
+    ngram_missing=
+    for ngram in zh-Hant.ngram zh-yue.ngram; do
+        [ -s "$APP/Contents/Resources/ngram/$ngram" ] || ngram_missing="$ngram_missing $ngram"
+    done
+    if [ -n "$ngram_missing" ]; then
+        [ "$CHANNEL" != release ] ||
+            die "the app has the recommendation model but lacks in Contents/Resources/ngram:$ngram_missing: no package is made (scripts/fetch_model.py, then build_app.sh with ZHIYI_NGRAM_HANT_PATH and ZHIYI_NGRAM_YUE_PATH)"
+        warn "this developer package lacks word n-grams in Contents/Resources/ngram:$ngram_missing"
+    else
+        echo "  Traditional and Cantonese n-grams: there"
+    fi
 fi
 
 # Work outside the repository, and delete the staged copy at the end: a second copy of the app with

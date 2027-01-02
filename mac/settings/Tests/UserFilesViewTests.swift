@@ -85,9 +85,6 @@ func registerUserFilesViewTests() {
 
     TestKit.test("views: each backup question's buttons make its own controller call") {
         check("BackupViews.swift", [
-            "askPlugins": [("backup.plugins_with", "exportChoosing(plugins: true)"),
-                           ("backup.plugins_without", "exportChoosing(plugins: false)"),
-                           ("button.cancel", "backup.prompt = nil")],
             "confirmImport": [("mac.backup.import_button", "backup.confirmImport()"), ("button.cancel", "backup.cancelImport()")],
             "backupFirst": [("mac.backup.backup_first_button", "chooseBackupBeforeImport()"),
                             ("mac.backup.import_without_button", "backup.importWithoutBackup()"),
@@ -109,11 +106,8 @@ func registerUserFilesViewTests() {
                                   in: text) != nil, "Back Up First… backs up to the chosen file, a cancelled dialog cancels")
         TestKit.expect(firstMatch(#"func showExported\(\).*?activateFileViewerSelecting.*?backup\.prompt = nil"#, in: text) != nil)
         TestKit.expect(firstMatch(#"func chooseExportFile\(\).*?backup\.export\(to: url\)"#, in: text) != nil)
-        // Export… asks about big plugins before the save dialog; an answer leaves the question first.
-        TestKit.expect(firstMatch(#"Button\(text\.tr\("backup\.export"\)\) \{ startExport\(\) \}"#, in: text) != nil)
-        TestKit.expect(firstMatch(#"func startExport\(\).*?if await backup\.beginExport\(\) \{ chooseExportFile\(\) \}"#, in: text) != nil)
-        TestKit.expect(firstMatch(#"func exportChoosing\(plugins: Bool\)\s*\{\s*backup\.choosePlugins\(plugins\).*?chooseExportFile\(\)"#,
-                                  in: text) != nil)
+        // Export… opens the save dialog at once: no backup has the plugins (Windows 1.9.5).
+        TestKit.expect(firstMatch(#"Button\(text\.tr\("backup\.export"\)\) \{ chooseExportFile\(\) \}"#, in: text) != nil)
         TestKit.expect(text.contains("backup.importedMessage.resolve(text.strings)"), "imported says what the import said")
         TestKit.expect(firstMatch(#"func chooseBackupToImport\(\).*?backup\.beginImport\(from: url\)"#, in: text) != nil)
         // The save dialog proposes the controller's name with the backup prefix, in the remembered folder.
@@ -124,10 +118,10 @@ func registerUserFilesViewTests() {
     TestKit.test("views: each word list question's buttons make its own controller call") {
         check("WordListViews.swift", [
             "confirmImport": [("mac.wordlists.import_button", "lists.confirmImport()"), ("button.cancel", "lists.cancelImport()")],
+            "confirmReplace": [("web.replace", "lists.confirmImport()"), ("button.cancel", "lists.cancelImport()")],
             "confirmRemove": [("wordlists.remove", "removeAsked()"), ("button.cancel", "lists.prompt = nil")],
             "confirmRemoveMyWords": [("wordlists.remove", "lists.removeMyWords()"), ("button.cancel", "lists.prompt = nil")],
             "confirmMyWordsImport": [("words.import_do", "lists.confirmMyWordsImport()"), ("button.cancel", "lists.cancelMyWordsImport()")],
-            "readings": [("button.ok", "lists.prompt = nil")],
             "notice": [("button.ok", "lists.prompt = nil")],
             "failed": [("button.ok", "lists.prompt = nil")],
         ])
@@ -135,7 +129,11 @@ func registerUserFilesViewTests() {
         // Remove removes the list its question names.
         TestKit.expect(firstMatch(#"func removeAsked\(\).*?case let \.confirmRemove\(id, _\)\? = lists\.prompt.*?lists\.remove\(id\)"#,
                                   in: text) != nil, "Remove removes the id of the question")
-        TestKit.expect(firstMatch(#"func chooseFileToImport\(\).*?lists\.beginImport\(from: url\)"#, in: text) != nil)
+        TestKit.expect(firstMatch(#"func chooseFileToImport\(_ lists.*?lists\.beginImport\(from: url, replacing: id\)"#, in: text) != nil)
+        TestKit.expect(text.contains("WordListsSection.chooseFileToImport(lists, text, replacing: list.id)"), "Replace names its list")
+        // The filter, also for a search result and the Quick phrases page's Manage (Windows 1.9.6).
+        TestKit.expect(text.contains("isOn: $lists.onlyGroups") && text.contains("ForEach(lists.shownLists)"))
+        TestKit.expect(text.contains(#"if target?.anchor == "group-filter" { lists.onlyGroups = true }"#))
         // My words to a file and back (Windows 1.8.2): Export only while it has words.
         TestKit.expect(firstMatch(#"func chooseMyWordsExportFile\(\).*?words\.export_file_name.*?text\.tr\("words\.export_header"\).*?lists\.exportMyWords\(to: url, header: header\)"#,
                                   in: text) != nil)
@@ -143,7 +141,7 @@ func registerUserFilesViewTests() {
         TestKit.expect(firstMatch(#"if lists\.myWordsHasWords \{\s*Button\(text\.tr\("words\.export"\)\)"#, in: text) != nil)
         // A list's switch and buttons act on that list.
         TestKit.expect(firstMatch(#"let id = list\.id.*?lists\.setEnabled\(id, on\)"#, in: text) != nil)
-        TestKit.expect(text.contains("lists.showReadings(list.id)") && text.contains("lists.askRemove(list.id)"))
+        TestKit.expect(text.contains("lists.openList(list.id)") && text.contains("lists.askRemove(list.id)"))
         TestKit.expect(text.contains("lists.setMyWordsEnabled(on)") && text.contains("lists.askRemoveMyWords()"))
         TestKit.expect(text.contains(".task { await lists.load() }"), "the page loads its lists")
     }

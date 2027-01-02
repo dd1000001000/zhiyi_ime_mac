@@ -22,6 +22,10 @@ final class AppEnvironment {
     let correction: (any CorrectionWindow)?
     /// What the keyboard says is held, for a voice key whose release never came.
     private let modifierState: @MainActor () -> ModifierFlags
+    /// How many mouse buttons were pressed since the login: Shift with a click is no tapped Shift.
+    private let mouseClicks: @MainActor () -> UInt32
+    /// Where the pointer is, for the language notice of an application that does not say where its caret is.
+    private let pointer: @MainActor () -> CGPoint?
     private(set) var settings = AppSettings()
     private var themes = ThemeCatalog()
     /// The menu bar button; nil unless `installMenuBar` was called.
@@ -38,13 +42,21 @@ final class AppEnvironment {
          correction: (any CorrectionWindow)? = CorrectionPanel(),
          modifierState: @escaping @MainActor () -> ModifierFlags = {
              ModifierFlags(rawValue: NSEvent.modifierFlags.rawValue)
-         }) {
+         },
+         mouseClicks: @escaping @MainActor () -> UInt32 = {
+             [CGEventType.leftMouseDown, .rightMouseDown, .otherMouseDown].reduce(0) {
+                 $0 &+ CGEventSource.counterForEventType(.combinedSessionState, eventType: $1)
+             }
+         },
+         pointer: @escaping @MainActor () -> CGPoint? = { NSEvent.mouseLocation }) {
         self.identity = identity
         self.host = host
         self.window = window
         self.indicator = indicator
         self.correction = correction
         self.modifierState = modifierState
+        self.mouseClicks = mouseClicks
+        self.pointer = pointer
         host.setCorrectionWindow(correction)
     }
 
@@ -70,7 +82,10 @@ final class AppEnvironment {
         let button = MenuBarIndicator(
             item: devices.item,
             source: devices.source,
-            engine: BridgeMenuBarEngine(host: host),
+            engine: BridgeMenuBarEngine(host: host, focused: { [weak self] in
+                guard let self, settings.adapter.remembersPerApplication else { return nil }
+                return focusedSession
+            }),
             registry: registry,
             makeAdapter: { [weak self, host] in
                 InputAdapter(sessionFactory: { host.makeSession() },
@@ -85,13 +100,16 @@ final class AppEnvironment {
         button.refresh()
     }
 
+    /// The session of the input box that has the focus.
+    private var focusedSession: BridgeBackedSession? { registry.active?.session as? BridgeBackedSession }
+
     /// The menu commands that are the application's, not the engine's.
     func performApplicationCommand(_ command: MenuCommand) {
         switch command {
         case .exit:
             NSApp.terminate(nil)
         case .about:
-            let status = host.currentStatus()
+            let status = focusedSession?.raw.status().imeStatus ?? host.currentStatus()
             AboutPanel.show(identity: identity, summary: status.map { host.summary(for: $0) } ?? "")
         case .settings:
             _ = SettingsLauncher.shared.open()
@@ -110,7 +128,9 @@ final class AppEnvironment {
             registry: registry,
             settings: { [weak self] in self?.settings.adapter ?? AdapterSettings() },
             voiceKeys: host.makeVoiceKeys(),
-            modifierState: modifierState)
+            modifierState: modifierState,
+            mouseClicks: mouseClicks,
+            pointer: pointer)
         adapter.imeStatusDidChange = { [weak self] in self?.menuBar?.stateMayHaveChanged() }
         adapters.removeAll { $0.adapter == nil }
         adapters.append(WeakAdapter(adapter: adapter))

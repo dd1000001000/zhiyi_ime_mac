@@ -339,7 +339,7 @@ func registerPreeditTests() {
     T.test("corrected keys (#64): split off in their own kind, inside a run, across a mark, before the aux code") {
         @MainActor func runs(_ input: PreeditInput) -> [PreeditRun] { windowLayout(input).preedit?.runs ?? [] }
         // Inside one run: each piece but the last as wide as its text, the last keeps the run's end.
-        let inside = runs(PreeditInput(text: "nihao", cursor: 5, correctedStart: 1, correctedEnd: 3))
+        let inside = runs(PreeditInput(text: "nihao", cursor: 5, correctedKeys: [KeyRange(1, 3)]))
         T.expectEqual(inside.map(\.text), ["n", "ih", "ao"])
         T.expectEqual(inside.map(\.kind), [.active, .corrected, .active])
         if inside.count == 3 {
@@ -349,33 +349,51 @@ func registerPreeditTests() {
         }
         // Across a syllable mark (w'i): every run in the range.
         let across = runs(PreeditInput(text: "w'i", cursor: 3, hasSyllableBoundaries: true,
-                                       correctedStart: 0, correctedEnd: 3))
+                                       correctedKeys: [KeyRange(0, 3)]))
         T.expectEqual(across.map(\.text), ["w", "'", "i"])
         T.expectEqual(across.map(\.kind), [.corrected, .corrected, .corrected])
         // Right before an aux code.
-        let aux = runs(PreeditInput(text: "ni;ab", cursor: 5, auxSuffixBytes: 3, correctedStart: 0, correctedEnd: 2))
+        let aux = runs(PreeditInput(text: "ni;ab", cursor: 5, auxSuffixBytes: 3, correctedKeys: [KeyRange(0, 2)]))
         T.expectEqual(aux.map(\.text), ["ni", ";ab"])
         T.expectEqual(aux.map(\.kind), [.corrected, .auxSuffix])
     }
 
+    T.test("corrected keys: several in one line, each split off, a bad one dropped and the others kept") {
+        let input = PreeditInput(text: "wieshnme", cursor: 8, correctedKeys: [KeyRange(1, 3), KeyRange(4, 6)])
+        let shown = windowLayout(input).preedit?.runs ?? []
+        T.expectEqual(shown.map(\.text), ["w", "ie", "s", "hn", "me"])
+        T.expectEqual(shown.map(\.kind), [.active, .corrected, .active, .corrected, .active])
+        // The line is as wide as without the marks.
+        let plain = windowLayout(PreeditInput(text: "wieshnme", cursor: 8)).preedit?.runs ?? []
+        T.expectEqual(shown.last?.rect.right, plain.last?.rect.right)
+        T.expectEqual(PreeditInput(text: "wieshnme", cursor: 8,
+                                   correctedKeys: [KeyRange(1, 3), KeyRange(5, 5), KeyRange(6, 9), KeyRange(4, 6)])
+                          .correctedKeys, [KeyRange(1, 3), KeyRange(4, 6)])
+        // Across two syllables with a mark between them.
+        let two = windowLayout(PreeditInput(text: "zhogn'gou", cursor: 9, focusedStart: 0, focusedEnd: 9,
+                                            hasSyllableBoundaries: true,
+                                            correctedKeys: [KeyRange(3, 5), KeyRange(7, 9)])).preedit?.runs ?? []
+        T.expectEqual(two.filter { $0.kind == .corrected }.map(\.text), ["gn", "ou"])
+    }
+
     T.test("corrected keys (#64): a range that is empty, reversed, in the converted part or the aux code is none") {
-        func range(_ input: PreeditInput) -> [Int] { [input.correctedStart, input.correctedEnd] }
-        T.expectEqual(range(PreeditInput(text: "nihao", cursor: 5, correctedStart: 2, correctedEnd: 4)), [2, 4])
-        T.expectEqual(range(PreeditInput(text: "nihao", cursor: 5, correctedStart: 3, correctedEnd: 3)), [0, 0])
-        T.expectEqual(range(PreeditInput(text: "nihao", cursor: 5, correctedStart: 4, correctedEnd: 2)), [0, 0])
+        func range(_ input: PreeditInput) -> [Int] { input.correctedKeys.flatMap { [$0.begin, $0.end] } }
+        T.expectEqual(range(PreeditInput(text: "nihao", cursor: 5, correctedKeys: [KeyRange(2, 4)])), [2, 4])
+        T.expectEqual(range(PreeditInput(text: "nihao", cursor: 5, correctedKeys: [KeyRange(3, 3)])), [])
+        T.expectEqual(range(PreeditInput(text: "nihao", cursor: 5, correctedKeys: [KeyRange(4, 2)])), [])
         // Checked as given, as the Windows window does: a range outside the text is none, not cut
         // down to fit.
-        T.expectEqual(range(PreeditInput(text: "nihao", cursor: 5, correctedStart: -1, correctedEnd: 2)), [0, 0])
-        T.expectEqual(range(PreeditInput(text: "nihao", cursor: 5, correctedStart: 2, correctedEnd: 9)), [0, 0])
-        T.expectEqual(range(PreeditInput(text: "nihao", cursor: 5, correctedStart: 2, correctedEnd: 5)), [2, 5])
+        T.expectEqual(range(PreeditInput(text: "nihao", cursor: 5, correctedKeys: [KeyRange(-1, 2)])), [])
+        T.expectEqual(range(PreeditInput(text: "nihao", cursor: 5, correctedKeys: [KeyRange(2, 9)])), [])
+        T.expectEqual(range(PreeditInput(text: "nihao", cursor: 5, correctedKeys: [KeyRange(2, 5)])), [2, 5])
         T.expectEqual(range(PreeditInput(text: "你hao", cursor: 6, convertedPrefix: 3,
-                                         correctedStart: 1, correctedEnd: 5)), [0, 0])
+                                         correctedKeys: [KeyRange(1, 5)])), [])
         T.expectEqual(range(PreeditInput(text: "ni;ab", cursor: 5, auxSuffixBytes: 3,
-                                         correctedStart: 1, correctedEnd: 4)), [0, 0])
+                                         correctedKeys: [KeyRange(1, 4)])), [])
         // Offsets move back onto a character.
-        T.expectEqual(range(PreeditInput(text: "a你b", cursor: 5, correctedStart: 2, correctedEnd: 4)), [1, 4])
+        T.expectEqual(range(PreeditInput(text: "a你b", cursor: 5, correctedKeys: [KeyRange(2, 4)])), [1, 4])
         // ... and a range inside one character, so moved, is empty: none.
-        T.expectEqual(range(PreeditInput(text: "a你b", cursor: 5, correctedStart: 2, correctedEnd: 3)), [0, 0])
+        T.expectEqual(range(PreeditInput(text: "a你b", cursor: 5, correctedKeys: [KeyRange(2, 3)])), [])
         // Nothing marked without a range.
         T.expect(!(windowLayout(.plain("nihao")).preedit?.runs.contains { $0.kind == .corrected } ?? true))
     }

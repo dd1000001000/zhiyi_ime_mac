@@ -33,8 +33,10 @@ enum SessionCall: Equatable {
     case setContext(String, textRead: Bool, newInputBox: Bool)
     case setInputTarget(app: String, windowTitle: String)
     case setPrivateInput(Bool)
+    case setApplicationIdentifier(String?)
     case setPluginsAllowed(Bool)
-    case takeVoiceStatus
+    case takeVoiceStatus(textInBox: Bool)
+    case noteShortcut
     case cancelVoice
     case setVoiceAnchor(CGRect, Int)
     case setTextAfterCaret(String)

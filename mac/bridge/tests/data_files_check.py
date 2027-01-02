@@ -45,6 +45,7 @@ OTHER = ()      # another folder than the data folder (the app's data, one insid
 # file -> the argument as written (spaces folded) -> the names it can be.
 MADE = {
     "engine/src/dict_user_data.cc": {"(kind == UserDictKind::WUBI": ["user_wubi.tsv", "user_pinyin.tsv"]},
+    "engine/src/own_voice.cc": {"const char* filename": OTHER},  # macOS: its own local_data_path
     "engine/src/table_files.cc": {
         "files.user.c_str()": of_methods("user") + ["tables/x.user.tsv"],
         "files.learning.c_str()": of_methods("learning") + ["tables/x.learning.tsv"],
@@ -80,7 +81,8 @@ MADE = {
         'entry.path.replacingOccurrences(of: "\\\\", with: "/")': OTHER, '"dictionary_manifest.json"': OTHER,
     },
     "mac/settings/Sources/Core/PackStore.swift": {
-        '"local/" + kind.folderName': ["voice/x", "voice-qwen3-asr/x"], '"uv_chars.tsv"': OTHER, "$0": OTHER,
+        '"local/" + kind.folderName': ["voice/x", "voice-qwen3-asr/x"],
+        '"local/" + SpeakerModel.folderName': ["voice-own/x"], '"uv_chars.tsv"': OTHER, "$0": OTHER,
         "model": OTHER, "file.file": OTHER,
     },
     "mac/settings/Sources/Core/PhraseFile.swift": {"relativePath": ["phrases/phrases.ini"]},
@@ -91,7 +93,7 @@ MADE = {
         "name": OTHER,
     },
     "mac/settings/Sources/Core/UniStore.swift": {
-        "Self.folderName": ["uni/x"], "found.baseFile": OTHER, "$0.file": OTHER, "$1": OTHER, "name": OTHER,
+        "kind.folderName": ["uni/x", "uni-1.7b/x"], "found.baseFile": OTHER, "$0.file": OTHER, "$1": OTHER, "name": OTHER,
         "$0.baseFile": OTHER, "item.file.file": OTHER,
     },
     "mac/settings/Sources/Core/UserFilesLogic.swift": {"id": OTHER, "$0": OTHER},
@@ -103,7 +105,7 @@ DIRECT = {
     "engine/src/dict_user_data.cc": (1, []),  # its names are in MADE
     "engine/src/machine_translation.cc": (2, ["translator/x"]),
     "engine/src/uni_model.cc": (2, ["uni/x"]),
-    "engine/src/voice_files.cc": (1, ["voice/x", "voice-qwen3-asr/x"]),
+    "engine/src/voice_files.cc": (1, ["voice/x", "voice-qwen3-asr/x", "voice-own/x"]),
     "mac/bridge/ZYBSkin.mm": (1, ["skin_loading"]),
     "server/src/skin_loader.cc": (1, ["skin_loading", "skin_status.json"]),
     "shared/src/diagnostic_log_path.cc": (1, ["logs/x"]),

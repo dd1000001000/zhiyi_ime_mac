@@ -8,6 +8,7 @@
 
 import AppKit
 import Foundation
+import InputMethodKit
 
 @MainActor
 enum SelfTestWindow {
@@ -101,13 +102,40 @@ enum SelfTestWindow {
         check(CaretFallback.resolved(CGRect(x: 0, y: 0, width: 1, height: 18), mouse: pointer).size.height == 18,
               "an origin of 0 with a size is a rectangle")
 
+        // macOS gives another identifier each time it is asked; a client must stay the same one, or
+        // next words that come after their commit are taken for those of another input box.
+        let asked = IMKTextClient(ChangingIdentifierInput()), other = IMKTextClient(ChangingIdentifierInput())
+        check(asked.clientIdentifier != nil && asked.clientIdentifier == asked.clientIdentifier,
+              "a client keeps its identifier")
+        check(asked.clientIdentifier != other.clientIdentifier, "another client has another identifier")
+
+        checkPairs(check)
+
         check(IMKTextClient.isCharacterIndex(0) && IMKTextClient.isCharacterIndex(12), "an index is accepted")
         check(!IMKTextClient.isCharacterIndex(-1) && !IMKTextClient.isCharacterIndex(NSNotFound),
               "NSNotFound and a negative index are not asked of the application")
 
-        let indicator = PanelStatusIndicator()
-        indicator.hide()
-        check(true, "the indicator panel is made")
+        var dark = Theme()
+        dark.background = RGBColor(red: 0x20, green: 0x20, blue: 0x20)
+        for (theme, isDark) in [(Theme(), false), (dark, true)] {
+            let indicator = PanelStatusIndicator(look: { theme }, displayOptions: { DisplayOptions() })
+            check(!indicator.canTakeFocus, "the panel by the caret never takes the focus")
+            indicator.showLanguage(.english, caretRect: CGRect(x: -90_000, y: -90_000, width: 1, height: 18),
+                                   clientWindowLevel: 0, duration: 0.1)
+            check(!indicator.isShown, "no language by a caret on no screen")
+            let look = LanguageNoticeLook(.english, dark: isDark)
+            let picture = indicator.picture(of: .english)
+            func near(_ color: NSColor?, _ wanted: RGBColor) -> Bool {
+                guard let color = color?.usingColorSpace(.deviceRGB) else { return false }
+                return color.alphaComponent > 0.9 && abs(color.redComponent * 255 - CGFloat(wanted.red)) < 24
+                    && abs(color.greenComponent * 255 - CGFloat(wanted.green)) < 24
+                    && abs(color.blueComponent * 255 - CGFloat(wanted.blue)) < 24
+            }
+            check(near(picture?.colorAt(x: 4, y: 18), look.background), "the language has its own background")
+            let ink = (8..<32).contains { x in (6..<30).contains { near(picture?.colorAt(x: x, y: $0), look.color) } }
+            check(ink, "the language is written in its own colour")
+            indicator.hide()
+        }
 
         // The system's notifications, posted to a center of our own.
         let center = NotificationCenter()
@@ -134,6 +162,25 @@ enum SelfTestWindow {
 
         print(failures == 0 ? "selftest-window: PASSED" : "selftest-window: FAILED (\(failures))")
         return failures == 0 ? 0 : 1
+    }
+
+    /// The caret between a pair and the removal of text, in one of the system's text views.
+    private static func checkPairs(_ check: (Bool, String) -> Void) {
+        for kind in TextViewInput.Kind.allCases {
+            let input = TextViewInput(kind), client = IMKTextClient(input)
+            let works = kind != .ignoresRanges
+            input.view.string = "ab（）cd"
+            input.view.setSelectedRange(NSRange(location: 4, length: 0))
+            check(client.retype("（", endingAt: 3) == works, "the caret goes behind the opening bracket: \(kind)")
+            check(input.view.string == "ab（）cd" && !input.view.hasMarkedText(), "the text stays: \(kind)")
+            check(input.view.selectedRange() == NSRange(location: works ? 3 : 4, length: 0), "the caret: \(kind)")
+            check(!client.retype("［", endingAt: 3), "only text that stands there is typed again: \(kind)")
+            guard works else { continue }
+            check(client.retype("）", endingAt: 4) && input.view.selectedRange().location == 4, "over the closing one: \(kind)")
+            client.insertText("", replacementRange: NSRange(location: 2, length: 2))
+            check(input.view.string == "abcd" && input.view.selectedRange() == NSRange(location: 2, length: 0),
+                  "both go: \(kind)")
+        }
     }
 
     /// The window of 改错, laid out and clicked without being ordered front.
@@ -210,6 +257,21 @@ enum SelfTestWindow {
         panel.show(content)
         let contrast = picture()
         check(light != nil && dark != nil && light != dark && dark != contrast, "correction: light, dark and high contrast")
+
+        // A notice longer than the row (why a plugin did not work): whole, and the keys beside nothing.
+        let row = panel.frame.size
+        content.notice = String(repeating: "⚠ 我的模型：连不上服务器，请稍后再试。", count: 4)
+        panel.show(content)
+        let notice = (view.accessibilityChildren() ?? []).compactMap { $0 as? NSAccessibilityElement }
+            .first { $0.accessibilityLabel() == content.notice }?.accessibilityFrameInParentSpace() ?? .zero
+        check(panel.frame.height > row.height && notice.width > 0 && view.bounds.contains(notice),
+              "correction: a long notice is inside the window")
+        for hit: CorrectionPanelView.Hit in [.button(.apply), .button(.cancel)] {
+            check(middle(hit).map { view.hit(at: $0) == hit && view.bounds.contains($0) } == true
+                      && view.rect(of: hit).map { view.bounds.height - $0.minY <= notice.minY } == true,
+                  "correction: \(hit) is under a long notice")
+        }
+        content.notice = ""
 
         // A long text is scrolled, and the present change is brought into sight.
         let line = String(repeating: "很长的一行字", count: 400)
@@ -305,4 +367,86 @@ enum SelfTestWindow {
         workspace.post(name: NSWorkspace.screensDidWakeNotification, object: nil)
         check(changes.count == 5, "menu bar: a stopped observer says nothing")
     }
+}
+
+/// A client that answers uniqueClientIdentifierString as macOS does: with a new string every time.
+private final class ChangingIdentifierInput: NSObject, IMKTextInput {
+    func uniqueClientIdentifierString() -> String! { UUID().uuidString }
+    func insertText(_ string: Any!, replacementRange: NSRange) {}
+    func setMarkedText(_ string: Any!, selectionRange: NSRange, replacementRange: NSRange) {}
+    func selectedRange() -> NSRange { NSRange(location: 0, length: 0) }
+    func markedRange() -> NSRange { NSRange(location: NSNotFound, length: 0) }
+    func attributedSubstring(from range: NSRange) -> NSAttributedString! { nil }
+    func length() -> Int { 0 }
+    func characterIndex(for point: NSPoint, tracking mappingMode: IMKLocationToOffsetMappingMode,
+                        inMarkedRange: UnsafeMutablePointer<ObjCBool>!) -> Int { NSNotFound }
+    func attributes(forCharacterIndex index: Int, lineHeightRectangle lineRect: UnsafeMutablePointer<NSRect>!)
+        -> [AnyHashable: Any]! { nil }
+    func validAttributesForMarkedText() -> [Any]! { [] }
+    func overrideKeyboard(withKeyboardNamed keyboardUniqueName: String!) {}
+    func selectMode(_ modeIdentifier: String!) {}
+    func supportsUnicode() -> Bool { true }
+    func bundleIdentifier() -> String! { nil }
+    func windowLevel() -> CGWindowLevel { 0 }
+    func supportsProperty(_ property: TSMDocumentPropertyTag) -> Bool { false }
+    func string(from range: NSRange, actualRange: NSRangePointer!) -> String! { nil }
+    func firstRect(forCharacterRange aRange: NSRange, actualRange: NSRangePointer!) -> NSRect { .zero }
+}
+
+/// One of the system's text views as InputMethodKit offers it.
+@MainActor
+private final class TextViewInput: NSObject, @preconcurrency IMKTextInput {
+    enum Kind: CaseIterable {
+        case plain
+        /// An empty insertion changes nothing (TextEdit through InputMethodKit).
+        case ignoresEmpty
+        /// After a replacement the marked range is told where the caret was (TextEdit through InputMethodKit).
+        case misplacesMarked
+        /// What is to replace a range goes to the caret.
+        case ignoresRanges
+        /// The length of the text is not told.
+        case tellsNoLength
+    }
+
+    let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 200, height: 80))
+    private let kind: Kind
+    private var caretBefore = 0
+
+    init(_ kind: Kind) { self.kind = kind }
+
+    private func range(_ range: NSRange) -> NSRange {
+        kind == .ignoresRanges ? NSRange(location: NSNotFound, length: 0) : range
+    }
+
+    func insertText(_ string: Any!, replacementRange: NSRange) {
+        if kind != .plain, (string as? String)?.isEmpty == true { return }
+        view.insertText(string as Any, replacementRange: range(replacementRange))
+    }
+    func setMarkedText(_ string: Any!, selectionRange: NSRange, replacementRange: NSRange) {
+        caretBefore = view.selectedRange().location
+        view.setMarkedText(string as Any, selectedRange: selectionRange, replacementRange: range(replacementRange))
+    }
+    func selectedRange() -> NSRange { view.selectedRange() }
+    func markedRange() -> NSRange {
+        let marked = view.markedRange()
+        return kind == .misplacesMarked && marked.length > 0 ? NSRange(location: caretBefore, length: marked.length) : marked
+    }
+    func attributedSubstring(from range: NSRange) -> NSAttributedString! {
+        view.attributedSubstring(forProposedRange: range, actualRange: nil)
+    }
+    func length() -> Int { kind == .tellsNoLength ? NSNotFound : (view.string as NSString).length }
+    func characterIndex(for point: NSPoint, tracking mappingMode: IMKLocationToOffsetMappingMode,
+                        inMarkedRange: UnsafeMutablePointer<ObjCBool>!) -> Int { NSNotFound }
+    func attributes(forCharacterIndex index: Int, lineHeightRectangle lineRect: UnsafeMutablePointer<NSRect>!)
+        -> [AnyHashable: Any]! { nil }
+    func validAttributesForMarkedText() -> [Any]! { [] }
+    func overrideKeyboard(withKeyboardNamed keyboardUniqueName: String!) {}
+    func selectMode(_ modeIdentifier: String!) {}
+    func supportsUnicode() -> Bool { true }
+    func bundleIdentifier() -> String! { nil }
+    func windowLevel() -> CGWindowLevel { 0 }
+    func supportsProperty(_ property: TSMDocumentPropertyTag) -> Bool { false }
+    func uniqueClientIdentifierString() -> String! { "text view" }
+    func string(from range: NSRange, actualRange: NSRangePointer!) -> String! { nil }
+    func firstRect(forCharacterRange aRange: NSRange, actualRange: NSRangePointer!) -> NSRect { .zero }
 }

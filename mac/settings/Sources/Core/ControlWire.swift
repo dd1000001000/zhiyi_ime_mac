@@ -56,6 +56,9 @@ enum ControlMessageType: UInt16, Sendable, CaseIterable {
     /// (ipc/include/cxxime/memory_control.h).
     case memoryRequest = 16
     case memoryResult = 17
+    /// Forget the input state of every application ("languages.memory_scope": "app"). No payload; the
+    /// answer is a mutationResult. 18 and 19 are the Windows program's reload of its files.
+    case clearAppLanguages = 20
     // Numbers from 100 on are the Mac's own; those below are the Windows program's
     // (ipc/include/cxxime/control_protocol.h).
     /// The user data folder of the input method (macOS only): query, check, move. JSON both ways
@@ -70,6 +73,15 @@ enum ControlMessageType: UInt16, Sendable, CaseIterable {
     /// is UniService.swift).
     case uniRequest = 104
     case uniResult = 105
+    /// The voice sample of "only my own voice" (macOS only): the input method records it
+    /// (mac/voice/voice_sample_mac.cc; the client is OwnVoice.swift).
+    case ownVoiceRequest = 106
+    case ownVoiceResult = 107
+    /// Word lists that mix words and alternatives, and phrase templates (macOS only): what the Windows
+    /// settings program does with the engine's own code in its process (mac/core/list_tools.h; the client is
+    /// ListTools.swift).
+    case listToolsRequest = 108
+    case listToolsResult = 109
 }
 
 struct ControlGeneration: Equatable, Hashable, Sendable, CustomStringConvertible {

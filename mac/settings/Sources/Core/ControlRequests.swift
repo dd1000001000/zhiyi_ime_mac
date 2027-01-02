@@ -8,9 +8,10 @@
 //                       {"operation":"export"|"import","path":P,"components":C}
 //   kWordListRequest    {"operation":"list"} {"operation":"preview"|"import","path":P}
 //                       {"operation":"set_enabled","id":I,"enabled":B} {"operation":"remove"|"guessed","id":I}
-//                       (the My words operations of kWordListRequest: MyWords.swift)
+//                       (the My words operations of kWordListRequest: MyWords.swift; the alternatives
+//                       and places of words: Followers.swift; files that mix them: ListTools.swift)
 //   kMcpRequest         {"operation":"history","skip":S,"limit":L}   the changes AI made, for the
-//                       Playground page (server/src/mcp_service.cc). The other operations of it are
+//                       Advanced page (server/src/mcp_service.cc). The other operations of it are
 //                       zhiyi-mcp's: this program never sends them.
 //   kMemoryRequest      the notes of 高级模型: MemoryClient.swift
 //   kUniRequest         its server and the speed test: UniService.swift
@@ -85,6 +86,13 @@ struct WordListInfo: Equatable, Sendable, Identifiable {
     var pinyin = 0
     var wubi = 0
     var guessed = 0
+    // Alternatives (跟词, Windows 1.9.6): the words that have a group, their alternatives, and the groups
+    // with a place.
+    var groups = 0
+    var followers = 0
+    var positions = 0
+    /// Its file of alternatives could not be read.
+    var followersUnavailable = false
     // Of the file of a preview or an import only (Windows 1.9.3).
     var skips: [WordListSkip] = []
     /// Tables a Rime dictionary names that were not found; at most 10 and then "…".
@@ -113,19 +121,16 @@ struct WordListRefusal: Error, Equatable, Sendable {
 enum BackupOps {
     /// kPortableUserBackupComponents (user_backup.h): settings, user lexicon, candidate order,
     /// learning, disabled system words, word lists, phrases, and the folders of the imported
-    /// tables, the schemes, the skins and the model plugins; not the settings of this computer.
+    /// tables, the schemes and the skins; not the settings of this computer. The model plugins are
+    /// only taken from an older backup: no export has them since Windows 1.9.5.
     static let portableComponents = 0b1111_1101_1111
     /// UserBackupComponent::kPlugins.
     static let pluginsComponent = 1 << 11
-    /// An export without the model plugins ("without plugins", and the backup taken before an
-    /// import: the import keeps this computer's plugins).
-    static let withoutPlugins = portableComponents & ~pluginsComponent
-    /// Over this the export asks whether to take the plugins (dictionary.js ASK_PLUGINS_BYTES).
-    static let askPluginsBytes = 50 * 1024 * 1024
+    /// Over this an import gets `largeTimeout`: an older backup may have gigabytes of plugins.
+    static let largeBytes = 50 * 1024 * 1024
     /// settings/editor_backup.cc kBackupTimeoutMs: a large user lexicon takes a while to merge.
     static let timeout: TimeInterval = 60
-    /// macOS: the answer time of an export that takes more than askPluginsBytes of plugins, and of
-    /// an import of a backup over that size (gigabytes of plugins take longer than a minute).
+    /// macOS: the answer time of an import of a backup over `largeBytes`.
     static let largeTimeout: TimeInterval = 30 * 60
     /// The extension of a backup file.
     static let fileExtension = "zhiyi-backup"
@@ -151,6 +156,7 @@ enum WordListOps {
     static let errorDuplicate = 0x2000_0007
     static let errorStorage = 0x2000_0008
     static let errorExtension = 0x2000_0009
+    static let errorFollowerLimit = 0x2000_000D
 
     /// The extensions the input method reads (word_list_extension_supported); the open dialog's
     /// filter too.
@@ -210,16 +216,23 @@ extension ControlRequester {
     }
 
     /// Reads and resolves the file at `path`; keeps nothing.
-    func previewWordList(path: String) async throws -> WordListInfo {
+    /// `id`: the list it would take the place of.
+    func previewWordList(path: String, replacing id: String = "") async throws -> WordListPreview {
         try Self.checkPath(path)
-        let result = try await wordListRequest(["operation": .string("preview"), "path": .string(path)])
-        return try Self.info(result.value(at: ["list"]) ?? .object([:]))
+        var request: [String: JSONValue] = ["operation": .string("preview"), "path": .string(path)]
+        if !id.isEmpty { request["id"] = .string(id) }
+        return try Self.preview(of: try await wordListRequest(request))
     }
 
-    /// Imports the file at `path` as a new, enabled list; returns every kept list.
-    func importWordList(path: String) async throws -> [WordListInfo] {
+    /// Imports the file at `path` as a new, enabled list, or in the place of the list `id`, if the lists
+    /// and the file are still as `preview` has them; returns every kept list.
+    func importWordList(path: String, replacing id: String = "", as preview: WordListPreview? = nil) async throws -> [WordListInfo] {
         try Self.checkPath(path)
-        return try Self.lists(of: try await wordListRequest(["operation": .string("import"), "path": .string(path)]))
+        var request: [String: JSONValue] = ["operation": .string("import"), "path": .string(path)]
+        if !id.isEmpty { request["id"] = .string(id) }
+        if let revision = preview?.revision, !revision.isEmpty { request["revision"] = .string(revision) }
+        if let fingerprint = preview?.fingerprint, !fingerprint.isEmpty { request["fingerprint"] = .string(fingerprint) }
+        return try Self.lists(of: try await wordListRequest(request))
     }
 
     func setWordList(id: String, enabled: Bool) async throws -> [WordListInfo] {
@@ -249,13 +262,35 @@ extension ControlRequester {
 
     func wordListRequest(_ request: [String: JSONValue]) async throws -> JSONValue {
         let operation = request["operation"]?.stringValue ?? ""
+        var request = request
+        if Self.isOfASource(operation, request) { request["operation"] = .string("source_" + operation) }
         let result = try await requestJSON(.wordList, .object(request), timeout: nil)
         try Self.checkHead(result, operation: operation)
         if result.value(at: ["succeeded"]) == .bool(true) { return result }
+        throw try Self.refusal(of: result)
+    }
+
+    /// Whether the operation goes under its other name (encode_word_list_request): an input method that
+    /// does not know the fields must refuse it, not do the half it knows.
+    private static func isOfASource(_ operation: String, _ request: [String: JSONValue]) -> Bool {
+        let needsID: Set = ["set_enabled", "remove", "guessed", "query_followers", "set_followers"]
+        let id = request["id"]?.stringValue ?? ""
+        return ["followers_path", "anchor", "fingerprint", "revision", "position_only"].contains { request[$0] != nil }
+            || id == FollowerOps.allMyWords || (!id.isEmpty && !needsID.contains(operation))
+    }
+
+    /// The refusal an answer that did not succeed is.
+    static func refusal(of result: JSONValue) throws -> WordListRefusal {
         let list = try result.value(at: ["list"]).map(Self.info) ?? WordListInfo()
-        throw WordListRefusal(code: result.value(at: ["error_code"])?.intValue ?? 0,
-                              existingName: result.value(at: ["existing_name"])?.stringValue ?? "", language: list.language,
-                              problem: result.value(at: ["problem"])?.stringValue ?? "", list: list)
+        return WordListRefusal(code: result.value(at: ["error_code"])?.intValue ?? 0,
+                               existingName: result.value(at: ["existing_name"])?.stringValue ?? "", language: list.language,
+                               problem: result.value(at: ["problem"])?.stringValue ?? "", list: list)
+    }
+
+    static func preview(of result: JSONValue) throws -> WordListPreview {
+        WordListPreview(list: try info(result.value(at: ["list"]) ?? .object([:])), lists: try lists(of: result),
+                        revision: result.value(at: ["revision"])?.stringValue ?? "",
+                        fingerprint: result.value(at: ["fingerprint"])?.stringValue ?? "")
     }
 
     // MARK: The changes AI made (kMcpRequest)
@@ -360,7 +395,7 @@ extension ControlRequester {
                              entryCount: try number("entry_count"), totalSize: try number("total_size"))
     }
 
-    private static func lists(of result: JSONValue) throws -> [WordListInfo] {
+    static func lists(of result: JSONValue) throws -> [WordListInfo] {
         guard let lists = result.value(at: ["lists"]) else { return [] }
         guard let items = lists.arrayValue else { throw SettingsError.malformedReply("\"lists\" is not an array") }
         return try items.map(info)
@@ -369,6 +404,7 @@ extension ControlRequester {
     /// parse_info: a member that is missing takes its default; one of another type is an error
     /// (nlohmann's value() throws on it, so the C++ decoder refuses the answer too).
     static func info(_ object: JSONValue) throws -> WordListInfo {
+        if let parts = object.arrayValue { return try info(compact: parts) }
         guard object.isObject else { throw SettingsError.malformedReply("a list is not an object") }
         func text(_ key: String) throws -> String { object.value(at: [key]) == nil ? "" : try string(object, key) }
         var info = WordListInfo()
@@ -389,6 +425,13 @@ extension ControlRequester {
         info.pinyin = try count(object, "pinyin")
         info.wubi = try count(object, "wubi")
         info.guessed = try count(object, "guessed")
+        info.groups = try count(object, "groups")
+        info.followers = try count(object, "followers")
+        info.positions = try count(object, "positions")
+        if let unavailable = object.value(at: ["followers_unavailable"]) {
+            guard let flag = unavailable.boolValue else { throw SettingsError.malformedReply("\"followers_unavailable\" is not a boolean") }
+            info.followersUnavailable = flag
+        }
         if let skips = object.value(at: ["skips"]) {
             guard let items = skips.arrayValue else { throw SettingsError.malformedReply("\"skips\" is not an array") }
             info.skips = try items.map { try skip($0, hasReason: true) }
@@ -396,6 +439,26 @@ extension ControlRequester {
         if let tables = object.value(at: ["missing_tables"]) { info.missingTables = try strings(tables, "missing_tables") }
         if let unused = object.value(at: ["unused_pinyin"]) { info.unusedPinyin = try skip(unused, hasReason: false) }
         return info
+    }
+
+    /// The short form of a list, in an answer that would be too long otherwise (compact_info).
+    private static func info(compact parts: [JSONValue]) throws -> WordListInfo {
+        guard parts.count == 16 || parts.count == 17 else { throw SettingsError.malformedReply("a short list has \(parts.count) members") }
+        func text(_ at: Int) throws -> String {
+            guard let text = parts[at].stringValue else { throw SettingsError.malformedReply("a short list's \(at) is not text") }
+            return text
+        }
+        func count(_ at: Int) throws -> Int {
+            guard let number = parts[at].intValue, number >= 0 else { throw SettingsError.malformedReply("a short list's \(at) is not a count") }
+            return number
+        }
+        guard let enabled = parts[5].boolValue, let unavailable = parts.count == 17 ? parts[16].boolValue : false else {
+            throw SettingsError.malformedReply("a short list's flag is not a boolean")
+        }
+        return WordListInfo(id: try text(0), name: try text(1), format: try text(2), language: try text(3), importedAt: try text(4),
+                            enabled: enabled, read: try count(6), added: try count(7), existing: try count(8), invalid: try count(9),
+                            pinyin: try count(10), wubi: try count(11), guessed: try count(12), groups: try count(13),
+                            followers: try count(14), positions: try count(15), followersUnavailable: unavailable)
     }
 }
 

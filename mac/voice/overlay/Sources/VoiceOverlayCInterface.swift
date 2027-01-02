@@ -162,6 +162,11 @@ public func zyVoiceOverlayShowPartial(_ overlay: OpaquePointer?, _ utf8: UnsafeP
     handle(overlay)?.change { $0.showPartial(copied) }
 }
 
+@_cdecl("zy_voice_overlay_show_time_left")
+public func zyVoiceOverlayShowTimeLeft(_ overlay: OpaquePointer?, _ seconds: Int32) {
+    handle(overlay)?.change { $0.showTimeLeft(seconds >= 0 ? Int(seconds) : nil) }
+}
+
 @_cdecl("zy_voice_overlay_show_recognizing")
 public func zyVoiceOverlayShowRecognizing(_ overlay: OpaquePointer?) {
     handle(overlay)?.change { $0.showRecognizing() }
@@ -184,6 +189,20 @@ public func zyVoiceOverlayShowRecognizingPlugin(_ overlay: OpaquePointer?, _ nam
 public func zyVoiceOverlayShowMessage(_ overlay: OpaquePointer?, _ message: Int32) {
     guard let shown = VoiceOverlayMessage(rawValue: message) else { return }
     handle(overlay)?.change { $0.showMessage(shown) }
+}
+
+@_cdecl("zy_voice_overlay_show_trouble")
+public func zyVoiceOverlayShowTrouble(_ overlay: OpaquePointer?, _ message: Int32, _ utf8: UnsafePointer<CChar>?,
+                                      _ length: Int) {
+    guard let shown = VoiceOverlayMessage(rawValue: message) else { return }
+    var text = ""
+    if let utf8, length > 0 {
+        text = utf8.withMemoryRebound(to: UInt8.self, capacity: length) {
+            String(decoding: UnsafeBufferPointer(start: $0, count: length), as: UTF8.self)
+        }
+    }
+    let trouble = text
+    handle(overlay)?.change { $0.showMessage(shown, trouble: trouble) }
 }
 
 @_cdecl("zy_voice_overlay_hide")

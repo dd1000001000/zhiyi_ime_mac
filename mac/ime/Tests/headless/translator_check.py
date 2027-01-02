@@ -193,8 +193,11 @@ def filled_in_place(row, highlighted, page, real):
     check(before["page"] == row["page"] and row["page"].startswith("%d/" % page),
           line + ": page %d stays (%s, %s)" % (page, before["page"], row["page"]))
     check(not any(before["glosses"]), line + ": no translation yet when the page was shown")
+    typed = row["marked"].replace("'", "")
     for text, gloss, drawn in zip(row["candidates"], row["glosses"], row["drawn_glosses"]):
-        if has_letter(text):
+        if text == typed:  # the letters as typed, a candidate since 1.9.6 (issue #145)
+            check(not gloss and not drawn, line + ": no translation of the typed letters: %r" % gloss)
+        elif has_letter(text):
             check(gloss and drawn, line + ": a translation of %s, drawn" % text)
             if not real:
                 check(gloss == "n." + LABEL + "tr:" + text, line + ": the stand-in's translation of %s: %r" % (text, gloss))

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
 // The parts of the Models page that are not one control: what custom models receive, each row with
-// its context number, explanation and what cannot work now ("Fix", "Go"), the "Now using" line of the
+// its context menu, explanation and what cannot work now ("Fix", "Go"), the "Now using" line of the
 // Learning and Voice input pages, the installed plugins with their buttons and status, and the page's
 // questions. What they show and do is Core/ModelsLogic.swift (ModelsController). Every
 // question is an `.alert(` whose `isPresented:` follows the controller and whose buttons each move
@@ -160,10 +160,7 @@ struct RoleDetails: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            if let key = role.contextKey {
-                ContextField(key: key, title: text.tr(role.titleKey))
-                    .disabled(models.row(role).none)
-            }
+            ContextMenu(role: role)
             ForEach(Array(models.rowNotes(role).enumerated()), id: \.offset) { _, note in
                 HintText(note.resolve(text.strings))
             }
@@ -175,41 +172,25 @@ struct RoleDetails: View {
         .padding(.leading, 16)
     }
 }
-/// context.<role>: typed digits are taken when the box is left or Return is pressed.
-struct ContextField: View {
-    let key: ConfigKey
-    let title: String
+
+/// How much text before the caret the plugin of `role` gets: a menu, only while one is asked for it.
+struct ContextMenu: View {
+    let role: ModelRole
     @EnvironmentObject var model: ConfigModel
     @EnvironmentObject var text: Localizer
-    @State private var typed = ""
-    @FocusState private var focused: Bool
+    @EnvironmentObject var models: ModelsController
 
     var body: some View {
-        HStack(spacing: 6) {
-            Text(text.tr("models.context")).font(.callout)
-            TextField("", text: $typed)
-                .textFieldStyle(.roundedBorder)
-                .labelsHidden()
-                .multilineTextAlignment(.trailing)
-                .frame(width: 64)
-                .focused($focused)
-                .onSubmit(commit)
-                .accessibilityLabel(title + " " + text.tr("models.context"))
-            Text(text.tr("models.context_unit")).font(.callout)
-            Spacer()
+        if let key = role.contextKey, models.choosesContext(role) {
+            Picker(text.tr("models.context"), selection: model.contextBinding(key)) {
+                ForEach(ModelRules.contextSteps, id: \.self) {
+                    Text(ModelRules.contextTitle($0).resolve(text.strings)).tag($0)
+                }
+            }
+            .labelsHidden()
+            .fixedSize()
+            .accessibilityLabel(text.tr(role.titleKey) + " " + text.tr("models.context"))
         }
-        .onAppear { typed = String(value) }
-        .onChange(of: value) { _, now in typed = String(now) }
-        .onChange(of: focused) { _, now in if !now { commit() } }
-        .onDisappear(perform: commit)
-    }
-
-    private var value: Int { model.int(key.description) }
-
-    private func commit() {
-        let number = ModelRules.contextValue(typed, previous: value)
-        if number != value { _ = model.request(key.description, .int(number)) }
-        typed = String(number)
     }
 }
 

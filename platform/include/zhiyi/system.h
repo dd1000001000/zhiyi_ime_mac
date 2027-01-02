@@ -32,6 +32,8 @@ std::string os_version(); // "15.2.0"
 std::uint64_t physical_memory_bytes();
 // The first of the user's preferred languages is Chinese.
 bool user_interface_is_chinese();
+// The first of the user's languages ("zh-Hans-CN", "en-US"); "en-US" when unknown.
+std::string user_interface_language();
 
 } // namespace platform
 } // namespace zhiyi

@@ -11,6 +11,7 @@
 //   <data>/local/voice/voice.json             {"version", "dir": "v<N>"}   (SenseVoice)
 //   <data>/local/voice/v<N>/...
 //   <data>/local/voice-qwen3-asr/...          the same for Qwen3-ASR
+//   <data>/local/voice-own/...                the same for the speaker model of "only my own voice"
 //
 // (settings/glossary_packs.cc, and the install() of editor_translator.cc and editor_voice_panel.cc.)
 // Every file the input method may be reading is replaced by a rename, never written in place. The
@@ -276,6 +277,7 @@ struct ModelStore: Sendable {
     enum Subject: Hashable, Sendable {
         case translator
         case voice(VoiceModelKind)
+        case ownVoice
     }
 
     /// The one way the translation model is asked that this program knows
@@ -290,6 +292,8 @@ struct ModelStore: Sendable {
         case .translator: return dataFolder.appendingPathComponent("translator", isDirectory: true)
         case let .voice(kind):
             return dataFolder.appendingPathComponent("local/" + kind.folderName, isDirectory: true)
+        case .ownVoice:
+            return dataFolder.appendingPathComponent("local/" + SpeakerModel.folderName, isDirectory: true)
         }
     }
 
@@ -316,7 +320,7 @@ struct ModelStore: Sendable {
         let folder = root.appendingPathComponent(dir, isDirectory: true)
         var number: UInt32?
         if case let .int(value)? = record["version"] { number = UInt32(exactly: value) }
-        if case .voice = subject, record["version"] != nil, number == nil { return nil }
+        if subject != .translator, record["version"] != nil, number == nil { return nil }
         let version = number ?? 0
         let required: [String]
         switch subject {
@@ -326,6 +330,8 @@ struct ModelStore: Sendable {
             required = [model]
         case let .voice(kind):
             required = kind.requiredFiles
+        case .ownVoice:
+            required = SpeakerModel.requiredFiles
         }
         guard required.allSatisfy({ PackFiles.size(of: folder.appendingPathComponent($0)) != nil }) else { return nil }
         let name = subject == .translator ? (record["name"]?.stringValue ?? "") : ""
@@ -342,7 +348,7 @@ struct ModelStore: Sendable {
 
     private func makeRoot() throws {
         guard PackFiles.isDirectory(dataFolder) else { throw PackError.disk(ENOENT) }
-        if case .voice = subject {
+        if subject != .translator {
             try PackFiles.makeDirectory(dataFolder.appendingPathComponent("local", isDirectory: true))
         }
         try PackFiles.makeDirectory(root)

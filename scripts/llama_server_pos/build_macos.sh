@@ -28,6 +28,11 @@ for file in server-pos.cpp server-score.cpp server-parent.h; do
         exit 1
     fi
 done
+# A source patched before 1.9.5 has the files above, but its server does not load the 1.7B model.
+if ! grep -q 'output_b .*// Zhiyi' "$ROOT/src/models/qwen3.cpp" 2>/dev/null; then
+    echo "build_macos.sh: $ROOT/src/models/qwen3.cpp does not read output.bias; run apply_patch.py on a clean b11480 first" >&2
+    exit 1
+fi
 
 CMAKE="${CMAKE:-$(command -v cmake || true)}"
 if [ -z "$CMAKE" ]; then

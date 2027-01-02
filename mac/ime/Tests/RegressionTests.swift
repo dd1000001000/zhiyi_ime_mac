@@ -484,12 +484,11 @@ func registerFixTests() {
 
     // MARK: The menu while composing
 
-    T.test("fix menu: an input mode, pinyin style or English word choice commits the composition first") {
-        let cases: [(MenuCommand, String)] = [
-            // (Windows 1.8.3 retired the initials-only style, #79. Since 1.9.0 English's words and
-            // letters are a choice of one: letters is the item that changes words.)
-            (.wubi, "wubi"), (.shuangpin, "shuangpin"), (.englishLetters, "englishletters"),
-        ]
+    T.test("fix menu: an English word choice commits the composition first") {
+        // Another method has its own text in its answer (MethodCommitTests).
+        // (Since 1.9.0 English's words and letters are a choice of one: letters is the item that
+        // changes words.)
+        let cases: [(MenuCommand, String)] = [(.englishLetters, "englishletters")]
         for (command, name) in cases {
             let r = Rig()
             r.initialStatus.englishWords = true

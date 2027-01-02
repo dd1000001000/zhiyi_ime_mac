@@ -11,6 +11,24 @@
 import CoreGraphics
 import Foundation
 
+/// Issue #64: a stretch of typed keys the highlighted candidate reads as other letters (shared
+/// KeyRange): offsets into the preedit, `end` after the last one.
+struct KeyRange: Equatable, Sendable {
+    var begin: Int
+    var end: Int
+
+    init(_ begin: Int, _ end: Int) {
+        self.begin = begin
+        self.end = end
+    }
+
+    /// Those inside `begin`..<`end` (key_ranges_within). It is only a look: a range that is not goes,
+    /// the others stay.
+    static func within(_ ranges: [KeyRange], _ begin: Int, _ end: Int) -> [KeyRange] {
+        ranges.filter { begin <= $0.begin && $0.begin < $0.end && $0.end <= end }
+    }
+}
+
 struct PreeditInput: Equatable {
     var text: String
     var cursor: Int
@@ -20,22 +38,20 @@ struct PreeditInput: Equatable {
     var hasSyllableBoundaries: Bool
     /// The aux-code lead key and letters at the end of the text, in bytes; 0 for none.
     var auxSuffixBytes: Int
-    /// Issue #64: the typed keys the highlighted candidate reads as other letters (a typo it
-    /// corrected), bytes [correctedStart, correctedEnd); both 0 for none. They are drawn faded and
-    /// struck through.
-    var correctedStart: Int
-    var correctedEnd: Int
+    /// Issue #64: the typed keys the highlighted candidate reads as other letters (the typos it
+    /// corrected), in bytes and in order. They are drawn faded and struck through.
+    var correctedKeys: [KeyRange]
 
     /// Offsets are moved back onto a character boundary, and a focused range that does not fit
     /// the text (or is empty at 0) becomes "no focus" (an empty range at the end). A corrected range
     /// is checked as given, before any of that, as the Windows window checks it
     /// (candidate_window.cc, update_content): one that is empty, starts before the converted part
-    /// ends, or ends past the text or inside the aux suffix is none (0, 0), not cut down to fit.
-    /// One that passes is then moved back onto character boundaries, and is none if that empties
-    /// it.
+    /// ends, or ends past the text or inside the aux suffix is dropped, not cut down to fit.
+    /// One that passes is then moved back onto character boundaries, and is dropped if that empties
+    /// it. The others stay.
     init(text: String, cursor: Int, convertedPrefix: Int = 0, focusedStart: Int? = nil,
          focusedEnd: Int? = nil, hasSyllableBoundaries: Bool = false, auxSuffixBytes: Int = 0,
-         correctedStart: Int = 0, correctedEnd: Int = 0) {
+         correctedKeys: [KeyRange] = []) {
         let bytes = Array(text.utf8)
         func clamp(_ offset: Int) -> Int {
             var value = min(max(0, offset), bytes.count)
@@ -63,15 +79,10 @@ struct PreeditInput: Equatable {
         } else {
             self.auxSuffixBytes = 0
         }
-        if self.convertedPrefix <= correctedStart && correctedStart < correctedEnd
-            && correctedEnd <= bytes.count - self.auxSuffixBytes,
-           clamp(correctedStart) < clamp(correctedEnd) {
-            self.correctedStart = clamp(correctedStart)
-            self.correctedEnd = clamp(correctedEnd)
-        } else {
-            self.correctedStart = 0
-            self.correctedEnd = 0
-        }
+        self.correctedKeys = KeyRange.within(correctedKeys, self.convertedPrefix,
+                                             bytes.count - self.auxSuffixBytes)
+            .map { KeyRange(clamp($0.begin), clamp($0.end)) }
+            .filter { $0.begin < $0.end }
     }
 
     /// The text with the cursor at its end and nothing converted or focused.
@@ -313,10 +324,10 @@ func calculatePreeditGeometry(_ preedit: PreeditInput, config cfg: LayoutConfig,
     }
     appendRuns(&geometry.runs, text: afterFocus, kind: .active, hasSyllableBoundaries: boundaries,
                focused: false, top: textTop, height: textHeight, x: &x, measure: measure)
-    // PreeditInput has checked both ranges against the text: the corrected keys first, then the
+    // PreeditInput has checked all of these against the text: the corrected keys first, then the
     // aux suffix after them.
-    if preedit.correctedStart < preedit.correctedEnd {
-        geometry.runs = markRuns(geometry.runs, begin: preedit.correctedStart, end: preedit.correctedEnd,
+    for keys in preedit.correctedKeys {
+        geometry.runs = markRuns(geometry.runs, begin: keys.begin, end: keys.end,
                                  kind: .corrected, measure: measure)
     }
     if preedit.auxSuffixBytes > 0 {

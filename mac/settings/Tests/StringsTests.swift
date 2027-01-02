@@ -265,8 +265,8 @@ func registerStringsTests() {
 
     /// The text of every string literal in the sources that is a key of the strings files.
     func keysUsedBySources() -> Set<String> {
-        // And two numbers of the file that are read and have no control.
-        let configKeys = Set(ConfigSchema.specs.map { $0.key.description } + [AdvancedKeys.correctSlow, AdvancedKeys.choiceSlow].map(\.description))
+        // And three numbers of the file that are read and have no control.
+        let configKeys = Set(ConfigSchema.specs.map { $0.key.description } + [AdvancedKeys.correctSlow, AdvancedKeys.choiceSlow, AdvancedKeys.contextTokens].map(\.description))
         let pattern = #""((?:"# + keyGroups.sorted().joined(separator: "|") + #")\.[a-z0-9_.]+)""#
         var used = Set<String>()
         for folder in ["Core", "App"] {
@@ -311,9 +311,9 @@ func registerStringsTests() {
             "input.variant_": FirstRunLanguages.variants,
             "jyutping.pair_": JyutpingMethodSettings.allLazyPairs.flatMap { [$0, $0 + "_hint"] },
             "lang.": Array(Set(["zh", "en"].flatMap { [$0] + GlossaryCatalog.targets(of: $0) })),
-            "models.": ModelRole.allCases.map(\.rawValue)
-                + ModelRole.allCases.map { String($0.hintKey.dropFirst("models.".count)) },
-            "models.fallback_": ModelRole.allCases.map(\.rawValue) + ["head", "sep", "end"],
+            "models.": ModelRole.modelsPage.map(\.rawValue)
+                + ModelRole.modelsPage.map { String($0.hintKey.dropFirst("models.".count)) },
+            "models.fallback_": ModelRole.modelsPage.map(\.rawValue) + ["head", "sep", "end"],
             "models.feature_off_": ["translate", "voice"],
             "models.none_usable_": ["translate", "voice"],
             "offline.kind_": [PackImportPlace.glossary, .translator, .voice, .uni].map(\.rawValue),
@@ -321,6 +321,7 @@ func registerStringsTests() {
             "playground.uni.": AdvancedFunction.allCases.flatMap { [$0.titleKey, $0.descriptionKey] }
                 .map { String($0.dropFirst("playground.uni.".count)) } + ["title", "mixed", "memory"],
             "playground.mcp.tab_": PlaygroundController.Tab.allCases.map(\.rawValue),
+            "plugins.error_": ModelRules.troubleReasons,
             "plugins.state_": ["idle", "starting", "running", "stopping", "restarting", "disabled", "none"],
             "profile.lang_": ["hans", "hant", "en"],
             "profile.scene_": ProfileScene.allCases.map(\.rawValue),
@@ -329,6 +330,7 @@ func registerStringsTests() {
             "tables.bad_": ["columns", "code_chars", "code_length", "code_keys", "text", "unreadable", "case", "selkey", "shift"],
             "tables.warn_": ["use_preset_vocabulary", "lowered_codes", "uncoded_rows", "outside_rows", "command_rows",
                              "punctuation_rows", "lookup_rows", "extra_columns", "algebra"],
+            "mixedimport.": MixedChoice.allCases.map(\.rawValue),
             "wordlists.skip_": ["format", "unreadable", "language", "no_pinyin", "code", "text", "repeated"],
             "zhuyin.layout_": ZhuyinMethodSettings.layouts,
         ]
@@ -415,9 +417,11 @@ func registerStringsTests() {
     TestKit.test("strings: the texts say what the Mac does (at once, no background service, this window's names)") {
         let directory = URL(fileURLWithPath: TestKit.stagedStringsDirectory)
         // What the Windows texts say of Apply, the service, graphics cards, dragging and the Enter key.
-        let foreign = #"按应用|按套用|Apply or OK|后台服务|输入法后台|背景服務|IME service|background service|显卡|顯示卡|graphics card|This card|拖动|拖動|Drag to|\bEnter\b"#
+        let foreign = #"按应用|按套用|Apply or OK|后台服务|输入法后台|背景服務|IME service|background service|显卡|顯示卡|graphics card|This card|拖动|拖動|Drag to|\bEnter\b(?! (?:a|one) )"#
         let regex = try! NSRegularExpression(pattern: foreign)
         func hit(_ text: String) -> Bool { regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil }
+        // "Enter a base word" (Windows 1.9.6) is the verb, not the key.
+        TestKit.expect(hit("Press Enter to add") && hit("Enter adds") && hit("Enter: add") && !hit("Enter a base word first."))
         let used = keysUsedBySources()
         for language in ["zh-CN", "en-US", "zh-TW"] {
             let strings = UIStrings.load(language: language, from: directory)

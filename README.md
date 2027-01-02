@@ -18,7 +18,7 @@
 > 根据光标前的文字推荐候选的 macOS 中英文输入法，开源，在本机运行
 
 知意（Zhiyi）是一个中英文输入法。本仓库是它的 **macOS 版**，需要 **macOS 14 或更新的系统和 Apple 芯片**，不支持 Intel Mac。
-当前版本 **1.9.3**（[版本说明](docs/release-notes/1.9.3.zh-CN.md)），功能对应 Windows 版 1.9.3。
+当前版本 **1.9.6**（[版本说明](docs/release-notes/1.9.6.zh-CN.md)），功能对应 Windows 版 1.9.6。
 
 ## 安装
 
@@ -39,39 +39,42 @@
   [自己的方案](docs/schemes.md)）、五笔 86。有模糊音，拼音整句里可以直接夹英文单词。
 - **繁体中文**：原生繁体词库，字形可选台湾、香港或通用。有拼音、双拼、[注音](docs/zhuyin.md)、[粤拼](docs/jyutping.md)、五笔 86、
   倉頡五代、倉頡三代、速成和行列 30。
-- **英文**：单词补全和拼写纠错，也可以设成只打字母。
-- **[形码码表](docs/shape-tables.md)**：导入自己的码表（Rime、`.cin`、fcitx、ibus-table、小小、极点、纯文本），每张表各有设置，可以自动或手动造词。
-- **切换**：轻按 Shift 在勾选的语言之间轮换，Control + ; 在这种语言勾选的输入方式之间轮换，两个键都可以改。每种输入方式各有一份设置。
+- **英文**：单词补全和拼写纠错，也可以设成只打字母。打中文时按住 Shift 打一个字母，就能直接打一个英文单词。双拼里 Shift+U、Shift+V 打开 U 模式和 V 模式，要打 `U`、`V` 或 `Video` 这样的词，按回车原样上屏；
+  五笔 86 里它们打英文，要用这两个模式，先按临时拼音引导键（默认 `` ` ``）再打 `u` 或 `v`。
+- **[形码码表](docs/shape-tables.md)**：导入自己的码表（Rime、`.cin`、fcitx、ibus-table、小小、极点、纯文本），每张表各有设置，可以自动或手动造词。简体五笔 86 可以打开[整句输入](docs/shape-tables.md#整句输入)，连打几组编码再一起上屏。
+- **切换**：轻按 Shift 在勾选的语言之间轮换，Control + ; 在这种语言勾选的输入方式之间轮换，两个键都可以改。每种输入方式各有一份设置。语言和输入方式可以所有软件共用，也可以[按软件记忆](docs/settings-guide.md#切换)。
 
 **候选**
 
 - **按上文推荐**：本机的小模型读取光标前的文字，把最合适的词排在第一位（也可以放第二位），打长拼音时写出整句。
 - **[联想](docs/next-words.md)**：打完一个词后，列出接下来可能打的词。
-- **[排序和纠错](docs/candidate-ordering.md)**：常用的词自动往前排；全拼打错一个键时另给改对的结果（`yinweo` → 因为）；`upan` → U盘、
+- **[排序和纠错](docs/candidate-ordering.md)**：常用的词自动往前排，你自己的长词打到一半就出来；拼音、双拼、注音和粤拼打错一个键也能出对的词（`yinweo` → 因为）；`upan` → U盘、
   `bzhan` → B站 这类带字母的词直接用拼音打。
 - **[辅助码](docs/aux-code.md)**（默认关）：同音字多时，再打几个部件、五笔或笔画的字母选出那个字。句子中间的字也能用，打完还能回头只改一个字。
 - **锁定前面的字**：把“Tab 键”改成“锁定前面的字”后，按 Tab 先定下高亮的候选、不上屏，接着打后面的。
 
 **更多**
 
-- **[学习模式](docs/learning-mode.md)**：候选旁边显示外语意思，可以用本机的翻译模型翻译整句。
-- **[语音输入](docs/voice-input.md)**（默认关）：在本机识别，模型在设置里下载。
+- **[学习模式](docs/learning-mode.md)**：候选旁边显示外语意思，可以用本机的翻译模型翻译整句，也可以不用语言包、全部交给模型。
+- **[语音输入](docs/voice-input.md)**（默认关）：在本机识别，模型在设置里下载。录一段声音样本后，可以只输入你自己的声音。
+- 打“下周二”直接出日期，[日期和表达式模板](docs/custom-phrases.md#日期模板)一个编码给出几种写法，[跟词](docs/custom-phrases.md#跟词候选)让一个词后面带上能单独选的内容。
 - **[快捷短语](docs/custom-phrases.md)**、**[自定义词表](docs/user-dictionary.md)**、**[自定义标点](docs/punctuation.md)**，
   算式、日期、符号等用 **[U 模式和 V 模式](docs/uv-mode.md)**，按 `/` 打开符号和 emoji 菜单。
 - **[皮肤](docs/skins.md)**：换候选框的颜色、字体和图片，和 Windows 版用同一种皮肤包。
-- **[模型插件](docs/model-plugins.md)**（默认不用）：选词、组句、联想、翻译、语音可以换成你自己装的程序。插件会收到你打的字、光标前的文字或录音，
+- **[模型插件](docs/model-plugins.md)**（默认不用）：选词、组句、联想、翻译、语音和高级模型的各项功能都可以换成你自己的模型，
+  例如 DeepSeek、Ollama。插件是你自己装的程序，会收到你打的字、光标前的文字或录音，
   不在沙盒里运行，只装你信任的。
-- **[高级模型](docs/settings-guide.md#高级模型)**（默认关）：在“实验室”页下载后，在本机运行。拼音、英文、数字混着打再转成整句，改错别字，
+- **[高级模型](docs/settings-guide.md#高级模型)**（默认关）：在“实验室”页打开，有 0.5B 和 1.7B 两种大小，用到时才下载，在本机运行。拼音、英文、数字混着打再转成整句，改错别字，
   更准的选词和联想，还可以记下名字、工作这类内容让它参考。
-- **[让 AI 调设置](docs/settings-mcp.md)**（默认关）：支持 MCP 的 AI 软件可以查看和修改知意的设置，能用哪些方法由你选。
-- **备份**：设置、词库、学习记录、方案、码表、皮肤和插件导出成一个文件，在另一台电脑上导入。
+- **[让 AI 调设置](docs/settings-mcp.md)**（默认关）：在“高级”页打开后，支持 MCP 的 AI 软件可以查看和修改知意的设置，能用哪些方法由你选。
+- **备份**：设置、词库、学习记录、方案、码表、皮肤和声音样本导出成一个文件（没有加密），在另一台电脑上导入。
 - **个人主页**：打字热力图、打字数和连续天数，只按天记数字，可以关掉。
 - 设置程序有简体中文、繁體中文和英文界面。各页的用法见[设置说明](docs/settings-guide.md)。
 
 ## 隐私
 
 打字、推荐、翻译、语音识别和高级模型都在本机进行；输入法自己不上传你打的内容。设置程序会联网检查更新和下载模型，自动检查可以关掉。
-用户体验改进计划默认关闭，打开后记录也只存在本机。你自己装的模型插件和连上的 AI 软件可能联网。详见[隐私说明](docs/privacy.md)。
+用户体验改进计划默认关闭，打开后记录也只存在本机。你选用的模型插件和连上的 AI 软件可能联网。详见[隐私说明](docs/privacy.md)。
 
 ## 交流群
 
@@ -102,13 +105,15 @@ Windows 版在 [dd1000001000/zhiyi_ime](https://github.com/dd1000001000/zhiyi_im
 知意输入法基于 [CxxIME](https://github.com/deanxyuan/cxx-ime) 修改而来（Apache License 2.0），中文拼音词库和英文词表来自
 [rime-ice（雾凇拼音）](https://github.com/iDvel/rime-ice)（GPL-3.0）。模型推理用 [ONNX Runtime](https://github.com/microsoft/onnxruntime)（MIT），
 离线翻译和高级模型用 [llama.cpp](https://github.com/ggml-org/llama.cpp)（MIT）；高级模型由知意在
-[Qwen2.5-0.5B](https://huggingface.co/Qwen/Qwen2.5-0.5B)（Apache-2.0）上微调。上文推荐、离线翻译和语音识别用到的模型与训练数据，
+[Qwen2.5-0.5B](https://huggingface.co/Qwen/Qwen2.5-0.5B) 和 [Qwen3-1.7B-Base](https://huggingface.co/Qwen/Qwen3-1.7B-Base)（Apache-2.0）上微调。
+“只输入我自己说的话”用 [Nemotron 3 Diarization](https://huggingface.co/nvidia/Nemotron-3-Diarization)（OpenMDW-1.1）；粤拼的词语 n-gram 用 [FineWeb-2](https://huggingface.co/datasets/HuggingFaceFW/fineweb-2)（ODC-By 1.0）的粤语网页和 rime-cantonese 的词频做成，按 [CC BY 4.0](data/licenses/CC-BY-4.0.txt) 发布。上文推荐、离线翻译和语音识别用到的模型与训练数据，
 它们的来源和许可见上面列出的各份声明；知意自己训练的模型见 [Hugging Face](https://huggingface.co/zhiyi-ime) 和 [zhiyi_models](https://github.com/dd1000001000/zhiyi_models)，
 学习模式的语言包词表在 [zhiyi-glossary](https://github.com/dd1000001000/zhiyi-glossary)。
 繁体中文的数据来自 [OpenCC](https://github.com/BYVoid/OpenCC)、[rime-luna-pinyin](https://github.com/rime/rime-luna-pinyin)、
 [libchewing-data](https://github.com/chewing/libchewing-data)、[rime-cantonese](https://github.com/rime/rime-cantonese)（CC BY 4.0）、
 [words.hk](https://words.hk)、[rime-cangjie](https://github.com/rime/rime-cangjie)、[ibus-table-chinese](https://github.com/mike-fabian/ibus-table-chinese)
 和 [rime-array](https://github.com/rime/rime-array)，各自的许可见 [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt)。
+双拼三码辅助码和聚拢键的规则参考了 [万象拼音](https://github.com/amzxyz/rime-wanxiang)、水杉输入法和青简输入法（没有使用它们的代码）。
 混输分词用的词表来自 [jieba](https://github.com/fxsjy/jieba) 和 [jieba-tw](https://github.com/APCLab/jieba-tw)（MIT），粤语词来自 rime-cantonese。
 
 感谢为 macOS 版贡献代码的朋友：

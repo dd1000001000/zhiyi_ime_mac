@@ -78,7 +78,7 @@ Tests/alerts/   the real window, never shown, with its questions clicked
 | Skins | `SkinLogic`; the bundled tools are run by `HelperTool` |
 | Keys | `SwitchKeys`, `SwitchKeysLogic`, `KeyRecording` |
 | Files of the user | `UserFilesLogic` (backup, word lists), `StagingArea`, `MyWords*`, `RimeTables`, `ImportText`, `CustomPhrases`, `Phrase*`, `DataFolder` |
-| Downloads | `Pack*`, `LearningLogic`, `VoiceLogic`, `ModelTrials`, `TranslatorTrial`, `SpeechTrial`, `GlossaryReader` |
+| Downloads | `Pack*`, `LearningLogic`, `VoiceLogic`, `OwnVoice`, `ModelTrials`, `TranslatorTrial`, `SpeechTrial`, `GlossaryReader` |
 | Models and plugins | `ModelsLogic`, `ModelRules`, `PluginClient` |
 | Playground, Profile, Privacy | `PlaygroundLogic`, `AdvancedLogic`, `UniStore`, `UniService`, `MemoryClient`, `MemoryLogic`; `ProfileLogic`, `ProfileController`; `ExperienceRecords` |
 | Updates | `Update*` |
@@ -212,6 +212,8 @@ Each language has a table of 31 keys (every ASCII symbol but `/`). OK saves the 
 * **The data folder** is moved by the input method ([mac/bridge/README.md](../bridge/README.md), "Moving the user data folder"). It does not answer while it copies,
   so the card counts the files that arrive and asks again until an answer comes. The card is locked while a pack or model is being installed.
   Files in the folder that are not Zhiyi's stay where they are: after the move the card names the folders that still hold some (`other` of the answer).
+* `plugins.in_private_boxes` is the engine's setting. macOS shows no private windows to an input method, and in a password field no key reaches it, so the switch
+  changes nothing here now; its hint says so.
 * **The window's theme** (`ui.settings_theme`): light, dark or like the system.
 
 ### Skins
@@ -227,10 +229,15 @@ The Keys page has four switches, and the correction key while correction is on; 
 * **A patch that changes one switch carries all of them** (`SwitchKeys.completing`). The engine checks them as a set and goes back to all defaults when two clash, so
   an old value in the user's file could undo what the window shows.
 * A key serves one switch; a taken one is refused with the name of its owner, also when that is on the other page.
+* Mixed typing has a key of its own (Control+Option+M), beside its switch on the advanced model's page. It must be a combination. When it clashes the others stay valid:
+  mixed typing alone cannot be entered, and its row says why.
 * Only the changed switch's keys are rewritten, so an action written by hand (`inline_ascii`) stays.
+* Restore writes the engine's `reset_switch_keys`: the punctuation and width switches have no key then.
 * Recording uses an event monitor of this app alone and needs no permission. A shortcut the system takes never arrives, only the release of its modifier does.
   So before a modifier counts as a tap, the recorder asks how long ago the last key went down (`secondsSinceLastEventType`).
 * Keys are known by position, as in `mac/ime/Adapter/KeyMap.swift`. Command, Caps Lock and F12 are not taken.
+* The keys of the second and third candidate (`shortcuts.select_second_third`) may be a switch's or the voice key too, as on Windows: they pick only while there are
+  candidates, so nothing is refused or noted.
 * The notes about shortcuts of the system come from a fixed list; the user's own system settings are not read.
 
 ### Quick phrases
@@ -242,15 +249,26 @@ The editor changes `phrases/phrases.ini` of the data folder itself. The input me
 * **Nothing of the user's is lost**: comments, entries the engine skips and phrases beyond the limit stay. A file that cannot be decoded is shown but not changed. A GBK or
   Big5 file is rewritten as UTF-8 and its old bytes are kept as `phrases.ini.gbk-backup` or `.big5-backup`.
 * Import takes Sogou's `phrases.ini` and Rime's `custom_phrase.txt` and says what it left out.
+* "Insert date" writes a variable at the caret (and the `#` in front that switches them on); below, the editor shows what the phrase would type now. `PhraseDates`
+  is a port of the engine's expansion with ISO week numbers, compared by `PhraseOracleTests`.
+* **Templates** (`PhraseTemplates`) are a comment line `; zhiyi-template-v1={...}` below our heading, so other programs pass them by. A date template is an expression the
+  controls can write and read back as it is; anything else is shown as an expression. Nothing here evaluates one: the input method does (`kListToolsRequest`), and Add or
+  Save waits until every output works. A template the engine cannot compile is still listed, to be corrected. Rime's format has none: an export says how many it left out.
 
 ### Backup and word lists
 
-* **Export** saves the window's changes first, and stops when that fails. It holds everything except the settings of this computer. When the plugins are over 50 MB it asks
-  whether to take them. It says what was left out.
+* **Export** saves the window's changes first, and stops when that fails. It holds everything except the settings of this computer, the voice sample too. Plugins
+  stay out. It says what was left out.
 * **Import** shows the backup's version, time and size, then asks: Back Up First…, Import Without Backup, Cancel. Afterwards it says what could not be taken,
-  that imported plugins must be allowed again, and which of them have no macOS command. Missing language packs are named, not downloaded.
+  which chosen plugins are not on this Mac (the built-in models serve until they are imported again), and what an older backup's plugins need. Missing language packs
+  are named, not downloaded.
 * **Word lists** (`.scel .yaml .yml .txt .csv .tsv`) are previewed before the import, with the reasons for words that are left out. A Rime dictionary's `import_tables` are
   copied beside it (`RimeTables.swift`); macOS may ask for access to that folder.
+* **Mixed files** (`ListTools`, `Followers`): a `.txt`, `.tsv` or `.csv` may hold words, alternatives and places. The input method divides it and keeps it for 15 minutes under
+  a token; the lines that can be read both ways are asked about first, then the usual question comes. One file at a time. Replace puts a file in the place of a list and
+  keeps its switch, its order and the places of the words that stay.
+* A change of a list names the revision it was read at. When the lists changed since, it is refused and must be done again.
+* The alternatives of an imported list cannot be edited, only their place; those of My words can.
 * **Known limitation**: the rows stay enabled during a preview or an import. A Remove clicked then puts up a question that the import's own question replaces.
 
 #### The staging area
@@ -272,30 +290,38 @@ request it cannot read. Export writes all words; Import adds a file (64 MB at mo
 
 * The language menus grey a language without its pack, unless the chosen plugin translates into it. A value that is stored but not available stays shown, with a note.
 * The translation switch and the choice of the model (Models page) are independent.
+* `learning.translator_only`: every language can be chosen without a pack. Turning it off, or losing the model, takes away the languages whose pack is missing.
 * **The trial run**: turning the translator on, another device, or an update starts the input method's `llama-server`, translates a word and compares the graphics
   processor with the CPU. A model that does not work turns the translator off. Nothing is tried in a build directory.
 * Without `llama-server` in the input method the controls are greyed and the card says why.
 
 ### Voice input
 
-The input method records; this program only writes settings and fetches models.
+The input method records, also the voice sample; this program only writes settings, fetches models and asks for the sample.
 
 * The microphone permission belongs to the input method. This program neither asks for it nor queries it; its button opens the system's page.
 * Without `zhiyi-asr-worker` or ONNX Runtime in the input method the built-in models cannot be used, and the page says why. The voice key stays usable.
+* `voice.text_in_box` is never grey: with SenseVoice it does nothing. `voice.max_seconds` has no control.
+* **Only my own voice** (`voice.own_voice`, `OwnVoiceController`): the speaker model is a package like the voice models. The sample is recorded, checked, kept and deleted
+  by the input method (`kOwnVoiceRequest`, 106; [mac/voice/README.md](../voice/README.md)); the page shows its level and never opens the file. A recording that is not
+  asked about for 5 s is dropped, and leaving the page cancels it. The switch may be on before both are there; the page then says what is missing.
 * A downloaded SenseVoice that is the chosen model is tried with computed sound and the row says how long it takes. Qwen3-ASR is not tried.
 
 ### Models
 
-Which model serves word choice, sentences, next words, translation and voice, and how much text each gets. The rules (R1-R8, `ModelRules.swift`):
+Which model serves word choice, sentences, next words, translation and voice, and how much text before the caret a plugin gets (one of the engine's `kContextSteps`; the built-in models' is fixed). The rules (R1-R8, `ModelRules.swift`):
 
 * **A choice writes only its role's keys and turns nothing on or off. A download chooses nothing.**
 * A removed model that was chosen gives way to another downloaded one; without one the feature is turned off.
 * While translation or voice is off, its plugin waits in `plugins.translate_paused` / `plugins.voice_paused`.
 * A plugin is written into the settings only after the input method confirmed it, in its own window. No request from here can answer that question.
+  A plugin that is to get the text after the caret too (advanced choice, advanced predictions) is confirmed with `"after": true`.
+* The functions of the advanced model can use a plugin as well (`ModelRole.advanced`). Their rows are on its page; a plugin's status, uses and removal stay here.
 
 ### Playground
 
-What is still being tried: the advanced model, and letting an AI app see and change settings ([docs/settings-mcp.md](../../docs/settings-mcp.md)).
+What is still being tried: the advanced model. Letting an AI app see and change settings ([docs/settings-mcp.md](../../docs/settings-mcp.md)) is on the Advanced page; its keys
+kept their names.
 
 * `playground.mcp.enable` is off by default; each method has a switch. **These keys must never get into `data/settings_catalog.json`**, or an AI app could reach the
   switches that hold it back.
@@ -303,13 +329,20 @@ What is still being tried: the advanced model, and letting an AI app see and cha
 * The connection texts name `Contents/Helpers/zhiyi-mcp` of the input method around this program. Outside one there is no command.
 * The list of changes is asked for with `kMcpRequest`, operation `history`. This program sends no other operation.
 
-**The advanced model** (`AdvancedController`, `playground.uni.*`) is one base model and a small file (LoRA) for each function: mixed typing, correction, memory, advanced
-choice and advanced predictions. The rules are those of `settings/web_api_uni.cc`.
+**The advanced model** (`AdvancedController`, `playground.uni.*`) is a base model and a small file (LoRA) for each function: mixed typing, correction, memory, advanced
+choice and advanced predictions. There are two, 0.5B and 1.7B (`playground.uni.model`, `UniModelKind`), each with a manifest, versions and a folder of its own; the page
+shows and changes the files of the chosen one. The rules are those of `settings/web_api_uni.cc`.
 
-* Turning the model on downloads the base with mixed typing. A function without its file downloads that file when it is turned on. Cancelling turns off what asked for the
-  download; what came is kept, and the next download goes on from there.
+* The main switch downloads and tests nothing. A function without its file downloads it when it is turned on, the first one together with the base. Cancelling turns that
+  function off; what came is kept, and the next download goes on from there. The download button brings the base with mixed typing and the files of the functions that are
+  on, and turns nothing on.
+* A function that is on without its file in the chosen model stays on and its row says what to download. Removing the last model that has the file turns it off.
+* Each function but memory can use a plugin instead (`plugins.convert`, `correct`, `remember`, `advanced_rank`, `advanced_next`). Choosing one turns the function on, unless
+  another switch must be on first, and downloads nothing. Back on the downloaded model, the function stays on only with its file. While a chosen
+  plugin is not on this Mac the downloaded model serves.
 * The input method runs the program (`kUniRequest`, `UniService`): this program asks it to end the servers before files change, and to time the chosen device. A device
-  that does not work turns the model off. The processor is never chosen in its place.
+  that does not work turns off the functions that use the downloaded model, as a removal and a failed download do; those with a plugin go on. The processor is never chosen
+  in its place.
 * The notes are asked for with `kMemoryRequest` (`ipc/include/cxxime/memory_control.h`). Their changes act at once and are not part of the settings document.
 * `playground.uni.*` stays out of `data/settings_catalog.json`, as the switches above. Three settings of mixed typing are in it: `methods.mixed.en`, `space` and
   `expand_on_down`.
@@ -359,7 +392,8 @@ fails or is slow. The sizes and hashes are those of the signed manifest whicheve
 | `glossary/state.json` | built-in packs the user removed, so that they are not copied back |
 | `translator/translator.json`, `v<N>/` | the translation model |
 | `local/voice/`, `local/voice-qwen3-asr/` | SenseVoice, Qwen3-ASR |
-| `uni/uni.json`, `v<N>/` | the advanced model (`shared/include/cxxime/uni_files.h`) |
+| `local/voice-own/` | the speaker model of "only my own voice" |
+| `uni/uni.json`, `v<N>/`; `uni-1.7b/` | the advanced model, 0.5B and 1.7B (`shared/include/cxxime/uni_files.h`) |
 
 * The data folder is asked for again before anything is put in place; a move meanwhile stops it. `isBusy` keeps the folder from being moved.
 * An unreadable `state.json` is not written over. An unfinished download is kept and offered for removal.
@@ -450,7 +484,7 @@ result. The same loses an alert when a result replaces another alert that is on 
 
 ## Tests
 
-`build_settings.sh` runs them all. A hanging run is stopped after `ZHIYI_TEST_TIMEOUT` seconds (480, for the alert tests 600) and fails; under load, or with
+`build_settings.sh` runs them all. A hanging run is stopped after `ZHIYI_TEST_TIMEOUT` seconds (900, for the alert tests 1200) and fails; under load, or with
 `ZHIYI_PACK_DOWNLOADS`, set it higher.
 
 | Kind | Tests | Trap |

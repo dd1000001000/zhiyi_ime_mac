@@ -208,6 +208,7 @@ struct World {
     FakeModel mixed, correct;
     std::vector<std::string> steps;
     std::function<int(const std::string&, const std::atomic<bool>&)> measure;
+    std::atomic<int> measured_context{-1};  // what the last measure() got
     ZYBService* service = nil;
     FakePanel* panel = [[FakePanel alloc] init];
     bool real_mixed = false;
@@ -231,8 +232,9 @@ struct World {
           if (!world->real_mixed) params->mixed_model_for_testing = world->mixed.mixed(true);
           params->correction_model_for_testing = world->correct.correction();
           if (world->measure) {
-              params->uni_measure_for_testing = [world](const uni::InstalledModel&, const std::string& device, int,
+              params->uni_measure_for_testing = [world](const uni::InstalledModel&, const std::string& device, int, int tokens,
                                                         const std::atomic<bool>& cancel) {
+                  world->measured_context = tokens;
                   return world->measure(device, cancel);
               };
           }
@@ -437,6 +439,106 @@ void answer_correction(World& world, const std::string& piece, const std::string
     world.correct.give(tidy, piece);
     world.correct.give(correct, corrected);
     drain();
+}
+
+// Issue #103: Up on the first candidate marks a word of the sentence, for a shell that can show it.
+void test_word_editing() {
+    World world;
+    world.start();
+    for (const bool able : {false, true}) {
+        ZYBSession* session =
+            [world.service createSessionWithCapabilities:kCapabilities | (able ? ZYBClientCapabilityWordEditing : 0)];
+        CHECK(session != nil);
+        ZYBKeyResult* last = [session focusIn];
+        CHECK([session setContext:@"" textRead:YES newInputBox:YES]);
+        const auto key = [&](uint32_t vk) {
+            for (const BOOL up : {NO, YES}) {
+                ZYBKeyResult* result = [session processKeyCode:vk
+                                                     modifiers:0
+                                                       isKeyUp:up
+                                        candidateWindowVisible:last.composing
+                                         visibleCandidateCount:static_cast<uint32_t>(last.page.items.count)
+                                                  wasComposing:last.composing];
+                if (!up) last = result;
+            }
+        };
+        for (const char c : std::string("nihaoshijie")) key(static_cast<uint32_t>(toupper(c)));
+        CHECK(last.composing && !last.sentence && last.mixedView == nil);
+        key(VK_UP);
+        CHECK(last.composing && last.sentence == able && (last.mixedView != nil) == able);
+        if (able) {
+            CHECK(last.mixedView.focus.length > 0 && [last.logicalPreedit.text isEqualToString:last.mixedView.text]);
+            CHECK(last.mixedView.trouble.length == 0);
+        }
+        [session clearComposition];
+        [session end];
+    }
+}
+
+// Issue #115: the answer to another method has what was typed, for a shell that puts it in. Issue #98: a tapped
+// Shift picks the second candidate, unless the shell ran a shortcut meanwhile.
+void test_method_commit_and_select_keys() {
+    World world;
+    world.start();
+    static_assert(ZYBClientCapabilityMethodCommit == cxxime::kClientCapabilityMethodCommit, "");
+    CHECK([world.service enqueueConfigPatch:
+        @"{\"languages\":{\"zh_hans\":{\"methods\":[\"full\",\"shuangpin\",\"wubi\"]}},"
+         "\"shortcuts\":{\"select_second_third\":\"shift\"},\"voice\":{\"text_in_box\":true}}"]);
+    CHECK(pump_until([&] { return [world.service currentCore]->config()->select_second_third == "shift"; }));
+    // The shell reads both from the runtime settings.
+    const json runtime = json::parse(str(world.service.runtimeConfigJSON));
+    CHECK(runtime["shortcuts"]["select_second_third"] == "shift" && runtime["voice"]["text_in_box"] == true);
+    for (const bool able : {false, true}) {
+        ZYBSession* session =
+            [world.service createSessionWithCapabilities:kCapabilities | (able ? ZYBClientCapabilityMethodCommit : 0)];
+        ZYBKeyResult* last = [session focusIn];
+        CHECK([session setContext:@"" textRead:YES newInputBox:YES]);
+        const auto send = [&](uint32_t vk, ZYBKeyModifiers modifiers, BOOL up) {
+            return [session processKeyCode:vk
+                                 modifiers:modifiers
+                                   isKeyUp:up
+                    candidateWindowVisible:last.composing
+                     visibleCandidateCount:static_cast<uint32_t>(last.page.items.count)
+                              wasComposing:last.composing];
+        };
+        const auto type = [&](const std::string& letters) {
+            for (const char c : letters) {
+                last = send(static_cast<uint32_t>(toupper(c)), 0, NO);
+                send(static_cast<uint32_t>(toupper(c)), 0, YES);
+            }
+        };
+        const auto answered = [&](ZYBStatusResult* result, NSString* text) {
+            CHECK(result.status == ZYBStatusOK);
+            CHECK((result.committed != nil) == able);
+            if (!able) return;
+            CHECK([result.committed.commitText isEqualToString:text] && !result.committed.composing);
+            CHECK(result.committed.page.items.count == 0 && result.committed.voiceState == ZYBVoiceStateIdle);
+        };
+        type("nihao");
+        CHECK([session setPinyinStyle:ZYBPinyinStyleFull].committed == nil);  // the one in use
+        answered([session setPinyinStyle:ZYBPinyinStyleShuangpin], @"nihao");
+        [session clearComposition];
+        CHECK([session setPinyinStyle:ZYBPinyinStyleFull].committed == nil);  // nothing typed
+        type("nihao");
+        answered([session switchInputMode:ZYBInputModeWubi], @"nihao");
+        [session clearComposition];
+        type("gg");
+        answered([session switchInputMode:ZYBInputModePinyin], @"gg");
+        [session clearComposition];
+        CHECK([session toggleFullShape].committed == nil && [session toggleFullShape].committed == nil);
+
+        type("nihao");
+        NSString* second = last.page.items[1].text;
+        send(VK_LSHIFT, ZYBKeyModifierShift, NO);
+        [session noteShortcut];
+        ZYBKeyResult* up = send(VK_LSHIFT, 0, YES);
+        CHECK(up.commitText.length == 0 && up.composing);
+        send(VK_LSHIFT, ZYBKeyModifierShift, NO);
+        up = send(VK_LSHIFT, 0, YES);
+        CHECK(up.eaten && !up.composing && [up.commitText isEqualToString:second]);
+        [session end];
+        [session noteShortcut];  // over: nothing happens
+    }
 }
 
 void begin(ZYBSession* session, NSString* text, ZYBCorrectionRead read = ZYBCorrectionReadText) {
@@ -717,7 +819,7 @@ void test_speed_test() {
         while (hold && !cancel) std::this_thread::sleep_for(std::chrono::milliseconds(2));
         return device == "metal" ? metal.load() : 300;
     };
-    uni::set_places_for_testing(world.dir + "uni/", "/usr/bin/true");
+    uni::set_places_for_testing(world.dir + "uni/", "/usr/bin/true", world.dir + "uni-large/");
     world.start();
     json status = world.trial({{"op", "status"}});
     CHECK(status["ok"] == true && status["installed"] == false && status["test"] == "none" && status["loaded"] == false);
@@ -743,6 +845,21 @@ void test_speed_test() {
     finish();
     CHECK(status["test"] == "done" && status["device_ms"] == 0 && status["cpu_ms"] == 300);
     CHECK((measured == std::vector<std::string>{"cpu"}));
+    CHECK(world.measured_context == 0);  // by its slots
+
+    // The 1.7B is another installation, with a context of its own.
+    CHECK(world.trial({{"op", "status"}, {"large", "yes"}})["error"] == "invalid");
+    CHECK(world.trial({{"op", "status"}, {"large", true}})["installed"] == false);
+    CHECK(world.trial({{"op", "test"}, {"device", "cpu"}, {"large", true}})["error"] == "not_installed");
+    install_model(world.dir + "uni-large/");
+    CHECK(world.trial({{"op", "status"}, {"large", true}})["installed"] == true);
+    CHECK(world.trial({{"op", "test"}, {"device", "cpu"}, {"large", true}, {"context_tokens", "x"}})["error"] == "invalid");
+    CHECK(world.trial({{"op", "test"}, {"device", "cpu"}, {"large", true}, {"context_tokens", 8192}})["ok"] == true);
+    finish();
+    CHECK(status["test"] == "done" && world.measured_context == 8192);
+    world.trial({{"op", "test"}, {"device", "cpu"}, {"large", true}});
+    finish();
+    CHECK(world.measured_context == cxxime::Config().uni.large.context_tokens);
 
     // It does not work there: said without timing the processor.
     measured.clear();
@@ -825,6 +942,8 @@ struct Case {
     void (*run)();
 };
 constexpr Case kCases[] = {{"mixed", test_mixed},
+                            {"word_editing", test_word_editing},
+                            {"methods_and_select_keys", test_method_commit_and_select_keys},
                            {"long", test_long_lines},
                            {"after", test_text_after_caret},
                            {"correction", test_correction},

@@ -6,7 +6,7 @@ package of it) into the user data folder; the llama-server in Contents/Helpers r
 
 License: the Apache License, Version 2.0 (Apache-2.0.txt beside this file). The project's NOTICE
 records this licence for the weights of the offline translation models it trained, naming versions
-2, 3, 4 and 5.
+2, 3, 4, 5, 5-1209 and 5-1226.
 
 Base model: NiuTrans LMT-60-0.6B, https://huggingface.co/NiuTrans/LMT-60-0.6B ,
 Apache License 2.0, with fewer of its layers.
@@ -21,8 +21,13 @@ https://huggingface.co/Qwen , Apache License 2.0), and GlotLID
 (https://huggingface.co/cis-lmu/glotlid , Apache License 2.0 with its authors' additional notices)
 told the language of translations in its reinforcement learning.
 
-Version 5 as downloaded also has a part-of-speech head in the metadata of its GGUF file. It was
-trained on labels generated with Qwen3.8-27B and GLM-5.3 (Zhipu AI) and on the words of these
+Versions 5-1209 and 5-1226 were trained further from version 5 on translations written by Tencent
+Hy-MT3-7B (https://huggingface.co/tencent/Hy-MT3-7B , Apache License 2.0), and version 5-1226 again
+with reinforcement learning on rule checks. The release tagged "translator" says which version is
+downloaded.
+
+Version 5 and later as downloaded also have a part-of-speech head in the metadata of the GGUF file.
+It was trained on labels generated with Qwen3.8-27B and GLM-5.3 (Zhipu AI) and on the words of these
 Universal Dependencies 2.18 treebanks (https://universaldependencies.org; licenses per treebank,
 CC BY-SA 4.0 or CC BY 4.0): Chinese GSDSimp, Japanese GSDLUW, Korean KAIST and GSD, Vietnamese
 VTB, Russian GSD and Taiga, German GSD, French GSD, Spanish GSD and AnCora, English EWT.

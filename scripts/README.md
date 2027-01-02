@@ -8,7 +8,7 @@
 
 | 脚本 | 用途 |
 |------|------|
-| `fetch_model.py` | 下载内置模型 zhen-feather-1222 到 `models/laya/`（来自 Hugging Face），下载简体、繁体两份词语 n-gram（`zh.ngram`、`zh-Hant-free.ngram`）到 `models/ngram/`（来自 [zhiyi_models](https://github.com/dd1000001000/zhiyi_models) 的 Release）。都按脚本里固定的 SHA-256 核对。`--pack` 只供维护者打发布用的 zip |
+| `fetch_model.py` | 下载内置模型 zhen-feather-1225 到 `models/laya/`（来自 Hugging Face），下载简体、繁体、粤语三份词语 n-gram（`zh.ngram`、`zh-Hant-free.ngram`、`zh-yue.ngram`）到 `models/ngram/`（来自 [zhiyi_models](https://github.com/dd1000001000/zhiyi_models) 的 Release）。都按脚本里固定的 SHA-256 核对。`--pack` 只供维护者打发布用的 zip |
 | `prepare_dictionary_bundle.py` | 由 `data/` 生成一整套运行时词典和 `dictionary_manifest.json`。`--with-hant` 再加繁体数据，`--table-sources` 指定繁体码表的来源文件夹，`--workers` 设并行数 |
 | `dictionary_bundle_layout.py` | 运行时文件和清单角色的对照表，生成、校验和打包共用 |
 | `build_pinyin_topn.py` | 生成拼音（或粤拼，`--scheme jyutping`）Top-N 索引的中间文件，再由 `topn_builder` 转成运行时格式 |
@@ -17,7 +17,7 @@
 | `gen_syllable_frequency.py` | 从拼音词典生成 `engine/src/syllable_frequency.h`（每个音节的占比）。只在拼音词典更新后运行 |
 | `mac_corpus_diff.py` | 比较 `mac/core/tests/corpus/run_corpus.sh` 的两次输出，见[语料说明](../mac/core/tests/corpus/README.md) |
 | `mac_sanitize.sh` | 用 AddressSanitizer / UBSan 和 ThreadSanitizer 构建并运行测试，见 [`platform/README.md`](../platform/README.md) |
-| `llama_server_pos/` | 给 llama.cpp 打补丁并编译离线翻译用的 `llama-server`，见[它的说明](llama_server_pos/README.md) |
+| `llama_server_pos/` | 给 llama.cpp 打补丁并编译离线翻译和高级模型用的 `llama-server`，见[它的说明](llama_server_pos/README.md) |
 
 `package_checks/no_maps.py` 是和 Windows 版共用的文件，在本仓库里不能单独运行；同样的检查（包里没有 ODbL 的地名词表）在
 `mac/package/data_checks.sh`。

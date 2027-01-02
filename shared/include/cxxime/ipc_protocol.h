@@ -12,6 +12,7 @@
 
 #include <cxxime/candidate.h>
 #include <cxxime/input_limits.h>
+#include <cxxime/key_ranges.h>
 
 namespace cxxime {
 
@@ -80,8 +81,8 @@ enum class ImeStatusFlag : uint32_t {
     // 混输 is the language typed (CHINESE_MODE set too, TRADITIONAL its script). Older clients ignore it and show
     // 中 / 繁. Not InputMode::MIXED, an old Wubi + pinyin mode.
     MIXED_TYPING = 1u << 16,
-    // 混输 can be used, ticked or not (uni::mixed_ready: 高级模型 is on and its file for 混输 is installed): the menu
-    // lists it when it is ticked too.
+    // 混输 can be used: it is ticked, its keys lead in and out (active_mixed_shortcut), and 高级模型 is on with its file
+    // for 混输 (or a plugin) installed. The menu lists it.
     MIXED_READY = 1u << 17,
     // With MIXED_TYPING: its lines are 英文, whatever is typed.
     MIXED_ENGLISH = 1u << 18,
@@ -285,6 +286,8 @@ enum class IPCCommand : uint32_t {
     // Voice input (docs/voice-input.md), after a key answered with voice_state kVoiceListening:
     // where the session's voice input is (voice_state), with the text once it is done
     // (voice_text; given once, then the session's keys reach the input box again).
+    // candidate_index: kVoiceStatusTextInBox = the client shows the text while speaking in the
+    // input box: voice_text then holds the text so far while listening and recognizing.
     VOICE_STATUS = 33,
     // The client drops the session's voice input (its input box lost the focus).
     VOICE_CANCEL = 34,
@@ -309,6 +312,10 @@ enum class IPCCommand : uint32_t {
     SET_TEXT_AFTER_CARET = 39,
     // 改错 (cxxime/correction_wire.h). An older server answers ERR_UNKNOWN_COMMAND.
     CORRECTION = 40,
+    // From a text service that draws the popups itself (kClientCapabilityLocalPopups): candidate_index is a PopupId,
+    // key_code a PopupTarget, modifiers its item (cxxime/popup_views.h). kNone asks only for the views, which come with
+    // the answer (popup_wire.h).
+    POPUP = 41,
 };
 
 // Issue #62: SET_LANGUAGE's candidate_index. kNext: the next ticked language (as a tapped Shift).
@@ -317,6 +324,7 @@ enum class LanguageCommand : uint32_t {
     kEnglish = 1,
     kTraditional = 2,
     kMixedTyping = 3,  // 混输
+    kToggleMixed = 4,  // 进入混输或恢复进入前的输入状态
     kNext = 0xFF,
 };
 
@@ -338,12 +346,27 @@ constexpr uint32_t kVoiceDone = 3;        // voice_text holds the text
 // (voice.auto_stop_ms). Only to clients with kClientCapabilityVoiceKey.
 constexpr uint32_t kVoiceDoneCommit = 4;
 constexpr std::size_t kVoiceTextCapacity = 2048;
+constexpr std::size_t kVoiceTextRestCapacity = 6144;
+// The longest text of a recording in bytes of UTF-8, about 2660 Chinese characters: voice_text (which may end a few bytes
+// early, at a character edge) and voice_text_rest hold it.
+constexpr std::size_t kMaxVoiceTextBytes = 8000;
+static_assert(kMaxVoiceTextBytes + 3 <= (kVoiceTextCapacity - 1) + (kVoiceTextRestCapacity - 1));
+// VOICE_STATUS's candidate_index (issue #117, voice.text_in_box). Older clients send 0.
+constexpr uint32_t kVoiceStatusTextInBox = 1;
 
 constexpr uint32_t kContextTextRead = 1u << 0;
 constexpr uint32_t kContextNewInputBox = 1u << 1;
 // A password or other private input box: no text before the caret, nothing kept or given to
 // model plugins.
 constexpr uint32_t kContextPrivate = 1u << 2;
+
+// On PROCESS_KEY and input state commands client_capabilities carries flags.
+// #134. Only a known private box prevents remembering a switch in a known app.
+// Older clients send no flags. No text or context permissions are inferred.
+constexpr uint64_t kAppLanguagePrivate = 1ULL << 58;
+// IMM forwards raw shortcuts via PROCESS_KEY. TSF sends SET_LANGUAGE directly.
+constexpr uint64_t kLegacyShortcut = 1ULL << 59;
+constexpr uint64_t kLegacyShortcutRepeat = 1ULL << 60;
 
 enum class IPCStatus : uint32_t {
     OK = 0,
@@ -394,6 +417,24 @@ constexpr uint64_t kClientCapabilityCompositionOnly = 1ULL << 10;
 constexpr uint64_t kClientCapabilityLongText = 1ULL << 11;
 // 改错: the client sends CORRECTION and writes the changes on UiCommandType::kApplyCorrection.
 constexpr uint64_t kClientCapabilityCorrection = 1ULL << 12;
+// Issue #103: the client understands PreeditPresentationFlag::Sentence. Only its sessions get word editing.
+constexpr uint64_t kClientCapabilityWordEditing = 1ULL << 13;
+// Issue #115: the client puts in the commit text of SWITCH_INPUT_MODE and SET_INPUT_STYLE. An older DLL still loaded in
+// a running program would drop it, so its letters go on in the new method as before.
+constexpr uint64_t kClientCapabilityMethodCommit = 1ULL << 14;
+// Issue #124: the client reads IPCResponse::voice_text_rest. An older DLL still loaded in a running program gets a text
+// that fits voice_text alone.
+constexpr uint64_t kClientCapabilityLongVoiceText = 1ULL << 15;
+// The client draws the candidate window itself (Windows' search box, a program run as administrator): its answers carry
+// the line of 混输 and the expanded panel after IPCResponse (view_bytes, view_wire.h), and its sessions get the panel.
+constexpr uint64_t kClientCapabilityLocalView = 1ULL << 16;
+// The client draws the popups beside the candidate box itself (issue #131: Windows' search box and other immersive
+// programs, which no window of the server can stand over): its answers carry them (popup_wire.h), it sends POPUP and
+// asks for them on UiCommandType::kPopupsChanged.
+constexpr uint64_t kClientCapabilityLocalPopups = 1ULL << 17;
+// #150. The TSF client handles the dedicated mixed shortcut. Older DLLs
+// forward the raw key and require the server to recognize it.
+constexpr uint64_t kClientCapabilityMixedShortcut = 1ULL << 18;
 
 enum class PreeditPresentationFlag : uint32_t {
     SyllableBoundaries = 1u << 0,
@@ -411,6 +452,9 @@ enum class PreeditPresentationFlag : uint32_t {
     // no candidate window while the document shows the composition (sent only to a client with
     // kClientCapabilityCompositionOnly; IPCResponse only).
     CompositionOnly = 1u << 5,
+    // Issue #103: the text is a sentence whose words are being edited, shown as it stands and never replaced by a
+    // candidate (sent only to a client with kClientCapabilityWordEditing; IPCResponse only).
+    Sentence = 1u << 6,
 };
 
 constexpr uint32_t preedit_presentation_flag(PreeditPresentationFlag flag) noexcept {
@@ -598,7 +642,7 @@ struct IPCResponse {
     // Learning mode translation of candidates[i] (encoded senses, candidate_presentation.h).
     char candidate_glosses[kCandidateCapacity][kCandidateGlossCapacity] = {};
     // Voice input: kVoice* (after a key: kVoiceListening when it started recording), and the
-    // text (UTF-8) when kVoiceDone.
+    // text (UTF-8) when kVoiceDone; with kVoiceStatusTextInBox also the text so far before that.
     uint32_t voice_state = kVoiceIdle;
     char voice_text[kVoiceTextCapacity] = {};
     // Next words: 1 when the candidates are the words that may follow the last commit, with no
@@ -612,8 +656,9 @@ struct IPCResponse {
     // with no commit_text that is all the key does). Only with composing 0.
     int32_t caret_shift = 0;
     // Issue #64: the typed keys the highlighted candidate reads as other letters, bytes
-    // [start, end) of preedit (drawn faded); equal: none. After caret_shift's complete payload
-    // (an older server does not clear its tail padding); 0 when the payload ends before them.
+    // [start, end) of preedit (drawn faded); equal: none; more_corrected_keys has the others. After
+    // caret_shift's complete payload (an older server does not clear its tail padding); 0 when the
+    // payload ends before them.
     alignas(8) uint32_t corrected_preedit_start_bytes = 0;
     uint32_t corrected_preedit_end_bytes = 0;
     // A commit or preedit of over 255 bytes, for a client with kClientCapabilityLongText: the whole text here (UTF-8,
@@ -621,7 +666,18 @@ struct IPCResponse {
     alignas(8) uint32_t long_text_kind = kLongTextNone;
     uint32_t long_text_bytes = 0;
     char long_text[kLongTextCapacity] = {};
+    // Issue #124: what follows voice_text when that cannot hold the whole text (set_voice_text). Only for a client with
+    // kClientCapabilityLongVoiceText.
+    char voice_text_rest[kVoiceTextRestCapacity] = {};
+    // How many of the payload's bytes, its last ones, are a LocalView (view_wire.h) and not this struct. Only for a
+    // client with kClientCapabilityLocalView; another one ignores what follows the struct it knows.
+    uint32_t view_bytes = 0;
+    uint32_t view_reserved = 0;
+    // The other ranges of keys read as others, after the one in corrected_preedit_*_bytes (key_ranges.h).
+    WireKeyRange more_corrected_keys[kMoreCorrectedKeys] = {};
 };
+// A server from before more_corrected_keys may send a LocalView right after this many bytes.
+constexpr std::size_t kIpcResponseBeforeMoreCorrectedKeys = offsetof(IPCResponse, more_corrected_keys);
 
 static_assert(std::is_standard_layout<IPCResponse>::value,
               "IPCResponse must use standard layout");
@@ -680,6 +736,37 @@ static_assert(offsetof(IPCResponse, long_text_kind) ==
 static_assert(offsetof(IPCResponse, long_text_bytes) == offsetof(IPCResponse, long_text_kind) + sizeof(uint32_t) &&
                   offsetof(IPCResponse, long_text) == offsetof(IPCResponse, long_text_bytes) + sizeof(uint32_t),
               "IPCResponse long text layout changed");
+static_assert(offsetof(IPCResponse, voice_text_rest) == offsetof(IPCResponse, long_text) + kLongTextCapacity &&
+                  offsetof(IPCResponse, view_bytes) == offsetof(IPCResponse, voice_text_rest) + kVoiceTextRestCapacity,
+              "IPCResponse voice text rest must follow long_text without padding");
+static_assert(offsetof(IPCResponse, more_corrected_keys) == offsetof(IPCResponse, view_bytes) + 2 * sizeof(uint32_t) &&
+                  sizeof(IPCResponse) == offsetof(IPCResponse, more_corrected_keys) + kMoreCorrectedKeys * sizeof(WireKeyRange),
+              "IPCResponse more corrected keys must follow the view bytes and end the struct without padding");
+// Header, struct and what follows it: no client reads more of an answer.
+constexpr std::size_t kMaxIpcResponseWire = 65536;
+
+// How many of the first `most` bytes of `text` (UTF-8) are whole characters.
+inline std::size_t whole_characters(const std::string& text, std::size_t most) {
+    if (text.size() <= most) return text.size();
+    while (most > 0 && (static_cast<unsigned char>(text[most]) & 0xC0) == 0x80) --most;
+    return most;
+}
+
+// VOICE_STATUS: a text of at most kMaxVoiceTextBytes into voice_text and, what does not fit there, voice_text_rest.
+inline bool set_voice_text(IPCResponse& response, const std::string& text) {
+    if (text.size() > kMaxVoiceTextBytes) return false;
+    const std::size_t first = whole_characters(text, kVoiceTextCapacity - 1);
+    std::memcpy(response.voice_text, text.data(), first);
+    response.voice_text[first] = 0;
+    std::memcpy(response.voice_text_rest, text.data() + first, text.size() - first);
+    response.voice_text_rest[text.size() - first] = 0;
+    return true;
+}
+
+inline std::string voice_text_of(const IPCResponse& response) {
+    return std::string(response.voice_text, strnlen(response.voice_text, kVoiceTextCapacity)) +
+           std::string(response.voice_text_rest, strnlen(response.voice_text_rest, kVoiceTextRestCapacity));
+}
 
 // GET_SCHEME_NAME: the names into commit_text (Chinese) and preedit (English), each cut on a
 // UTF-8 character boundary to fit with its terminating zero.

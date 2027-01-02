@@ -36,6 +36,11 @@ struct LearningPage: View {
                     .disabled(!model.isEnabled("learning.translator"))
                     .searchAnchor("translator-switch")
                 ModelUsingLine(role: .translate)
+                // Windows 1.9.5 (issue #125): off, it says what it needs first.
+                HintedToggle(title: text.tr("learning.translator_only"), hint: text.tr(learning.translatorOnlyHint),
+                             isOn: model.translatorOnlyBinding("learning.translator_only"))
+                    .disabled(!model.isEnabled("learning.translator_only"))
+                    .searchAnchor("translator-only")
                 GlossPreviewView()
                 HintedToggle(title: text.tr("learning.digits_translation"), hint: text.tr("learning.digits_translation_hint"),
                              isOn: model.boolBinding("learning.digits_type_translation"))

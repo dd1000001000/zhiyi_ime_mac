@@ -17,6 +17,7 @@ registerMenuTests()
 registerIndicatorTests()
 registerContextTests()
 registerNextWordsTests()
+registerWordEditingTests()
 registerAuxDirectTests()
 registerTypingCodesTests()
 #if HAS_LOCAL_TESTS

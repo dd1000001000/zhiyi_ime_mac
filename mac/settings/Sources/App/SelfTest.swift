@@ -124,7 +124,7 @@ enum SelfTest {
         return "input, shuangpin: not drawn, or drawn as the full pinyin panel"
     }
 
-    /// The Playground page's list of changes (Windows 1.9.3): read from the input method, drawn, and
+    /// The Advanced page's list of changes made by AI: read from the input method, drawn, and
     /// not as the methods' switches are.
     private static func checkPlayground(_ context: AppContext, _ hosting: NSView, arguments: [String]) async -> String? {
         let playground = context.files.playground
@@ -135,7 +135,7 @@ enum SelfTest {
         var methods: Data?
         for tab in PlaygroundController.Tab.allCases {
             playground.tab = tab
-            guard context.router.select(.playground) else { return "cannot select the Playground page" }
+            guard context.router.select(.advanced) else { return "cannot select the Advanced page" }
             var pane: NSBitmapImageRep?
             let deadline = Date().addingTimeInterval(3)
             repeat {
@@ -143,15 +143,16 @@ enum SelfTest {
                 hosting.layoutSubtreeIfNeeded()
                 pane = detailPane(in: hosting).flatMap { draw($0.0, in: $0.1) }
             } while (pane.flatMap(checkNotBlank) != nil || pane.map(pixels) == methods || playground.history == nil) && Date() < deadline
-            guard let pane, checkNotBlank(pane) == nil else { return "playground, \(tab): not drawn" }
-            guard playground.history?.changes.isEmpty == false else { return "playground: the changes were not read" }
-            if pixels(pane) == methods { return "playground: the changes are drawn as the methods are" }
+            guard let pane, checkNotBlank(pane) == nil else { return "advanced, \(tab): not drawn" }
+            guard playground.history?.changes.isEmpty == false else { return "advanced: the changes were not read" }
+            if pixels(pane) == methods { return "advanced: the changes are drawn as the methods are" }
             methods = pixels(pane)
             if let flag = arguments.firstIndex(of: "--png-dir"), flag + 1 < arguments.count,
                let png = pane.representation(using: .png, properties: [:]) {
-                try? png.write(to: URL(fileURLWithPath: arguments[flag + 1]).appendingPathComponent("playground-\(tab).png"))
+                try? png.write(to: URL(fileURLWithPath: arguments[flag + 1]).appendingPathComponent("advanced-\(tab).png"))
             }
         }
+        guard context.router.select(.playground) else { return "cannot select the Playground page" }
         return await checkAdvanced(context, hosting, arguments: arguments)
     }
 

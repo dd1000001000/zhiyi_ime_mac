@@ -33,7 +33,9 @@ const CandidateCanonicalVariant* primary_variant(const TextSelectionAction& acti
 
 void append_preference(CommitLearningPlan& plan, const std::string& text,
                        const std::string& typed_code, const CandidateCanonicalVariant* variant) {
+    // An English word is learned only as the whole input (append_english_word).
     if (!variant || variant->learning_target == LearningTarget::kNone ||
+        variant->learning_target == LearningTarget::kEnglish ||
         variant->provenance.origin == CandidateOrigin::kComposed) {
         return;
     }
@@ -48,6 +50,19 @@ void append_preference(CommitLearningPlan& plan, const std::string& text,
     event.candidate.source_frequency = variant->source_frequency;
     event.candidate.source = variant->provenance.source;
     event.candidate.origin = variant->provenance.origin;
+    plan.candidate_preferences.push_back(std::move(event));
+}
+
+// The English word `action` is, picked for the whole input.
+void append_english_word(CommitLearningPlan& plan, const TextSelectionAction& action) {
+    const CandidateCanonicalVariant* variant = primary_variant(action);
+    if (!variant || variant->learning_target != LearningTarget::kEnglish) return;
+    CandidatePreferenceLearningEvent event;
+    event.target = LearningTarget::kEnglish;
+    event.typed_code = variant->input_code;
+    event.candidate.text = action.text;
+    event.candidate.code = variant->input_code;
+    event.candidate.source = CandidateSource::kEnglish;
     plan.candidate_preferences.push_back(std::move(event));
 }
 
@@ -79,7 +94,11 @@ CommitLearningPlan make_learning_plan(const std::vector<ConvertedSegment>& segme
         include_sentence && scheme == CompositionScheme::kPinyin &&
         (!segments.empty() ||
          (final_variant && final_variant->provenance.origin == CandidateOrigin::kComposed));
+    const auto add_group = [&](const Candidate& word) {
+        plan.candidate_preferences.push_back({LearningTarget::kWubi, word, word.code});
+    };
     for (const ConvertedSegment& segment : segments) {
+        for (const auto& word : segment.wubi_picks) add_group(word);
         const CandidateCanonicalVariant* variant = primary_variant(segment);
         append_preference(plan, segment.text, segment.raw_input, variant);
         sentence_is_valid =
@@ -89,6 +108,9 @@ CommitLearningPlan make_learning_plan(const std::vector<ConvertedSegment>& segme
     if (final_action) {
         const CandidateCanonicalVariant* variant = primary_variant(*final_action);
         append_preference(plan, final_action->text, input, variant);
+        for (const auto& group : final_action->wubi_words) {
+            if (group.picked) add_group(group.word);
+        }
         sentence_is_valid = append_sentence_part(sentence, final_action->text,
                                                  input, variant) &&
                             sentence_is_valid;
@@ -119,7 +141,9 @@ CommitLearningPlan make_learning_plan(const CompositionState& state, const TextS
 
 CommitLearningPlan make_candidate_learning_plan(const CompositionState& state,
                                                 const TextSelectionAction& final_action) {
-    return make_learning_plan(state, &final_action, true);
+    CommitLearningPlan plan = make_learning_plan(state, &final_action, true);
+    if (state.converted_segments().empty()) append_english_word(plan, final_action);
+    return plan;
 }
 
 CommitLearningPlan make_raw_learning_plan(const CompositionState& state) {

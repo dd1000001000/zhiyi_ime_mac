@@ -4,6 +4,7 @@
 // shared/include/cxxime/uni_files.h):
 //
 //   uni/uni.json   {"version", "dir": "v1", "base": {"version", "file"}, "loras": [{"id", "base", "file", "can"}]}
+//                  (uni-1.7b/uni.json and so on for the 1.7B)
 //   uni/v<N>/      the base, the LoRA of each function that was wanted, LICENSE-*.txt
 //   uni/download/<first 16 of the SHA-256>/   what an install that did not finish has fetched
 //
@@ -46,12 +47,12 @@ struct InstalledUni: Equatable, Sendable {
 }
 
 struct UniStore: Sendable {
-    static let folderName = "uni"
     static let recordName = "uni.json"
 
     let dataFolder: URL
+    var kind = UniModelKind.small
 
-    var root: URL { dataFolder.appendingPathComponent(Self.folderName, isDirectory: true) }
+    var root: URL { dataFolder.appendingPathComponent(kind.folderName, isDirectory: true) }
     var recordFile: URL { root.appendingPathComponent(Self.recordName) }
     var downloads: URL { root.appendingPathComponent("download", isDirectory: true) }
 

@@ -1,12 +1,12 @@
 """Downloads the Laya model used by 知意输入法 into models/laya/, and the word n-grams next to it into
-models/ngram/: zh.ngram, and zh-Hant-free.ngram for Traditional Chinese.
+models/ngram/: zh.ngram, zh-Hant-free.ngram for Traditional Chinese and zh-yue.ngram for Cantonese (jyutping).
 
   python scripts/fetch_model.py            # download the release assets and verify them
   python scripts/fetch_model.py --pack     # maintainers: zip models/laya/ and models/ngram/ for release uploads
 
-The model (laya.feather.onnx, ~37 MB) and the n-grams (zh.ngram ~79 MB, zh-Hant.ngram ~79 MB) are too large for git. The model comes from
-its Hugging Face repository (huggingface.co/zhiyi-ime/zhiyi-zhen-feather-E25M, at a fixed commit), the n-gram from a
-release asset of github.com/dd1000001000/zhiyi_models. The training code and data are not published.
+The model (laya.feather.onnx, ~37 MB) and the n-grams (zh.ngram ~79 MB, zh-Hant.ngram ~79 MB, zh-yue.ngram ~21 MB) are too large for git. The model comes from
+its Hugging Face repository (huggingface.co/zhiyi-ime/zhiyi-zhen-feather-E25M, at a fixed commit), the n-grams from
+release assets of github.com/dd1000001000/zhiyi_models. The training code and data are not published.
 """
 import argparse
 import hashlib
@@ -29,11 +29,11 @@ DEST = os.path.join(ROOT, "models", "laya")
 # tokenizer.candidates.json is tokenizer.json with the Metaspace prepend "never" (the engine's
 # BpeTokenizer::encode_no_prepend): not downloaded. No rl_agent_config.json (only the old Laya prompt format read it).
 GRAPH = "laya.feather.onnx"
-HF_COMMIT = "145ecdae2271e695c06c612e7259adf372e933a9"
+HF_COMMIT = "74b1a710010a4e4124a361728da1d331043d070b"
 HF_URL = f"https://huggingface.co/zhiyi-ime/zhiyi-zhen-feather-E25M/resolve/{HF_COMMIT}/onnx/"
 # Each file and its SHA-256.
 FILES = {
-    GRAPH: "9a0cb12ffc61e00967f4add2563237c0d91cbebeb70d60743a5bccaeae9a6c3b",
+    GRAPH: "7537f02420c77e34d5232c3e1f8a1004062a1ba81d4f7419b30eda44bbc66524",
     "next_rows.json": "bb0bd3c29fb60d7306e2a93e4583764e9ce5fc3385f869b9d49b80d66a450416",
     "tokenizer.json": "c15b29233af2d53707b61d999037bef16433b48a652651521f038220eb4cf814",
     "unified_vocab.json": "196812c096c7d2a54e5d1be020ca0850601ad21dca849f92dc53a766643cfb53",
@@ -44,9 +44,11 @@ FILES = {
 OLD_FILES = ["laya_decoder.int8.onnx", "laya_decoder_memory.int8.onnx", "laya_decoder_step.int8.onnx",
              "laya.one.next.slim.onnx", "laya.one.w4.onnx", "laya.next.head.w4.onnx", "laya.next.step.w4.onnx",
              "rl_agent_config.json"]
-# The model: 知意 zhen-feather-1222 (= -1212 trained one more round as a whole, then averaged with it 0.7 / 0.3: it also
+# The model: 知意 zhen-feather-1225 (= -1222 trained two more rounds as a whole on long candidates and hard long rows,
+# averaged 0.7 / 0.3 with its start after each; the same inputs, outputs, tokenizer, rows and vocabulary files as
+# -1222). Before: -1222 (1.9.3-1.9.4; = -1212 trained one more round as a whole, then averaged with it 0.7 / 0.3: it also
 # reads Simplified pinyin with typed tones, and Array 30 / Dayi codes behind the marks "array:" / "dayi:", none of which
-# the engine sends; the same inputs, outputs, tokenizer, rows and vocabulary files as -1212). Before: -1212 (1.8.2-1.9.2;
+# the engine sends; the same files as -1212 but for the graph). Before: -1212 (1.8.2-1.9.2;
 # = -1206 with its next-word decoder retrained to offer punctuation marks, next_rows.json marks_zh / marks_en). All are
 # Feather in Mini's structure (pre-trained, then trained jointly): word choice and next words as before
 # (next words with a Chinese word-list start vector, dec_word), composition by the decoder (one encoder run, a beam
@@ -91,6 +93,14 @@ HANT_NGRAM_ASSET = "zhiyi-ngram-zh-Hant-1024.zip"
 HANT_NGRAM_URL = f"https://github.com/dd1000001000/zhiyi_models/releases/download/ngram-ml-1024/{HANT_NGRAM_ASSET}"
 HANT_NGRAM_ZIP_SHA256 = "c3e26b75450e5374accebb42162926db3b6af6b235c08ef1bb8c354a6ba3d5ca"
 HANT_NGRAM_SHA256 = "d13f8840572599855cd8778fe3c7b6754a87908a22198baace25f9c35c6b1fb8"
+
+# The Cantonese word n-gram for jyutping's candidate search (laya.ngram_yue), ngram-yue-1229: CC BY 4.0, from FineWeb-2
+# yue_Hani (ODC-By 1.0), the weights of the Jyutping dictionary and the Traditional n-gram. A plain file, with the
+# SHA-256 of Windows' scripts/deps.lock.json (item ngram-yue); in the app as ngram/zh-yue.ngram. Without it jyutping
+# keeps its old order and says nothing, so the package checks look for it.
+YUE_NGRAM_FILE = "zh-yue.ngram"
+YUE_NGRAM_URL = f"https://github.com/dd1000001000/zhiyi_models/releases/download/ngram-yue-1229/{YUE_NGRAM_FILE}"
+YUE_NGRAM_SHA256 = "5e48d949e1ef2c5d952bbcbc7202e0b9f78d9b4d129ec39100442e0adf9ef2f8"
 
 
 def sha256(path):
@@ -191,6 +201,21 @@ def fetch_hant_ngram():
     return 0
 
 
+def fetch_yue_ngram():
+    path = os.path.join(NGRAM_DEST, YUE_NGRAM_FILE)
+    if os.path.exists(path) and sha256(path) == YUE_NGRAM_SHA256:
+        print(f"Cantonese n-gram already in {NGRAM_DEST}")
+        return 0
+    print(f"downloading {YUE_NGRAM_URL}")
+    data = download(YUE_NGRAM_URL)
+    os.makedirs(NGRAM_DEST, exist_ok=True)
+    if not put_checked(path, data, YUE_NGRAM_SHA256):
+        print("checksum mismatch for the Cantonese n-gram", file=sys.stderr)
+        return 1
+    print(f"Cantonese n-gram -> {NGRAM_DEST}")
+    return 0
+
+
 def fetch():
     for f in OLD_FILES:
         if os.path.exists(os.path.join(DEST, f)):
@@ -207,7 +232,7 @@ def fetch():
             print(f"checksum mismatch for {f}", file=sys.stderr)
             return 1
     print(f"model in {DEST}")
-    return fetch_ngram() or fetch_hant_ngram()
+    return fetch_ngram() or fetch_hant_ngram() or fetch_yue_ngram()
 
 
 def main():

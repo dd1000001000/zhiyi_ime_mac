@@ -10,7 +10,9 @@ import Foundation
 extension FakeBackend {
     func myWordsAnswer(_ operation: String, request: JSONValue) -> JSONValue {
         func done(_ extra: [String: JSONValue] = [:]) -> JSONValue {
+            if !["preview_words", "query_words"].contains(operation) { listRevision += 1 }
             var object: [String: JSONValue] = ["operation": .string(operation), "succeeded": .bool(true), "error_code": .int(0),
+                                               "revision": .string(String(listRevision)),
                                                "lists": .array(wordListStore.map { $0.fakeJSON(withFileName: false) })]
             for (key, value) in extra { object[key] = value }
             return .object(object)
@@ -30,7 +32,15 @@ extension FakeBackend {
             let json = JSONValue.array(lines.map(Self.fakeLineJSON))
             if operation == "preview_words" { return done(["lines": json]) }
             let new = lines.filter { $0.status == "added" }
-            if new.isEmpty { return refused(WordListOps.errorNothingNew, ["lines": json]) }
+            if let word = request.value(at: ["anchor"])?.stringValue {
+                var group = fakeGroups(FollowerOps.myList).first { $0.word == word } ?? WordGroup(word: word)
+                group.items += Self.groupItems(request).filter { !group.items.contains($0) }
+                let position = request.value(at: ["position"])?.intValue ?? 0
+                if position > 0 { group.position = position }
+                keepGroup(group, in: FollowerOps.myList)
+            } else if new.isEmpty {
+                return refused(WordListOps.errorNothingNew, ["lines": json])
+            }
             myWordStore += new.map {
                 MyWord(language: $0.language, text: $0.text, syllables: $0.syllables, wubi: $0.wubi, guessed: $0.guessed)
             }
@@ -41,6 +51,11 @@ extension FakeBackend {
             let offset = request.value(at: ["offset"])?.intValue ?? 0
             let limit = request.value(at: ["limit"])?.intValue ?? 0
             // Newest first, Chinese words before English ones.
+            if let id = request.value(at: ["id"])?.stringValue {
+                let words = (guessedStore[id] ?? []).map { MyWord(language: "zh", text: $0.0, syllables: $0.1, guessed: true) }
+                    .filter { query.isEmpty || $0.text.contains(query) }
+                return done(["my_words": .array(words.dropFirst(offset).prefix(limit).map(MyWordOps.json)), "total": .int(words.count)])
+            }
             let ordered = myWordStore.reversed().filter { $0.language == "zh" } + myWordStore.reversed().filter { $0.language == "en" }
             let found = ordered.filter {
                 query.isEmpty || $0.text.lowercased().contains(query)
@@ -121,14 +136,17 @@ extension FakeBackend {
     }
 
     /// The my-zh and my-en rows of the lists follow the words.
-    private func countMyWords() {
+    func countMyWords() {
         for (id, language) in [("my-en", "en"), ("my-zh", "zh")] {
             let count = myWordStore.filter { $0.language == language }.count
             let enabled = wordListStore.first { $0.id == id }?.enabled ?? true
             wordListStore.removeAll { $0.id == id }
-            guard count > 0 else { continue }
-            wordListStore.insert(WordListInfo(id: id, format: "manual", language: language, importedAt: "2026-12-08 09:00",
-                                              enabled: enabled, read: count, added: count), at: 0)
+            let groups = fakeGroups(id)
+            guard count > 0 || !groups.isEmpty else { continue }
+            var info = WordListInfo(id: id, format: "manual", language: language, importedAt: "2026-12-08 09:00",
+                                    enabled: enabled, read: count, added: count)
+            Self.count(groups, into: &info)
+            wordListStore.insert(info, at: 0)
         }
     }
 

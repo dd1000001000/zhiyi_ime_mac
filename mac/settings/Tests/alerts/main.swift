@@ -139,7 +139,7 @@ struct Screen {
         let size = NSRect(origin: .zero, size: window.contentRect(forFrameRect: window.frame).size)
         let hosting = NSHostingView(rootView: view.environmentObject(model).environmentObject(text)
             .environmentObject(files.packs).environmentObject(files.learning).environmentObject(files.voice)
-            .environmentObject(files.models).environmentObject(files.skins))
+            .environmentObject(files.models).environmentObject(files.skins).environmentObject(files.wordLists))
         window.contentView = hosting
         hosting.frame = size
         hosting.layoutSubtreeIfNeeded()
@@ -437,6 +437,25 @@ func phraseTransitions(_ dismissal: Dismissal, _ strings: URL) async {
     } else {
         expect(false, "no letters field in the Add dialog")
     }
+    // "Insert date" at the caret of the phrase's box, the "#" put first, and Undo.
+    if let sheet = s.window.attachedSheet, let box = textFields(in: sheet.contentView).filter(\.isEditable).last {
+        sheet.makeFirstResponder(box)
+        if let editor = box.currentEditor() as? NSTextView {
+            editor.insertText("ab", replacementRange: editor.selectedRange())
+            await pause(0.3)
+            PhraseEditorSheet.insert("$week", into: editor, selection: NSRange(location: 1, length: 0))
+            await pause(0.5)
+            expect(s.phrases.editor?.text == "#a$weekb", "inserted: \(s.phrases.editor?.text ?? "-")")
+            PhraseEditorSheet.insert("$year", into: editor, selection: NSRange(location: 0, length: 0))
+            await pause(0.3)
+            expect(s.phrases.editor?.text == "#$yeara$weekb", "not before the #: \(s.phrases.editor?.text ?? "-")")
+        } else {
+            expect(false, "the phrase field has no editor")
+        }
+        sheet.makeFirstResponder(nil)
+    } else {
+        expect(false, "no phrase field in the Add dialog")
+    }
     s.phrases.editor?.code = "f"
     s.phrases.editor?.text = String(repeating: "x", count: CustomPhrases.maxPhraseBytes + 1)
     await s.phrases.saveEditor()
@@ -665,6 +684,88 @@ func myWordsTransitions(_ dismissal: Dismissal, _ strings: URL) async {
     }
 }
 
+/// Alternatives and mixed files (Windows 1.9.6): a group removed, and the questions that come only when
+/// the sheet of the lines has gone, a new list and one replaced.
+@MainActor
+func wordGroupTransitions(_ dismissal: Dismissal, _ strings: URL) async {
+    for fails in [false, true] {
+        Tally.scenario = "alternatives remove\(fails ? " that fails" : ""), sheets \(dismissal.name)"
+        let s = await Screen(.wordlists, dismissal, strings: strings)
+        defer { s.close() }
+        await s.backend.fake.setWordLists([WordListInfo(id: "my-zh", name: "my", language: "zh", added: 1)])
+        await s.backend.fake.setGroups([WordGroup(word: "开心", items: ["开心😄"], position: 2)], in: "my-zh")
+        await s.lists.load()
+        s.lists.openEditWords()
+        guard case let .groups(groups)? = s.lists.myWordsDialog else { expect(false, "no groups"); continue }
+        // The page's own dialog reads them when it appears.
+        expect(await wait { !groups.loading && groups.groups.count == 1 }, "the groups were not read")
+        await pause(0.4)
+        groups.select(0)
+        await s.lists.openGroup()
+        guard case let .group(edit, _)? = s.lists.myWordsDialog else {
+            expect(false, "no group: loading \(groups.loading), \(groups.groups.count) groups, selected \(String(describing: groups.selection))")
+            continue
+        }
+        // On the window itself: a sheet of a sheet is not this spy's.
+        s.show(EditGroupSheet(edit: edit, text: s.text, close: {}))
+        await pause(0.3)
+        edit.askRemove()
+        guard await s.appears(s.title("wlgroup.remove_title")) else { continue }
+        await s.answer("words.cancel", then: []) { edit.prompt == nil }
+        edit.askRemove()
+        guard await s.appears(s.title("wlgroup.remove_title")) else { continue }
+        if fails { await s.backend.fake.failNextRequests([.serverError(EIO)]) }
+        let failure = s.title(of: MyWordsText.failure(SettingsError.serverError(EIO), fallback: "words.error_change"))
+        await s.answer("wordlists.remove", then: fails ? [failure] : []) {
+            !edit.busy && (fails ? edit.prompt?.isFailure == true : edit.finished)
+        }
+        let left = await s.backend.fake.fakeGroups("my-zh").count
+        expect(left == (fails ? 1 : 0), "\(left) groups")
+        if fails { await s.answer("button.ok", then: []) { edit.prompt == nil } }
+    }
+    for replaces in [false, true] {
+        Tally.scenario = "mixed file\(replaces ? " in the place of a list" : ""), sheets \(dismissal.name)"
+        let s = await Screen(.wordlists, dismissal, strings: strings, claimsVisible: true)
+        defer { s.close() }
+        if replaces {
+            await s.backend.fake.setWordLists([WordListInfo(id: "list-1", name: "旧表", language: "zh", added: 1)])
+            await s.lists.load()
+        }
+        await s.lists.beginImport(from: s.file("a.txt", "你好\n开心\t😄\n哭\t哭\n"), replacing: replaces ? "list-1" : "")
+        guard case let .mixed(mixed)? = s.lists.myWordsDialog else { expect(false, "no dialog"); continue }
+        expect(await wait { s.window.attachedSheet != nil }, "no dialog on the window")
+        await pause(0.4)
+        await mixed.preview()
+        await s.lists.closeMyWordsDialog()
+        // The sheet goes, its onDismiss asks.
+        guard await s.appears(s.title("wordlists.preview")) else { continue }
+        await s.answer(replaces ? "web.replace" : "mac.wordlists.import_button", then: []) {
+            !s.lists.busy && s.lists.prompt == nil && s.lists.fileLists.first?.groups == 1
+        }
+        expect(s.lists.fileLists.count == 1, "\(s.lists.fileLists)")
+    }
+}
+
+/// "Clear app input records" (Windows 1.9.6) asks, and only its button clears.
+@MainActor
+func appStateTransitions(_ dismissal: Dismissal, _ strings: URL) async {
+    Tally.scenario = "app input records, sheets \(dismissal.name)"
+    let s = await Screen(.input, dismissal, strings: strings)
+    defer { s.close() }
+    let input = s.files.input
+    func cleared() async -> Int { await s.backend.fake.performedActions.filter { $0 == .clearAppLanguages }.count }
+    input.confirmingClear = true
+    guard await s.appears(s.title("input.memory_clear")) else { return }
+    await s.answer("button.cancel", then: []) { !input.confirmingClear }
+    var count = await cleared()
+    expect(count == 0, "Cancel cleared")
+    input.confirmingClear = true
+    guard await s.appears(s.title("input.memory_clear")) else { return }
+    await s.answer("input.memory_clear", then: []) { input.clearResult != nil }
+    count = await cleared()
+    expect(count == 1 && input.clearResult?.failed == false, "cleared \(count) times: \(String(describing: input.clearResult))")
+}
+
 // MARK: The refusal of the data folder card
 
 /// Reddish pixels in the part of `scroll` that shows (the card's refusal is the only red text), of
@@ -832,7 +933,8 @@ func switchKeyTransitions(_ dismissal: Dismissal, _ strings: URL) async {
     recorder.start(.inputStyle, flags: 0) { editor.choose($0, $1, in: s.model) }
     await pause(0.3)
     // 改错's row is there only while 改错 is on.
-    let rows = SwitchSlot.allCases.filter { $0 != .correct }.count
+    // 混输's is among its other settings, not in this list.
+    let rows = SwitchSlot.allCases.filter { $0 != .correct && $0 != .mixed }.count
     expect(SwitchKeys(document: s.model.document).correctResting, "改错 is on")
     // The style's row, from its clear button to the next row's.
     func rowHeight() -> CGFloat {
@@ -897,7 +999,9 @@ func switchKeyTransitions(_ dismissal: Dismissal, _ strings: URL) async {
     await s.answer("keys.restore", then: []) { !editor.confirmingRestore }
     punct = await saved("punct_toggle")
     let style = await saved("english_style")
-    expect(punct == "Ctrl+." && style == "Ctrl+;", "not the defaults: \(punct), \(style)")
+    // Windows 1.9.5 (reset_switch_keys): punctuation and width have no key after it.
+    let restoredWidth = await saved("shape_toggle")
+    expect(punct == "disabled" && restoredWidth == "disabled" && style == "Ctrl+;", "not the defaults: \(punct), \(restoredWidth), \(style)")
     voice = await saved("voice_input")
     expect(voice == "Ctrl+Shift+V", "the voice key is the Voice input page's: \(voice)")
     // The Voice input page's: the voice key goes (it has no default).
@@ -906,7 +1010,33 @@ func switchKeyTransitions(_ dismissal: Dismissal, _ strings: URL) async {
     await s.answer("keys.restore", then: []) { !voiceEditor.confirmingRestore }
     voice = await saved("voice_input")
     expect(voice == "disabled", "the voice key stayed: \(voice)")
-    expect(await saved("punct_toggle") == "Ctrl+.", "the Keys page's boxes were touched")
+    let stays = await saved("english_style")
+    expect(stays == "Ctrl+;", "the Keys page's boxes were touched: \(stays)")
+}
+
+// MARK: The voice sample
+
+/// The Voice input page's "Delete your voice sample?": Cancel keeps it, Delete asks the input method.
+@MainActor
+func ownVoiceTransitions(_ dismissal: Dismissal, _ strings: URL) async {
+    Tally.scenario = "voice sample, sheets \(dismissal.name)"
+    let s = await Screen(.voice, dismissal, strings: strings)
+    defer { s.close() }
+    let own = s.files.ownVoice
+    await s.backend.fake.changeOwnVoice { $0.status.sample = true }
+    await own.refresh()
+    await pause(0.3)
+    let question = s.title("voice.own_delete_confirm")
+    own.askDelete()
+    guard await s.appears(question) else { return }
+    await s.answer("button.cancel", then: []) { !own.asksDelete }
+    expect(own.hasSample && own.work == nil, "Cancel deleted the sample")
+    own.askDelete()
+    guard await s.appears(question) else { return }
+    await s.answer("voice.own_delete", then: []) { !own.asksDelete }
+    await own.work?.value
+    let asked = await s.backend.fake.ownVoiceStore.asked
+    expect(!own.hasSample && asked.filter { $0 == "delete" }.count == 1, "\(asked)")
 }
 
 // MARK: The Learning page
@@ -1361,6 +1491,10 @@ extension WordListsController.Prompt {
     var isFailure: Bool { if case .failed = self { return true } else { return false } }
 }
 
+extension EditGroupController.Prompt {
+    var isFailure: Bool { if case .failed = self { return true } else { return false } }
+}
+
 guard CommandLine.arguments.count > 1 else {
     FileHandle.standardError.write(Data("alert-tests <staged-strings-dir>\n".utf8))
     exit(2)
@@ -1378,8 +1512,11 @@ Task { @MainActor in
         await switchKeyTransitions(dismissal, strings)
         await punctuationTransitions(dismissal, strings)
         await myWordsTransitions(dismissal, strings)
+        await wordGroupTransitions(dismissal, strings)
+        await appStateTransitions(dismissal, strings)
         await learningTransitions(dismissal, strings)
         await voiceTransitions(dismissal, strings)
+        await ownVoiceTransitions(dismissal, strings)
         await modelsTransitions(dismissal, strings)
         await skinTransitions(dismissal, strings)
         await schemeTransitions(dismissal, strings)

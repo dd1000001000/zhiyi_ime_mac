@@ -16,15 +16,20 @@ struct CustomPhrase: Hashable, Sendable {
     var code: String
     /// 1 ... CustomPhrases.maxPosition.
     var position: Int
-    /// UTF-8, lines joined by "\n"; "#" first: filled with the date and time.
+    /// UTF-8, lines joined by "\n"; "#" first: filled with the date and time. Of a template: its shared
+    /// definitions.
     var textBytes: [UInt8]
+    /// The outputs of a template (PhraseTemplates.swift); empty: an ordinary phrase.
+    var outputs: [[UInt8]]
 
     var text: String { String(decoding: textBytes, as: UTF8.self) }
+    var isTemplate: Bool { !outputs.isEmpty }
 
-    init(code: String, position: Int, textBytes: [UInt8]) {
+    init(code: String, position: Int, textBytes: [UInt8], outputs: [[UInt8]] = []) {
         self.code = code
         self.position = position
         self.textBytes = textBytes
+        self.outputs = outputs
     }
 
     init(code: String, position: Int, text: String) {
@@ -191,10 +196,24 @@ enum CustomPhrases {
         var out: [CustomPhrase] = []
         var open: OpenEntry?
         var escaped = false
-        let heading = Array(fileHeading.utf8)
+        var native = false
         for line in splitLines(ImportText.decode(bytes).bytes) {
             escaped = escaped || isEscapeLine(line)
-            if line.starts(with: heading) { imported = false }  // written by us
+            if isHeading(line) { (native, imported) = (true, false) }  // written by us
+            if native && isTemplateRecord(line) {
+                if let entry = open { finish(entry.phrase, into: &out, &skips) }
+                open = nil
+                if out.count >= maxPhrases {
+                    skips.overLimit += 1
+                    continue
+                }
+                switch parseTemplate(line) {
+                case let .phrase(phrase): out.append(phrase)
+                case .damaged: skips.badText += 1
+                case .badCode: skips.badCode += 1
+                }
+                continue
+            }
             if let header = parseHeader(line, anyCode: imported && !escaped) {
                 if let entry = open { finish(entry.phrase, into: &out, &skips) }
                 open = OpenEntry(header)
@@ -288,6 +307,7 @@ enum CustomPhrases {
     /// lines "code,place=" and the lines below it. `escaped`: one of them begins with an escape, so
     /// escapeLine must stand above.
     static func entryLines(_ phrase: CustomPhrase) -> (lines: [[UInt8]], escaped: Bool) {
+        if phrase.isTemplate { return ([templateLine(phrase)], false) }
         let head = Array("\(phrase.code),\(phrase.position)=".utf8)
         let lines = phrase.textBytes.split(separator: lf, omittingEmptySubsequences: false)
         if lines.count <= 1 { return ([head + phrase.textBytes], false) }
@@ -305,7 +325,7 @@ enum CustomPhrases {
         var escaped = false
         for var phrase in phrases {
             // (split_lines: a line's own "\r" before the line break is dropped)
-            if phrase.textBytes.contains(lf) { phrase.textBytes = Array(splitLines(phrase.textBytes).joined(separator: [lf])) }
+            if !phrase.isTemplate && phrase.textBytes.contains(lf) { phrase.textBytes = Array(splitLines(phrase.textBytes).joined(separator: [lf])) }
             let entry = entryLines(phrase)
             escaped = escaped || entry.escaped
             for line in entry.lines { entries += line + [cr, lf] }
@@ -326,13 +346,13 @@ enum CustomPhrases {
     }
 
     /// Rime's custom_phrase.txt (serialize_rime_custom_phrases): a place's weight is 10 - place.
-    /// Rime has no multi-line phrases nor date variables: those are left out and counted.
+    /// Rime has no multi-line phrases, date variables or templates: those are left out and counted.
     static func serializeRime(_ phrases: [CustomPhrase]) -> (bytes: [UInt8], skipped: Int) {
         var out = Array(("# Rime table\n# coding: utf-8\n#@/db_name\tcustom_phrase.txt\n#@/db_type\ttabledb\n#\n"
                          + "# 知意输入法导出的快捷短语：短语<Tab>编码<Tab>权重\n").utf8)
         var skipped = 0
         for phrase in phrases {
-            if phrase.textBytes.contains(lf) || phrase.textBytes.contains(tab) || phrase.textBytes.first == UInt8(ascii: "#") {
+            if phrase.isTemplate || phrase.textBytes.contains(lf) || phrase.textBytes.contains(tab) || phrase.textBytes.first == UInt8(ascii: "#") {
                 skipped += 1
                 continue
             }

@@ -56,6 +56,8 @@ final class ConfigModel: ObservableObject {
     /// Whether the offline translator's controls can be used now: the input method has the program,
     /// the model is installed and nothing is being done with it (LearningController sets it).
     var translatorCheck: () -> Bool = { true }
+    /// Translation is on, by a model or plugin that is there (LearningController sets it).
+    var translatorUsable: () -> Bool = { true }
     /// What the voice input controls depend on (VoiceController sets it).
     var voiceGate: () -> VoiceGate = { VoiceGate() }
     /// The Models page's rows (ModelsController sets them): what a row shows, and what the person

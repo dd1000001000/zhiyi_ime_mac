@@ -13,7 +13,10 @@
 
 #include <zhiyi/vk_codes.h>
 
+#include <future>
+
 #include <cxxime/data_path.h>
+#include <cxxime/own_voice.h>
 #include <cxxime/profile_stats.h>
 
 #include "ZYBDataMove.h"
@@ -190,7 +193,7 @@ struct Box {
     ZYBVoiceStatus* finished() {
         ZYBVoiceStatus* status = nil;
         wait_for([&] {
-            status = [session takeVoiceStatus];
+            status = [session takeVoiceStatusWithTextInBox:NO];
             return status.state != ZYBVoiceStateListening && status.state != ZYBVoiceStateRecognizing;
         });
         return status;
@@ -214,12 +217,13 @@ void test_without_devices() {
     voice_test::install_models(cxxime::local_data_dir());
     turn_voice_on(service);
     Box box(service);
-    CHECK((capabilities_of(box) & (cxxime::kClientCapabilityVoiceInput | cxxime::kClientCapabilityVoiceKey)) == 0);
+    CHECK((capabilities_of(box) & (cxxime::kClientCapabilityVoiceInput | cxxime::kClientCapabilityVoiceKey |
+                                   cxxime::kClientCapabilityLongVoiceText)) == 0);
     CHECK(!box.press_voice_key());
     CHECK(box.sent.empty());
     CHECK(box.process(cxxime::kVoiceKeyPress).voiceState == ZYBVoiceStateIdle);
     CHECK(!box.keys.needsTicks);
-    CHECK([box.session takeVoiceStatus].state == ZYBVoiceStateIdle);
+    CHECK([box.session takeVoiceStatusWithTextInBox:NO].state == ZYBVoiceStateIdle);
     [box.session cancelVoice];
     [box.session setVoiceAnchor:NSMakeRect(1, 2, 3, 4) clientWindowLevel:5];
     CHECK(g_mic.made == 0 && fake::overlay().started == 0 && g_runs_made == 0);
@@ -267,8 +271,53 @@ void test_voice() {
         // page, as typed by voice.
         const std::string stats_after = cxxime::ProfileStats::instance().to_json().dump();
         CHECK(stats_after != stats_before && stats_after.find("\"voice\"") != std::string::npos);
-        ZYBVoiceStatus* again = [box.session takeVoiceStatus];
+        ZYBVoiceStatus* again = [box.session takeVoiceStatusWithTextInBox:NO];
         CHECK(again.state == ZYBVoiceStateIdle && again.text.length == 0);
+
+        // Issue #124: more than one answer of the Windows pipe holds, whole and in one piece; the shell asked for
+        // nothing. At most kMaxVoiceTextBytes, never half a character.
+        CHECK((capabilities_of(box) & cxxime::kClientCapabilityLongVoiceText) != 0);
+        const std::string usual = fake::recognizers().text;
+        const auto dictate = [&](int characters) {
+            std::string text;
+            for (int i = 0; i < characters; ++i) text += "\xE4\xBD\xA0";  // \u4F60
+            fake::set_recognizers([&](fake::Recognizers& state) { state.text = text; });
+            CHECK(box.listen());
+            CHECK(g_mic.push(fake::sound(1.0)));
+            CHECK(box.press_voice_key());
+            return box.finished();
+        };
+        ZYBVoiceStatus* whole = dictate(2000);
+        CHECK(whole.state == ZYBVoiceStateDone && whole.text.length == 2000);
+        ZYBVoiceStatus* cut = dictate(3000);
+        CHECK(cut.state == ZYBVoiceStateDone && cut.text.length == cxxime::kMaxVoiceTextBytes / 3);
+        CHECK([cut.text rangeOfString:@"\uFFFD"].location == NSNotFound);
+        fake::set_recognizers([&](fake::Recognizers& state) { state.text = usual; });
+
+        // Issue #98: a Shift or Control that picks a candidate is no voice key while there are some.
+        patch(service, @"{\"shortcuts\":{\"select_second_third\":\"ctrl\"},"
+                        "\"ascii_composer\":{\"switch_key\":{\"Control_R\":\"toggle_voice\"}}}",
+              [](const cxxime::Config& config) { return config.select_second_third == "ctrl"; });
+        CHECK(!box.keys.candidatesToPick);
+        box.sent.clear();
+        box.keys.candidatesToPick = YES;
+        box.control(true);
+        box.control(false);
+        CHECK(box.sent.empty() && box.state() == ZYBVoiceStateIdle);
+        box.keys.candidatesToPick = NO;
+        box.control(true);
+        box.control(false);
+        CHECK(box.sent == std::vector<uint32_t>{cxxime::kVoiceKeyPress});
+        CHECK(box.state() == ZYBVoiceStateListening);
+        // Issue #117: nothing was heard yet, in the input box or out of it.
+        for (const BOOL in_box : {YES, NO}) {
+            ZYBVoiceStatus* so_far = [box.session takeVoiceStatusWithTextInBox:in_box];
+            CHECK(so_far.state == ZYBVoiceStateListening && so_far.text.length == 0);
+        }
+        [box.session cancelVoice];
+        patch(service, @"{\"shortcuts\":{\"select_second_third\":\"\"},"
+                        "\"ascii_composer\":{\"switch_key\":{\"Control_R\":\"noop\"}}}",
+              [](const cxxime::Config& config) { return config.select_second_third.empty(); });
 
         // Given up by the shell, by the focus, by the end of the session.
         CHECK(box.listen());
@@ -291,7 +340,7 @@ void test_voice() {
         CHECK(box.listen());
         [box.session end];
         CHECK(!g_mic.is_open());
-        CHECK([box.session takeVoiceStatus].state == ZYBVoiceStateIdle);
+        CHECK([box.session takeVoiceStatusWithTextInBox:NO].state == ZYBVoiceStateIdle);
     }
     {
         Box box(service);
@@ -312,7 +361,7 @@ void test_voice() {
         // Secure input turned on while recording: dropped by the next status.
         CHECK(box.listen());
         g_environment->secure = true;
-        CHECK([box.session takeVoiceStatus].state == ZYBVoiceStateIdle);
+        CHECK([box.session takeVoiceStatusWithTextInBox:NO].state == ZYBVoiceStateIdle);
         CHECK(!g_mic.is_open());
         g_environment->secure = false;
 
@@ -367,7 +416,7 @@ void test_voice() {
         CHECK(joined_exit_steps().rfind("control plugins voice correction memory translator uni ", 0) == 0);
         CHECK(!g_mic.is_open());
         CHECK(fake::overlay().stopped == 1 && fake::overlay().dead_calls == 0);
-        CHECK([box.session takeVoiceStatus].state == ZYBVoiceStateIdle);
+        CHECK([box.session takeVoiceStatusWithTextInBox:NO].state == ZYBVoiceStateIdle);
         CHECK(!box.press_voice_key());
         [box.session cancelVoice];
     }
@@ -440,7 +489,7 @@ void test_data_move() {
             std::shared_ptr<zyb::Core> now = [service currentCore];
             return now != old && now && now->running();
         }, 60));
-        CHECK([box.session takeVoiceStatus].state == ZYBVoiceStateIdle);
+        CHECK([box.session takeVoiceStatusWithTextInBox:NO].state == ZYBVoiceStateIdle);
     }
     CHECK(g_runs_made == runs + 2 && fake::overlay().started == 2);
     CHECK([service currentCore]->user_dir() != user);
@@ -463,6 +512,67 @@ void test_data_move() {
 }
 
 }  // namespace
+
+// kOwnVoiceRequest as the control server's thread hands it on; mac/voice/tests/voice_sample_test.cc has the rest.
+void test_the_voice_sample() {
+    const auto request = [](ZYBService* service, std::string payload) {
+        const std::shared_ptr<zyb::Core> core = [service currentCore];
+        return std::async(std::launch::async, [core, payload] {
+            cxxime::ControlMessageType type{};
+            std::string answer;
+            CHECK(core->handle_control_request_for_testing(cxxime::ControlMessageType::kOwnVoiceRequest, payload, &type, &answer));
+            CHECK(type == cxxime::ControlMessageType::kOwnVoiceResult);
+            return answer;
+        });
+    };
+    const auto ask = [&](ZYBService* service, const char* op) {
+        auto answer = request(service, std::string("{\"op\":\"") + op + "\"}");
+        CHECK(wait_for([&] { return answer.wait_for(std::chrono::seconds(0)) == std::future_status::ready; }));
+        return answer.get();
+    };
+    const auto has = [](const std::string& answer, const char* text) { return answer.find(text) != std::string::npos; };
+    {
+        ZYBService* service = started(configuration(write_user_settings(g_root + "/sample-without/"), nil));
+        CHECK(ask(service, "status") == R"({"ok":false,"error":"unavailable"})");
+        [service stop];
+    }
+    const std::string user = write_user_settings(g_root + "/sample/");
+    ZYBService* service = started(configuration(user, fake_devices()));
+    voice_test::install_models(cxxime::local_data_dir());
+    turn_voice_on(service);
+    // The settings in force: 2 s of speech are enough here.
+    patch(service, @"{\"voice\":{\"own_voice_sample_min_ms\":2000}}",
+          [](const cxxime::Config& config) { return config.voice_own_voice_sample_min_ms == 2000; });
+    int opened = g_mic.opened;
+    CHECK(has(ask(service, "record"), "\"state\":\"recording\""));
+    CHECK(wait_for([&] { return g_mic.opened == opened + 1; }));
+    CHECK(g_mic.push(fake::sound(3)));
+    CHECK(has(ask(service, "stop"), "\"state\":\"saved\""));
+    std::vector<float> sample;
+    CHECK(cxxime::voice::read_own_voice_sample(&sample) && sample.size() == 48000);
+    CHECK([[NSFileManager defaultManager] fileExistsAtPath:ns(user + "local/own-voice-sample.wav")]);
+    {
+        // One microphone: the voice key takes it from the sample, and a sample does not take it from voice input.
+        Box box(service);
+        CHECK(has(ask(service, "record"), "\"state\":\"recording\""));
+        CHECK(wait_for([&] { return g_mic.is_open(); }));
+        CHECK(box.listen());
+        CHECK(has(ask(service, "status"), "\"state\":\"cancelled\""));
+        CHECK(has(ask(service, "record"), "\"error\":\"busy\""));
+        CHECK(box.state() == ZYBVoiceStateListening && g_mic.is_open());
+        [box.session cancelVoice];
+    }
+    // Stopped with a request waiting for the main thread, which is in -stop.
+    CHECK(has(ask(service, "record"), "\"state\":\"recording\""));
+    CHECK(wait_for([&] { return g_mic.is_open(); }));
+    const std::size_t pending = g_environment->pending();
+    auto last = request(service, "{\"op\":\"status\"}");
+    while (g_environment->pending() == pending) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    const auto begun = std::chrono::steady_clock::now();
+    [service stop];
+    CHECK(has(last.get(), "unavailable") && !g_mic.is_open());
+    CHECK(std::chrono::steady_clock::now() - begun < std::chrono::seconds(10));
+}
 
 int main() {
     test_support::start_watchdog(240, "zhiyi_bridge_voice_test");
@@ -487,6 +597,9 @@ int main() {
         }
         @autoreleasepool {
             test_voice();
+        }
+        @autoreleasepool {
+            test_the_voice_sample();
         }
         @autoreleasepool {
             test_data_move();

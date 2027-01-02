@@ -28,6 +28,7 @@ enum WiringCheck {
 
     private final class Indicator: StatusIndicator {
         func show(_ text: String, caretRect: CGRect, clientWindowLevel: Int) {}
+        func showLanguage(_ language: Language, caretRect: CGRect, clientWindowLevel: Int, duration: TimeInterval) {}
         func hide() {}
     }
 
@@ -43,6 +44,7 @@ enum WiringCheck {
         func lineRect(forCharacterIndex index: Int) -> CGRect? { CGRect(x: 100, y: 400, width: 1, height: 18) }
         var documentLength: Int? { 0 }
         func moveCaret(to location: Int) -> Bool { location == 0 }
+        func retype(_ text: String, endingAt location: Int) -> Bool { false }
         func insertText(_ text: String, replacementRange: NSRange) {}
         func setMarkedText(_ text: MarkedText, replacementRange: NSRange) {}
         func clearMarkedText() {}
@@ -87,7 +89,7 @@ enum WiringCheck {
 
         let keyboard = Keyboard()
         let environment = AppEnvironment(identity: identity, host: host, window: Window(),
-                                         indicator: Indicator(), modifierState: { keyboard.held })
+                                         indicator: Indicator(), modifierState: { keyboard.held }, mouseClicks: { 0 })
         environment.loadConfiguration()
         let field = Field()
         let adapter = environment.makeAdapter()

@@ -18,10 +18,14 @@ func registerControlWireTests() {
         TestKit.expectEqual(ControlWire.maxPayload, 65536)
         let frame = ControlFrame(.patchUserConfig, payload: Array("{}".utf8)).encoded()!
         TestKit.expectEqual(frame, TestFrame.bytes(type: 4, payload: Array("{}".utf8)), "the test's own encoder agrees")
-        // Windows 1.9.3 added kMcpRequest and kMcpResult (14, 15); the advanced model's notes are 16 and 17; 100 to 105 are macOS only.
-        TestKit.expectEqual(ControlMessageType.allCases.map { Int($0.rawValue) }, Array(1...17) + Array(100...105),
-                            "message types are 1...17 and 100...105, in order")
+        // Windows 1.9.3 added kMcpRequest and kMcpResult (14, 15); the advanced model's notes are 16 and 17; 20 clears the languages kept per application (1.9.6; 18 and 19 are not used here); 100 to 109 are macOS only (106 and 107: the voice sample, 1.9.5; 108 and 109: the list tools, 1.9.6).
+        TestKit.expectEqual(ControlMessageType.allCases.map { Int($0.rawValue) }, Array(1...17) + [20] + Array(100...109),
+                            "message types are 1...17, 20 and 100...109, in order")
         TestKit.expectEqual([ControlMessageType.mcpRequest, .mcpResult].map(\.rawValue), [14, 15])
+        TestKit.expectEqual([ControlRequestKind.ownVoice.requestType, ControlRequestKind.ownVoice.responseType], [.ownVoiceRequest, .ownVoiceResult])
+        TestKit.expectEqual([ControlMessageType.ownVoiceRequest, .ownVoiceResult].map(\.rawValue), [106, 107])
+        TestKit.expectEqual([ControlRequestKind.listTools.requestType, ControlRequestKind.listTools.responseType], [.listToolsRequest, .listToolsResult])
+        TestKit.expectEqual([ControlRequestKind.clearAppLanguages.requestType, ControlRequestKind.clearAppLanguages.responseType], [.clearAppLanguages, .mutationResult])
         TestKit.expectEqual(ControlRequestKind.mcp.requestType, .mcpRequest)
         TestKit.expectEqual(ControlRequestKind.mcp.responseType, .mcpResult)
     }

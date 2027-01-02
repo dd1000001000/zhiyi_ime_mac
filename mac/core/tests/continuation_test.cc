@@ -2,7 +2,7 @@
 //
 // The background model paths of SessionManager (start_background_continuation, the continuation
 // worker and the next words worker) end to end, over the real dictionaries and the test-only
-// model of fake_laya_rerank.cc: a long pinyin is typed, the model "finishes" later, the client is
+// model of fake_laya_rerank.cc: a long jyutping is typed, the model "finishes" later, the client is
 // told, asks for the page (REFRESH_CANDIDATES) and gets the model's sentence; and the cases around
 // it: a newer composition, a session that ended, a client that cannot be told, a model that is
 // not ready, stop() while the model runs, and many starts and stops while sessions type.
@@ -22,6 +22,18 @@
 #include <thread>
 #include <vector>
 
+#include <dirent.h>
+#include <unistd.h>
+
+#include <json.hpp>
+
+#include <cxxime/dict.h>
+#include <cxxime/engine_runtime.h>
+#include <cxxime/experience_log.h>
+#include <cxxime/input_methods.h>
+#include <cxxime/pinyin_resource.h>
+#include <cxxime/steady_text.h>
+
 #include "fake_laya_rerank.h"
 #include "test_support.h"
 #include "watchdog.h"
@@ -37,7 +49,7 @@ constexpr std::uint64_t kRefreshCapabilities =
     kMacCapabilities | cxxime::kClientCapabilityCandidateRefresh;
 constexpr std::uint64_t kNextWordsCapabilities =
     kRefreshCapabilities | cxxime::kClientCapabilityNextWords;
-const char* const kLongPinyin = "jintiantianqihenhao";
+const char* const kLongPinyin = "gamjattintinheihouhou";  // jyutping, 今日天天氣好好
 
 // The shell's side of the refresh notifier: it only looks the session up and queues; the "main
 // thread" (the test) asks for the page.
@@ -123,12 +135,24 @@ WorldOptions laya_world(int continuation_delay_ms = 0) {
     options.tweak = [continuation_delay_ms](cxxime::Config& config) {
         config.laya.continuation_delay_ms = continuation_delay_ms;
         config.laya.next_words = true;
+        // Scoring the composer's lattice and going on from it is the translators' way to a model's sentence, which
+        // 1.9.5 keeps for what the candidate search does not read: jyutping without its n-gram (long_input). The
+        // search's way (LayaRerank::sentence_scores) has the real model in laya_model/session_test.cc.
+        config.laya.ngram_yue.clear();
+        config.input_methods.language_cycle = {cxxime::Language::kHans, cxxime::Language::kEnglish, cxxime::Language::kHant};
+        config.input_methods.hant.methods = {"full", "jyutping"};
         // The fake model's pick is the composer's second sentence; these tests are about the
         // continuation path, not how many sentences lead page 1: no long-input cut to one or two
         // of them (issue #89, engine.long_input_syllables), as Windows' later_pages_test does.
         config.long_input_syllables = 0;
     };
     return options;
+}
+
+// A session that types jyutping.
+void to_jyutping(Typist& t, SessionManager& mgr) {
+    CHECK(dispatch_set_language(mgr, t.id(), cxxime::LanguageCommand::kTraditional).status == cxxime::IPCStatus::OK);
+    CHECK(dispatch_set_input_style(mgr, t.id(), 16).ime_status.jyutping());
 }
 
 std::vector<std::string> texts(const KeyDispatchOutput& page) {
@@ -173,6 +197,7 @@ void test_long_pinyin_refresh_path() {
 
     model.close();  // type with the model busy: only the latest composition keeps a job
     Typist t(mgr, kRefreshCapabilities);
+    to_jyutping(t, mgr);
     t.text(kLongPinyin);
     CHECK(t.last().composing && t.last().status == cxxime::IPCStatus::OK);
     const std::vector<std::string> before = texts(t.last());
@@ -235,13 +260,14 @@ void test_a_newer_composition_replaces_the_job_and_the_old_result_is_not_told() 
     SessionManager& mgr = world.mgr();
     mgr.start_background_continuation(notes.make());
     Typist t(mgr, kRefreshCapabilities);
+    to_jyutping(t, mgr);
     model.close();
-    t.text("jintiantianqi");           // 5 syllables: the model is asked
+    t.text("gamjattintinhei");         // 5 syllables: the model is asked
     CHECK(model.wait_arrived(1));      // it is working on this one
     const std::size_t first_keys = fake_laya::computed_keys().size();
     CHECK(first_keys == 0);            // (not finished)
-    t.text("hen");                     // the composition moves on, twice
-    t.text("hao");
+    t.text("hou");                     // the composition moves on, twice
+    t.text("hou");
     const std::vector<std::string> latest = texts(t.last());
     model.open();
     CHECK(notes.wait_fired(1));
@@ -267,6 +293,7 @@ void test_the_session_ends_before_the_model_finishes() {
     SessionManager& mgr = world.mgr();
     mgr.start_background_continuation(notes.make());
     Typist t(mgr, kRefreshCapabilities);
+    to_jyutping(t, mgr);
     model.close();
     t.text(kLongPinyin);
     CHECK(model.wait_arrived(1));
@@ -287,6 +314,7 @@ void test_a_client_that_cannot_refresh_gets_no_background_work() {
     SessionManager& mgr = world.mgr();
     mgr.start_background_continuation(notes.make());
     Typist t(mgr, kMacCapabilities);  // no kClientCapabilityCandidateRefresh
+    to_jyutping(t, mgr);
     t.text(kLongPinyin);
     CHECK(t.last().composing);
     CHECK(fake_laya::counters().prepare_missing > 0);  // the engine noted what it lacked
@@ -306,6 +334,7 @@ void test_a_model_that_is_not_ready_changes_nothing() {
     SessionManager& mgr = world.mgr();
     mgr.start_background_continuation(notes.make());
     Typist t(mgr, kRefreshCapabilities);
+    to_jyutping(t, mgr);
     t.text(kLongPinyin);
     const std::vector<std::string> before = texts(t.last());
     CHECK(wait_for([] { return fake_laya::counters().computes_finished >= 1; }, 10000));
@@ -328,6 +357,7 @@ void test_a_client_that_cannot_be_told_keeps_its_page() {
     SessionManager& mgr = world.mgr();
     mgr.start_background_continuation(notes.make());
     Typist t(mgr, kRefreshCapabilities);
+    to_jyutping(t, mgr);
     t.text(kLongPinyin);
     const std::vector<std::string> before = texts(t.last());
     CHECK(wait_for([&] { return notes.asked_count() >= 1; }, 10000));
@@ -351,6 +381,7 @@ void test_no_model_work_when_laya_is_off() {
     SessionManager& mgr = world.mgr();
     mgr.start_background_continuation(notes.make());
     Typist t(mgr, kRefreshCapabilities);
+    to_jyutping(t, mgr);
     t.text(kLongPinyin);
     CHECK(t.last().composing);
     mgr.stop_background_continuation();
@@ -372,6 +403,7 @@ void test_stop_waits_for_the_model_and_start_again_works() {
     mgr.start_background_continuation(notes.make());  // already started: nothing
     CHECK(fake_laya::counters().background_on == 1);
     Typist t(mgr, kRefreshCapabilities);
+    to_jyutping(t, mgr);
     model.close();
     t.text(kLongPinyin);
     CHECK(model.wait_arrived(1));
@@ -403,6 +435,7 @@ void test_stop_waits_for_the_model_and_start_again_works() {
     mgr.start_background_continuation(notes.make());
     CHECK(fake_laya::background());
     Typist u(mgr, kRefreshCapabilities);
+    to_jyutping(u, mgr);
     u.text(kLongPinyin);
     CHECK(notes.wait_fired(1));
     mgr.stop_background_continuation();
@@ -421,6 +454,7 @@ void test_destroying_the_session_manager_stops_the_workers() {
         SessionManager& mgr = world.mgr();
         mgr.start_background_continuation(notes.make());
         Typist t(mgr, kRefreshCapabilities);
+        to_jyutping(t, mgr);
         model.close();
         t.text(kLongPinyin);
         CHECK(model.wait_arrived(1));
@@ -466,6 +500,7 @@ void test_start_stop_while_sessions_type() {
                 while (!go.load()) std::this_thread::yield();
                 while (!finish.load()) {
                     Typist t(mgr, kRefreshCapabilities);
+                    to_jyutping(t, mgr);
                     for (const char* c = kLongPinyin; *c && !finish.load(); ++c) t.key(vk_for(*c));
                     t.key(VK_ESCAPE);
                     t.end();
@@ -513,6 +548,92 @@ void test_next_words_from_the_model() {
     CHECK(contexts.size() == 1);
     CHECK(!contexts.empty() && contexts[0].size() >= 6 &&
           contexts[0].compare(contexts[0].size() - 6, 6, "\xE4\xBD\xA0\xE5\xA5\xBD") == 0);  // 你好
+}
+
+// Windows 1.9.6 (#141, #144): Tab types the highlighted word, else the first; ← on the first word and → on the
+// last do nothing once and then close the page and are the application's.
+void test_next_words_tab_and_the_ends() {
+    fake_laya::reset();
+    fake_laya::set_next_words(true, {"甲", "乙", "丙"});
+    Notifications notes;
+    World world(laya_world());
+    SessionManager& mgr = world.mgr();
+    mgr.start_background_continuation(notes.make());
+    Typist t(mgr, kNextWordsCapabilities | cxxime::kClientCapabilityNextWordKeys);
+    int asked = 0;
+    const auto open_page = [&] {
+        t.key(VK_ESCAPE);
+        commit_nihao(t);
+        CHECK(notes.wait_fired(++asked));
+        const KeyDispatchOutput page = t.refresh();
+        CHECK(page.predicting && texts(page).size() == 3 && page.presentation.candidates.highlighted < 0);
+    };
+    const auto at = [&] { return t.last().presentation.candidates.highlighted; };
+
+    open_page();
+    CHECK(!t.key(VK_TAB, MOD_SHIFT).eaten);  // not a plain Tab
+
+    open_page();
+    KeyDispatchOutput out = t.key(VK_TAB);
+    CHECK(out.eaten && out.commit_text == "甲");
+
+    CHECK(notes.wait_fired(++asked));  // the words after it: Tab again
+    CHECK(texts(t.refresh()).size() == 3);
+    t.key(VK_RIGHT);
+    CHECK(t.last().eaten && at() == 0);
+    t.key(VK_RIGHT);
+    CHECK(at() == 1);
+    out = t.key(VK_TAB);
+    CHECK(out.eaten && out.commit_text == "乙");
+    CHECK(notes.wait_fired(++asked));
+    t.refresh();
+
+    // ← on the first word.
+    open_page();
+    t.key(VK_LEFT);
+    CHECK(at() == 0);
+    out = t.key(VK_LEFT);
+    CHECK(out.eaten && out.predicting && at() == 0);
+    out = t.key(VK_LEFT);
+    CHECK(!out.eaten && !out.predicting && out.commit_text.empty());
+
+    // → on the last; another direction in between counts anew, ↓ stays.
+    open_page();
+    for (int i = 0; i < 3; ++i) t.key(VK_RIGHT);
+    CHECK(at() == 2);
+    CHECK(t.key(VK_RIGHT).eaten);
+    CHECK(t.key(VK_LEFT).eaten && at() == 1);
+    CHECK(t.key(VK_RIGHT).eaten && at() == 2);
+    CHECK(t.key(VK_RIGHT).eaten && t.key(VK_DOWN).eaten && t.key(VK_DOWN).eaten && at() == 2);
+    CHECK(t.key(VK_RIGHT).eaten);
+    CHECK(!t.key(VK_RIGHT).eaten);
+
+    // The last is the last one shown: the shell draws two. A window not measured yet says nothing about it.
+    open_page();
+    const auto press = [&](std::uint32_t vk, std::uint32_t shown) {
+        KeyDispatchInput input;
+        input.session_id = t.id();
+        input.event.keycode = vk;
+        input.candidate_panel_visible = true;
+        input.shell_visible_count = shown;
+        return zhiyi::mac::dispatch_process_key(mgr, input);
+    };
+    for (int i = 0; i < 2; ++i) out = press(VK_RIGHT, 0);
+    CHECK(out.presentation.candidates.highlighted == 1);
+    out = press(VK_RIGHT, 0);
+    CHECK(out.eaten && out.presentation.candidates.highlighted == 2);
+    // The third word went out of the window: the first Tab only brings the highlight back.
+    out = press(VK_TAB, 2);
+    CHECK(out.eaten && out.commit_text.empty() && out.presentation.candidates.highlighted == 1);
+    out = press(VK_TAB, 2);
+    CHECK(out.eaten && out.commit_text == "乙");
+
+    // No page: Tab is the application's.
+    t.end();
+    Typist other(mgr, kNextWordsCapabilities | cxxime::kClientCapabilityNextWordKeys);
+    CHECK(!other.key(VK_TAB).eaten);
+    mgr.stop_background_continuation();
+    notes.closed = true;
 }
 
 void test_next_words_without_a_decoder_are_not_asked_for() {
@@ -697,6 +818,53 @@ void test_next_words_for_an_earlier_place_are_dropped() {
     CHECK(notes.fired_count() == 1);  // only the newer request's words are told
     const KeyDispatchOutput page = t.refresh();
     CHECK(page.predicting && texts(page).size() == 2);
+}
+
+// Next words belong to the text of the box they were asked in: in another box, and in a private one, those
+// still computed are dropped and those shown are gone. The same box reporting its text drops nothing.
+void test_next_words_stay_in_their_box() {
+    struct Report {
+        const char* text;
+        std::uint32_t flags;
+        bool kept;
+    };
+    const std::vector<Report> reports = {
+        {"other", cxxime::kContextTextRead | cxxime::kContextNewInputBox, false},
+        {"", cxxime::kContextNewInputBox, false},
+        {"", cxxime::kContextPrivate, false},
+        {"", cxxime::kContextPrivate | cxxime::kContextNewInputBox, false},
+        {"\xE4\xBD\xA0\xE5\xA5\xBD", cxxime::kContextTextRead, true},
+    };
+    for (const Report& report : reports) {
+        for (const bool shown : {false, true}) {
+            fake_laya::reset();
+            fake_laya::set_next_words(true, {"w1", "w2"});
+            ModelGate model;
+            fake_laya::set_next_words_hook([&](const std::string&, const std::string&) { model.pass(); });
+            Notifications notes;
+            World world(laya_world());
+            SessionManager& mgr = world.mgr();
+            mgr.start_background_continuation(notes.make());
+            if (!shown) model.close();
+            Typist t(mgr, kNextWordsCapabilities);
+            commit_nihao(t);
+            CHECK(model.wait_arrived(1));
+            if (shown) {
+                CHECK(notes.wait_fired(1));
+                CHECK(t.refresh().predicting);
+            }
+            CHECK(dispatch_set_context(mgr, t.id(), report.text, report.flags) == cxxime::IPCStatus::OK);
+            model.open();
+            if (!shown) CHECK(notes.wait_asked(1));  // asked before the words are taken or dropped
+            mgr.stop_background_continuation();
+            notes.closed = true;
+            CHECK(notes.fired_count() == (shown || report.kept ? 1u : 0u));
+            const KeyDispatchOutput page = t.refresh();
+            if (page.predicting != report.kept) std::printf("  flags %u, shown %d\n", report.flags, shown);
+            CHECK(page.predicting == report.kept);
+            CHECK((t.key('1').commit_text == "w1") == report.kept);
+        }
+    }
 }
 
 // stop() with the model on the words: it waits and tells nobody.
@@ -943,7 +1111,9 @@ void test_next_words_count_follows_the_page_size() {
         Notifications notes;
         WorldOptions options = laya_world();
         const int size = page_size;
-        options.tweak = [size](cxxime::Config& config) {
+        const auto tweak = options.tweak;
+        options.tweak = [&](cxxime::Config& config) {
+            tweak(config);
             config.laya.next_words = true;
             config.page_size = size;
         };
@@ -958,7 +1128,9 @@ void test_next_words_count_follows_the_page_size() {
         });
         mgr.start_background_continuation(notes.make());
         Typist t(mgr, kNextWordsCapabilities);
-        commit_nihao(t);
+        to_jyutping(t, mgr);  // a page of 0, which no settings file gives, is empty with the candidate search
+        t.text("neihou");
+        t.key(VK_SPACE);
         CHECK(notes.wait_fired(1));
         mgr.stop_background_continuation();
         notes.closed = true;
@@ -988,6 +1160,7 @@ void test_a_refresh_without_a_composition_forgets_the_result() {
     SessionManager& mgr = world.mgr();
     mgr.start_background_continuation(notes.make());
     Typist t(mgr, kRefreshCapabilities);
+    to_jyutping(t, mgr);
     t.text(kLongPinyin);
     CHECK(notes.wait_fired(1));  // the result is ready for this composition
     t.key(VK_ESCAPE);
@@ -1059,6 +1232,153 @@ void test_next_words_stress() {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Issue #115: the input log has the context the model read, not another cut of the text before the caret
+
+// The records of the input log in `directory`, in order.
+std::vector<nlohmann::json> logged_inputs(const std::string& directory) {
+    std::vector<nlohmann::json> records;
+    DIR* dir = ::opendir(directory.c_str());
+    if (!dir) return records;
+    std::vector<std::string> names;
+    while (const dirent* entry = ::readdir(dir)) {
+        const std::string name = entry->d_name;
+        if (name.rfind("input-", 0) == 0) names.push_back(name);
+    }
+    ::closedir(dir);
+    std::sort(names.begin(), names.end());  // by day
+    for (const std::string& name : names) {
+        std::istringstream lines(read_file(directory + "/" + name));
+        for (std::string line; std::getline(lines, line);) {
+            nlohmann::json record = nlohmann::json::parse(line, nullptr, false);
+            if (record.is_object() && record.value("event", "") == "input") records.push_back(std::move(record));
+        }
+    }
+    return records;
+}
+
+void test_the_log_has_the_context_the_model_read() {
+    const std::string before = "一二三四五六七八";  // longer than what the model reads
+    const std::string read = cxxime::last_characters(before, fake_laya::kReadCharacters);
+    CHECK(read != before);
+    for (const bool laya : {true, false}) {
+        fake_laya::reset();
+        const std::string logs = root() + (laya ? "/log-model" : "/log-none");
+        CHECK(::mkdir(logs.c_str(), 0700) == 0);
+        cxxime::ExperienceLog& log = cxxime::ExperienceLog::instance();
+        log.begin_new_run();
+        log.set_directory_for_testing(std::wstring(logs.begin(), logs.end()));
+        WorldOptions options = laya_world();
+        const auto tweak = options.tweak;
+        options.laya = laya;
+        options.tweak = [&](cxxime::Config& config) {
+            tweak(config);
+            config.laya.next_words = false;
+            config.experience_program = config.collect_input = true;
+        };
+        World world(options);
+        SessionManager& mgr = world.mgr();
+        Typist t(mgr);
+        const auto place = [&] {
+            CHECK(dispatch_set_context(mgr, t.id(), before, cxxime::kContextTextRead) == cxxime::IPCStatus::OK);
+        };
+        const auto last_context = [&](std::size_t count) {
+            const std::vector<nlohmann::json> records = logged_inputs(logs);
+            CHECK(records.size() == count);
+            return records.empty() ? std::string() : records.back().value("laya_context", "");
+        };
+
+        place();
+        t.text("nihao");
+        t.key(VK_SPACE);
+        CHECK(!t.last().composing);
+        CHECK(last_context(1) == (laya ? read : before));  // without the model: the text before the caret
+
+        // A word picked in the input: the model reads it behind that text.
+        // (Not jintian: it offers the date, and an input that offered a phrase is not logged since 1.9.6.)
+        place();
+        t.text("zhongguorenmin");
+        int part = -1;
+        for (int page = 0; page < 20 && part < 0; ++page) {
+            const std::vector<std::string> shown = texts(t.last());
+            for (std::size_t i = 0; i < shown.size() && part < 0; ++i) {
+                if (cxxime::count_characters(shown[i]) == 2) part = static_cast<int>(i);
+            }
+            if (part < 0) t.key(VK_NEXT);
+        }
+        CHECK(part >= 0);
+        if (part < 0) return;
+        const std::string picked = texts(t.last()).at(static_cast<std::size_t>(part));
+        t.key(static_cast<std::uint32_t>('1' + part));
+        CHECK(t.last().composing);
+        t.key(VK_SPACE);
+        CHECK(!t.last().composing);
+        CHECK(last_context(2) ==
+              (laya ? cxxime::last_characters(before + picked, fake_laya::kReadCharacters) : before));
+
+        // English words.
+        CHECK(dispatch_set_chinese_mode(mgr, t.id(), false).status == cxxime::IPCStatus::OK);
+        if (!dispatch_get_status(mgr, t.id()).ime_status.english_words()) {
+            t.key(VK_OEM_1, cxxime::kKeyModifierControl);
+        }
+        CHECK(dispatch_get_status(mgr, t.id()).ime_status.english_words());
+        place();
+        t.text("hel");
+        CHECK(t.last().composing);
+        t.key(VK_SPACE);
+        CHECK(!t.last().composing);
+        CHECK(last_context(3) == (laya ? read : before));
+        t.end();
+        world.shut_down();
+        log.begin_new_run();
+    }
+}
+
+// Zhuyin: the pieces around a picked word are translated after the page; what was read for the page stays. The open
+// window's words have their own. (Windows: zhuyin_pieces_do_not_change_what_was_read.)
+void test_zhuyin_pieces_do_not_change_what_was_read() {
+    fake_laya::reset();
+    const std::string path = root() + "/read-zhuyin.bin";
+    CHECK(cxxime::Dict::create_test_dict(path, {{"jin", "今", 8000}, {"jin", "金", 7000}, {"tian", "天", 8000},
+                                                {"tian", "田", 5000}, {"ni", "你", 8000}, {"ni", "妳", 7000},
+                                                {"hao", "好", 8000}, {"hao", "郝", 5000}}));
+    const auto dict = std::make_shared<cxxime::Dict>(cxxime::UserDictKind::PINYIN);
+    CHECK(dict->open_dict(path));
+    cxxime::Config config;
+    CHECK(config.load(cxxime::data_path("default.json")));
+    config.laya.rank = config.laya.compose = true;
+    cxxime::Engine engine;
+    CHECK(engine.initialize(cxxime::EngineRuntimeState::create(
+        cxxime::method_config(config, cxxime::Language::kHant, "zhuyin"), dict, nullptr,
+        cxxime::PinyinResourceSet::create("full_pinyin", cxxime::PinyinSchemeKind::kFullPinyin,
+                                          cxxime::data_path("pinyin.spellings.bin")),
+        nullptr)));
+    CHECK(engine.zhuyin_input());
+    engine.set_query_deadline_ms(0);
+    engine.set_text_before_caret("下午");
+    CHECK(engine.context_read().empty());
+    const auto press = [&](std::uint32_t key) {
+        cxxime::KeyEvent event;
+        event.keycode = key;
+        engine.process_key(event);
+    };
+    for (const char key : std::string("RUP WU0 SU3CL3")) press(static_cast<std::uint32_t>(key));  // 今天你好
+    CHECK(engine.context_read() == "下午");
+    press(VK_HOME);
+    press(VK_RIGHT);
+    press(VK_DOWN);
+    CHECK(engine.context().zhuyin.window_open);
+    CHECK(!engine.context_read().empty());
+    const int applies = fake_laya::counters().applies;
+    press('2');
+    CHECK(!engine.context().zhuyin.window_open && !engine.context().zhuyin.locks.empty());
+    CHECK(fake_laya::counters().applies > applies + 1);  // the page and the pieces around the picked word
+    CHECK(engine.context_read() == "下午");
+    engine.finalize();
+    dict->close();
+    ::unlink(path.c_str());
+}
+
 }  // namespace
 
 int main() {
@@ -1077,6 +1397,7 @@ int main() {
         {"destroying the session manager", test_destroying_the_session_manager_stops_the_workers},
         {"start/stop while sessions type", test_start_stop_while_sessions_type},
         {"next words from the model", test_next_words_from_the_model},
+        {"next words: Tab and the ends (#141, #144)", test_next_words_tab_and_the_ends},
         {"next words: no decoder", test_next_words_without_a_decoder_are_not_asked_for},
         {"next words: no capability", test_next_words_for_a_client_without_the_capability_are_not_asked_for},
         {"next words: off in settings", test_next_words_switched_off_in_the_settings_are_not_asked_for},
@@ -1086,6 +1407,7 @@ int main() {
         {"next words: empty answer", test_next_words_empty_answer_tells_nobody},
         {"next words: session ends", test_next_words_session_ends_before_the_model_finishes},
         {"next words: earlier place dropped", test_next_words_for_an_earlier_place_are_dropped},
+        {"next words: stay in their box", test_next_words_stay_in_their_box},
         {"next words: stop waits", test_next_words_stop_waits_for_the_model},
         {"next words: source replaces model", test_next_words_source_replaces_the_model},
         {"next words: revision rises", test_next_words_raise_the_candidate_revision},
@@ -1094,6 +1416,8 @@ int main() {
         {"next words: every switch ends them", test_next_words_end_at_every_switch},
         {"refresh without composition forgets", test_a_refresh_without_a_composition_forgets_the_result},
         {"next words: stress", test_next_words_stress},
+        {"the log has what the model read (#115)", test_the_log_has_the_context_the_model_read},
+        {"zhuyin pieces and what was read (#115)", test_zhuyin_pieces_do_not_change_what_was_read},
     };
     const char* only = std::getenv("ZHIYI_TEST_ONLY");
     for (const auto& [name, run] : tests) {

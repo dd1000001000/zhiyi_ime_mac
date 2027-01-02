@@ -16,7 +16,7 @@
 
 #include "fake_recognizers.h"
 #include "service_world.h"
-#include "voice_overlay.h"
+#include "voice_overlay_mac.h"
 #include "watchdog.h"
 
 namespace bar {
@@ -98,19 +98,19 @@ int late_partials() {
 
 }  // namespace bar
 
-// ---- class VoiceOverlay (server/src/voice_overlay.h), made up ----
+// ---- class VoiceOverlay (mac/voice/voice_overlay_mac.h), made up ----
 
 struct VoiceOverlay::Impl {};
 
 VoiceOverlay::VoiceOverlay() = default;
 VoiceOverlay::~VoiceOverlay() = default;
-bool VoiceOverlay::start(std::function<void()>) { return true; }
+void VoiceOverlay::start(Clicked) {}
 void VoiceOverlay::stop() {}
 void VoiceOverlay::update_config(const std::shared_ptr<const cxxime::Config>&) {}
 void VoiceOverlay::set_anchor(double, double, double, double, int32_t) {}
 void VoiceOverlay::add_level(float, bool) {}
 
-void VoiceOverlay::show_listening(const std::wstring&) {
+void VoiceOverlay::show_listening(std::uint32_t, const std::wstring&) {
     bar::make(bar::Call::kListening, [](bar::State& s) {
         s.shows = bar::Shows::kListening;
         s.partial.clear();
@@ -125,13 +125,14 @@ void VoiceOverlay::show_partial(const std::wstring& text) {
         s.partial.assign(text.size(), 'x');  // the length is all the test needs
     });
 }
+void VoiceOverlay::show_time_left(int) {}
 void VoiceOverlay::show_recognizing(const std::wstring&, int) {
     bar::make(bar::Call::kNone, [](bar::State& s) { s.shows = bar::Shows::kRecognizing; });
 }
 void VoiceOverlay::show_recognizing_keeping_text(const std::wstring&, int) {
     bar::make(bar::Call::kNone, [](bar::State& s) { s.shows = bar::Shows::kRecognizing; });
 }
-void VoiceOverlay::show_message(Message) {
+void VoiceOverlay::show_message(std::uint32_t, Message, const std::wstring&) {
     bar::make(bar::Call::kMessage, [](bar::State& s) { s.shows = bar::Shows::kMessage; });
 }
 void VoiceOverlay::show_notice(int32_t) {
@@ -172,7 +173,7 @@ struct Rig {
         ::VoiceService::Sessions sessions;
         sessions.set_capture = [](std::uint32_t, bool) { return true; };
         sessions.capabilities = [](std::uint32_t) { return cxxime::kClientCapabilityVoiceInput; };
-        CHECK(hooks->start(std::move(sessions), config));
+        hooks->start(std::move(sessions), config);
     }
     ~Rig() {
         hooks->stop();

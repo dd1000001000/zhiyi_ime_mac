@@ -50,21 +50,19 @@ struct InputSwitchCard: View {
         let state = input.state
         let now = input.now(state)
         let cycle = input.cycle(state)
-        // 混输, the last of the order (Core/AdvancedLogic.swift).
-        let mixed = input.mixedReady && InputRules.mixedTicked(state.methods)
+        let perApp = input.perApplication
         let keys = SwitchKeys(document: model.document)
         Section(text.tr("input.card_switch")) {
             VStack(alignment: .leading, spacing: 3) {
                 LabeledContent(text.tr("input.switch_lang")) {
                     HStack(spacing: 8) {
                         KeyBox(text: SwitchKeyText.box(keys.choice(.chineseEnglish), recording: false, text.strings))
-                        Text((cycle + (mixed ? [.mixed] : [])).map { text.tr(InputNames.badge($0)) }.joined(separator: " → ")
-                             + (cycle.count > 1 || mixed ? " → …" : ""))
+                        Text(cycle.map { text.tr(InputNames.badge($0)) }.joined(separator: " → ") + (cycle.count > 1 ? " → …" : ""))
                             .foregroundStyle(.secondary)
-                            .accessibilityLabel((cycle + (mixed ? [.mixed] : [])).map { text.tr(InputNames.language($0)) }.joined(separator: ", "))
+                            .accessibilityLabel(cycle.map { text.tr(InputNames.language($0)) }.joined(separator: ", "))
                     }
                 }
-                HintText(text.tr(cycle.count > 1 || mixed ? "input.switch_lang_hint" : "input.only_one_lang"))
+                HintText(text.tr(cycle.count > 1 ? "input.switch_lang_hint" : "input.only_one_lang"))
             }
             .searchAnchor("switch-lang")
             VStack(alignment: .leading, spacing: 3) {
@@ -75,14 +73,74 @@ struct InputSwitchCard: View {
                             .buttonStyle(.link)
                     }
                 }
-                HintText(state.methods.list(now.language).methods.count > 1 ? text.tr("input.switch_method_hint")
+                HintText(perApp || state.methods.list(now.language).methods.count > 1 ? text.tr("input.switch_method_hint")
                          : text.strings.format("input.only_one_method", [text.tr(InputNames.language(now.language))]))
             }
             .searchAnchor("switch-method")
-            Text(text.strings.format("input.now_is", [now.mixed ? text.tr(InputNames.language(.mixed))
-                : InputNames.pair(now.language, now.method, state: state, strings: text.strings)]))
-                .font(.callout)
-                .accessibilityAddTraits(.updatesFrequently)
+            if input.mixedTicked { mixedKeyRow(keys, inUse: now.mixed && !perApp) }
+            memoryRow(now)
+            if !perApp {
+                Text(text.strings.format("input.now_is", [now.mixed ? text.tr(InputNames.language(.mixed))
+                    : InputNames.pair(now.language, now.method, state: state, strings: text.strings)]))
+                    .font(.callout)
+                    .accessibilityAddTraits(.updatesFrequently)
+            }
+        }
+    }
+
+    /// 混输's own key while its switch is on (Windows 1.9.6), with the way to where it is set.
+    private func mixedKeyRow(_ keys: SwitchKeys, inUse: Bool) -> some View {
+        let issue = input.mixedIssue
+        return VStack(alignment: .leading, spacing: 3) {
+            LabeledContent {
+                HStack(spacing: 8) {
+                    KeyBox(text: SwitchKeyText.box(keys.choice(.mixed), recording: false, text.strings))
+                    Button(text.tr("input.go_keys")) { router.show(.playground, anchor: "uni-mixed-key") }
+                        .buttonStyle(.link)
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Text(text.tr("playground.uni.mixed_key"))
+                    if inUse { Text(text.tr("input.now_using")).font(.callout).foregroundStyle(.tint) }
+                }
+            }
+            if let issue {
+                Label(text.tr(issue), systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            } else {
+                HintText(text.tr("playground.uni.mixed_key_hint"))
+            }
+        }
+    }
+
+    /// One input state for all applications, or one for each (issue #134, Windows 1.9.6).
+    private func memoryRow(_ now: (language: InputLanguage, method: String, mixed: Bool)) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Picker(text.tr("input.memory_scope"), selection: input.pick(InputRules.memoryScope)) {
+                Text(text.tr("input.memory_global")).tag("global")
+                Text(text.tr("input.memory_app")).tag("app")
+            }
+            .pickerStyle(.segmented)
+            HintText(input.perApplication ? text.strings.format("input.memory_app_hint", [text.tr(InputNames.language(now.language))])
+                     : text.tr("input.memory_global_hint"))
+            HStack(spacing: 8) {
+                Button(text.tr("input.memory_clear")) { input.confirmingClear = true }
+                    .buttonStyle(.link)
+                    .disabled(input.clearing)
+                if let result = input.clearResult {
+                    Text(text.tr(result.key)).font(.callout)
+                        .foregroundStyle(result.failed ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.updatesFrequently)
+                }
+            }
+        }
+        .searchAnchor("language-memory")
+        .alert(text.tr("input.memory_clear"), isPresented: $input.confirmingClear) {
+            Button(text.tr("input.memory_clear"), role: .destructive) { Task { await input.clearApplications() } }
+            Button(text.tr("button.cancel"), role: .cancel) {}
+        } message: {
+            Text(text.tr("input.memory_clear_confirm"))
         }
     }
 }
@@ -121,7 +179,7 @@ struct InputLanguageList: View {
         let languages = input.languages(state)
         let cycle = input.cycle(state)
         Section(text.tr("input.card_langs")) {
-            HintText(text.tr("input.langs_note"))
+            HintText(text.tr(input.perApplication ? "input.memory_langs_note" : "input.langs_note"))
                 .searchAnchor("languages")
             ForEach(Array(languages.enumerated()), id: \.element) { index, language in
                 languageRow(state, language, index: index, count: languages.count, ticked: cycle.contains(language), last: cycle == [language])
@@ -139,7 +197,6 @@ struct InputLanguageList: View {
                     TableImportLink(language: language)
                 }
             }
-            MixedLanguageRow()
             if let said {
                 Text(said).font(.callout).foregroundStyle(.secondary)
                     .accessibilityAddTraits(.updatesFrequently)
@@ -175,6 +232,9 @@ struct InputLanguageList: View {
         let ticked = state.methods.list(language).methods.contains(method)
         let shownTicked = input.shownTicked(state, language)
         let current = InputRules.currentMethod(state, language) == method
+        let perApp = input.perApplication
+        let dot = text.tr(perApp ? (current ? "input.memory_default" : "input.memory_make_default")
+                          : current ? "input.now_using" : "input.make_now")
         return HStack {
             Toggle(name, isOn: Binding(get: { ticked }, set: { _ in
                 if !input.toggleMethod(language, method) { said = text.tr("input.last_method") }
@@ -187,11 +247,12 @@ struct InputLanguageList: View {
             }
             .buttonStyle(.borderless)
             .disabled(language == .hans && !InputMethods.tableID(of: method).isEmpty)
-            .help(text.tr(current ? "input.now_using" : "input.make_now"))
-            .accessibilityLabel(text.tr(current ? "input.now_using" : "input.make_now") + " " + pair)
+            .help(dot)
+            .accessibilityLabel(dot + " " + pair)
             Button(name) { input.show(InputPanel(language: language, method: method)) }
                 .buttonStyle(.plain)
                 .help(text.strings.format("input.open_settings", [pair]))
+            if perApp && current { Text(text.tr("input.memory_default")).font(.callout).foregroundStyle(.tint) }
             if let side = sideKey(language, method) {
                 Text(text.tr(side)).font(.callout).foregroundStyle(.secondary)
             }
@@ -508,11 +569,19 @@ struct PinyinPanel: View {
             HintedToggle(title: text.tr("input.aux_direct"), hint: text.tr("input.aux_direct_hint"), isOn: input.flag(p + "aux_direct"))
                 .disabled(!input.enabled(p + "aux_direct"))
                 .searchAnchor("aux-direct")
-            // Issue #96 (Windows 1.9.3): the letter may also follow a syllable inside the sentence.
-            HintedToggle(title: text.tr("input.aux_direct_sentence"), hint: text.tr("input.aux_direct_sentence_hint"),
-                         isOn: input.flag(p + "aux_direct_sentence"))
-                .disabled(!input.enabled(p + "aux_direct_sentence"))
-                .searchAnchor("aux-direct-sentence")
+            // Issue #116 (Windows 1.9.4): the word it gives before the usual first candidate.
+            HintedToggle(title: text.tr("input.aux_direct_first"), hint: text.tr("input.aux_direct_first_hint"),
+                         isOn: input.flag(p + "aux_direct_first"))
+                .disabled(!input.enabled(p + "aux_direct_first"))
+                .searchAnchor("aux-direct-first")
+            // Issue #96 (Windows 1.9.3): the letter may also follow a syllable inside the sentence. The
+            // switch above includes it (Windows 1.9.5).
+            if input.value(p + "aux_direct_first") != .bool(true) {
+                HintedToggle(title: text.tr("input.aux_direct_sentence"), hint: text.tr("input.aux_direct_sentence_hint"),
+                             isOn: input.flag(p + "aux_direct_sentence"))
+                    .disabled(!input.enabled(p + "aux_direct_sentence"))
+                    .searchAnchor("aux-direct-sentence")
+            }
             let lead = input.value(p + "aux_code_key")?.stringValue ?? "`"
             VStack(alignment: .leading, spacing: 3) {
                 Picker(text.tr("input.aux_gather_key"), selection: input.pick(p + "aux_gather_key")) {

@@ -23,8 +23,15 @@ final class IMKTextClient: TextClient {
 
     private var logged: (index: Int, rect: NSRect)?
 
+    /// Asked once: macOS makes a new string for every call of uniqueClientIdentifierString (seen on
+    /// macOS 27.3), so two answers for the same client are never equal. Kept here, it tells this
+    /// client object from another one. Boxes that share a client object are not told apart.
+    let clientIdentifier: String?
+
     init(_ input: any IMKTextInput) {
         self.input = input
+        let identifier = input.uniqueClientIdentifierString()
+        clientIdentifier = (identifier?.isEmpty ?? true) ? nil : identifier
     }
 
     /// The wrapper for an IMK sender, nil when the sender is not a text input.
@@ -45,11 +52,6 @@ final class IMKTextClient: TextClient {
 
     var bundleIdentifier: String? {
         let value = input.bundleIdentifier()
-        return (value?.isEmpty ?? true) ? nil : value
-    }
-
-    var clientIdentifier: String? {
-        let value = input.uniqueClientIdentifierString()
         return (value?.isEmpty ?? true) ? nil : value
     }
 
@@ -118,7 +120,50 @@ final class IMKTextClient: TextClient {
     // MARK: Changes
 
     func insertText(_ text: String, replacementRange: NSRange) {
+        if text.isEmpty, replacementRange.location != NSNotFound, replacementRange.length > 0 {
+            return removeText(in: replacementRange)
+        }
         input.insertText(text, replacementRange: replacementRange)
+    }
+
+    /// TextEdit keeps the text when an empty insertion is to replace a range (macOS 27.3). Where the
+    /// range cannot be cut, the empty insertion is what is left.
+    private func removeText(in range: NSRange) {
+        if let text = text(in: range), cut(text, from: range) { return }
+        input.insertText("", replacementRange: range)
+    }
+
+    /// Takes `text`, which stands in `range`, out: it is made marked text, and that can be removed. The
+    /// caret is then where it stood. False with the text as it was: the application marked something
+    /// else. Told by what is left, not by markedRange(): after a replacement InputMethodKit
+    /// gives the place where the caret was, not the range that was marked (TextEdit, macOS 27.3).
+    private func cut(_ text: String, from range: NSRange) -> Bool {
+        let length = text.utf16.count
+        guard length > 0, length == range.length else { return false }
+        let before = documentLength
+        input.setMarkedText(text, selectionRange: NSRange(location: length, length: 0), replacementRange: range)
+        clearMarkedText()
+        let after = documentLength, selection = input.selectedRange()
+        let isCut: Bool
+        if let before, let after, before >= NSMaxRange(range) {
+            isCut = after == before - length
+        } else {
+            isCut = self.text(in: range) != text
+        }
+        Log.geometry("cut \(range.location),\(range.length) length=\(before ?? -1),\(after ?? -1) selected=\(selection.location),\(selection.length) cut=\(isCut)")
+        return isCut
+    }
+
+    /// No IMKTextInput call sets the selection, and the system's text views leave it where it is
+    /// after an insertion elsewhere. Typed again where it was cut, the text has the caret behind it.
+    func retype(_ text: String, endingAt location: Int) -> Bool {
+        let range = NSRange(location: location - text.utf16.count, length: text.utf16.count)
+        guard Self.isCharacterIndex(range.location), self.text(in: range) == text,
+              cut(text, from: range) else { return false }
+        input.insertText(text, replacementRange: textRangeNotFound)
+        let now = input.selectedRange()
+        Log.geometry("retype at \(location) selected=\(now.location),\(now.length)")
+        return now.location == location && now.length == 0
     }
 
     func setMarkedText(_ text: MarkedText, replacementRange: NSRange) {
@@ -134,10 +179,9 @@ final class IMKTextClient: TextClient {
     }
 
     /// No IMKTextInput call only sets the selection. An empty insertion that replaces the empty
-    /// range at `location` does, in a client that follows NSTextInputClient (the caret goes after
-    /// what was inserted, which is nothing). Whether this client did is asked right away; a client
-    /// that ignores the range or answers late reports another selection, and the adapter then
-    /// stops pairing symbols in it.
+    /// range at `location` may (the caret goes after what was inserted, which is nothing); the
+    /// system's text views (NSTextView, WebKit) leave the selection as it is, seen on macOS 27.3.
+    /// Whether this client did is asked right away.
     func moveCaret(to location: Int) -> Bool {
         guard Self.isCharacterIndex(location) else { return false }
         input.insertText("", replacementRange: NSRange(location: location, length: 0))

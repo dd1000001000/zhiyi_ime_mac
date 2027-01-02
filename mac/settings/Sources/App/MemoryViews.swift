@@ -9,6 +9,7 @@ struct MemoryRows: View {
     @EnvironmentObject var model: ConfigModel
     @EnvironmentObject var text: Localizer
     @EnvironmentObject var advanced: AdvancedController
+    @EnvironmentObject var models: ModelsController  // what is wrong with its plugin
     @EnvironmentObject var memory: MemoryController
 
     var body: some View {
@@ -25,6 +26,7 @@ struct MemoryRows: View {
                 DescribedHint(description: text.tr("playground.uni.memory_auto_desc"), hint: advanced.hint(.modelAccess))
             }
             .searchAnchor("uni-memory-auto")
+            OwnModelRow(function: .modelAccess)
         }
         Section {
             HStack {

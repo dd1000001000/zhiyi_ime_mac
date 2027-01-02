@@ -248,6 +248,10 @@ struct ModelEngine {
 
     mutating func setChineseMode(_ chinese: Bool) -> KeyOutput {
         ime.chineseMode = chinese
+        return commitAsTyped()
+    }
+
+    mutating func commitAsTyped() -> KeyOutput {
         guard isComposing else { return answer(eaten: false) }
         let text = typedText
         endComposition()

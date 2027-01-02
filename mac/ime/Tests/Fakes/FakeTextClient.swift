@@ -81,6 +81,8 @@ final class FakeTextClient: TextClient {
     var isSecureInputActive = false
     /// false: documentLength answers nil ("I do not tell").
     var reportsLength = true
+    /// documentLength answers this whatever the text is (a web page: 0).
+    var pinnedLength: Int?
     /// false: moveCaret leaves the selection where it is (an application that ignores the
     /// replacement range of an empty insertion).
     var caretMovable = true
@@ -278,7 +280,12 @@ final class FakeTextClient: TextClient {
         return lineRectProvider(origin + index)
     }
 
-    var documentLength: Int? { reportsLength ? units.count : nil }
+    var documentLength: Int? { reportsLength ? (pinnedLength ?? units.count) : nil }
+
+    func retype(_ text: String, endingAt location: Int) -> Bool {
+        let range = NSRange(location: location - text.utf16.count, length: text.utf16.count)
+        return self.text(in: range) == text && moveCaret(to: location)
+    }
 
     func moveCaret(to location: Int) -> Bool {
         caretMoves.append(location)

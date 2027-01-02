@@ -54,11 +54,12 @@ enum PageRegistry {
         // Which model serves what, and the plugins.
         PageInfo(page: .models, titleKey: "nav.models", symbol: "cpu",
                  configKeys: ConfigSchema.modelsSpecs.map(\.key), isShown: true),
+        // U and V modes, and an AI app seeing and changing settings (MCP; here since Windows 1.9.6).
         PageInfo(page: .advanced, titleKey: "nav.advanced", symbol: "slider.horizontal.3",
-                 configKeys: ConfigSchema.advancedSpecs.map(\.key), isShown: true),
-        // Things being tried out (Windows 1.9.3): an AI app seeing and changing settings (MCP).
+                 configKeys: (ConfigSchema.advancedSpecs + ConfigSchema.mcpSpecs).map(\.key), isShown: true),
+        // Things being tried out: 高级模型.
         PageInfo(page: .playground, titleKey: "nav.playground", symbol: "flask",
-                 configKeys: ConfigSchema.playgroundSpecs.map(\.key), isShown: true),
+                 configKeys: ConfigSchema.uniSpecs.map(\.key), isShown: true),
         // Issue #78: what the input method counted per day (Core/ProfileLogic.swift). Its switch,
         // profile.enabled, is on the Privacy page.
         PageInfo(page: .profile, titleKey: "nav.profile", symbol: "person.crop.circle", configKeys: [], isShown: true),

@@ -27,10 +27,10 @@ constexpr std::size_t kMaxClientNameBytes = 1000;
 constexpr char kInstructions[] =
     "Zhiyi (知意输入法) is an input method (IME) for Windows: Chinese, English and more. Use these tools when "
     "the user wants to see or change its settings: font size, layout, skins, Shuangpin, fuzzy pinyin, Wubi, "
-    "emoji, keys, voice input, translation, plugins, privacy, startup. Start with list_settings. The user "
-    "decides which tools are open, in Zhiyi Settings > 实验室 (Playground). If a tool is missing, or there are "
-    "none, tell the user to open it there and do not edit Zhiyi's files instead. After opening one, the user "
-    "may have to reconnect this server.";
+    "emoji, keys, voice input, translation, plugins, startup. Privacy settings can be seen, but only the user "
+    "changes them. Start with list_settings. The user decides which tools are open, in Zhiyi Settings > 高级 "
+    "(Advanced). If a tool is missing, or there are none, tell the user to open it there and do not edit "
+    "Zhiyi's files instead. After opening one, the user may have to reconnect this server.";
 
 constexpr char kNotRunning[] =
     "Zhiyi is not running. Ask the user to switch to the Zhiyi input method (知意输入法), then try again. If "
@@ -40,7 +40,7 @@ constexpr char kInstructions[] =
     "Zhiyi (知意输入法) is an input method (IME) for macOS: Chinese, English and more. Use these tools when "
     "the user wants to see or change its settings: font size, layout, skins, Shuangpin, fuzzy pinyin, Wubi, "
     "emoji, keys, voice input, translation, plugins, privacy. Start with list_settings. The user "
-    "decides which tools are open, in Zhiyi Settings > 实验室 (Playground). If a tool is missing, or there are "
+    "decides which tools are open, in Zhiyi Settings > 高级 (Advanced). If a tool is missing, or there are "
     "none, tell the user to open it there and do not edit Zhiyi's files instead. After opening one, the user "
     "may have to reconnect this server.";
 

@@ -21,7 +21,7 @@
 | 文件 | 作用 |
 |---|---|
 | `mac/release/inputs.pins` | ONNX Runtime、llama.cpp 源码、语言包和清单、繁體码表来源的地址、大小、SHA-256 |
-| `scripts/fetch_model.py` | 推荐模型和两个词 n-gram 的地址与 SHA-256 |
+| `scripts/fetch_model.py` | 推荐模型和三个词 n-gram 的地址与 SHA-256 |
 | `mac/release/fetch_inputs.sh` | 下载并核对上面这些文件，对不上就失败 |
 | `mac/release/build_release.sh` | 从源码到 `.pkg`、`SHA256SUMS` 和调试符号的整个过程 |
 | `mac/release/check_signature.sh` | 核对应用里的代码都是指定证书签的（只读） |
@@ -81,7 +81,7 @@ mac/release/check_signature.sh <新目录>/component.pkg/Payload/ZhiyiIME.app <�
 | `llama-server` | llama.cpp 标签 `b11480` 的源码加 `scripts/llama_server_pos` 的补丁，构建时现编 | `inputs.pins` |
 | 中英、英中语言包和 `glossary.json` | github.com/dd1000001000/zhiyi_ime 的 Release `glossary` | `inputs.pins` |
 | 推荐模型（4 个文件） | Hugging Face `zhiyi-ime/zhiyi-zhen-feather-E25M` 的固定提交 | `scripts/fetch_model.py` |
-| 词 n-gram `zh.ngram`、`zh-Hant.ngram` | github.com/dd1000001000/zhiyi_models 的 Release `ngram-zh-1017`、`ngram-ml-1024` | `scripts/fetch_model.py` |
+| 词 n-gram `zh.ngram`、`zh-Hant.ngram`、`zh-yue.ngram` | github.com/dd1000001000/zhiyi_models 的 Release `ngram-zh-1017`、`ngram-ml-1024`、`ngram-yue-1229` | `scripts/fetch_model.py` |
 
 翻译模型和语音模型**不在安装包里**，由用户在设置程序里下载。构建只取成品模型文件，不需要模型的训练或转换脚本。
 各项许可见[许可证清单](licenses.md)。
@@ -231,18 +231,26 @@ SIGN_IDENTITY="<证书名>" mac/release/build_release.sh [--channel release]
 
 4. 再从 ModelScope 下载回来，`shasum -a 256` 的结果应和 Release 的 `SHA256SUMS` 相同。
 
-应用内更新只从 GitHub Release 下载。语言包、翻译模型和语音模型和 Windows 版共用同一批文件，发布 Mac 版时不用上传。
+应用内更新只从 GitHub Release 下载。语言包、翻译模型、语音模型和说话人模型和 Windows 版共用同一批文件，发布 Mac 版时不用上传。
 
 ### 高级模型的清单
 
-高级模型的清单是 Mac 版自己的 `advanced-mac.json`，和 Windows 的 `advanced.json` 放在 Windows 仓库的同一个 Release（标签 `advanced`），两边各自升版本。
-格式同 `advanced.json`，但没有 `runtime`（`llama-server` 在应用里），`min_app` 是第一个能用它的 Mac 版。只有模型变了才要重做：
+高级模型有两份 Mac 版自己的清单，和 Windows 的 `advanced.json`、`advanced-1.7b.json` 放在 Windows 仓库的同一个 Release（标签 `advanced`），每份各自升版本：
+
+| 清单 | 模型 | 镜像里文件的位置 | 离线包 |
+|---|---|---|---|
+| `advanced-mac.json` | 0.5B | `releases/advanced-mac/v<version>/` | `zhiyi-offline-advanced-mac-v<version>.zip` |
+| `advanced-mac-1.7b.json` | 1.7B | `releases/advanced-mac-1.7b/v<version>/` | `zhiyi-offline-advanced-mac-1.7b-v<version>.zip` |
+
+格式同 Windows 的清单，但没有 `runtime`（`llama-server` 在应用里），`min_app` 是第一个能用它的 Mac 版。只有模型变了才要重做：
 
 1. `version` 加一。文件内容变了就要换文件名：同一个 Release 里的旧文件不能覆盖，另一边的清单可能还在用。
-2. 用签名语言包和模型的那把私钥（不是上面的 Mac 更新私钥）签出 `advanced-mac.json.sig`，Windows 仓库的 `scripts/update_signing.py sign advanced-mac.json` 就是做这个的。
-3. 上传清单、`.sig` 和新文件。ModelScope 镜像里，清单和 `.sig` 放 `releases/advanced/`，清单列出的文件放 `releases/advanced-mac/v<version>/`。
-4. 离线包 `zhiyi-offline-advanced-mac-v<version>.zip` 是清单、`.sig` 和清单列出的全部文件，不带目录。
+2. 用签名语言包和模型的那把私钥（不是上面的 Mac 更新私钥）签出 `<清单>.sig`，Windows 仓库的 `scripts/update_signing.py sign <清单>` 就是做这个的。
+3. 上传清单、`.sig` 和新文件。ModelScope 镜像里，清单和 `.sig` 放 `releases/advanced/`，清单列出的文件放上表的位置。
+4. 离线包是清单、`.sig` 和清单列出的全部文件，不带目录。
 5. 发布使用新清单的 Mac 版之前，用设置里的“检查更新”和下载各试一次。
+
+`min_app` 提高后，更早的 Mac 版就不能再下载这个模型（已经装好的不受影响），所以新清单和需要它的 Mac 版一起发布。
 
 ## 一次性准备
 

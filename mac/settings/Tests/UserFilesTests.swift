@@ -410,7 +410,7 @@ func registerUserFilesTests() {
         await s.backup.export(to: safety)
         TestKit.expectEqual(s.backup.prompt, .exported(path: safety.path, leftOut: inUse))
         // An import: said after "imported".
-        let summary = BackupSummary(formatVersion: 2, components: BackupOps.withoutPlugins, appVersion: "1.9.3", createdAtUTC: "t",
+        let summary = BackupSummary(formatVersion: 2, components: BackupOps.portableComponents & ~BackupOps.pluginsComponent, appVersion: "1.9.3", createdAtUTC: "t",
                                     entryCount: 1, totalSize: 1)
         var result = BackupImportResult(summary: summary, importedCount: 3, skippedCount: 0)
         result.problems = ["bad_lines": ["phrases.ini (2)"]]
@@ -502,7 +502,7 @@ func registerUserFilesTests() {
         TestKit.expect(notice.resolve(strings).contains(strings("wordlists.skip_text") + ": 1, for example a"), notice.resolve(strings))
     }
 
-    TestKit.test("files: Back Up First never takes the plugins (Windows 1.9.0)") {
+    TestKit.test("files: no export asks about the plugins or waits for them (Windows 1.9.5)") {
         let s = await FilesTest.setup()
         let picked = s.documents.appendingPathComponent("in.zhiyi-backup")
         FilesTest.writeBackup(SocketTest.json(#"{"theme":"moon_dark"}"#), to: picked)
@@ -510,61 +510,27 @@ func registerUserFilesTests() {
         s.backup.confirmImport()
         await s.backup.backUpFirst(to: s.documents.appendingPathComponent("before.zhiyi-backup"))
         let requests = await s.fake.requests
-        TestKit.expectEqual(requests.map { $0.value.value(at: ["components"])?.intValue ?? -1 }, [-1, 0xFDF & ~0x800, 0xFDF],
-                            "inspect has none; the backup before leaves the plugins out; the import takes all")
-        TestKit.expectEqual(BackupOps.withoutPlugins, 0x7DF)
+        TestKit.expectEqual(requests.map { $0.value.value(at: ["components"])?.intValue ?? -1 }, [-1, 0xFDF, 0xFDF],
+                            "inspect has none; the input method leaves the plugins out of the backup; the import takes all")
+        await s.backup.export(to: s.documents.appendingPathComponent("again.zhiyi-backup"))
+        let last = await s.fake.requests.last
+        TestKit.expectEqual(last?.value.value(at: ["components"]), .int(BackupOps.portableComponents))
+        TestKit.expectEqual(last?.timeout, BackupOps.timeout)
         TestKit.expectEqual(BackupOps.pluginsComponent, 1 << 11, "user_backup.h kPlugins")
     }
 
-    TestKit.test("files: over 50 MB of plugins, Export… asks first: with them, without them, or not at all") {
-        let s = await FilesTest.setup()
-        let plugins = makeTemporaryDirectory("plugins")
-        let folder = plugins.appendingPathComponent("big/model", isDirectory: true)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        // A sparse file: its size counts, its blocks are not written.
-        let model = folder.appendingPathComponent("weights.bin")
-        FileManager.default.createFile(atPath: model.path, contents: nil)
-        let handle = try? FileHandle(forWritingTo: model)
-        try? handle?.truncate(atOffset: 50 * 1024 * 1024)
-        try? handle?.close()
-        s.backup.pluginsFolder = { plugins }
-        // Exactly 50 MB: no question (Windows asks above it).
-        TestKit.expectEqual(BackupPlugins.size(of: plugins), 50 * 1024 * 1024)
-        TestKit.expect(await s.backup.beginExport(), "the save dialog comes at once")
-        TestKit.expectEqual(s.backup.prompt, nil)
-        writeFile(String(repeating: "x", count: 2048), to: plugins.appendingPathComponent("big/plugin.json"))
-        TestKit.expect(!(await s.backup.beginExport()), "the question first")
-        TestKit.expectEqual(s.backup.prompt, .askPlugins(size: "50.0 MB"))
-        // Without: the export leaves them out, in the usual time.
-        s.backup.choosePlugins(false)
-        TestKit.expectEqual(s.backup.prompt, nil)
-        let destination = s.documents.appendingPathComponent("a.zhiyi-backup")
-        await s.backup.export(to: destination)
-        var last = await s.fake.requests.last
-        TestKit.expectEqual(last?.value.value(at: ["components"]), .int(BackupOps.withoutPlugins))
-        TestKit.expectEqual(last?.timeout, 60)
-        // With: all of it, and time for the copying.
-        TestKit.expect(!(await s.backup.beginExport()))
-        s.backup.choosePlugins(true)
-        await s.backup.export(to: destination)
-        last = await s.fake.requests.last
-        TestKit.expectEqual(last?.value.value(at: ["components"]), .int(BackupOps.portableComponents))
-        TestKit.expectEqual(last?.timeout, BackupOps.largeTimeout)
-        // The next export asks again; a small folder or none (the fake backend) does not.
-        try? FileManager.default.removeItem(at: plugins.appendingPathComponent("big"))
-        TestKit.expect(await s.backup.beginExport())
-        await s.backup.export(to: destination)
-        last = await s.fake.requests.last
-        TestKit.expectEqual(last?.value.value(at: ["components"]), .int(BackupOps.portableComponents), "small: taken without asking")
-        TestKit.expectEqual(last?.timeout, 60)
-        s.backup.pluginsFolder = nil
-        TestKit.expect(await s.backup.beginExport())
-        s.backup.pluginsFolder = { throw SettingsError.serverUnavailable }
-        TestKit.expect(await s.backup.beginExport(), "the folder is not known: no question")
+    TestKit.test("files: a setting whose plugin is not here is said after the import (Windows 1.9.5)") {
+        for language in ["zh-CN", "zh-TW", "en-US"] {
+            let strings = UIStrings.load(language: language, from: URL(fileURLWithPath: TestKit.stagedStringsDirectory))
+            let said = UserFileMessages.leftOut(["no_plugin": ["rank", "asr"]])?.resolve(strings) ?? ""
+            let names = language == "en-US" ? "rank, asr" : "rank、asr"
+            TestKit.expect(said.contains(names) && !said.contains("{") && !said.contains("backup."), said)
+            TestKit.expect(!strings("backup.hint").isEmpty && strings.resolution(of: "backup.plugins_size").layer == nil, "no question about plugins")
+        }
     }
 
     TestKit.test("files: what \"imported\" says: items kept, plugins to allow again, plugins that cannot run on a Mac") {
-        let summary = BackupSummary(formatVersion: 2, components: BackupOps.withoutPlugins, appVersion: "1.9.0",
+        let summary = BackupSummary(formatVersion: 2, components: BackupOps.portableComponents & ~BackupOps.pluginsComponent, appVersion: "1.9.0",
                                     createdAtUTC: "t", entryCount: 1, totalSize: 1)
         var result = BackupImportResult(summary: summary, importedCount: 3, skippedCount: 0)
         TestKit.expect(!result.plugins)
@@ -778,10 +744,14 @@ func registerUserFilesTests() {
         // Readings: the fake has none kept for a seeded list; script 45 of them.
         let words = (0..<45).map { #"["词\#($0)","ci \#($0)"]"# }.joined(separator: ",")
         await s.fake.scriptAnswer(.wordList, SocketTest.json(#"{"operation":"guessed","succeeded":true,"error_code":0,"words":[\#(words)]}"#))
-        await s.lists.showReadings("list-1")
-        guard case let .readings(text)? = s.lists.prompt, case let .joined(parts, separator) = text else {
-            return TestKit.fail("no readings: \(String(describing: s.lists.prompt))")
+        s.lists.openList("list-1")
+        guard case let .edit(list)? = s.lists.myWordsDialog else { return TestKit.fail("Manage opened nothing") }
+        TestKit.expect(list.hasReadings)
+        await list.showReadings()
+        guard case let .readings(text)? = list.prompt, case let .joined(parts, separator) = text else {
+            return TestKit.fail("no readings: \(String(describing: list.prompt))")
         }
+        s.lists.myWordsDialog = nil
         TestKit.expectEqual(separator, "\n")
         TestKit.expectEqual(parts.first, .key("wordlists.guessed_intro", named: ["name": .literal("地名")]))
         TestKit.expectEqual(parts.filter { if case .literal(let t) = $0 { return t.hasPrefix("词") } else { return false } }.count, 40)
@@ -794,8 +764,8 @@ func registerUserFilesTests() {
         await s.lists.removeMyWords()
         TestKit.expectEqual(s.lists.lists, [])
         TestKit.expectEqual(s.lists.prompt, nil)
-        let removed = await s.fake.requests.suffix(2).map { $0.value.value(at: ["id"])?.stringValue ?? "" }
-        TestKit.expectEqual(Set(removed), ["my-zh", "my-en"])
+        TestKit.expectEqual(await s.fake.requests.last?.value, SocketTest.json(#"{"operation":"source_remove","id":"my-all"}"#),
+                            "both in one request (Windows 1.9.6)")
         // A refused removal says why.
         await s.fake.setWordLists([a])
         await s.lists.load()
@@ -817,12 +787,9 @@ func registerUserFilesTests() {
         let file = folder.appendingPathComponent("常用 词库 ①.txt")
         writeFile("你好\n世界\n~朝阳\n", to: file)
         await s.lists.beginImport(from: file)
-        TestKit.expectEqual(s.lists.prompt, .confirmImport(.key("wordlists.preview", named: [
-            "name": .literal("常用 词库 ①"), "format": .key("wordlists.format_pinyin_text"), "read": .literal("3"),
-            "added": .literal("3"), "existing": .literal("0"), "invalid": .literal("0"),
-            "typing": .joined([.key("wordlists.preview_zh", named: ["pinyin": .literal("3"), "wubi": .literal("0")]),
-                               .key("wordlists.preview_guessed", named: ["guessed": .literal("1")])], separator: "\n"),
-        ])))
+        TestKit.expectEqual(s.lists.prompt, .confirmImport(.joined([.key("wordlists.preview", named: [
+            "name": .literal("常用 词库 ①"), "words": .literal("3"), "followers": .literal("0"), "skipped": .literal("0"),
+        ]), .key("wordlists.detail_guessed", named: ["guessed": .literal("1")])], separator: "")))
         let preview = await s.fake.requests.last
         let path = preview?.value.value(at: ["path"])?.stringValue ?? ""
         TestKit.expectEqual(preview?.value.value(at: ["operation"]), .string("preview"))
@@ -833,7 +800,9 @@ func registerUserFilesTests() {
         TestKit.expectEqual(s.lists.prompt, nil)
         TestKit.expectEqual(s.lists.fileLists.map(\.name), ["常用 词库 ①"])
         TestKit.expectEqual(await s.fake.wordListsKept.map(\.fileName), ["常用 词库 ①.txt"], "the input method keeps the file's name")
-        TestKit.expectEqual(await s.fake.requests.last?.value, SocketTest.json(#"{"operation":"import","path":"\#(path)"}"#))
+        TestKit.expectEqual(await s.fake.requests.last?.value,
+                            SocketTest.json(#"{"operation":"source_import","path":"\#(path)","revision":"1","fingerprint":"f3"}"#),
+                            "what the preview said is what is kept (Windows 1.9.6)")
         TestKit.expectEqual(FilesTest.staged(s.staging), [], "the copy is deleted")
 
         // The same file again: the input method says which list has it.
@@ -845,19 +814,19 @@ func registerUserFilesTests() {
         await s.lists.beginImport(from: file)
         TestKit.expectEqual(s.lists.prompt, .notice(.key("wordlists.error_nothing_new")))
         TestKit.expectEqual(FilesTest.staged(s.staging), [])
-        // English: its own typing line.
+        // English: the same question (Windows 1.9.6 has one text for all).
         let english = folder.appendingPathComponent("words.csv")
         writeFile("hello\nworld\n", to: english)
         await s.lists.beginImport(from: english)
         guard case let .confirmImport(.key(_, _, named))? = s.lists.prompt else { return TestKit.fail("no question") }
-        TestKit.expectEqual(named["typing"], .key("wordlists.preview_en"))
-        TestKit.expectEqual(named["format"], .key("wordlists.format_english_text"))
+        TestKit.expectEqual(named["words"], .literal("2"))
         s.lists.cancelImport()
         TestKit.expectEqual(FilesTest.staged(s.staging), [], "cancelled: the copy goes")
         let operations = await s.fake.requests.map { $0.value.value(at: ["operation"])?.stringValue ?? "" }
-        TestKit.expectEqual(operations, ["preview", "import", "preview", "preview", "preview"], "no import after the cancel")
+        TestKit.expectEqual(operations, ["open", "preview", "source_import", "open", "preview", "open", "preview", "open", "preview"],
+                            "a text file is first divided (Windows 1.9.6); no import after the cancel")
         await s.lists.confirmImport()
-        TestKit.expectEqual(await s.fake.requests.count, 5, "nothing to confirm any more")
+        TestKit.expectEqual(await s.fake.requests.count, 9, "nothing to confirm any more")
         // The import itself refused (too many English lists) and cancelled while it waits.
         await s.lists.beginImport(from: english)
         await s.fake.scriptAnswer(.wordList, SocketTest.json(#"{"operation":"import","succeeded":false,"error_code":\#(WordListOps.errorTooMany),"list":{"language":"en"}}"#))
@@ -901,7 +870,7 @@ func registerUserFilesTests() {
             let preview = WordListsController.previewText(WordListInfo(name: "N", format: "scel", language: "zh", read: 9, added: 7,
                                                                        existing: 1, invalid: 1, pinyin: 6, wubi: 2, guessed: 3)).resolve(strings)
             TestKit.expect(!preview.contains("{"), "\(language): every placeholder filled: \(preview)")
-            TestKit.expect(preview.contains(strings("wordlists.format_scel")))
+            TestKit.expect(preview.contains("8") && preview.contains("3"), "the words, and the readings worked out: \(preview)")
         }
     }
 }

@@ -81,7 +81,7 @@ struct ImeStatus: Equatable, Sendable {
     /// Traditional when `traditional`, else Simplified.
     var mixedTyping = false
     var mixedEnglish = false
-    /// 混输 is ticked and can be used: the menu lists it.
+    /// 混输 can be used (it is ticked or has a key, and its model is there): the menu lists it.
     var mixedReady = false
     var revision: UInt64 = 0
 
@@ -102,6 +102,8 @@ enum Language: UInt32, Equatable, Sendable {
     case traditional = 2
     /// 混输: Chinese and English in one line.
     case mixedTyping = 3
+    /// The key of 混输 (`shortcuts.mixed`): into 混输, and from it back to the language before.
+    case toggleMixed = 4
     /// The next ticked language, as a tapped Shift.
     case next = 0xFF
 }
@@ -138,24 +140,22 @@ struct PreeditUnits: Equatable, Sendable {
     var focusedEnd = 0
     /// Aux codes: units at the end of `text` that are the lead key and letters.
     var auxSuffix = 0
-    /// Issue #64: the typed keys the highlighted candidate reads as other letters (a typo it
-    /// corrects), drawn faded; equal (0, 0): none. Kept only when `convertedPrefix <=
-    /// correctedStart < correctedEnd <= text.utf16.count - auxSuffix`.
-    var correctedStart = 0
-    var correctedEnd = 0
+    /// Issue #64: the typed keys the highlighted candidate reads as other letters (the typos it
+    /// corrects), drawn faded, in order. One is kept only when `convertedPrefix <= begin < end <=
+    /// text.utf16.count - auxSuffix`.
+    var correctedKeys: [KeyRange] = []
 
     init() {}
 
     init(text: String, cursor: Int, convertedPrefix: Int = 0, focusedStart: Int = 0,
-         focusedEnd: Int = 0, auxSuffix: Int = 0, correctedStart: Int = 0, correctedEnd: Int = 0) {
+         focusedEnd: Int = 0, auxSuffix: Int = 0, correctedKeys: [KeyRange] = []) {
         self.text = text
         self.cursor = cursor
         self.convertedPrefix = convertedPrefix
         self.focusedStart = focusedStart
         self.focusedEnd = focusedEnd
         self.auxSuffix = auxSuffix
-        self.correctedStart = correctedStart
-        self.correctedEnd = correctedEnd
+        self.correctedKeys = correctedKeys
     }
 }
 
@@ -224,8 +224,8 @@ struct KeyOutput: Equatable, Sendable {
     var hasSyllableBoundaries = false
     /// The aux codes match no candidate: nothing is highlighted, Enter commits the typed text.
     var auxError = false
-    /// PR #88: nothing to offer but the text typed (English begun by Shift+letter, Zhuyin while
-    /// its window is shut). No candidate window while the marked text shows the typing.
+    /// PR #88: nothing to offer but the text typed (English begun by Shift+letter without a
+    /// word that fits, Zhuyin while its window is shut). No candidate window while the marked text shows the typing.
     var compositionOnly = false
     var page = CandidatePage()
     /// To send back with a click on a candidate of this page.
@@ -243,8 +243,13 @@ struct KeyOutput: Equatable, Sendable {
     /// draws, mac/candidate/Sources/Layout/ExpandedPanel.swift); nil when the panel is off for the
     /// session or nothing is composed.
     var expanded: ExpandedPanelInput?
-    /// The line of 混输 being typed, for the window; nil when none is open.
+    /// The line of 混输 being typed, or the sentence whose words are edited (issue #103, in every
+    /// method), for the window; nil when none is open.
     var mixed: CandidateMixedView?
+    /// Issue #103: the preedit is a sentence whose words are being edited: the marked text shows it as
+    /// it is, never the highlighted candidate, its focused part as the marked word. Zhuyin says so
+    /// also with no word marked.
+    var sentence = false
 
     init() {}
 }
@@ -253,6 +258,10 @@ struct KeyOutput: Equatable, Sendable {
 struct StatusOutput: Equatable, Sendable {
     var status = EngineStatus.invalidSession
     var imeStatus = ImeStatus()
+    /// Issue #115: what was being typed, put in because another method was chosen
+    /// (`switchInputMode`, `setPinyinStyle`, `setTraditionalMethod`, `setTraditionalTable`): to be
+    /// applied as a key's answer. nil: nothing goes in.
+    var committed: KeyOutput?
 
     init() {}
 }
@@ -296,8 +305,10 @@ struct EngineKey: Equatable, Sendable {
     var virtualKey: UInt32
     var modifiers: EngineModifiers = []
     var isKeyUp = false
+    /// The key is held and this is its auto-repeat (key downs only): the key of 混输 switches once.
+    var isRepeat = false
     /// The candidate window is on screen and shows `visibleCandidateCount` candidates (0 with the
-    /// window shown counts as one).
+    /// window shown: not measured yet; a page of candidates counts it as one, next words do not).
     var candidateWindowVisible = false
     var visibleCandidateCount = 0
     /// The adapter has marked text open for this client now.
@@ -437,7 +448,14 @@ protocol BridgeSession: AnyObject {
     /// Issue #76 S11: Traditional's table method (`TableNumber`).
     func setTraditionalTable(_ table: Int) -> StatusOutput
     func syncCapsLock(_ on: Bool) -> StatusOutput
+    /// Issue #98: the shell ran a shortcut or took a click itself while a modifier was held: that
+    /// modifier is no tapped one (`shortcuts.select_second_third`, the switch keys).
+    func noteShortcut()
 
+    /// Issue #134: the application the input goes to, by its bundle identifier (nil: not known), before
+    /// the first key or status of its input box. The engine keeps a hash of it, and only while
+    /// `languages.memory_scope` is "app". The states may be others afterwards.
+    func setApplicationIdentifier(_ applicationIdentifier: String?)
     /// `textRead`: the text was read (it replaces the context); false with `newInputBox`: another
     /// input box that could not be read.
     @discardableResult
@@ -458,8 +476,9 @@ protocol BridgeSession: AnyObject {
     func setPluginsAllowed(_ allowed: Bool) -> Bool
 
     /// Voice input (docs/voice-input.md). Where the session's recording is, and when done its
-    /// text, once.
-    func takeVoiceStatus() -> VoiceStatus
+    /// text, once. `textInBox` (`voice.text_in_box`, issue #117): the text while speaking is shown in
+    /// the input box, so the answer has the whole of it and the voice bar does not show it.
+    func takeVoiceStatus(textInBox: Bool) -> VoiceStatus
     /// Drops the session's recording or its untaken text.
     func cancelVoice()
     /// Where the caret is (screen coordinates, zeros when unknown) and the level of the client's
@@ -491,9 +510,19 @@ protocol BridgeSession: AnyObject {
 
 /// A session without voice input.
 extension BridgeSession {
-    func takeVoiceStatus() -> VoiceStatus { VoiceStatus() }
+    func takeVoiceStatus(textInBox: Bool) -> VoiceStatus { VoiceStatus() }
     func cancelVoice() {}
     func setVoiceAnchor(_ caret: CGRect, clientWindowLevel: Int) {}
+}
+
+/// A session that hears of no shortcut of the shell's.
+extension BridgeSession {
+    func noteShortcut() {}
+}
+
+/// A session whose states are the same in every application.
+extension BridgeSession {
+    func setApplicationIdentifier(_ applicationIdentifier: String?) {}
 }
 
 /// A session without 高级模型.

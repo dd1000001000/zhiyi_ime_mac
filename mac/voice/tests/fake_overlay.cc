@@ -93,6 +93,7 @@ void zy_voice_overlay_show_listening(zy_voice_overlay* overlay) {
     with(overlay, [](fake::OverlayState& state) {
         state.bar = fake::Bar::kListening;
         state.partial.clear();
+        state.time_left = -1;
     });
 }
 
@@ -108,6 +109,14 @@ void zy_voice_overlay_show_partial(zy_voice_overlay* overlay, const char* utf8, 
         if (state.bar != fake::Bar::kListening) return;
         state.partial.assign(utf8 ? utf8 : "", utf8 ? length : 0);
         state.partials.push_back(state.partial);
+    });
+}
+
+void zy_voice_overlay_show_time_left(zy_voice_overlay* overlay, int32_t seconds) {
+    with(overlay, [&](fake::OverlayState& state) {
+        if (state.bar != fake::Bar::kListening) return;
+        state.time_left = seconds;
+        state.times_left.push_back(seconds);
     });
 }
 
@@ -136,6 +145,16 @@ void zy_voice_overlay_show_message(zy_voice_overlay* overlay, int32_t message) {
         state.bar = fake::Bar::kMessage;
         state.message = message;
         state.messages.push_back(message);
+        state.trouble.clear();
+    });
+}
+
+void zy_voice_overlay_show_trouble(zy_voice_overlay* overlay, int32_t message, const char* utf8, size_t length) {
+    with(overlay, [&](fake::OverlayState& state) {
+        state.bar = fake::Bar::kMessage;
+        state.message = message;
+        state.messages.push_back(message);
+        state.trouble.assign(utf8 ? utf8 : "", utf8 ? length : 0);
     });
 }
 

@@ -51,7 +51,7 @@ bundle, or at `ZHIYI_RESOURCE_DIR` when it is set.
 ## The arm64 workaround
 
 ONNX Runtime 1.24.4 on arm64 crashes while it creates the session, in the prepacking of `MatMulNBits` with `accuracy_level` 4 and no
-zero points. The shipped model (zhen-feather-1222) has 119 such nodes. On arm64 the engine therefore reads the model into memory, sets
+zero points. The shipped model (zhen-feather-1225) has 119 such nodes. On arm64 the engine therefore reads the model into memory, sets
 these attributes to `accuracy_level` 1, and creates the session from memory (`laya::matmulnbits_int8_compute_to_fp32`). Windows computes
 these nodes in int8 and the Mac in fp32, so results can differ in rounding.
 
@@ -87,7 +87,7 @@ load let go and once with it held for good. It needs a login session.
 | `laya_model_reranker_test` | the arm64 change on the real model; clear word choices, sentences and next words; the same answers after a reload, from a non-ASCII path, from several threads; the cache folder's key |
 | `laya_model_rerank_test` | `LayaRerank` with the shipped relative paths; four threads at once |
 | `laya_model_runtime_{none,garbage,foreign,null_base,old,counting,real}` | what happens when ONNX Runtime is missing, damaged, foreign or too old; opened once by eight threads; a configuration change during a load. The stand-ins come from `fake_onnxruntime.c` |
-| `laya_model_session_test` | typing through `SessionManager`: the model's word first, a sentence that arrives after a pause, shuangpin, next words, a missing model folder |
+| `laya_model_session_test` | typing through `SessionManager`: the model's word first, a sentence that arrives after a pause, shuangpin, jyutping without its n-gram, next words, a missing model folder |
 | `laya_model_session_no_runtime_test` | the same typing when ONNX Runtime cannot be found |
 | `laya_model_exit_{waits,hang,change}` | the wait at exit: a held load, one that never ends, a second load after the first |
 | `laya_model_latency_test` | prints P50 and P95 times; it asserts none of them |

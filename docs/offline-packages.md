@@ -13,9 +13,11 @@
 | `zhiyi-offline-translator-v<N>.zip` | 知意翻译模型 | “学习”页 > “内置翻译模型” |
 | `zhiyi-offline-voice-sensevoice-v<N>.zip` | 语音模型 SenseVoice-Small | “语音输入”页 > “内置语音模型” |
 | `zhiyi-offline-voice-qwen3-asr-v<N>.zip` | 语音模型 Qwen3-ASR-0.6B | “语音输入”页 > “内置语音模型” |
-| `zhiyi-offline-advanced-mac-v<N>.zip` | 高级模型和它的全部功能 | “实验室”页 > “高级模型” |
+| `zhiyi-offline-voice-own-v<N>.zip` | 说话人模型 | “语音输入”页 > “只输入我自己说的话” |
+| `zhiyi-offline-advanced-mac-v<N>.zip` | 高级模型 0.5B 和它的全部功能 | “实验室”页 > “高级模型” |
+| `zhiyi-offline-advanced-mac-1.7b-v<N>.zip` | 高级模型 1.7B 和它的全部功能 | “实验室”页 > “高级模型” |
 
-高级模型的离线包 macOS 版和 Windows 版各有一个，文件名里带 `mac` 的才能在 Mac 上导入。其他离线包两边通用；翻译模型的包里还有给 Windows 用的运行库，
+高级模型的离线包 macOS 版和 Windows 版不同，文件名里带 `mac` 的才能在 Mac 上导入。其他离线包两边通用；翻译模型的包里还有给 Windows 用的运行库，
 macOS 版用应用自带的，不使用它。
 
 ## 导入
@@ -23,7 +25,7 @@ macOS 版用应用自带的，不使用它。
 点“从文件导入…”，选下载好的 `.zip`，不用解压。
 
 也可以从 GitHub 的发布页（或魔搭镜像的 `releases/` 下）把文件一个个下载到同一个文件夹，再选其中的清单：
-`translator.json`、`voice.json`、`voice-qwen3-asr.json`、`glossary.json` 或 `advanced-mac.json`。旁边要有同名的 `.sig` 和清单列出的文件。
+`translator.json`、`voice.json`、`voice-qwen3-asr.json`、`voice-own.json`、`glossary.json`、`advanced-mac.json` 或 `advanced-mac-1.7b.json`。旁边要有同名的 `.sig` 和清单列出的文件。
 
 导入时做的检查和在线下载相同：
 
@@ -32,10 +34,10 @@ macOS 版用应用自带的，不使用它。
 3. 逐个核对文件大小和 SHA-256，对不上就停下，提示重新下载。
 
 和已安装的版本相同时不导入；比已安装的旧时会先问一声。语言包一次导入包里所有比本机新的，没装过的也装上。
-高级模型一次装上包里的全部功能；已装同一版本时，只补上还没装的功能。
+高级模型的 0.5B 和 1.7B 各有各的包，装了哪个就选中哪个，另一个不受影响。一次装上包里的全部功能；已装同一版本时，只补上还没装的功能。
 
-导入模型不会改动你的选择，也不会自动打开功能：还没选用它时去“模型”页选，再打开“学习”页的翻译开关或“语音输入”页的“开启语音输入”。
-高级模型要在“实验室”页打开它的开关。
+除了高级模型的大小，导入模型不会改动你的选择，也不会自动打开功能：还没选用它时去“模型”页选，再打开“学习”页的翻译开关或“语音输入”页的“开启语音输入”。
+高级模型要在“实验室”页打开它的总开关和要用的功能。
 
 ## 包的格式（给开发者）
 

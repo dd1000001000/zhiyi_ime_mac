@@ -29,11 +29,12 @@ nihao{ctrl+1}shi{ctrl+3}
 pingguo{ctrl+1}
 # the highlight does not matter, the number does
 shi{down}{down}{ctrl+1}
-# the second page: its own translations; its first word has none
+# the second page: its own translations; the letters as typed, first there (Windows 1.9.6), and the word after them have none
 shi{pgdn}{ctrl+2}
+shi{pgdn}{ctrl+3}
 shi{pgdn}{ctrl+1}
 # Chinese target: not a space language
-wifi{ctrl+2}
+wifi{ctrl+1}
 # the candidate itself, as ever
 shi1
 # held down: typed once, the repeats stay with the input method
@@ -102,6 +103,7 @@ shi{ctrl+1}
 @config {"learning":{"chinese_target":"en","english_target":"zh"},"style":{"layout":"horizontal"}}
 shi{down}
 shi{down}{ctrl+2}
+shi{down}{ctrl+3}
 shi{down}2
 
 # ---- learning mode off, and a target with no pack installed --------------------------------------

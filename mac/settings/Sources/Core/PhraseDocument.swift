@@ -10,6 +10,9 @@
 // head of the file, and a line of another phrase that begins with "\" gets one more, so that every
 // phrase reads as before.
 //
+// A phrase template (Windows 1.9.6) is a line of its own, a comment to other programs. One that cannot be
+// read stays as it is.
+//
 // The file is always written as UTF-8 with a BOM, as on Windows, whatever it was read as.
 
 import Foundation
@@ -37,12 +40,15 @@ struct PhraseDocument: Sendable {
     let lossless: Bool
     private var preamble: [Line] = []
     private var blocks: [Block] = []
+    /// The heading is in the file: a template below it is read (CustomPhrases.templateRecord).
+    private var native = false
 
     /// `file`: the bytes of phrases.ini, nil when there is none (a new one gets the head comments).
     init(file: [UInt8]?) {
         guard let file else {
             encoding = .utf8BOM
             lossless = true
+            native = true
             preamble = CustomPhrases.headerLines.map { Line(content: Array($0.utf8), end: Self.crlf) }
             return
         }
@@ -54,9 +60,10 @@ struct PhraseDocument: Sendable {
         var ended = false  // a line that cannot be read ended the entry
         var escaped = false
         var count = 0
+        var template: CustomPhrase?
         func close() {
             if open.isEmpty { return }
-            var phrase = entry.flatMap { CustomPhrases.finished($0.phrase) }
+            var phrase = template ?? entry.flatMap { CustomPhrases.finished($0.phrase) }
             var beyond: CustomPhrase?
             if phrase != nil {
                 if count < CustomPhrases.maxPhrases { count += 1 } else { (phrase, beyond) = (nil, phrase) }
@@ -67,9 +74,16 @@ struct PhraseDocument: Sendable {
         for line in Self.lines(of: decoded.bytes) {
             let content = line.content[...]
             escaped = escaped || CustomPhrases.isEscapeLine(content)
-            if let header = CustomPhrases.parseHeader(content) {
+            native = native || CustomPhrases.isHeading(content)
+            if native && CustomPhrases.isTemplateRecord(content) {
                 close()
                 open = [line]
+                (entry, template) = (nil, nil)
+                if case let .phrase(read) = CustomPhrases.parseTemplate(content) { template = read }
+            } else if let header = CustomPhrases.parseHeader(content) {
+                close()
+                open = [line]
+                template = nil
                 entry = CustomPhrases.OpenEntry(header)
                 ended = false
             } else if open.isEmpty {
@@ -142,12 +156,23 @@ struct PhraseDocument: Sendable {
     /// stands from a line that cannot be read on.
     private static func kept(of block: Block) -> [Line] {
         let lines = Array(block.lines.dropFirst())
+        // Below a template nothing is read up to the next entry; moved below a phrase it would be of that.
+        if block.phrase?.isTemplate == true {
+            return lines.filter { $0.content.isEmpty || CustomPhrases.isComment($0.content[...]) }
+        }
         let end = lines.firstIndex { $0.content == ImportText.unreadable } ?? lines.count
         let last = lines[..<end].lastIndex { !$0.content.isEmpty && !CustomPhrases.isComment($0.content[...]) } ?? -1
         return lines.enumerated().filter { $0.offset > last || CustomPhrases.isComment($0.element.content[...]) }.map(\.element)
     }
 
     mutating func append(_ phrase: CustomPhrase) {
+        if phrase.isTemplate && !native {
+            // Another program's file: from the heading on it may hold templates.
+            let place = preamble.firstIndex { !CustomPhrases.isComment($0.content[...]) } ?? preamble.count
+            if place > 0 && preamble[place - 1].end.last != 10 { preamble[place - 1].end = Self.crlf }
+            preamble.insert(Line(content: Array(CustomPhrases.headerLines[0].utf8), end: Self.crlf), at: place)
+            native = true
+        }
         let added = block(of: phrase)
         blocks.append(added)
     }

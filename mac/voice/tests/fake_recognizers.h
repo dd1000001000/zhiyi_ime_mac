@@ -28,7 +28,8 @@ struct Recognizers {
     // refusing one does not.
     bool worker = false;
     // "begin_recording", "load sense|qwen", "transcribe N", "start", "partial N", "finish N",
-    // "shutdown", with N the number of samples.
+    // "shutdown", with N the number of samples; "transcribe N with others" when other people than the
+    // user are heard in them (fake_own_voice.h).
     std::vector<std::string> log;
 };
 

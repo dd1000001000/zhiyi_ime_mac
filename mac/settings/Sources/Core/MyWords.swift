@@ -38,6 +38,9 @@ struct MyWordLine: Equatable, Sendable {
     var pinyinKnown = false
     var wubiKnown = false
     var code: String = ""        // en: the letters typed for it
+
+    /// It can be typed already (lists_view_model.cc "known").
+    var known: Bool { pinyinKnown || status == "in_list" || status == "existing" }
 }
 
 /// A page of My words.
@@ -188,12 +191,15 @@ extension ControlRequester {
     }
 
     /// `limit` words from `offset` of those `query` finds ("" all), newest first.
-    func queryWords(_ query: String, offset: Int, limit: Int) async throws -> MyWordsPage {
+    /// `id`: of that list instead of My words.
+    func queryWords(_ query: String, offset: Int, limit: Int, list id: String = "") async throws -> MyWordsPage {
         guard query.utf8.count <= MyWordOps.maxWordBytes, offset >= 0, limit > 0, limit <= MyWordOps.maxPage else {
             throw SettingsError.errno(EINVAL)
         }
-        let result = try await wordListRequest(["operation": .string("query_words"), "query": .string(query),
-                                                "offset": .int(offset), "limit": .int(limit)])
+        var request: [String: JSONValue] = ["operation": .string("query_words"), "query": .string(query),
+                                            "offset": .int(offset), "limit": .int(limit)]
+        if !id.isEmpty { request["id"] = .string(id) }
+        let result = try await wordListRequest(request)
         return MyWordsPage(words: try MyWordOps.array(result, "my_words").map(MyWordOps.word),
                            total: try MyWordOps.total(result))
     }

@@ -809,6 +809,105 @@ func registerNextWordsTests() {
         T.expect(!rig.trace.calls(since: mark).contains(.refresh))
     }
 
+    // MARK: Words that come late
+
+    /// The words come after `move`: not shown, the engine forgets them, a digit is a digit.
+    func expectDropped(_ rig: ScenarioRig, _ what: String, _ move: () -> Void) {
+        T.expect(rig.adapter.isAwaitingNextWords, "\(what): awaited")
+        move()
+        let mark = rig.trace.count
+        T.expect(rig.session.finishNextWords(["好", "们"]), what)
+        T.expect(!rig.window.isVisible && !rig.adapter.isPredicting && !rig.adapter.isAwaitingNextWords, "\(what): shown")
+        T.expect(rig.trace.calls(since: mark).contains(.clear), "\(what): the engine forgets them")
+        expectDigitPicksNothing(rig, ["好", "们"], what)
+    }
+
+    func expectShown(_ rig: ScenarioRig, _ what: String) {
+        T.expect(rig.session.finishNextWords(["好", "们"]), what)
+        T.expect(rig.window.isVisible && rig.adapter.isPredicting, "\(what): not shown")
+    }
+
+    T.test("late next words: not shown when the caret has moved since the commit") {
+        let moved = rig(text: "我想说")
+        commit(moved)
+        expectDropped(moved, "a click") { moved.client.moveSelection(to: 1) }
+        let selected = rig(text: "我想说")
+        commit(selected)
+        expectDropped(selected, "a selection") { selected.client.moveSelection(to: 0, length: 4) }
+        let written = rig(text: "我想说")
+        commit(written)
+        expectDropped(written, "text of the application") { written.client.typeDirectly("嗯") }
+    }
+
+    T.test("late next words: not shown in another input box of the same program") {
+        let rig = rig()
+        commit(rig)
+        expectDropped(rig, "another box") { rig.client.clientIdentifierValue = "client-A2" }
+    }
+
+    T.test("late next words: not shown after a picked word when the caret has moved") {
+        let rig = rig(text: "我")
+        showWords(rig)
+        rig.key(KC.digit1)
+        T.expectEqual(rig.client.text, "我你好")
+        expectDropped(rig, "after the picked word") { rig.client.moveSelection(to: 0) }
+    }
+
+    T.test("late next words: shown after a picked word where the caret stayed") {
+        let rig = rig(text: "我")
+        showWords(rig)
+        rig.key(KC.digit1)
+        expectShown(rig, "after the picked word")
+    }
+
+    T.test("late next words: the answer to a modifier does not show them at the new caret") {
+        let rig = rig(text: "我")
+        commit(rig)
+        T.expect(rig.session.finishNextWords(["好", "们"], notify: false))
+        rig.client.moveSelection(to: 0)
+        rig.modifier(KC.leftShift, FL.leftShiftDown)
+        T.expect(!rig.window.isVisible && !rig.adapter.isPredicting)
+        rig.modifier(KC.leftShift, [])
+        expectDigitPicksNothing(rig, ["好", "们"], "after the modifier")
+    }
+
+    T.test("late next words: a program that tells its selection late or not at all is not judged") {
+        // It still tells the selection from before the commit when the commit was inserted.
+        let late = rig(text: "我")
+        late.startComposition("ni", candidates: ["你"])
+        late.client.selectionAnswer = NSRange(location: 1, length: 0)
+        late.type(KC.space, answer: Reply.commit("你们好"))
+        late.client.selectionAnswer = nil
+        expectShown(late, "a late one")
+        let silent = rig(text: "我")
+        silent.client.tellsSelection = false
+        commit(silent)
+        T.expect(silent.session.finishNextWords(["好"]))
+        T.expect(!silent.trace.calls().contains(.clear) || silent.adapter.isPredicting || !silent.window.isVisible)
+        let quiet = rig(text: "我")
+        commit(quiet)
+        quiet.client.selectionAnswer = NSRange(location: NSNotFound, length: 0)
+        T.expect(quiet.session.finishNextWords(["好"]))
+        T.expect(!quiet.adapter.isAwaitingNextWords)
+        let unmarked = rig(text: "我")
+        unmarked.client.tellsMarkedRange = false
+        commit(unmarked)
+        unmarked.client.moveSelection(to: 0)
+        expectShown(unmarked, "where the commit went in is not known")
+    }
+
+    T.test("late next words: a page that takes the place of the shown one is shown") {
+        let rig = rig(text: "我")
+        showWords(rig)
+        rig.session.replaceNextWords(["好吗", "们"])
+        T.expect(rig.adapter.isPredicting)
+        T.expectEqual(rig.window.lastContent?.page.items.map(\.text), ["好吗", "们"])
+        rig.client.moveSelection(to: 0)
+        rig.session.replaceNextWords(["呢"])
+        T.expect(!rig.window.isVisible && !rig.adapter.isPredicting, "the caret has moved")
+        expectDigitPicksNothing(rig, ["呢"], "replaced after the move")
+    }
+
     // MARK: The engine is told the window
 
     T.test("next words: the key after them tells the engine the window and its words") {

@@ -177,12 +177,28 @@ void drop_taken_correct_shortcut(Config& config) {
     if (taken) mine = {};
 }
 
+bool is_reserved_mixed_shortcut(const KeyboardShortcut& key) {
+    return key.modifiers == kKeyModifierControl && key.virtual_key >= '0' && key.virtual_key <= '9';
+}
+
+KeyboardShortcut usable_mixed_shortcut(const Config& config) {
+    const auto& key = config.mixed_shortcut;
+    if (!key.enabled() || !is_valid_input_mode_shortcut(key) || is_reserved_mixed_shortcut(key)) return {};
+    for (const auto& other : {config.ascii_toggle_shortcut, config.english_style_shortcut, config.punct_toggle_shortcut,
+                              config.shape_toggle_shortcut, config.voice_input_shortcut, config.activate_ime_shortcut,
+                              config.correct_shortcut}) {
+        if (key == other) return {};
+    }
+    return key;
+}
+
 void reset_switch_keys(Config& config) {
     const Config defaults;
     config.ascii_toggle_shortcut = {};
     config.english_style_shortcut = defaults.english_style_shortcut;
-    config.punct_toggle_shortcut = defaults.punct_toggle_shortcut;
-    config.shape_toggle_shortcut = defaults.shape_toggle_shortcut;
+    config.mixed_shortcut = defaults.mixed_shortcut;
+    config.punct_toggle_shortcut = {};
+    config.shape_toggle_shortcut = {};
     config.voice_input_shortcut = {};
     // "code": the letters typed so far are committed, then the mode switches.
     config.ascii_switch_key["Shift_L"] = "code";
@@ -191,16 +207,58 @@ void reset_switch_keys(Config& config) {
     config.ascii_switch_key["Control_R"] = "noop";
     config.ascii_switch_key["Alt_L"] = "noop";
     config.ascii_switch_key["Alt_R"] = "noop";
-    for (KeyboardShortcut* key : {&config.english_style_shortcut, &config.punct_toggle_shortcut,
-                                  &config.shape_toggle_shortcut}) {
-        if (*key == config.activate_ime_shortcut) *key = {};
-    }
+    if (config.english_style_shortcut == config.activate_ime_shortcut) config.english_style_shortcut = {};
+}
+
+// Before 1.9.5 Ctrl+. and Shift+Space were the defaults for punctuation and full/half width, and a user file had
+// no such keys until Settings saved it. New installs have none, and their file says so ("disabled"): it is a copy
+// of the package's data/default.json, or written by the server (ConfigStore::initialize). So a user file without
+// the keys is an earlier user's, and is read over the old ones. The file itself is never changed for this.
+static void start_from_old_switch_keys(Config& config) {
+    config.punct_toggle_shortcut = {kKeyModifierControl, 0xBE /* VK_OEM_PERIOD */};
+    config.shape_toggle_shortcut = {kKeyModifierShift, 0x20 /* VK_SPACE */};
 }
 
 static const std::pair<uint16_t, const char*> kFuzzyGroupNames[] = {
     {0x01, "z_zh"}, {0x02, "c_ch"}, {0x04, "s_sh"}, {0x08, "n_l"},
     {0x10, "an_ang"}, {0x20, "en_eng"}, {0x40, "in_ing"}, {0x80, "l_r"},
     {0x100, "f_h"}, {0x200, "wang_huang"},
+};
+
+// Section "lattice" (lattice_config.h).
+static const std::pair<const char*, double LatticeConfig::*> kLatticePrices[] = {
+    {"initial", &LatticeConfig::initial}, {"initial_shuangpin", &LatticeConfig::initial_shuangpin},
+    {"initial_next_shuangpin", &LatticeConfig::initial_next_shuangpin},
+    {"initial_zhuyin", &LatticeConfig::initial_zhuyin}, {"no_tone", &LatticeConfig::no_tone},
+    {"any_order", &LatticeConfig::any_order}, {"alike", &LatticeConfig::alike}, {"space_tone", &LatticeConfig::space_tone},
+    {"initial_once", &LatticeConfig::initial_once},
+    {"open", &LatticeConfig::open}, {"unfinished", &LatticeConfig::unfinished}, {"fuzzy", &LatticeConfig::fuzzy},
+    {"slip", &LatticeConfig::slip}, {"slip_diagonal", &LatticeConfig::slip_diagonal},
+    {"slip_first_key", &LatticeConfig::slip_first_key}, {"word", &LatticeConfig::word}, {"mark", &LatticeConfig::mark},
+    {"aux_letter", &LatticeConfig::aux_letter}, {"aux_letter_first", &LatticeConfig::aux_letter_first},
+    {"letter_word", &LatticeConfig::letter_word},
+    {"left_over", &LatticeConfig::left_over},
+    {"unknown_word", &LatticeConfig::unknown_word}, {"unknown_word_use", &LatticeConfig::unknown_word_use},
+    {"unknown_word_most", &LatticeConfig::unknown_word_most}, {"learn_once", &LatticeConfig::learn_once},
+    {"learn_twice", &LatticeConfig::learn_twice}, {"learn_most", &LatticeConfig::learn_most},
+    {"learn_inside", &LatticeConfig::learn_inside}, {"gap", &LatticeConfig::gap},
+    {"word_model", &LatticeConfig::word_model}, {"language", &LatticeConfig::language},
+    {"word_model_jyutping", &LatticeConfig::word_model_jyutping},
+    {"language_jyutping", &LatticeConfig::language_jyutping}, {"sentence_model", &LatticeConfig::sentence_model},
+    {"sentence_lead", &LatticeConfig::sentence_lead},
+    {"sentence_lead_hant", &LatticeConfig::sentence_lead_hant}, {"second_sentence", &LatticeConfig::second_sentence},
+    {"most_below", &LatticeConfig::most_below}, {"not_read", &LatticeConfig::not_read},
+};
+static const std::pair<const char*, int LatticeConfig::*> kLatticeLimits[] = {
+    {"nodes", &LatticeConfig::nodes}, {"words", &LatticeConfig::words}, {"first_words", &LatticeConfig::first_words},
+    {"sentences", &LatticeConfig::sentences}, {"sentence_slips", &LatticeConfig::sentence_slips},
+    {"slip_keys", &LatticeConfig::slip_keys}, {"longer_words", &LatticeConfig::longer_words},
+    {"list", &LatticeConfig::list}, {"page_by_score", &LatticeConfig::page_by_score},
+    {"initials_on_page", &LatticeConfig::initials_on_page}, {"model_list", &LatticeConfig::model_list}, {"model_readings", &LatticeConfig::model_readings},
+    {"unfinished_syllables", &LatticeConfig::unfinished_syllables},
+    {"sentences_per_reading", &LatticeConfig::sentences_per_reading},
+    {"part_syllables", &LatticeConfig::part_syllables}, {"written_sentences", &LatticeConfig::written_sentences},
+    {"scored_texts", &LatticeConfig::scored_texts},
 };
 
 static uint16_t fuzzy_group_bit(const std::string& name) {
@@ -519,15 +577,17 @@ static void apply_config_json(Config& config, nlohmann::json& j) {
                                  fuzzy_groups_of(item["groups"]));
             }
         }
-        load_double(e, "typo_composer_weight", config.typo_composer_weight);
-        config.typo_composer_weight = std::clamp(config.typo_composer_weight, 0.0, 100.0);
         load_int(e, "shown_sentences", config.shown_sentences);
         config.shown_sentences = std::clamp(config.shown_sentences, 1, 12);
-        load_double(e, "unfinished_sentence_gap", config.unfinished_sentence_gap);
-        config.unfinished_sentence_gap = std::clamp(config.unfinished_sentence_gap, 0.0, 20.0);
         load_int(e, "long_input_syllables", config.long_input_syllables);
         config.long_input_syllables = std::clamp(config.long_input_syllables, 0, 30);
         load_bool(e, "unfinished_prefix_sentence", config.unfinished_prefix_sentence);
+        load_int(e, "own_word_min_chars", config.own_word_min_chars);
+        config.own_word_min_chars = std::clamp(config.own_word_min_chars, 2, 30);
+        load_int(e, "own_word_min_syllables", config.own_word_min_syllables);
+        config.own_word_min_syllables = std::clamp(config.own_word_min_syllables, 0, 30);
+        load_int(e, "own_word_min_uses", config.own_word_min_uses);
+        config.own_word_min_uses = std::clamp(config.own_word_min_uses, 2, 100);
     }
 
     if (j.contains("initial_state") && j["initial_state"].is_object()) {
@@ -551,8 +611,8 @@ static void apply_config_json(Config& config, nlohmann::json& j) {
         load_string(l, "onnx", config.laya.onnx);
         load_int(l, "min_candidates", config.laya.min_candidates);
         load_bool(l, "exact_pinyin_first", config.laya.exact_pinyin_first);
-        load_double(l, "unfinished_penalty", config.laya.unfinished_penalty);
-        config.laya.unfinished_penalty = std::clamp(config.laya.unfinished_penalty, 0.0, 100.0);
+        load_double(l, "table_margin", config.laya.table_margin);
+        config.laya.table_margin = std::clamp(config.laya.table_margin, 0.0, 100.0);
         load_int(l, "max_candidates", config.laya.max_candidates);
         load_double(l, "rank_prior_weight", config.laya.rank_prior_weight);
         load_double(l, "english_rank_prior_weight", config.laya.english_rank_prior_weight);
@@ -616,6 +676,7 @@ static void apply_config_json(Config& config, nlohmann::json& j) {
         load_bool(l, "decoder_cache", config.laya.decoder_cache);
         load_string(l, "ngram", config.laya.ngram);
         load_string(l, "ngram_hant", config.laya.ngram_hant);
+        load_string(l, "ngram_yue", config.laya.ngram_yue);
         load_double(l, "ngram_weight", config.laya.ngram_weight);
         load_double(l, "ngram_weight_hant", config.laya.ngram_weight_hant);
         load_bool(l, "ngram_without_context", config.laya.ngram_without_context);
@@ -676,11 +737,8 @@ static void apply_config_json(Config& config, nlohmann::json& j) {
         load_bool(adv, "aux_direct", config.advanced.aux_direct);
         load_string(adv, "aux_gather_key", config.advanced.aux_gather_key);
         load_int(adv, "aux_direct_slots", config.advanced.aux_direct_slots);
-        load_int(adv, "aux_direct_budget_ms", config.advanced.aux_direct_budget_ms);
-        load_int(adv, "aux_direct_max_keys", config.advanced.aux_direct_max_keys);
         load_bool(adv, "aux_direct_sentence", config.advanced.aux_direct_sentence);
-        load_int(adv, "aux_sentence_max_keys", config.advanced.aux_sentence_max_keys);
-        load_int(adv, "aux_sentence_two_max_keys", config.advanced.aux_sentence_two_max_keys);
+        load_bool(adv, "aux_direct_first", config.advanced.aux_direct_first);
         load_bool(adv, "later_page_segments", config.advanced.later_page_segments);
         load_bool(adv, "source2_ime_fix", config.advanced.source2_ime_fix);
         load_int(adv, "server_reply_timeout_ms", config.advanced.server_reply_timeout_ms);
@@ -690,10 +748,6 @@ static void apply_config_json(Config& config, nlohmann::json& j) {
                                   config.advanced.aux_code_match);
         normalize_aux_gather_key(config.advanced.aux_code_key, config.advanced.aux_gather_key);
         config.advanced.aux_direct_slots = std::clamp(config.advanced.aux_direct_slots, 0, 3);
-        config.advanced.aux_direct_budget_ms = std::clamp(config.advanced.aux_direct_budget_ms, 0, 100);
-        config.advanced.aux_direct_max_keys = (std::max)(config.advanced.aux_direct_max_keys, 0);
-        config.advanced.aux_sentence_max_keys = std::clamp(config.advanced.aux_sentence_max_keys, 3, 64);
-        config.advanced.aux_sentence_two_max_keys = std::clamp(config.advanced.aux_sentence_two_max_keys, 0, 64);
     }
 
     if (j.contains("punctuation") && j["punctuation"].is_object()) {
@@ -721,11 +775,9 @@ static void apply_config_json(Config& config, nlohmann::json& j) {
         load_int(j["zhuyin"], "space_tone_demote", config.zhuyin_space_tone_demote);
         load_double(j["zhuyin"], "space_tone_penalty", config.zhuyin_space_tone_penalty);
         load_int(j["zhuyin"], "pick_max_syllables", config.zhuyin_pick_max_syllables);
-        load_int(j["zhuyin"], "pick_char_limit", config.zhuyin_pick_char_limit);
         config.zhuyin_space_tone_demote = std::clamp(config.zhuyin_space_tone_demote, 0, 1000);
         config.zhuyin_space_tone_penalty = std::clamp(config.zhuyin_space_tone_penalty, 0.0, 100.0);
         config.zhuyin_pick_max_syllables = std::clamp(config.zhuyin_pick_max_syllables, 1, 10);
-        config.zhuyin_pick_char_limit = std::clamp(config.zhuyin_pick_char_limit, 9, 500);
     }
     if (j.contains("jyutping") && j["jyutping"].is_object()) {
         auto& jp = j["jyutping"];
@@ -748,11 +800,13 @@ static void apply_config_json(Config& config, nlohmann::json& j) {
         load_double(en, "sentence_weight", config.english.sentence_weight);
         load_int(en, "sentence_ambiguous_position", config.english.sentence_ambiguous_position);
         load_double(en, "sentence_progress_margin", config.english.sentence_progress_margin);
+        load_double(en, "sentence_later_margin", config.english.sentence_later_margin);
         load_int(en, "sentence_max_paths", config.english.sentence_max_paths);
         load_int(en, "sentence_deadline_ms", config.english.sentence_deadline_ms);
         config.english.sentence_weight = (std::clamp)(config.english.sentence_weight, 1e-6, 1.0);
         config.english.sentence_ambiguous_position = (std::clamp)(config.english.sentence_ambiguous_position, 1, 10);
         config.english.sentence_progress_margin = (std::clamp)(config.english.sentence_progress_margin, 0.0, 50.0);
+        config.english.sentence_later_margin = (std::clamp)(config.english.sentence_later_margin, 0.0, 100.0);
         config.english.sentence_max_paths = (std::clamp)(config.english.sentence_max_paths, 1, 16);
         config.english.sentence_deadline_ms = (std::clamp)(config.english.sentence_deadline_ms, 1, 200);
         load_bool(en, "completion_in_ascii", config.english.completion_in_ascii);
@@ -776,6 +830,17 @@ static void apply_config_json(Config& config, nlohmann::json& j) {
         if (config.preedit_type != "composition" && config.preedit_type != "preview")
             config.preedit_type = "composition";
         load_bool(s, "pinyin_in_candidates", config.pinyin_in_candidates);
+        load_bool(s, "language_notice", config.language_notice);
+        load_int(s, "language_notice_ms", config.language_notice_ms);
+        config.language_notice_ms = std::clamp(config.language_notice_ms, 100, 10000);
+        load_int(s, "popup_frame_ms", config.popup_frame_ms);
+        config.popup_frame_ms = std::clamp(config.popup_frame_ms, 16, 200);
+        load_int(s, "popup_refresh_ms", config.popup_refresh_ms);
+        config.popup_refresh_ms = std::clamp(config.popup_refresh_ms, 200, 10000);
+        load_int(s, "local_skin_max_kb", config.local_skin_max_kb);
+        config.local_skin_max_kb = std::clamp(config.local_skin_max_kb, 0, 65536);
+        load_int(s, "local_skin_retries", config.local_skin_retries);
+        config.local_skin_retries = std::clamp(config.local_skin_retries, 0, 12);
     }
 
     if (j.contains("layout") && j["layout"].is_object()) {
@@ -820,8 +885,14 @@ static void apply_config_json(Config& config, nlohmann::json& j) {
         load_string(p, "compose", config.plugins.compose);
         load_string(p, "translate", config.plugins.translate);  // F3
         load_string(p, "voice", config.plugins.voice);
+        load_string(p, "convert", config.plugins.convert);
+        load_string(p, "correct", config.plugins.correct);
+        load_string(p, "remember", config.plugins.remember);
+        load_string(p, "advanced_rank", config.plugins.advanced_rank);
+        load_string(p, "advanced_next", config.plugins.advanced_next);
         load_string(p, "translate_paused", config.plugins.translate_paused);  // Settings only (2026-12-10)
         load_string(p, "voice_paused", config.plugins.voice_paused);
+        load_bool(p, "in_private_boxes", config.plugins.in_private_boxes);
         // F4: a migration input only (legacy_context); the numbers per role are the "context" section.
         load_int(p, "context_chars", config.legacy_context.plugin_chars);
         config.legacy_context.plugin_chars = std::clamp(config.legacy_context.plugin_chars, 0, 256);
@@ -899,6 +970,8 @@ static void apply_config_json(Config& config, nlohmann::json& j) {
         j["playground"]["uni"].is_object()) {
         auto& u = j["playground"]["uni"];
         load_bool(u, "enable", config.uni.enable);
+        if (u.contains("model") && u["model"].is_string()) config.uni.model = u["model"].template get<std::string>();
+        if (!config.uni.large_model()) config.uni.model = Config::UniConfig().model;
         if (u.contains("device") && u["device"].is_string()) config.uni.device = u["device"].template get<std::string>();
         load_int(u, "cpu_threads", config.uni.cpu_threads);
         // At most half of the logical processors: typing and other programs need the rest.
@@ -908,8 +981,26 @@ static void apply_config_json(Config& config, nlohmann::json& j) {
         config.uni.idle_seconds = std::clamp(config.uni.idle_seconds, 10, 86400);
         load_int(u, "min_gpu_memory_mb", config.uni.min_gpu_memory_mb);
         config.uni.min_gpu_memory_mb = std::clamp(config.uni.min_gpu_memory_mb, 0, 1 << 20);
+        if (u.contains("large") && u["large"].is_object()) {
+            Config::UniConfig::Large& large = config.uni.large;
+            load_int(u["large"], "context_tokens", large.context_tokens);
+            // The longest prompt must fit (kMinContext in uni_model.cc).
+            if (large.context_tokens != 0) large.context_tokens = std::clamp(large.context_tokens, 6144, 32768);
+            load_int(u["large"], "min_gpu_memory_mb", large.min_gpu_memory_mb);
+            large.min_gpu_memory_mb = std::clamp(large.min_gpu_memory_mb, 0, 1 << 20);
+        }
         load_int(u, "common_word", config.uni.common_word);
         config.uni.common_word = (std::max)(config.uni.common_word, 0);
+        if (u.contains("own_model") && u["own_model"].is_object()) {
+            load_int(u["own_model"], "timeout_ms", config.uni.own_model.timeout_ms);
+            config.uni.own_model.timeout_ms = std::clamp(config.uni.own_model.timeout_ms, 1000, 45000);
+            for (const auto& [key, chars] : {std::pair{"rank_chars", &config.uni.own_model.rank_chars},
+                                             std::pair{"next_chars", &config.uni.own_model.next_chars},
+                                             std::pair{"convert_chars", &config.uni.own_model.convert_chars}}) {
+                load_int(u["own_model"], key, *chars);
+                *chars = context_step(*chars);
+            }
+        }
         if (u.contains("mixed") && u["mixed"].is_object()) {
             auto& m = u["mixed"];
             const auto number = [&m](const char* key, int min, int max, int& value) {
@@ -1006,13 +1097,22 @@ static void apply_config_json(Config& config, nlohmann::json& j) {
             real("sure_add", -20, 0, memory.sure_add);
             real("sure_change", -20, 0, memory.sure_change);
             real("sure_delete", -20, 0, memory.sure_delete);
+            // Schema 1.7: -1 was the default up to 1.9.4, written into every saved file without a control for it. It
+            // lets the newer memory model delete too easily.
+            if (config_schema_before(j, 1, 7) && memory.sure_delete == -1.0) {
+                memory.sure_delete = Config::UniConfig::Memory().sure_delete;
+            }
         }
         if (u.contains("choice") && u["choice"].is_object()) {
             auto& c = u["choice"];
             Config::UniConfig::Choice& choice = config.uni.choice;
             load_bool(c, "enable", choice.enable);
             load_double(c, "weight", choice.weight);
+            // Schema 1.6 (1.9.5's 0.5B): 0.5 was the default before, written into every saved file without a control for it.
+            if (config_schema_before(j, 1, 6) && choice.weight == 0.5) choice.weight = Config::UniConfig::Choice().weight;
             choice.weight = std::clamp(choice.weight, 0.0, 1.0);
+            load_double(c, "other_weight", choice.other_weight);
+            choice.other_weight = std::clamp(choice.other_weight, 0.0, 1.0);
             load_int(c, "context_chars", choice.context_chars);
             choice.context_chars = std::clamp(choice.context_chars, 0, 512);
             load_int(c, "after_chars", choice.after_chars);
@@ -1060,6 +1160,7 @@ static void apply_config_json(Config& config, nlohmann::json& j) {
         load_string(j["learning"], "english_target", config.english_gloss_target);
         auto& learning = j["learning"];
         load_bool(learning, "translator", config.mt_enable);
+        load_bool(learning, "translator_only", config.mt_only);
         load_string(learning, "translator_device", config.mt_device);
         load_int(learning, "translator_context_chars", config.legacy_context.translator_chars);  // F4: migration input
         load_int(learning, "translator_idle_seconds", config.mt_idle_seconds);
@@ -1090,15 +1191,34 @@ static void apply_config_json(Config& config, nlohmann::json& j) {
         load_string(voice, "device", config.voice_device);
         load_string(voice, "language", config.voice_language);
         load_bool(voice, "itn", config.voice_itn);
+        load_bool(voice, "text_in_box", config.voice_text_in_box);
         load_int(voice, "max_seconds", config.voice_max_seconds);
+        // Schema 1.5 (issue #122): 60 was the default, written into every saved file without a control for it.
+        if (config_schema_before(j, 1, 5) && config.voice_max_seconds == 60)
+            config.voice_max_seconds = Config().voice_max_seconds;
         load_string(voice, "key_mode", config.voice_key_mode);
         if (config.voice_key_mode != "hold") config.voice_key_mode = "tap";
         load_int(voice, "auto_stop_ms", config.voice_auto_stop_ms);
         if (config.voice_auto_stop_ms != 0) {
             config.voice_auto_stop_ms = std::clamp(config.voice_auto_stop_ms, 500, 10000);
         }
+        load_int(voice, "message_ms", config.voice_message_ms);
+        config.voice_message_ms = std::clamp(config.voice_message_ms, 500, 10000);
         load_int(voice, "min_gpu_memory_mb", config.voice_min_gpu_memory_mb);
         config.voice_min_gpu_memory_mb = std::clamp(config.voice_min_gpu_memory_mb, 0, 1 << 20);
+        load_bool(voice, "own_voice", config.voice_own_voice);
+        load_double(voice, "own_voice_threshold", config.voice_own_voice_threshold);
+        load_int(voice, "own_voice_margin_ms", config.voice_own_voice_margin_ms);
+        load_int(voice, "own_voice_fade_ms", config.voice_own_voice_fade_ms);
+        load_int(voice, "own_voice_lead_ms", config.voice_own_voice_lead_ms);
+        load_int(voice, "own_voice_sample_max_seconds", config.voice_own_voice_sample_max_seconds);
+        load_int(voice, "own_voice_sample_min_ms", config.voice_own_voice_sample_min_ms);
+        config.voice_own_voice_threshold = std::clamp(config.voice_own_voice_threshold, 0.05, 0.95);
+        config.voice_own_voice_margin_ms = std::clamp(config.voice_own_voice_margin_ms, 0, 1000);
+        config.voice_own_voice_fade_ms = std::clamp(config.voice_own_voice_fade_ms, 0, 100);
+        config.voice_own_voice_lead_ms = std::clamp(config.voice_own_voice_lead_ms, 0, 1000);
+        config.voice_own_voice_sample_max_seconds = std::clamp(config.voice_own_voice_sample_max_seconds, 5, 30);
+        config.voice_own_voice_sample_min_ms = std::clamp(config.voice_own_voice_sample_min_ms, 1000, 10000);
         config.voice_max_seconds = (std::max)(5, (std::min)(config.voice_max_seconds, 300));
         if (config.voice_language != "zh" && config.voice_language != "en" &&
             config.voice_language != "yue") {
@@ -1113,9 +1233,13 @@ static void apply_config_json(Config& config, nlohmann::json& j) {
         config.plugins.voice.clear();
         const Config::PluginsConfig& p = config.plugins;
         config.plugins.enable = config.plugins.enable && (!p.next.empty() || !p.rank.empty() || !p.compose.empty() ||
-                                                          !p.translate.empty());
+                                                          !p.translate.empty() || !p.convert.empty() ||
+                                                          !p.correct.empty() || !p.remember.empty() ||
+                                                          !p.advanced_rank.empty() || !p.advanced_next.empty());
     }
 
+    const KeyboardShortcut punct_before = config.punct_toggle_shortcut;
+    const KeyboardShortcut shape_before = config.shape_toggle_shortcut;
     bool switch_keys_loaded = true;
     if (j.contains("shortcuts") && j["shortcuts"].is_object()) {
         auto& shortcuts = j["shortcuts"];
@@ -1123,6 +1247,9 @@ static void apply_config_json(Config& config, nlohmann::json& j) {
                                is_valid_activate_ime_shortcut);
         load_page_key(shortcuts, "page_up", "-,[", config.page_up_key);
         load_page_key(shortcuts, "page_down", "=.]", config.page_down_key);
+        load_string(shortcuts, "select_second_third", config.select_second_third);
+        const std::string& select = config.select_second_third;
+        if (select != "semicolon_quote" && select != "shift" && select != "ctrl") config.select_second_third.clear();
         load_int(shortcuts, "hold_ms", config.shortcut_hold_ms);
         config.shortcut_hold_ms = std::clamp(config.shortcut_hold_ms, 100, 2000);
         for (const auto& [key, value] :
@@ -1136,16 +1263,31 @@ static void apply_config_json(Config& config, nlohmann::json& j) {
             }
         }
     }
-    // A broken or conflicting set of switch keys (edited by hand) falls back to the defaults.
+    // A broken or conflicting set of switch keys (edited by hand) falls back to the defaults, those of
+    // punctuation and width to what a file without them has, or to none where the file says "disabled".
     if (!switch_keys_loaded || !switch_keys_valid(config)) {
         CXXIME_LOG(L"Config: invalid or conflicting switch keys, using the defaults");
+        const auto mixed_before = config.mixed_shortcut;
         reset_switch_keys(config);
+        config.mixed_shortcut = mixed_before;
+        const auto fall_back = [&](const char* key, KeyboardShortcut& value, const KeyboardShortcut& before) {
+            KeyboardShortcut in_file = before;
+            const bool none = j.contains("shortcuts") && j["shortcuts"].is_object() &&
+                              load_keyboard_shortcut(j["shortcuts"], key, in_file, is_valid_input_mode_shortcut) &&
+                              !in_file.enabled();
+            if (!none && before != config.activate_ime_shortcut) value = before;
+        };
+        fall_back("punct_toggle", config.punct_toggle_shortcut, punct_before);
+        fall_back("shape_toggle", config.shape_toggle_shortcut, shape_before);
     }
     if (j.contains("shortcuts") && j["shortcuts"].is_object() &&
         !load_keyboard_shortcut(j["shortcuts"], "correct", config.correct_shortcut, is_valid_input_mode_shortcut)) {
         config.correct_shortcut = {};
     }
     drop_taken_correct_shortcut(config);
+    if (j.contains("shortcuts") && j["shortcuts"].is_object()) {
+        load_keyboard_shortcut(j["shortcuts"], "mixed", config.mixed_shortcut, is_valid_input_mode_shortcut);
+    }
 
     // Issue #76: the limits for importing a table (no control in the settings program).
     if (j.contains("tables") && j["tables"].is_object()) {
@@ -1165,6 +1307,12 @@ static void apply_config_json(Config& config, nlohmann::json& j) {
         config.tables_auto_word_min_chars = std::clamp(config.tables_auto_word_min_chars, 2, 16);
         config.tables_auto_word_max_chars =
             std::clamp(config.tables_auto_word_max_chars, config.tables_auto_word_min_chars, 16);
+    }
+
+    if (j.contains("lattice") && j["lattice"].is_object()) {
+        for (const auto& [name, price] : kLatticePrices) load_double(j["lattice"], name, config.lattice.*price);
+        for (const auto& [name, limit] : kLatticeLimits) load_int(j["lattice"], name, config.lattice.*limit);
+        config.lattice.clamp();
     }
 
     apply_context_section(config, j);
@@ -1257,6 +1405,7 @@ bool Config::load(const std::string& path) {
 bool Config::load_user(const std::string& path) {
     const DiagnosticsConfig package_diagnostics = diagnostics;
     const std::string package_layout = layout;
+    start_from_old_switch_keys(*this);
     if (!load(path)) {
         return false;
     }
@@ -1289,6 +1438,7 @@ bool Config::load_json(const std::string& json_text) {
 bool Config::load_user_json(const std::string& json_text) {
     const DiagnosticsConfig package_diagnostics = diagnostics;
     const std::string package_layout = layout;
+    start_from_old_switch_keys(*this);
     if (!load_json(json_text)) {
         return false;
     }
@@ -1314,6 +1464,9 @@ bool Config::load_runtime_json(const std::string& json_text) {
                        j["skin_applied"].get<bool>();
         skin_glass = j.contains("skin_glass") && j["skin_glass"].is_boolean() &&
                      j["skin_glass"].get<bool>();
+        skin_version = j.contains("skin_version") && j["skin_version"].is_string()
+                           ? j["skin_version"].get<std::string>()
+                           : std::string();
         if (!j.contains("resolved_color_schemes") ||
             !apply_color_schemes(*this, j["resolved_color_schemes"]) ||
             preset_color_schemes.find(theme) == preset_color_schemes.end()) {
@@ -1352,7 +1505,9 @@ static nlohmann::json build_config_json(const Config& config, bool include_diagn
     // 1.2: laya.model_sentence_ngram_weight / model_sentence_margin 3.0 / 12.0 -> 1.0 / 2.0 (zhen-feather-1206).
     // 1.3: laya.next_min_probability 0.01 -> 0.001 (Chinese 联想 in any mode, 2026-12-08).
     // 1.4: a voice plugin kept while voice input was off is no longer chosen (the Models page's voice row, 2026-12-08).
-    j["schema"]["version"] = "1.4";
+    // 1.6: playground.uni.choice.weight 0.5 -> 0.55 (1.9.5).
+    // 1.7: playground.uni.memory.sure_delete -1 -> -0.2 (1.9.6; the default since 1.9.5).
+    j["schema"]["version"] = "1.7";
     j["schema"]["description"] = "Zhiyi IME default configuration";
 
     j["engine"]["page_size"] = config.page_size;
@@ -1378,11 +1533,20 @@ static nlohmann::json build_config_json(const Config& config, bool include_diagn
         j["engine"]["fuzzy_presets"].push_back(
             {{"name", preset.name}, {"groups", fuzzy_group_names(preset.groups)}});
     }
-    j["engine"]["typo_composer_weight"] = config.typo_composer_weight;
+    // Only those the user changed: the others are the defaults of the version that reads the file.
+    const LatticeConfig defaults;
+    for (const auto& [name, price] : kLatticePrices) {
+        if (config.lattice.*price != defaults.*price) j["lattice"][name] = config.lattice.*price;
+    }
+    for (const auto& [name, limit] : kLatticeLimits) {
+        if (config.lattice.*limit != defaults.*limit) j["lattice"][name] = config.lattice.*limit;
+    }
     j["engine"]["shown_sentences"] = config.shown_sentences;
-    j["engine"]["unfinished_sentence_gap"] = config.unfinished_sentence_gap;
     j["engine"]["long_input_syllables"] = config.long_input_syllables;
     j["engine"]["unfinished_prefix_sentence"] = config.unfinished_prefix_sentence;
+    j["engine"]["own_word_min_chars"] = config.own_word_min_chars;
+    j["engine"]["own_word_min_syllables"] = config.own_word_min_syllables;
+    j["engine"]["own_word_min_uses"] = config.own_word_min_uses;
     j["engine"]["max_pinyin_length"] = kMaxInputCodeLength;
 
     j["laya"]["rank"] = config.laya.rank;
@@ -1392,7 +1556,7 @@ static nlohmann::json build_config_json(const Config& config, bool include_diagn
     j["laya"]["onnx"] = config.laya.onnx;
     j["laya"]["min_candidates"] = config.laya.min_candidates;
     j["laya"]["exact_pinyin_first"] = config.laya.exact_pinyin_first;
-    j["laya"]["unfinished_penalty"] = config.laya.unfinished_penalty;
+    j["laya"]["table_margin"] = config.laya.table_margin;
     j["laya"]["max_candidates"] = config.laya.max_candidates;
     j["laya"]["rank_prior_weight"] = config.laya.rank_prior_weight;
     j["laya"]["english_rank_prior_weight"] = config.laya.english_rank_prior_weight;
@@ -1423,6 +1587,7 @@ static nlohmann::json build_config_json(const Config& config, bool include_diagn
     j["laya"]["decoder_cache"] = config.laya.decoder_cache;
     j["laya"]["ngram"] = config.laya.ngram;
     j["laya"]["ngram_hant"] = config.laya.ngram_hant;
+    j["laya"]["ngram_yue"] = config.laya.ngram_yue;
     j["laya"]["ngram_weight"] = config.laya.ngram_weight;
     j["laya"]["ngram_weight_hant"] = config.laya.ngram_weight_hant;
     j["laya"]["ngram_without_context"] = config.laya.ngram_without_context;
@@ -1452,11 +1617,8 @@ static nlohmann::json build_config_json(const Config& config, bool include_diagn
     j["advanced"]["aux_direct"] = config.advanced.aux_direct;
     j["advanced"]["aux_gather_key"] = config.advanced.aux_gather_key;
     j["advanced"]["aux_direct_slots"] = config.advanced.aux_direct_slots;
-    j["advanced"]["aux_direct_budget_ms"] = config.advanced.aux_direct_budget_ms;
-    j["advanced"]["aux_direct_max_keys"] = config.advanced.aux_direct_max_keys;
     j["advanced"]["aux_direct_sentence"] = config.advanced.aux_direct_sentence;
-    j["advanced"]["aux_sentence_max_keys"] = config.advanced.aux_sentence_max_keys;
-    j["advanced"]["aux_sentence_two_max_keys"] = config.advanced.aux_sentence_two_max_keys;
+    j["advanced"]["aux_direct_first"] = config.advanced.aux_direct_first;
     j["advanced"]["later_page_segments"] = config.advanced.later_page_segments;
     j["advanced"]["source2_ime_fix"] = config.advanced.source2_ime_fix;
     j["advanced"]["server_reply_timeout_ms"] = config.advanced.server_reply_timeout_ms;
@@ -1486,6 +1648,12 @@ static nlohmann::json build_config_json(const Config& config, bool include_diagn
     }
     j["style"]["preedit_type"] = config.preedit_type;
     j["style"]["pinyin_in_candidates"] = config.pinyin_in_candidates;
+    j["style"]["language_notice"] = config.language_notice;
+    j["style"]["language_notice_ms"] = config.language_notice_ms;
+    j["style"]["popup_frame_ms"] = config.popup_frame_ms;
+    j["style"]["popup_refresh_ms"] = config.popup_refresh_ms;
+    j["style"]["local_skin_max_kb"] = config.local_skin_max_kb;
+    j["style"]["local_skin_retries"] = config.local_skin_retries;
 
     j["layout"]["min_width"] = config.layout_config.min_width;
     j["layout"]["max_width"] = config.layout_config.max_width;
@@ -1516,8 +1684,14 @@ static nlohmann::json build_config_json(const Config& config, bool include_diagn
     j["plugins"]["compose"] = config.plugins.compose;
     j["plugins"]["translate"] = config.plugins.translate;  // F3
     j["plugins"]["voice"] = config.plugins.voice;
+    j["plugins"]["convert"] = config.plugins.convert;
+    j["plugins"]["correct"] = config.plugins.correct;
+    j["plugins"]["remember"] = config.plugins.remember;
+    j["plugins"]["advanced_rank"] = config.plugins.advanced_rank;
+    j["plugins"]["advanced_next"] = config.plugins.advanced_next;
     j["plugins"]["translate_paused"] = config.plugins.translate_paused;
     j["plugins"]["voice_paused"] = config.plugins.voice_paused;
+    j["plugins"]["in_private_boxes"] = config.plugins.in_private_boxes;
     // F4: the numbers per role, and the old keys as a mirror for a downgrade: an older version reads
     // plugins.context_chars for every plugin, so the smallest of the plugin roles (it never sends more
     // than the user set); learning.translator_context_chars the translator's cap.
@@ -1559,8 +1733,10 @@ static nlohmann::json build_config_json(const Config& config, bool include_diagn
     j["shortcuts"]["shape_toggle"] = keyboard_shortcut_string(config.shape_toggle_shortcut);
     j["shortcuts"]["voice_input"] = keyboard_shortcut_string(config.voice_input_shortcut);
     j["shortcuts"]["correct"] = keyboard_shortcut_string(config.correct_shortcut);
+    j["shortcuts"]["mixed"] = keyboard_shortcut_string(config.mixed_shortcut);
     j["shortcuts"]["page_up"] = std::string(config.page_up_key ? 1 : 0, config.page_up_key);
     j["shortcuts"]["page_down"] = std::string(config.page_down_key ? 1 : 0, config.page_down_key);
+    j["shortcuts"]["select_second_third"] = config.select_second_third;
     j["shortcuts"]["hold_ms"] = config.shortcut_hold_ms;
     j["privacy"]["experience_program"] = config.experience_program;
     j["privacy"]["collect_input"] = config.collect_input && config.experience_program;
@@ -1581,11 +1757,18 @@ static nlohmann::json build_config_json(const Config& config, bool include_diagn
     mcp["name_max_chars"] = config.mcp.name_max_chars;
     auto& uni = j["playground"]["uni"];
     uni["enable"] = config.uni.enable;
+    uni["model"] = config.uni.model;
     uni["device"] = config.uni.device;
     uni["cpu_threads"] = config.uni.cpu_threads;
     uni["idle_seconds"] = config.uni.idle_seconds;
     uni["min_gpu_memory_mb"] = config.uni.min_gpu_memory_mb;
+    uni["large"]["context_tokens"] = config.uni.large.context_tokens;
+    uni["large"]["min_gpu_memory_mb"] = config.uni.large.min_gpu_memory_mb;
     uni["common_word"] = config.uni.common_word;
+    uni["own_model"]["timeout_ms"] = config.uni.own_model.timeout_ms;
+    uni["own_model"]["rank_chars"] = config.uni.own_model.rank_chars;
+    uni["own_model"]["next_chars"] = config.uni.own_model.next_chars;
+    uni["own_model"]["convert_chars"] = config.uni.own_model.convert_chars;
     auto& mixed = uni["mixed"];
     mixed["max_keys"] = config.mixed.max_keys;
     mixed["before_chars"] = config.mixed.before_chars;
@@ -1650,6 +1833,7 @@ static nlohmann::json build_config_json(const Config& config, bool include_diagn
     auto& choice = uni["choice"];
     choice["enable"] = config.uni.choice.enable;
     choice["weight"] = config.uni.choice.weight;
+    choice["other_weight"] = config.uni.choice.other_weight;
     choice["context_chars"] = config.uni.choice.context_chars;
     choice["after_chars"] = config.uni.choice.after_chars;
     choice["user_words"] = config.uni.choice.user_words;
@@ -1671,6 +1855,7 @@ static nlohmann::json build_config_json(const Config& config, bool include_diagn
     j["learning"]["chinese_target"] = config.chinese_gloss_target;
     j["learning"]["english_target"] = config.english_gloss_target;
     j["learning"]["translator"] = config.mt_enable;
+    j["learning"]["translator_only"] = config.mt_only;
     j["learning"]["translator_device"] = config.mt_device;
     j["learning"]["translator_context_chars"] = std::clamp(config.context.translate, 0, 256);
     j["learning"]["translator_idle_seconds"] = config.mt_idle_seconds;
@@ -1684,10 +1869,19 @@ static nlohmann::json build_config_json(const Config& config, bool include_diagn
     j["voice"]["device"] = config.voice_device;
     j["voice"]["language"] = config.voice_language;
     j["voice"]["itn"] = config.voice_itn;
+    j["voice"]["text_in_box"] = config.voice_text_in_box;
     j["voice"]["max_seconds"] = config.voice_max_seconds;
     j["voice"]["key_mode"] = config.voice_key_mode;
     j["voice"]["auto_stop_ms"] = config.voice_auto_stop_ms;
+    j["voice"]["message_ms"] = config.voice_message_ms;
     j["voice"]["min_gpu_memory_mb"] = config.voice_min_gpu_memory_mb;
+    j["voice"]["own_voice"] = config.voice_own_voice;
+    j["voice"]["own_voice_threshold"] = config.voice_own_voice_threshold;
+    j["voice"]["own_voice_margin_ms"] = config.voice_own_voice_margin_ms;
+    j["voice"]["own_voice_fade_ms"] = config.voice_own_voice_fade_ms;
+    j["voice"]["own_voice_lead_ms"] = config.voice_own_voice_lead_ms;
+    j["voice"]["own_voice_sample_max_seconds"] = config.voice_own_voice_sample_max_seconds;
+    j["voice"]["own_voice_sample_min_ms"] = config.voice_own_voice_sample_min_ms;
 
     write_input_methods(config, j);  // only when the user file has them (input_methods.h)
     return j;
@@ -1703,6 +1897,7 @@ std::string Config::to_runtime_json() const {
     nlohmann::json j = build_config_json(*this, true);
     if (skin_applied) j["skin_applied"] = true;
     if (skin_glass) j["skin_glass"] = true;
+    if (!skin_version.empty()) j["skin_version"] = skin_version;
     j["resolved_color_schemes"] = nlohmann::json::object();
     for (const auto& [name, colors] : preset_color_schemes) {
         auto& scheme = j["resolved_color_schemes"][name];

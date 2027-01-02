@@ -23,6 +23,12 @@ Test names are `mac_core_<name>` unless given in full. "Data" means the test nee
 | `typing_codes_test` | aux codes inside a sentence, one character corrected, Tab lock, settings changed while a code or locked text is open | yes |
 | `engine_features_test` | aux-code tables made into packs, custom phrase positions, shuangpin's direct aux codes, the first page's sentences | partly |
 | `fixes_193_test` | Zhuyin tones, the temporary pinyin of Traditional tables, `default.json` changed by hand, the red heart | yes |
+| `translators_test` | a settings file with `classic` and other settings no longer read, jyutping without its n-gram, the word search under shuangpin | yes |
+| `word_editing_test` | one word of a sentence changed, zhuyin by word, what every ending, switch and change of method commits, Traditional's own shuangpin scheme | yes |
+| `select_keys_test` | the keys of the second and third candidate: tapped Shift or Ctrl, `;` and `'`, on every kind of page | yes |
+| `app_memory_test` | the language and method kept per application, what is never kept (private boxes, applications not known), the file | yes |
+| `word_followers_test` | word lists with alternatives: typed, not learned, not logged; the index, files left or damaged, limits, backups; `list_tools` | yes |
+| `context_steps_test` | the text before the caret as the models get it: where it is cut, how much of it | no |
 | `imports_test` | Rime dictionaries with `import_tables`, word lists in several encodings, a table with 40 code keys | yes |
 | `text_encoding_test` | the files a user brings, in every encoding, damaged, cut or random | no |
 | `lexicon_control_test` | what the settings program asks about the dictionary, word lists and My words, and every refusal | yes |

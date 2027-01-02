@@ -63,6 +63,7 @@ struct SettingsRootView: View {
         .environmentObject(files.packs)
         .environmentObject(files.learning)
         .environmentObject(files.voice)
+        .environmentObject(files.ownVoice)
         .environmentObject(files.models)
         .environmentObject(files.skins)
         .environmentObject(files.guide)
@@ -86,6 +87,8 @@ struct SettingsRootView: View {
         var hidden = InputPlaces.hiddenAnchors(files.input.availability)
         // About's data sources card is shown with Traditional's data only (about.js).
         if !files.input.availability.hantReady { hidden.formUnion(["about-data", "uni-mixed-hant"]) }
+        // 混输's key has its row while 混输 is switched on.
+        if !files.input.mixedTicked { hidden.insert("uni-mixed-key") }
         return hidden
     }
 

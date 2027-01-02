@@ -597,6 +597,29 @@ void test_next_words_ignores_an_empty_request() {
     CHECK((computed.items() == std::vector<std::string>{"ok"}));
 }
 
+// Windows 1.9.4: a late answer of the user's own model asks again for its place; the words of a later place wait on.
+void test_next_words_of_an_earlier_place_replace_nothing() {
+    Gate gate;
+    Log<std::string> computed;
+    NextWordsWorker worker(
+        [&](const NextWordsWorker::Request& request) {
+            if (request.context == "gate") gate.arrive_and_wait();
+            computed.add(request.context);
+            return std::vector<std::string>{"w"};
+        },
+        [](std::uint32_t, std::uint64_t, std::vector<std::string>) {});
+    worker.submit(1, make_request(1, "gate"));
+    CHECK(gate.wait_arrived());
+    worker.submit(2, make_request(5, "later"));
+    worker.submit(2, make_request(4, "earlier"));
+    worker.submit(3, make_request(6, "first"));
+    worker.submit(3, make_request(6, "same place"));  // the late answer is in this one
+    gate.open();
+    CHECK(computed.wait_size(3));
+    worker.stop();
+    CHECK((computed.items() == std::vector<std::string>{"gate", "later", "same place"}));
+}
+
 void test_next_words_replaces_what_waits_for_a_session() {
     Gate gate;
     Log<std::string> computed;
@@ -850,6 +873,7 @@ int main() {
         {"next words: delivers", test_next_words_delivers_the_request_with_its_generation},
         {"next words: empty request", test_next_words_ignores_an_empty_request},
         {"next words: replaces per session", test_next_words_replaces_what_waits_for_a_session},
+        {"next words: earlier place", test_next_words_of_an_earlier_place_replace_nothing},
         {"next words: empty answer reported", test_next_words_empty_answer_is_still_reported},
         {"next words: every session once", test_next_words_every_session_is_served_once},
         {"next words: served by session id", test_next_words_waiting_sessions_are_served_by_session_id},

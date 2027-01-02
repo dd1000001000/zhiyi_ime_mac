@@ -30,6 +30,8 @@ extension ConfigSchema {
         .init("learning.translator", .bool, default: .bool(false), from: .engineCode(structName: nil, member: "mt_enable")),
         .init("learning.translator_device", .choice([""] + translatorDevices), default: .string(""),
               from: .engineCode(structName: nil, member: "mt_device")),
+        // Issue #125 (Windows 1.9.5): the translator for every word, not only those the packs lack.
+        .init("learning.translator_only", .bool, default: .bool(false), from: .engineCode(structName: nil, member: "mt_only")),
     ]
 }
 
@@ -39,6 +41,7 @@ enum LearningKeys {
     static let digits = ConfigKey("learning.digits_type_translation")
     static let translator = ConfigKey("learning.translator")
     static let device = ConfigKey("learning.translator_device")
+    static let translatorOnly = ConfigKey("learning.translator_only")
 
     /// The key of the language shown after the candidates of `source` ("zh" or "en").
     static func target(of source: String) -> ConfigKey { source == "en" ? englishTarget : chineseTarget }

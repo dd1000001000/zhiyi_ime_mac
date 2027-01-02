@@ -33,7 +33,8 @@ mac/ime/
     CorrectionWindow.swift what the window of 改错 shows, its row and sizes
     BridgeSession.swift    the engine as Swift values (contract)
     TextClient.swift       the application's text input (contract)
-    CandidateWindow.swift  the candidate window and the indicator (contract)
+    CandidateWindow.swift  the candidate window and the panel by the caret (contract)
+    LanguageNotice.swift   how the language by the caret looks (issue #128)
     MenuBarIndicator.swift, VoiceInput.swift, SystemChange.swift, StartFailure.swift
     ActiveAdapterRegistry.swift  which adapter owns the window
   App/                 AppKit, InputMethodKit and the bridge; glue only (App/README.md)
@@ -75,7 +76,7 @@ belongs there, not in `App/`.
 **Start.** `applicationDidFinishLaunching` starts the service, then creates the `IMKServer`. When the start fails:
 
 * the `IMKServer` is still created and every key passes to the application;
-* the indicator says once that Zhiyi failed to start, and a system notice names the step, the files and the error code
+* a small panel by the caret says once that Zhiyi failed to start, and a system notice names the step, the files and the error code
   (`Adapter/StartFailure.swift`). Paths are shown, never logged;
 * the next session request after 10 s (`ServiceHost.retryInterval`) tries again. The data folder may have been missing or half copied.
 
@@ -103,17 +104,22 @@ IMK delivers `keyDown` and `flagsChanged`, never a key up. At `activateServer` t
    from a new press by the up in between, and a non-modifier key up cancels a pending Shift or Control tap. An up sent *after* the down
    would break the repeat guard. The engine uses the same rule to stop a held Backspace where the pinyin ends, so that it does not eat the
    text before it.
-7. **Key down**, with the modifiers (Option is the engine's Alt; the Caps Lock state is on every key), whether the window is visible, how
+7. **Key down**, with the modifiers (Option is the engine's Alt; the Caps Lock state is on every key, so that it takes a capital for Shift or
+   the lock, not both), whether it is an auto-repeat (a held 混输 key switches once), whether the window is visible, how
    many candidates it shows, whether it draws the expanded panel, and the text around the caret when wanted (below).
 8. **`invalidSession`**: drop the marked text, make a new session and send the key again, once.
 9. **Apply the answer** and return whether it was eaten. `.toggleShape` and `.togglePunct` count as eaten: the engine has switched
    already, so do not switch again. A key that fails while text is marked is eaten too, because Return or Space reaching the application
    would send the wrong thing; Esc still ends the composition.
-10. **Indicator**: when the language or Caps Lock differs from the last answer, show 中, 英, 繁 or 大写 by the caret for about 0.8 s.
+10. **Language notice** (`style.language_notice`, off by default; issue #128): when the user switched the language, show 中, 英, 繁 or 混 by the
+   caret for `style.language_notice_ms` (0.8 s). Not for Caps Lock nor for another script of 混输, not over a composition or next words. An
+   application that does not say where its caret is is asked four times more, 45 ms apart (fewer when the notice is short); then it is shown
+   where the pointer was at the first question, and stays there. The pointer is no place for the candidate window or a composition. The next
+   key down, the setting switched off, another input box, the candidate window and every way out end it. The menu bar button always shows the language and Caps Lock.
 
 **A key the engine did not see.** The engine takes back what a commit taught when the next key is Backspace. After a key of steps 4 or 5,
 or a press of Command alone (a menu shortcut sends no `keyDown`), the adapter sends one `VK.noKey` before the next key, so that Backspace
-after Cmd+A does not count as "the next key". While next words are shown it waits one key longer for a digit, Esc, an arrow or Space.
+after Cmd+A does not count as "the next key". While next words are shown it waits one key longer for a digit, Esc, an arrow, Tab or Space.
 Command pressed alone also keeps what was learned, because it looks like a menu shortcut.
 
 **Modifiers** (`handleFlagsChanged`). Shift, Control and Option changes go to the engine as key downs and ups; it recognizes a tap itself.
@@ -122,10 +128,17 @@ Always returns `false`.
 * Changes made while Command is down are withheld, down and up. Otherwise Cmd+Shift+something taken by the menu would look like a lone
   Shift tap and switch the language.
 * Caps Lock is sent as one key *down* for every change of the lock. The answer is applied in full, also when it ends the composition.
-* **Tap limits.** The engine has no clock, so the shell adds two rules: a press longer than 0.5 s, or one during which the selection moved
-  (Shift+click), is no tap. There is no timer; the check happens at the release.
+* **Tap limits.** The shell adds two rules: a press longer than 0.5 s, or one during which the selection moved (Shift+click) or a mouse
+  button was pressed (`mouseClicks`, a counter of the system that needs no permission), is no tap. There is no timer; the check happens at
+  the release. The engine itself times only a key that picks a candidate, by `shortcuts.hold_ms`: for that key the shell waits as long when
+  `hold_ms` is above 0.5 s.
+* A shortcut the system takes (Control+arrow) shows only its Control here. A change of the Space or of the application while Control is held
+  ends the tap; one that comes after the release does not.
+* A held Shift or Control that the user meanwhile used for a click on a candidate, the menu or the menu bar button is told with `noteShortcut`,
+  so that its release neither picks a candidate nor changes the language.
+* The answer to a release may bring text: `shortcuts.select_second_third` = `shift` or `ctrl` picks the second and third candidate with it.
 * **Cancelling a tap** is a key up of `VK.noKey`. It is sent at activation and deactivation, a Command change, a key with no virtual key,
-  the tap limits, and a selection moved under a composition.
+  the tap limits, a change of the Space or of the application, and a selection moved under a composition.
 
 **Character movement.** Option+Left and Option+Right go to the engine as its Ctrl+Left and Ctrl+Right while full pinyin, shuangpin or 粵拼 is
 typed (`KeyMap.characterMoveModifiers`). On a Mac Option moves by words, and Ctrl+arrow switches Spaces.
@@ -136,8 +149,10 @@ view with every answer and calls back with `globalCandidateClicked(index:)` and 
 **Text around the caret** (`EngineKey.caret`). Nothing is read in secure input or in a terminal.
 
 * *Auto pair* (`punctuation.auto_pair`): a key that types a symbol sends the characters before and after the caret, and the answer may
-  move the caret. IMK cannot set the selection, so the adapter inserts an empty text where the caret must go and checks the result. In an
-  application where that does not work, nothing is paired. It is tried once per application, at the first symbol key with nothing composed.
+  move the caret. IMK cannot set the selection, and the system's text views leave it alone after an empty insertion (macOS 27.3), so the
+  character the caret goes behind is cut (made marked text, which can be removed) and typed again (`TextClient.retype`), and the result is checked. The first
+  pair in an application is the try; where it fails the closing bracket is taken back, a closing symbol that should be stepped over is typed,
+  and nothing is paired there any more.
   Backspace right after a pair deletes both halves.
 * *Space before an English word* (`engine.auto_space`): the letter that starts a composition sends the character before the selection.
 
@@ -204,14 +219,19 @@ previous input source" and never arrives.
 | Next language | tap Shift; the letters typed so far are committed first | `ascii_composer.switch_key.Shift_L` / `Shift_R` |
 | Capitals | Caps Lock = `code` (set in `default.mac.json`): the letters are committed first, so that a switch to ABC does not lose them | `ascii_composer.switch_key.Caps_Lock` |
 | Next input style; in English the word style | Ctrl+; | `shortcuts.english_style` |
-| Chinese / English punctuation | Ctrl+. | `shortcuts.punct_toggle` |
-| Full / half width | Shift+Space | `shortcuts.shape_toggle` |
+| Chinese / English punctuation | none (Ctrl+. in settings of older versions) | `shortcuts.punct_toggle` |
+| Full / half width | none (Shift+Space in settings of older versions) | `shortcuts.shape_toggle` |
+| Second, third candidate | none; `semicolon_quote`, `shift` or `ctrl` (left, right) | `shortcuts.select_second_third` |
+| 混输 and back | Control+Option+M | `shortcuts.mixed` (`disabled`: none) |
+| 改错 | Control+Option+G | `shortcuts.correct` |
 | Language as a combination, voice | none | `shortcuts.ascii_toggle`, `shortcuts.voice_input` |
 
 * **Command can never be bound**: the engine has no bit for it.
 * **Option and Control combinations** that are no shortcut go to the application when nothing is typed, and are swallowed while a composition is open.
-  No default uses Option, because it types symbols. Taps of Option and Control do nothing.
+  No default uses Option alone, because it types symbols. Taps of Option and Control do nothing
+  unless bound (`switch_key`, `select_second_third`).
 * Ctrl+Space can be set by hand, but works only when the system's own shortcut is off. Also avoid Ctrl+Option+Space, Ctrl+arrows and Ctrl+`.
+* Control+Option is also VoiceOver's modifier: with VoiceOver on, its own commands take Control+Option+M and G. Choose other keys then.
 * `shortcuts.activate_ime` is for Windows only.
 
 Tests: `mac/core/tests/shortcut_defaults_test.cc`, `Tests/KeyMapTests.swift`, `KeyDownTests.swift`, `ModifierTests.swift`.
@@ -229,14 +249,14 @@ the client.
    c. no longer composing, and nothing was committed: `clearMarkedText`;
    d. the window: with candidates or next words it is updated and shown at the marked text's first character (IMK answers the caret rectangle
       reliably only there), else at an earlier caret, else at the pointer;
-   e. the indicator.
+   e. the language notice (Key model, 10).
 3. **What the marked text shows.**
    * `style.preedit_type` `composition` (default): the typed line in runs, `.converted`, `.focused` (thick underline), `.plain`. Aux codes that match
      nothing are a run of their own, `.error` (dotted red underline, where the application draws it).
    * `preview`: the converted text and the highlighted candidate; the typed line is shown in the window. Zhuyin always uses `composition`,
-     because its sentence and caret are seen only there.
+     because its sentence and caret are seen only there. So does a sentence whose words are edited (`KeyOutput.sentence`).
    * **Without candidates the composition, its marked text and the window stay**, and the window shows the typed line: a code that matches nothing,
-     letters no candidate has. The window is hidden in two cases only: a `compositionOnly` answer (English begun with Shift+letter, Zhuyin with its list
+     letters no candidate has. The window is hidden in two cases only: a `compositionOnly` answer (English begun with Shift+letter that no word fits, Zhuyin with its list
      shut), and text that is converted to its end (locked with Tab, nothing typed after it). In both it stays where the marked text would not show the
      typing: in an application that shows no marked text, and with the placeholder of `preview`.
    * Line breaks of a phrase are shown as spaces; the commit keeps them.
@@ -279,17 +299,24 @@ the client.
 9. **Next words** (`laya.next_words`, [docs/next-words.md](../../docs/next-words.md)). The engine computes them on a worker and tells the shell later:
    * after a commit by a key, or a picked next word, the adapter *awaits* them; `candidatesDidChange` then brings the page. Commits from
      `commitComposition`, the menu or a click on a candidate bring none;
-   * the page is shown by the caret without marked text. The keys are the engine's: digits pick, arrows and Space when highlighted, Esc closes;
+   * the page is shown by the caret without marked text. The keys are the engine's: digits pick, the arrows move a highlight, Tab types the first
+     or the highlighted word, Space the highlighted one, Esc closes. Left or Right pressed twice at the end is the application's, as
+     is every key the engine leaves;
    * **words nobody saw must not be picked.** The engine stores them before the notice arrives. So while they are awaited, a digit or Esc
      first makes the engine forget them. Before an auto-repeat this is done with `commitComposition`, which keeps the engine's note that the key is
      down;
    * where the engine sees no key (Command, a click, secure input, another client, the menu, a moved selection) the adapter closes them itself
      (`closeNextWords`);
-   * without a caret rectangle they are not shown, and the engine is told to forget them.
+   * without a caret rectangle they are not shown, and the engine is told to forget them;
+   * **words that come late** are for the place of their commit. The caret is asked right after the commit was inserted and again when the
+     words come; when it has moved, or the input box is another one, they are not shown and the engine forgets them. It counts only when it was
+     where the commit must have left it (`noteAwaitedPlace`): an application that tells its selection late or not at all is not judged.
 10. **Input target** (`reportsInputTarget`, off by default): the application's bundle identifier is given to the engine at activation. The window title is
     never read.
-11. **Menu commands** ([Menu](#menu)). A choice of language, method or style first commits an open composition: the engine would drop it or read it
-    differently, and the marked text would stay.
+11. **Menu commands** ([Menu](#menu)). Another method or pinyin style puts what is typed in as it is typed: the engine answers with the text
+    (`ZYBClientCapabilityMethodCommit`, `StatusOutput.committed`), and the adapter applies it after every such call, also when one choice makes two.
+    A choice of English's words or letters commits first. The method in use, or one the settings refuse, changes nothing.
+12. **An input state for each application** ([below](#an-input-state-for-each-application)).
 
 ## Menu
 
@@ -318,12 +345,26 @@ the menu bar.
 | Click | Switches between the languages |
 | Right click, Control-click | The input method's menu |
 
-* **A click is the language key** (`setLanguage(.next)`): what is typed is committed, a line of 混输 too, and next words close. Over a password field a
-  composition is dropped first.
+* **A click is the language key** (`setLanguage(.next)`): what is typed is committed, and next words close. In 混输 it does nothing, as Shift: only
+  the menu and the key of 混输 lead out of it. Over a password field a composition is dropped first.
+* **Whose states**: with an input state for each application those of the input box that has the focus, else of a session of the button's own.
 * **When it appears**: the system's notice of the selected input source, not activation, so that it does not flicker between applications.
 * **Keeping it right**: the adapter tells when an answer changes the status, and the button looks every 0.25 s while it is shown, because Caps Lock
   with no input box sends nothing. There is no timer while it is hidden or the displays sleep.
 * **Caps Lock**: when the engine's state differs from the system's, the button corrects the engine, except while a composition is open.
+
+## An input state for each application
+
+`languages.memory_scope` = `app` (issue #134; by default there is one state for all). The engine keeps the states; the adapter says whose they are:
+
+* **The application** is the client's bundle identifier (`setApplicationIdentifier`), told to a session before anything else and again when the
+  client is of another one, whatever the setting is. The engine keeps only a hash. A web application has an identifier of its own.
+* **Another client**: `focusOut` first, so that a language switched to in a private box does not go along; then the identifier, whether the box is
+  private, and the status. A status read like this is stored and never announced by the language notice.
+* **A private box** is told before its status is read and before any choice of the menu. Nothing in it is remembered. After it the status is read again.
+* **The menu** sends the checked language, Wubi and the English style too: what is shown may stand in for a choice that cannot be used now, and only the
+  engine knows. Punctuation and width are sent only when they differ.
+* The setting takes effect at once: the active adapter reads its status again.
 
 ## Languages and Traditional
 
@@ -357,9 +398,16 @@ Chinese and English in one line. The engine has the line, its keys and its words
 * An answer may commit the old line and begin a new one, also the answer of a refresh. The commit goes in first (Composition model 2).
 * The keypad's digits have codes of their own (0x60 to 0x69) and start a line; the main row's digits pick from a list. Option and an arrow goes to the
   engine as it is.
+* Its key (`shortcuts.mixed`, Control+Option+M; Windows 1.9.6) goes to the engine like any other. Where 混输 cannot be used the engine leaves it to the
+  application. In 混输 the ordinary language keys do nothing.
 * The text before and after the caret is read by numbers of its own (`mixedContextReadUnits`, `mixedAfterCaretUnits`), under the rules of Composition
   model 8. The text after the caret is that behind the selection.
 * Words are clicked as candidates are; the line itself takes no clicks.
+
+**Changing one word of a sentence** (Windows 1.9.4, `ZYBClientCapabilityWordEditing`) uses the same line in ordinary pinyin, shuangpin, 粵拼 and Zhuyin:
+Up on the first candidate marks a word, and the window has the line, in Zhuyin with neither letters nor hints, and with
+candidates only when its list is open (the engine sends some with a shut list too). A held Up that arrives at the first
+candidate must not mark one: the engine knows it by the key ups of Key model 6.
 
 ## 改错
 
@@ -457,7 +505,18 @@ nothing to `contextReadUnits`: when no other feature needs text, none is read.
 | any other key, moving the caret, deactivation | kept, then the key as usual |
 | secure input | removed |
 
-A recording is dropped by deactivation, another input box, secure input, and the system's notices above. A click in the same application does not drop it.
+A recording is dropped by deactivation, another input box, secure input, and the system's notices above. A click in the same application does not drop it,
+unless the application then calls `commitComposition:`, which does.
+
+**The text while speaking** (`voice.text_in_box`, off by default) is marked text in the input box instead of text on the voice bar, for recognizers that
+have one. It is never typed: the final text takes its place, and every other end of the recording removes it.
+
+* It is shown only at a caret, with nothing composed and no other marked text, in a client that reports its selection and the marked range. Otherwise,
+  and once the caret has left it, the text goes on the voice bar for the rest of the recording.
+* An application that ends the marking on a click keeps the text as if it were typed. The adapter removes exactly that text, when the length of the
+  document shows that it is still there, and leaves the caret where the user put it. Where the application does not tell the length, the text stays.
+* The press of Command removes the text, so that a shortcut of the application's menu, which sends no `keyDown`, does not find it; it is shown again
+  after the release. A key without a virtual key finds it removed too, and the next poll shows it again.
 
 ## Dictionary reload and the data folder
 
@@ -512,14 +571,15 @@ and compare the result with an expected file.
 | Set | What |
 |---|---|
 | `base` | groups 1-17: what each key does |
-| `m3` | group 18: what the window shows; punctuation, phrases, page size, aux codes |
+| `m3` | group 18: what the window shows; punctuation, phrases, page size, aux codes, a model plugin that does not run |
 | `m6` | group 19: learning mode |
 | `hant` | Traditional, Zhuyin and 粵拼; skipped on an app without the Traditional data |
 | `laya` | the context model loads and answers; skipped on an app without it |
 | `translator`, `voice` | only by name or with their variables (above) |
 
 Each case runs in its own process with an empty user folder, because the engine learns. The expected files depend on the bundled dictionary: after a
-dictionary change use `--update`. The header of `check.sh` describes the directives (`@config`, `@file`, `@clock`) and the exit statuses. The phrase files in
+dictionary change use `--update`. An app with the n-grams (what is published) and one without them order candidates differently, so each has its own expected
+files (`*.ngram.expected.txt`, `*.expected.txt`): update with both. The header of `check.sh` describes the directives (`@config`, `@file`, `@clock`) and the exit statuses. The phrase files in
 `fixtures/` must keep their exact bytes (`fixtures/.gitattributes`).
 
 | # | Behaviour |
@@ -537,12 +597,15 @@ dictionary change use `--update`. The header of `check.sh` describes the directi
 | 11 | Backspace edits; a held one stops where the pinyin ends |
 | 12 | Space commits the highlight; without candidates it keeps what was typed (18n) |
 | 13 | Punctuation, pairs, the `/` menu, U and V mode |
-| 14 | Shift+letter starts English; the automatic space |
+| 14 | Shift+letter starts English (its window: 18q); the automatic space |
 | 15 | Shift+Space and Ctrl+. toggle and are eaten. Ctrl+. in English also returns to Chinese |
 | 16 | A held key: only downs; a toggle fires once |
 | 17 | Command, keys without a virtual key, F keys, secure input |
-| 18 | a punctuation keys; b emoji and English words; c date, time and weekday; d phrase files; e preview; f page size; g labels and page buttons; h typed apostrophe; i learning after a shortcut; j shuangpin's direct aux codes; k an unfinished last syllable; l aux codes inside a sentence and correcting one character; m Tab lock; n no candidates; o phrases of several lines |
+| 18 | a punctuation keys; b emoji and English words; c date, time and weekday; d phrase files; e preview; f page size; g labels and page buttons; h typed apostrophe; i learning after a shortcut; j shuangpin's direct aux codes; k an unfinished last syllable; l aux codes inside a sentence and correcting one character; m Tab lock; n no candidates; o phrases of several lines; p a plugin that does not run; q the words of Shift+letter English; r two typing errors at once; s the language notice; t the letters as a candidate; u sentences in Wubi; v the capitals of aux codes |
 | 19 | Learning mode: translations, Ctrl+digit, swapped keys, the space |
+| 20 | Second and third candidate by `;` `'`, Shift or Ctrl (section 15 of the file) |
+| 21 | Another method with something typed: it goes in as typed (section 16 of the file) |
+| 22 | An input state for each application; the key of 混输 without a model (sections 17 and 18) |
 
 Behaviour of the engine that a checklist records and that may look like a bug:
 
@@ -551,7 +614,7 @@ Behaviour of the engine that a checklist records and that may look like a bug:
 * In `preview`, a composition without a candidate has U+3000 as its marked text; the letters are only in the window.
 * `style.candidate_count` is read by nothing; the page size is `engine.page_size`, at most 10 on a page.
 
-Different from Windows on purpose: the tap limits, the style key Ctrl+;, Option+arrows, and an indicator that does not show width and punctuation.
+Different from Windows on purpose: the tap limits, the style key Ctrl+;, Option+arrows, and a menu bar button that does not show width and punctuation.
 
 ## Not checked
 
@@ -565,4 +628,5 @@ Nobody has confirmed these on a running system. IMK and the window server cannot
 * The menu bar button after a restart, with Control-click, fast user switching and sleep.
 * The voice bar over the various kinds of applications, and whether clicking its stop button makes one commit the composition.
 * The look of the start failure notice.
+* Whether every application reports its own bundle identifier, web applications above all, and where the language notice stands by the pointer.
 * 改错 in real applications: which take a replacement range, whether one undo takes it back, and whether VoiceOver speaks the window's words.

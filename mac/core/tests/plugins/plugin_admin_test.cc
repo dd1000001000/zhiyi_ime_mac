@@ -128,6 +128,11 @@ struct Bench {
                 if (key == "voice") plugins.voice = value;
                 if (key == "translate_paused") plugins.translate_paused = value;
                 if (key == "voice_paused") plugins.voice_paused = value;
+                if (key == "convert") plugins.convert = value;
+                if (key == "correct") plugins.correct = value;
+                if (key == "remember") plugins.remember = value;
+                if (key == "advanced_rank") plugins.advanced_rank = value;
+                if (key == "advanced_next") plugins.advanced_next = value;
             }
             now = plugins;
         }
@@ -198,6 +203,13 @@ Json manifest(const std::string& name, const std::string& report, std::initializ
                 {"capabilities", list},
                 {"env", {{"FAKE_REPORT", report}}}};
     return out;
+}
+
+// As a consent given before 1.9.4 stands in the file.
+void forget_after(const World& world, const std::string& id) {
+    Json consents = Json::parse(read(world.consent));
+    consents.at(id).erase("after");
+    write(world.consent, consents.dump());
 }
 
 std::string make_zip(const std::vector<std::pair<std::string, std::string>>& entries) {
@@ -673,6 +685,110 @@ void test_refusals() {
     CHECK(seen == 40 && replies > 1);
 }
 
+// A plugin as the user's own 高级模型: what is said about it, and what its confirmation says.
+void test_own_model() {
+    Bench bench;
+    Json description = manifest("own", "", {"next", "rank", "convert", "correct", "remember"});
+    description["cloud"] = true;
+    bench.world.add("own", description);
+    bench.world.add("words", manifest("words", "", {"next"}));
+
+    const Json names = Json::array({"next", "rank", "convert", "correct", "remember"});
+    const Json slots = Json::array({"next", "rank", "convert", "correct", "remember", "advanced_rank", "advanced_next"});
+    const Json listed = bench.ask({{"op", "list"}})["plugins"];
+    CHECK(listed.size() == 2 && listed[0]["id"] == "own");
+    CHECK(listed[0]["declares"] == names && listed[0]["slots"] == slots && listed[0]["cloud"] == true);
+    CHECK(listed[0]["after_recorded"] == false);
+    CHECK(listed[1]["slots"] == Json::array({"next", "advanced_next"}) && listed[1]["cloud"] == false);
+    const Json seen = bench.run({{"op", "inspect"}, {"id", "own"}})["result"];
+    CHECK(seen["declares"] == names && seen["slots"] == slots && seen["cloud"] == true && seen["consent_after"] == false);
+    CHECK(seen["receives"] == Json::array({"models.consent_next", "models.consent_rank", "models.consent_convert",
+                                           "models.consent_correct", "models.consent_remember", "models.consent_after",
+                                           "models.consent_cloud", "models.consent_caret_note"}));
+
+    bench.reply = "yes";
+    Json done = bench.run({{"op", "confirm"}, {"id", "own"}});
+    CHECK(done["result"]["asked"] == true && done["result"]["after"] == true);
+    CHECK(bench.questions.size() == 1);
+    const Json texts = Json::parse(read(std::string(ZHIYI_UI_DIR) + "/ui.en-US.json"));
+    for (const Json& key : seen["receives"]) {
+        CHECK(bench.questions[0].message.find(texts.at(key.get<std::string>()).get<std::string>()) != std::string::npos);
+    }
+    CHECK(bench.ask({{"op", "list"}})["plugins"][0]["after_recorded"] == true);
+    CHECK(bench.run({{"op", "inspect"}, {"id", "own"}})["result"]["consent_after"] == true);
+
+    // Every slot goes with the plugin.
+    bench.apply(R"({"plugins":{"enable":true,"convert":"own","correct":"own","remember":"own","advanced_rank":"own","advanced_next":"own"}})");
+    CHECK(bench.run({{"op", "delete"}, {"id", "own"}}).at("state") == "done");
+    CHECK(bench.plugins.convert.empty() && bench.plugins.correct.empty() && bench.plugins.remember.empty());
+    CHECK(bench.plugins.advanced_rank.empty() && bench.plugins.advanced_next.empty());
+}
+
+// A consent that does not name the text after the caret holds for everything else.
+void test_after_the_caret() {
+    Bench bench;
+    bench.world.add("words", manifest("words", "", {"next"}));
+    bench.reply = "yes";
+    CHECK(bench.run({{"op", "confirm"}, {"id", "words"}}).at("state") == "done");
+    forget_after(bench.world, "words");
+
+    Json seen = bench.run({{"op", "inspect"}, {"id", "words"}})["result"];
+    CHECK(seen["consent"] == "granted" && seen["consent_after"] == false);
+    Json done = bench.run({{"op", "confirm"}, {"id", "words"}});
+    CHECK(done["result"]["asked"] == false && done["result"]["after"] == false && bench.questions.size() == 1);
+    CHECK(bench.error_of({{"op", "confirm"}, {"id", "words"}, {"after", 1}}) == "bad_request");
+
+    // Chosen for 高级联想: asked again. No leaves the old consent.
+    bench.reply = "no";
+    done = bench.run({{"op", "confirm"}, {"id", "words"}, {"after", true}});
+    CHECK(done.at("error") == "declined" && bench.questions.size() == 2);
+    seen = bench.run({{"op", "inspect"}, {"id", "words"}})["result"];
+    CHECK(seen["consent"] == "granted" && seen["consent_after"] == false);
+    bench.reply = "yes";
+    done = bench.run({{"op", "confirm"}, {"id", "words"}, {"after", true}});
+    CHECK(done["result"]["asked"] == true && done["result"]["after"] == true && bench.questions.size() == 3);
+    done = bench.run({{"op", "confirm"}, {"id", "words"}, {"after", true}});
+    CHECK(done["result"]["asked"] == false && bench.questions.size() == 3);
+
+    // In use there already: asked without being told ("reload" on the Models page).
+    forget_after(bench.world, "words");
+    bench.apply(R"({"plugins":{"enable":true,"advanced_next":"words"}})");
+    done = bench.run({{"op", "confirm"}, {"id", "words"}});
+    CHECK(done["result"]["asked"] == true && bench.questions.size() == 4);
+}
+
+// The status the settings program shows: what is wrong with a plugin, for each place it is chosen for.
+void test_trouble_in_the_status() {
+    Bench bench;
+    bench.world.add("own", manifest("own", "", {"next", "convert"}));
+    const auto status = [&] { return bench.ask({{"op", "status"}})["plugins"].value("own", Json::object()); };
+    bench.apply(R"({"plugins":{"enable":true,"convert":"own","advanced_next":"own"}})");
+    CHECK(wait_until([&] { return status().value("trouble", Json()) == Json{{"advanced_next", "stopped"}, {"convert", "stopped"}}; }));
+    bench.reply = "yes";
+    CHECK(bench.run({{"op", "confirm"}, {"id", "own"}}).at("state") == "done");
+    CHECK(wait_until([&] { return bench.host->usable(Capability::kConvert) && !status().contains("trouble"); }));
+
+    const auto ask = [&](const std::string& input) {
+        plugin::ConvertRequest request;
+        request.plugin = bench.host->identity(Capability::kConvert);
+        request.scheme = "pinyin";
+        request.script = "hans";
+        request.input = input;
+        std::atomic<bool> answered{false};
+        CHECK(bench.host->convert(request, milliseconds(10000), [&](plugin::TextResult) { answered = true; }));
+        CHECK(wait_until([&] { return answered.load(); }));
+    };
+    ask("!error:-32020");
+    CHECK(wait_until([&] { return status().value("trouble", Json()) == Json{{"convert", "key"}}; }));
+    CHECK(!status().value("last_error", "").empty());
+    ask("ni hao");
+    CHECK(wait_until([&] { return !status().contains("trouble") && status().value("last_error", "x").empty(); }));
+    bench.host->answer_unused(Capability::kConvert, bench.host->identity(Capability::kConvert));
+    CHECK(wait_until([&] {
+        return status().value("unused", Json()) == Json{{"convert", {{"count", 1}, {"reason", "did not match the keys"}}}};
+    }));
+}
+
 }  // namespace
 
 int main() {
@@ -685,6 +801,9 @@ int main() {
     test_left_out_files_are_not_installed();
     test_slow_to_leave();
     test_refusals();
+    test_own_model();
+    test_after_the_caret();
+    test_trouble_in_the_status();
     std::puts("plugin_admin_test: ok");
     return 0;
 }

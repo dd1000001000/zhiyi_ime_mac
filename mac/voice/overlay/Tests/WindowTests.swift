@@ -177,8 +177,26 @@ func registerWindowTests() {
         zy_voice_overlay_update_config(overlay, "en-US", nil, nil)
         Fixture.pump()
 
+        // The seconds left, at the stop button; the bar keeps its place and the animation goes on.
+        zy_voice_overlay_show_time_left(overlay, 10)
+        Fixture.pump()
+        T.expectEqual(window.view.content.timeLeft, 10)
+        T.expectEqual(window.frame.width, 560)
+        let phase = window.view.content.phase
+        zy_voice_overlay_show_partial(overlay, nil, 0)
+        zy_voice_overlay_show_time_left(overlay, 9)
+        Fixture.pump()
+        T.expect(window.view.content.timeLeft == 9 && window.view.content.partial.isEmpty)
+        T.expect(window.view.content.phase >= phase)
+        T.expectEqual(window.frame.width, 236)
+        zy_voice_overlay_show_time_left(overlay, -1)
+        Fixture.pump()
+        T.expect(window.view.content.timeLeft == nil)
+        zy_voice_overlay_show_time_left(overlay, 8)
+
         zy_voice_overlay_show_recognizing(overlay)
         Fixture.pump(0.1)
+        T.expect(window.view.content.timeLeft == nil, "only while listening")
         T.expectEqual(window.view.content.mode, .recognizing)
         T.expectEqual(window.frame.width, 236)
         T.expect(window.view.content.phase > 0)
@@ -191,6 +209,7 @@ func registerWindowTests() {
         T.expectEqual(window.view.content.wait, VoiceOverlayWait(name: "Echo", seconds: 3))
         T.expectEqual(window.view.recognizingLabel, "Recognizing 3 s · Echo · Esc cancels")
         T.expectEqual(window.view.fittedPartial, "so far")
+        T.expect(window.view.content.timeLeft == nil, "a new recording clears it")
         T.expectEqual(window.frame.width, 560)
         zy_voice_overlay_show_recognizing(overlay)
         Fixture.pump()
@@ -233,6 +252,41 @@ func registerWindowTests() {
         Fixture.pump(0.35)
         T.expect(window.visible)
         T.expectEqual(window.view.content.mode, .listening)
+        zy_voice_overlay_stop(overlay)
+    }
+
+    T.test("window: a text in the place of a message's words, and the text that was cut") {
+        Fixture.install(messageDuration: 0.3)
+        let overlay = Fixture.start()
+        zy_voice_overlay_update_config(overlay, "en-US", nil, nil)
+        let trouble = "⚠ Echo\nrecognizer: quota used up"
+        zy_voice_overlay_show_trouble(overlay, 99, trouble, trouble.utf8.count)
+        Fixture.pump()
+        T.expectEqual(Fixture.presenters.count, 0, "a number that is no message is ignored")
+        zy_voice_overlay_show_trouble(overlay, Int32(ZY_VOICE_MESSAGE_PLUGIN_FAILED), trouble, trouble.utf8.count)
+        Fixture.pump()
+        guard let window = Fixture.presenters.first else { T.expect(false, "no window"); return }
+        T.expect(window.visible)
+        T.expectEqual(window.view.content.message, .pluginFailed)
+        T.expectEqual(window.view.messageText, "⚠ Echo recognizer: quota used up")
+        // Too long: at most as wide as Windows's bar, with its start and its end.
+        let long = "⚠ " + String(repeating: "Wide name ", count: 20) + ": quota used up"
+        zy_voice_overlay_show_trouble(overlay, Int32(ZY_VOICE_MESSAGE_PLUGIN_FAILED), long, long.utf8.count)
+        Fixture.pump()
+        T.expect(window.frame.width <= 560 && window.frame.width > 520, "\(window.frame.width)")
+        T.expect(window.view.messageText.hasPrefix("⚠ Wide name ")
+                     && window.view.messageText.hasSuffix(": quota used up"), window.view.messageText)
+        // Without a text the words, and nothing of the last one.
+        zy_voice_overlay_show_trouble(overlay, Int32(ZY_VOICE_MESSAGE_PLUGIN_TIMEOUT), nil, 0)
+        Fixture.pump()
+        T.expectEqual(window.view.messageText, "The voice plugin did not answer in time")
+        zy_voice_overlay_show_trouble(overlay, Int32(ZY_VOICE_MESSAGE_PLUGIN_FAILED), trouble, trouble.utf8.count)
+        zy_voice_overlay_show_message(overlay, Int32(ZY_VOICE_MESSAGE_SHORTENED))
+        Fixture.pump()
+        T.expectEqual(window.view.messageText, "Too long, only the beginning was typed")
+        zy_voice_overlay_show_trouble(overlay, Int32(ZY_VOICE_MESSAGE_PLUGIN_FAILED), trouble, trouble.utf8.count)
+        Fixture.pump(0.5)
+        T.expect(!window.visible, "it goes away as a message does")
         zy_voice_overlay_stop(overlay)
     }
 
@@ -293,7 +347,7 @@ func registerWindowTests() {
         Fixture.install()
         let overlay = Fixture.start()
         let calls = zy_overlay_check_hammer(overlay, 8, 500)
-        T.expectEqual(calls, 8 * 500 * 9)
+        T.expectEqual(calls, 8 * 500 * 12)
         zy_voice_overlay_show_message(overlay, Int32(ZY_VOICE_MESSAGE_NO_MODEL))
         Fixture.pump(0.1)
         T.expectEqual(Fixture.presenters.count, 1)

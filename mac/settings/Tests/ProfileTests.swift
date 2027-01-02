@@ -414,9 +414,9 @@ func registerProfileTests() {
             (a.value(at: ["days", ProfileDays.text(n), "models"])?.objectValue ?? [:]).keys.filter { $0.contains("feather") }
         }
         for n in (today - 299)...today where f.days[n] != nil {
-            TestKit.expectEqual(names(n), [n < today - 20 ? "builtin:zhiyi_feather_1212" : "builtin:zhiyi_feather_1222"], ProfileDays.text(n))
+            TestKit.expectEqual(names(n), [n < today - 20 ? "builtin:zhiyi_feather_1222" : "builtin:zhiyi_feather_1225"], ProfileDays.text(n))
         }
-        TestKit.expectEqual(f.providers().filter(\.main).map(\.key), ["builtin:zhiyi_feather_1222"])
+        TestKit.expectEqual(f.providers().filter(\.main).map(\.key), ["builtin:zhiyi_feather_1225"])
         TestKit.expect(f.providers().contains { $0.key == "builtin:translator" })
         let sample = ProfileController.sample(today: { today })
         await sample.load()

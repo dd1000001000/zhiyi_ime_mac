@@ -15,7 +15,7 @@ this folder holds only what has to touch the system. Design: [../README.md](../R
 | `BridgeBackedSession.swift` | `BridgeSession` over `ZYBSession` |
 | `PanelCandidateWindow.swift` | `CandidateWindow` over `CandidatePanel.shared` |
 | `CorrectionPanel.swift`, `BridgeCorrectionPanel.swift` | The window of 改错, and its link to the service |
-| `PanelStatusIndicator.swift` | The small mode panel by the caret, shown about 0.8 s |
+| `PanelStatusIndicator.swift` | The small panel by the caret: the language switched to (`style.language_notice`), a failed start |
 | `Menu.swift` | The input method menu (tag = `MenuCommand` raw value), the About panel |
 | `MenuBar.swift` | The menu bar button (`../README.md`, "Menu bar button") |
 | `SystemEvents.swift` | Another application or Space, sleep (`../README.md`, "Closing without a key") |

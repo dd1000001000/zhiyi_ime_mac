@@ -32,6 +32,8 @@ final class FakeTextClient: TextClient {
     var tellsMarkedRange = true
     /// false: selectedRange() answers (NSNotFound, NSNotFound).
     var tellsSelection = true
+    /// Not nil: what selectedRange() answers, a client that tells its selection late.
+    var selectionAnswer: NSRange?
     /// false: text(in:) answers nil.
     var textReadable = true
     /// Not nil: text(in:) answers what this returns for the range (and the text really there, or
@@ -119,7 +121,7 @@ final class FakeTextClient: TextClient {
     var isSecureInputActive: Bool { secure }
 
     func selectedRange() -> NSRange {
-        tellsSelection ? selection : NSRange(location: NSNotFound, length: NSNotFound)
+        tellsSelection ? selectionAnswer ?? selection : NSRange(location: NSNotFound, length: NSNotFound)
     }
 
     func markedRange() -> NSRange {
@@ -153,6 +155,11 @@ final class FakeTextClient: TextClient {
     }
 
     var documentLength: Int? { tellsLength ? units.count : nil }
+
+    func retype(_ text: String, endingAt location: Int) -> Bool {
+        let range = NSRange(location: location - text.utf16.count, length: text.utf16.count)
+        return self.text(in: range) == text && moveCaret(to: location)
+    }
 
     func moveCaret(to location: Int) -> Bool {
         trace.add(.moveCaret(client: name, to: location))

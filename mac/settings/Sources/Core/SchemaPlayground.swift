@@ -1,9 +1,9 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
-// The Playground page's keys (Windows 1.9.3, settings/web_api_playground.cc): the switch of zhiyi-mcp,
-// through which an AI app may see and change settings, and one switch per method. An AI app must not
-// reach them, so they are in no table of the shared settings catalog. 高级模型's keys, on the same
-// page, are SchemaUni.swift. See ConfigSchema.swift.
+// The keys of the MCP card (Windows 1.9.3, settings/web_api_playground.cc), on the Advanced page since
+// 1.9.6: the switch of zhiyi-mcp, through which an AI app may see and change settings, and one switch per
+// method. An AI app must not reach them. The Playground page's keys are 高级模型's, SchemaUni.swift. See
+// ConfigSchema.swift.
 
 import Foundation
 
@@ -48,12 +48,10 @@ extension ConfigSchema {
         McpMethod(name: "change_voice", write: true, onByDefault: false),
         McpMethod(name: "change_translation", write: true, onByDefault: false),
         McpMethod(name: "change_models", write: true, onByDefault: false),
-        McpMethod(name: "change_privacy", write: true, onByDefault: false),
         McpMethod(name: "change_system", write: true, onByDefault: false),
     ]
 
-    static let playgroundSpecs: [ConfigKeySpec] =
+    static let mcpSpecs: [ConfigKeySpec] =
         [.init(McpKeys.enable.description, .bool, default: .bool(false), from: .defaultsFile)]
         + mcpMethods.map { .init($0.key.description, .bool, default: .bool($0.onByDefault), from: .defaultsFile) }
-        + uniSpecs
 }

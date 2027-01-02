@@ -81,9 +81,9 @@ set_tests_properties(mac_voice_recorder_test PROPERTIES TIMEOUT 90)
 add_library(mac_voice_service_under_test STATIC
     ${CMAKE_SOURCE_DIR}/server/src/voice_service.cc
     ${CMAKE_SOURCE_DIR}/server/src/voice_plugin_backend.cc ../voice_builtin_mac.cc
-    ../voice_recorder_mac.cc ../voice_overlay_mac.cc ../voice_hooks_mac.cc
+    ../voice_recorder_mac.cc ../voice_overlay_mac.cc ../voice_hooks_mac.cc ../voice_sample_mac.cc
     ${CMAKE_SOURCE_DIR}/engine/src/voice_files.cc
-    fake_detector.cc fake_overlay.cc)
+    fake_detector.cc fake_own_voice.cc fake_overlay.cc)
 target_compile_definitions(mac_voice_service_under_test PUBLIC ZHIYI_VOICE_REMOTE)
 target_include_directories(mac_voice_service_under_test PUBLIC
     ../include ../overlay/include "${ZHIYI_VOICE_TEST_SUPPORT}")
@@ -96,17 +96,44 @@ target_sources(mac_voice_service_test PRIVATE fake_recognizers.cc)
 add_test(NAME mac_voice_service_test COMMAND mac_voice_service_test)
 set_tests_properties(mac_voice_service_test PROPERTIES TIMEOUT 200)
 
+# The voice sample of "only my own voice" as the settings program asks for it.
+add_voice_program(mac_voice_sample_test voice_sample_test.cc mac_voice_service_under_test nlohmann_json)
+target_sources(mac_voice_sample_test PRIVATE fake_recognizers.cc)
+add_test(NAME mac_voice_sample_test COMMAND mac_voice_sample_test)
+set_tests_properties(mac_voice_sample_test PROPERTIES TIMEOUT 120)
+
+# A voice plugin that does not work, with the real plugin host: it starts plugins only for a program
+# with the hardened runtime and the guard beside it (mac/core/tests/plugins), so in an application
+# made up and signed here.
+add_voice_program(mac_voice_service_plugin_test service_plugin_test.cc mac_voice_service_under_test nlohmann_json)
+target_sources(mac_voice_service_plugin_test PRIVATE fake_recognizers.cc)
+target_compile_definitions(mac_voice_service_plugin_test PRIVATE
+    FAKE_PLUGIN="$<TARGET_FILE:mac_plugin_fake>"
+    ZHIYI_UI_DIR="${CMAKE_SOURCE_DIR}/data")
+add_dependencies(mac_voice_service_plugin_test mac_plugin_fake zhiyi-plugin-guard)
+set(ZHIYI_VOICE_PLUGIN_APP "${CMAKE_CURRENT_BINARY_DIR}/VoicePluginTest.app/Contents")
+add_custom_command(TARGET mac_voice_service_plugin_test POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${ZHIYI_VOICE_PLUGIN_APP}/MacOS" "${ZHIYI_VOICE_PLUGIN_APP}/Helpers"
+    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:zhiyi-plugin-guard> "${ZHIYI_VOICE_PLUGIN_APP}/Helpers/zhiyi-plugin-guard"
+    COMMAND codesign --force -s - --options runtime "${ZHIYI_VOICE_PLUGIN_APP}/Helpers/zhiyi-plugin-guard"
+    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:mac_voice_service_plugin_test>
+            "${ZHIYI_VOICE_PLUGIN_APP}/MacOS/service_plugin_test"
+    COMMAND codesign --force -s - --options runtime "${ZHIYI_VOICE_PLUGIN_APP}/MacOS/service_plugin_test"
+    VERBATIM)
+add_test(NAME mac_voice_service_plugin_test COMMAND "${ZHIYI_VOICE_PLUGIN_APP}/MacOS/service_plugin_test")
+set_tests_properties(mac_voice_service_plugin_test PROPERTIES TIMEOUT 200 SKIP_RETURN_CODE 77)
+
 # The bar against the next key: class VoiceOverlay is made up by the test, so these are the sources
 # of the library above without the overlay's two.
 add_library(mac_voice_service_without_bar STATIC
     ${CMAKE_SOURCE_DIR}/server/src/voice_service.cc
     ${CMAKE_SOURCE_DIR}/server/src/voice_plugin_backend.cc ../voice_builtin_mac.cc
-    ../voice_recorder_mac.cc ../voice_hooks_mac.cc
+    ../voice_recorder_mac.cc ../voice_hooks_mac.cc ../voice_sample_mac.cc
     ${CMAKE_SOURCE_DIR}/engine/src/voice_files.cc
-    fake_detector.cc fake_recognizers.cc)
+    fake_detector.cc fake_own_voice.cc fake_recognizers.cc)
 target_compile_definitions(mac_voice_service_without_bar PUBLIC ZHIYI_VOICE_REMOTE)
 target_include_directories(mac_voice_service_without_bar PUBLIC
-    ../include ../overlay/include "${CMAKE_SOURCE_DIR}/server/src" "${ZHIYI_VOICE_TEST_SUPPORT}")
+    .. ../include ../overlay/include "${CMAKE_SOURCE_DIR}/server/src" "${ZHIYI_VOICE_TEST_SUPPORT}")
 target_link_libraries(mac_voice_service_without_bar PUBLIC cxxime-mac-core zhiyi-platform)
 target_link_libraries(mac_voice_service_without_bar PRIVATE nlohmann_json)
 add_voice_program(mac_voice_service_race_test service_race_test.cc mac_voice_service_without_bar)
@@ -192,3 +219,20 @@ set_tests_properties(mac_voice_service_clip_test PROPERTIES TIMEOUT 900 RUN_SERI
 add_test(NAME mac_voice_clip_test COMMAND mac_voice_clip_test)
 set_tests_properties(mac_voice_clip_test PROPERTIES TIMEOUT 1800 RUN_SERIAL ON SKIP_RETURN_CODE 77
     ENVIRONMENT "${zhiyi_voice_clip_env}")
+
+# "Only my own voice" with the real speaker model and two voices of the system's speech synthesis.
+# Skipped without the model, as the clip tests.
+set(ZHIYI_OWN_VOICE_MODEL_DIR "$ENV{ZHIYI_OWN_VOICE_MODEL_DIR}" CACHE PATH
+    "Folder with the speaker model's two files for the own voice test (empty: from the environment at run time)")
+set(zhiyi_own_voice_env ${zhiyi_voice_clip_env})
+if(ZHIYI_OWN_VOICE_MODEL_DIR)
+    list(APPEND zhiyi_own_voice_env "ZHIYI_OWN_VOICE_MODEL_DIR=${ZHIYI_OWN_VOICE_MODEL_DIR}")
+endif()
+add_voice_program(mac_voice_own_voice_model_test own_voice_model_test.cc zhiyi-voice-remote)
+set_target_properties(mac_voice_own_voice_model_test PROPERTIES BUILD_RPATH "${ZHIYI_LAYA_ORT_RUNTIME_DIR}")
+target_compile_definitions(mac_voice_own_voice_model_test PRIVATE
+    ZHIYI_ASR_WORKER="$<TARGET_FILE:zhiyi-asr-worker>")
+add_dependencies(mac_voice_own_voice_model_test zhiyi-asr-worker)
+add_test(NAME mac_voice_own_voice_model_test COMMAND mac_voice_own_voice_model_test)
+set_tests_properties(mac_voice_own_voice_model_test PROPERTIES TIMEOUT 600 RUN_SERIAL ON SKIP_RETURN_CODE 77
+    ENVIRONMENT "${zhiyi_own_voice_env}")

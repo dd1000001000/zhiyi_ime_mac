@@ -361,6 +361,9 @@ private struct MixedBuilder {
         func add(_ key: String, _ label: String, ifRoom: Bool = false) {
             let box = key.isEmpty ? 0 : measurer.width(key, font) + 10
             let labelLeft = x + (box > 0 ? box + 4 : 0)
+            // The first is always there: a plugin's trouble wider than the window loses its middle.
+            let label = x > start ? label
+                : truncateMiddle(label, font: font, availableWidth: max(1, edge - labelLeft), measurer: measurer)
             let labelRight = labelLeft + measurer.width(label, font)
             if x > start && labelRight > edge { return }  // no room (a very narrow screen)
             if ifRoom && labelRight > above { return }
@@ -378,8 +381,14 @@ private struct MixedBuilder {
             right = max(right, min(labelRight, edge))
             x = labelRight + 12
         }
-        let notice = view.notice != .none
-        if notice { add("", view.notice == .loading ? texts.loading : texts.notUsed) }
+        let notice = view.notice != .none || !view.trouble.isEmpty
+        if view.notice == .loading {
+            add("", texts.loading)
+        } else if view.notice == .starting {
+            add("", texts.starting)
+        } else if notice {
+            add("", view.trouble.isEmpty ? texts.notUsed : view.trouble)
+        }
         switch view.hint {
         case .convert:
             add("Tab", texts.convert)

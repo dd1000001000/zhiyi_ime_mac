@@ -65,6 +65,10 @@ final class World {
     var settings = AdapterSettings()
     /// The adapter's clock (seconds): the tests move it by hand.
     var now: TimeInterval = 1000
+    /// The mouse buttons pressed.
+    var clicks: UInt32 = 0
+    /// Where the pointer is; nil: not known.
+    var pointer: CGPoint?
 
     init() {
         window = FakeCandidateWindow(log: log)
@@ -120,6 +124,8 @@ final class Rig {
             // Never a run loop timer in a test: they are fired by hand.
             voiceTimers: (voiceTimers ?? FakeTimers()).factory,
             modifierState: modifierState,
+            mouseClicks: { [unowned world] in world.clicks },
+            pointer: { [unowned world] in world.pointer },
             watchTimers: watchTimers.factory)
     }
 

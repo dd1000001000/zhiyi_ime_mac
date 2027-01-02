@@ -113,6 +113,12 @@ final class FakeStatusIndicator: StatusIndicator {
         log.record(.indicatorShow(text, caretRect, clientWindowLevel))
     }
 
+    private(set) var durations: [TimeInterval] = []
+    func showLanguage(_ language: Language, caretRect: CGRect, clientWindowLevel: Int, duration: TimeInterval) {
+        durations.append(duration)
+        show(LanguageNoticeLook.text(language), caretRect: caretRect, clientWindowLevel: clientWindowLevel)
+    }
+
     func hide() {
         hideCount += 1
         log.record(.indicatorHide)

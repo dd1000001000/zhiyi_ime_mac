@@ -64,6 +64,7 @@ nihao{alt+tab}
 nihao{tab*7}{space}
 
 # 5. Arrows: Up and Down move the highlight, Left and Right move the cursor in the preedit
+# (Up on the first candidate edits the words of the sentence, issue #103: the uni set)
 nihao{down}{space}
 nihao{down}{down}{space}
 nihao{down}{up}{space}
@@ -386,9 +387,8 @@ nihao{down}
 nihao{down}{space}
 
 # 13. (Windows 1.8.3, issue #63) Auto pair: an opening symbol types its pair with the caret between,
-# a closing one steps over the one typed, Backspace right after deletes both. The caret move is tried
-# once per application (mac/ime/README.md, Key model): in this empty field the first pair is the
-# try; while composing in an application not tried yet nothing is paired (nihao<, nihao().
+# a closing one steps over the one typed, Backspace right after deletes both. The first pair in an
+# application is the try of the caret move (mac/ime/README.md, Key model), also while composing (nihao<, nihao().
 @config {"punctuation":{"auto_pair":true}}
 (
 (nihao{space}
@@ -446,3 +446,74 @@ l{space}
 {menu:shuangpin}lo{space}
 {menu:shuangpin}lllo{space}
 @config
+
+# 15. (Windows 1.9.4, issue #98) The keys that pick the second and the third candidate: off by
+# default, ; and ', the left and right Shift, the left and right Ctrl
+nihao;
+nihao'
+@config {"shortcuts":{"select_second_third":"semicolon_quote"}}
+nihao;
+nihao'
+;'
+nihao{shift+;}
+# ' stays the separator of full pinyin; Wubi and shuangpin have no use for it
+{menu:wubi}g'
+@config {"shortcuts":{"select_second_third":"semicolon_quote"},"engine":{"shuangpin_scheme":"xiaohe_shuangpin"}}
+{menu:shuangpin}ui;
+{menu:shuangpin}ui'
+@config {"shortcuts":{"select_second_third":"shift"}}
+nihao{shift}
+nihao{rshift}
+nihao{down}{shift}
+{shift}a
+# With another key, a mouse button, held too long, or a choice of the menu meanwhile: it picks nothing
+nihao{hold:shift}{mouse}{release:shift}
+nihao{hold:shift}{idle:700}{release:shift}
+nihao{hold:shift}{hold:cmd}{release:cmd}{release:shift}
+nihao{hold:shift}{menu:full}{release:shift}
+nihao{shift+u}{space}
+nihao{hold:shift}{hold:ctrl}{release:ctrl}{release:shift}
+@config {"shortcuts":{"select_second_third":"shift","hold_ms":1500}}
+nihao{hold:shift}{idle:700}{release:shift}
+@config {"shortcuts":{"select_second_third":"ctrl"}}
+nihao{ctrl}
+nihao{rctrl}
+{ctrl}a
+nihao{hold:ctrl}{mouse}{release:ctrl}
+nihao{ctrl+c}
+@config
+
+# 16. (Windows 1.9.4, issue #115) Another method chosen while something is typed: it goes in as typed
+nihao{menu:wubi}
+nihao{menu:shuangpin}
+nihao{menu:wubi}wq{space}
+nihao{menu:pinyin}{space}
+{menu:wubi}wq{menu:shuangpin}
+{menu:wubi}wq{menu:pinyin}ni{space}
+{menu:wubi}wq{menu:wubi}{space}
+
+# 17. (Windows 1.9.6, issue #134) An input state for each application: "language" is that of the last one.
+# With one state for all, as it is by default, it goes along.
+{app:com.example.mail}{shift}{app:com.example.chat}ni
+{app:com.example.mail}{shift}{app:com.example.chat}{app:com.example.mail}ni
+@config {"languages":{"memory_scope":"app"}}
+{app:com.example.mail}{shift}{app:com.example.chat}ni
+{app:com.example.mail}{shift}{app:com.example.chat}{app:com.example.mail}ni
+# The same application whatever the case of its identifier; a web application has one of its own.
+{app:com.example.mail}{shift}{app:com.example.chat}{app:COM.Example.Mail}ni
+{app:com.google.Chrome}{shift}{app:com.google.Chrome.app.abcdef}ni
+# The method and the punctuation too. The menu's checked language chosen again changes nothing.
+{app:com.example.mail}{menu:wubi}{app:com.example.chat}ni{space}{app:com.example.mail}wq{space}
+{app:com.example.mail}{menu:epunct}{app:com.example.chat},{app:com.example.mail},
+{app:com.example.mail}{menu:chinese}{app:com.example.chat}{app:com.example.mail}ni
+# What is switched to in a password field is forgotten with it, and the state before is back.
+{app:com.example.mail}{secure:on}{menu:english}{secure:off}ni
+{app:com.example.mail}{shift}{secure:on}{menu:chinese}{secure:off}ni
+{app:com.example.mail}{secure:on}{menu:english}{app:com.example.chat}{secure:off}ni
+@config
+
+# 18. (Windows 1.9.6, issue #150) The key of 混输 where 混输 cannot be used: the application's, also with
+# something typed, which stays. The uni set has it with a model.
+{ctrl+alt+m}
+{ctrl+alt+m*3}
+ni{ctrl+alt+m}

@@ -11,10 +11,13 @@
 #include <unordered_set>
 #include <utility>
 
+#include <cxxime/model_provider.h>
 #include <cxxime/script_convert.h>
+#include <cxxime/steady_text.h>
 #include <cxxime/uni_files.h>
 #include <cxxime/word_scores.h>
 
+#include "model_trace.h"
 #include "steady_notes.h"
 
 using cxxime::Config;
@@ -29,21 +32,6 @@ namespace {
 
 constexpr std::size_t kMaxAnswers = 4096;
 constexpr std::chrono::seconds kPauseAfterFailure(30);
-
-bool starts_character(char c) { return (static_cast<unsigned char>(c) & 0xC0) != 0x80; }
-
-std::size_t characters(const std::string& text) {
-    return static_cast<std::size_t>(std::count_if(text.begin(), text.end(), starts_character));
-}
-
-std::string first_characters(const std::string& text, std::size_t count) {
-    std::size_t end = 0;
-    while (end < text.size() && (count > 0 || !starts_character(text[end]))) {
-        if (starts_character(text[end])) --count;
-        ++end;
-    }
-    return text.substr(0, end);
-}
 
 const char* tag_of(const std::string& scheme) {
     static const std::unordered_map<std::string, const char*> kTags = {
@@ -79,14 +67,6 @@ Prompt scoring_prompt(const PluginRankQuery& query, const UniScorer::Reading& re
 
 }  // namespace
 
-std::string last_characters(const std::string& text, std::size_t count) {
-    std::size_t begin = text.size();
-    while (begin > 0 && count > 0) {
-        if (starts_character(text[--begin])) --count;
-    }
-    return text.substr(begin);
-}
-
 std::string next_scheme(const Config& config) {
     const std::string table = cxxime::table_scheme(config);
     if (!table.empty()) return table;
@@ -101,26 +81,6 @@ Prompt choice_prompt(const PluginRankQuery& query, const UniScorer::Reading& rea
 }
 
 Prompt next_prompt(const PluginRankQuery& query, const UniScorer::Reading& reading) { return scoring_prompt(query, reading); }
-
-std::string steady_text(const std::string& text, std::size_t room, std::string* start) {
-    constexpr std::size_t kStartChars = 32;  // enough to find the place again
-    std::string kept = last_characters(text, room);
-    // The text is a window that slides once it is full: a quarter is dropped at once then, and the new start stays
-    // until that quarter is typed again. The window is counted in UTF-16 units with the line breaks of the program, so
-    // it is taken as full a little below `room` characters.
-    // The first text of all is cut the same way: what is read ahead of it must still be its start one word later.
-    if (room >= 2 * kStartChars) {
-        const std::size_t at = start->empty() ? std::string::npos : kept.find(*start);
-        const bool same = at == 0 || (at != std::string::npos && characters(*start) == kStartChars);
-        if (same) {
-            kept.erase(0, at);
-        } else if (characters(kept) >= room * 7 / 8) {
-            kept = last_characters(kept, room * 3 / 4);
-        }
-    }
-    *start = first_characters(kept, kStartChars);
-    return kept;
-}
 
 struct UniScorer::State {
     explicit State(Lora which) : lora(which) {}
@@ -138,14 +98,22 @@ struct UniScorer::State {
     std::string start;                                          // steady_text's
     SteadyNotes notes;                                          // those of the last prompt
     Clock::time_point unavailable_until{};
+    Status last_status = Status::kOk;  // of the last answer that came, for the trace
 
     bool choice() const { return lora == Lora::kChoice; }
 
-    // Under the mutex.
-    bool on() const {
-        return config && model.score && config->uni.enable && !config->uni.device.empty() &&
-               (choice() ? config->uni.choice.enable : config->uni.predict.enable) && Clock::now() >= unavailable_until;
+    // The user's own model does it: the 0.5B is not even loaded for it.
+    bool replaced() const {
+        return !cxxime::own_model(config->plugins, choice() ? cxxime::AdvancedFunction::kRank : cxxime::AdvancedFunction::kNext)
+                    .empty();
     }
+
+    // Under the mutex.
+    bool wanted() const {
+        return config && model.score && config->uni.enable && !config->uni.device.empty() && !replaced() &&
+               (choice() ? config->uni.choice.enable : config->uni.predict.enable);
+    }
+    bool on() const { return wanted() && Clock::now() >= unavailable_until; }
 
     // Under the mutex: the answers so far were for other settings or another LoRA.
     void start_again() {
@@ -175,6 +143,7 @@ struct UniScorer::State {
             std::lock_guard<std::mutex> lock(mutex);
             if (asked_under == generation) {
                 waiting.erase(key);
+                last_status = scores.status;
                 if (scores.status == Status::kOk && scores.ln_p.size() == count) {
                     PluginRankAnswer answer;
                     for (const double ln_p : scores.ln_p) {
@@ -201,7 +170,7 @@ struct UniScorer::State {
         if (!config) return {};
         Reading reading;
         const int room = choice() ? config->uni.choice.context_chars : config->uni.predict.context_chars;
-        reading.text = steady_text(query.context, static_cast<std::size_t>(room), &start);
+        reading.text = cxxime::steady_text(query.context, static_cast<std::size_t>(room), &start);
         reading.notes = notes.next(std::move(found), tag_of(query.scheme), reading.text,
                                    revision, config->uni.memory);
         return reading;
@@ -259,9 +228,9 @@ void UniScorer::follow(const std::shared_ptr<const Config>& config) {
     if (!config) return;
     const Config::UniConfig& uni = config->uni;
     std::vector<std::string> can;
-    if (state_->model.can && uni.enable) can = state_->model.can(state_->lora);
+    if (state_->model.can && uni.enable) can = state_->model.can(*config, state_->lora);
     // What an answer depends on: the device decides nothing about it, but a change there is a new try.
-    const std::string settings = std::to_string(uni.enable) + uni.device + '|' + std::to_string(uni.choice.enable) + '|' +
+    const std::string settings = std::to_string(uni.enable) + uni.model + '|' + uni.device + '|' + std::to_string(uni.choice.enable) + '|' +
                                  std::to_string(uni.choice.context_chars) + '|' + std::to_string(uni.predict.enable) + '|' +
                                  std::to_string(uni.predict.context_chars);
     {
@@ -282,7 +251,7 @@ void UniScorer::follow_installed() {
         config = state_->config;
     }
     if (!config || !config->uni.enable || !state_->model.can) return;
-    std::vector<std::string> can = state_->model.can(state_->lora);
+    std::vector<std::string> can = state_->model.can(*config, state_->lora);
     {
         std::lock_guard<std::mutex> lock(state_->mutex);
         // New settings came while the file was read: follow() has read it for them.
@@ -297,9 +266,16 @@ bool UniScorer::reads(const std::string& scheme) const {
     return (scheme != cxxime::kUniCanWubi && scheme != cxxime::kUniCanHantWubi) || state_->learned(scheme);
 }
 
+bool UniScorer::word_units() const { return state_->learned(cxxime::kUniCanWordUnits); }
+
 bool UniScorer::active() const {
     std::lock_guard<std::mutex> lock(state_->mutex);
     return state_->on();
+}
+
+bool UniScorer::paused() const {
+    std::lock_guard<std::mutex> lock(state_->mutex);
+    return state_->wanted() && !state_->on();
 }
 
 bool UniScorer::ready() const { return state_->model.ready && state_->model.ready(); }
@@ -316,14 +292,21 @@ UniScorer::Reading UniScorer::read(const PluginRankQuery& query) { return state_
 
 std::optional<PluginRankAnswer> UniScorer::ask(const PluginRankQuery& query, Clock::time_point until, const Reading* reading) {
     const std::string key = state_->key_of(query);
+    const auto unused = [this, asked = Clock::now()](const char* reason) {
+        trace_model_unused(state_->choice() ? "choice" : "next", reason, asked);
+        return std::nullopt;
+    };
+    const bool loaded = ready();
     std::uint64_t asked_under = 0;
-    if (!State::put(state_, query, key, reading, &asked_under)) return std::nullopt;
+    if (!State::put(state_, query, key, reading, &asked_under)) return unused("unavailable");
     std::unique_lock<std::mutex> lock(state_->mutex);
     state_->changed.wait_until(lock, until, [&] {
         return state_->generation != asked_under || state_->waiting.count(key) == 0;
     });
     const auto found = state_->answers.find(key);
-    if (state_->generation != asked_under || found == state_->answers.end()) return std::nullopt;
+    if (state_->generation != asked_under) return unused("cancelled");
+    if (state_->waiting.count(key) != 0) return unused(loaded ? "timeout" : "loading");
+    if (found == state_->answers.end()) return unused(unused_reason(state_->last_status));
     return found->second;
 }
 

@@ -7,10 +7,10 @@ import Foundation
 
 @MainActor
 func registerUniOracleTests(oracle: String) {
-    func found(_ data: URL, _ server: URL) -> [String] {
+    func found(_ data: URL, _ server: URL, _ kind: UniModelKind = .small) -> [String] {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: oracle)
-        process.arguments = [data.path, server.path]
+        process.arguments = [data.path, server.path, kind.rawValue]
         let pipe = Pipe()
         process.standardOutput = pipe
         guard (try? process.run()) != nil else { return ["could not run"] }
@@ -20,9 +20,9 @@ func registerUniOracleTests(oracle: String) {
         return output.split(separator: "\n").map(String.init)
     }
     /// What this program reads, as the oracle prints it. The engine's order of the LoRAs is its own.
-    func read(_ data: URL) -> [String] {
-        guard let installed = UniStore(dataFolder: data).installed() else { return [] }
-        return ["uni v\(installed.version) \(data.path)/uni/v\(installed.version)/\(installed.baseFile)"]
+    func read(_ data: URL, _ kind: UniModelKind) -> [String] {
+        guard let installed = UniStore(dataFolder: data, kind: kind).installed() else { return [] }
+        return ["uni v\(installed.version) \(data.path)/\(kind.folderName)/v\(installed.version)/\(installed.baseFile)"]
             + installed.loras.map { (["lora", $0.id, $0.file] + $0.can).joined(separator: " ") }.sorted()
     }
     func server() -> URL {
@@ -31,9 +31,9 @@ func registerUniOracleTests(oracle: String) {
         chmod(program.path, 0o755)
         return program
     }
-    func compare(_ data: URL, _ program: URL, _ what: String) {
-        let lines = found(data, program)
-        TestKit.expectEqual(Array(lines.prefix(1)) + lines.dropFirst().sorted(), read(data), what)
+    func compare(_ data: URL, _ program: URL, _ what: String, _ kind: UniModelKind = .small) {
+        let lines = found(data, program, kind)
+        TestKit.expectEqual(Array(lines.prefix(1)) + lines.dropFirst().sorted(), read(data, kind), what)
     }
 
     TestKit.test("advanced oracle: the input method finds what was installed, and nothing after removal") {
@@ -58,6 +58,23 @@ func registerUniOracleTests(oracle: String) {
         compare(data, program, "updated")
         TestKit.expectEqual(try? await store.remove(endServers: {}, pause: .milliseconds(1)), true)
         TestKit.expectEqual(found(data, program), [])
+    }
+
+    TestKit.test("advanced oracle: the 1.7B is in a folder of its own, beside the 0.5B (Windows 1.9.5)") {
+        let data = makeTemporaryDirectory("two models"), program = server()
+        for kind in UniModelKind.allCases {
+            let release = UniRelease(version: kind == .large ? 7 : 2, tag: kind == .large ? "big-" : "")
+            let error = await packError {
+                try await UniStore(dataFolder: data, kind: kind).install(release.parsed, loras: ["compose", "memory"], fetch: { file, place, _ in
+                    writeData(release.file(file.file), to: place)
+                }, endServers: {})
+            }
+            TestKit.expectEqual(error, nil)
+        }
+        TestKit.expectEqual(found(data, program, .large).first, "uni v7 \(data.path)/uni-1.7b/v7/big-base-Q8_0.gguf")
+        for kind in UniModelKind.allCases { compare(data, program, kind.rawValue, kind) }
+        TestKit.expectEqual(try? await UniStore(dataFolder: data, kind: .large).remove(endServers: {}, pause: .milliseconds(1)), true)
+        TestKit.expect(found(data, program, .large).isEmpty && found(data, program).count == 3)
     }
 
     TestKit.test("advanced oracle: both sides read a record written otherwise alike") {

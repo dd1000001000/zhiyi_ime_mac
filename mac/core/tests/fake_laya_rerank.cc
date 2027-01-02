@@ -17,7 +17,9 @@
 #include <utility>
 
 #include <cxxime/config.h>
+#include <cxxime/english_lexicon.h>
 #include <cxxime/pinyin_composer.h>
+#include <cxxime/steady_text.h>
 #include <cxxime/translation_result.h>
 
 namespace fake_laya {
@@ -207,7 +209,7 @@ LayaRerank& LayaRerank::instance() {
     return rerank;
 }
 
-bool LayaRerank::apply(const Config&, const std::string&, const std::string&,
+bool LayaRerank::apply(const Config&, const std::string& context, const std::string&,
                        TranslationResult& result, const std::string&,
                        const LayaApplyOptions& options) {
     auto& s = fake_laya::state();
@@ -216,6 +218,7 @@ bool LayaRerank::apply(const Config&, const std::string&, const std::string&,
         ++s.counters.applies;
         if (options.lattice_scored) ++s.counters.applies_lattice;
     }
+    if (options.context_read) *options.context_read = last_characters(context, fake_laya::kReadCharacters);
     if (!options.lattice_scored || result.entries.size() < 2) return false;
     std::swap(result.entries[0], result.entries[1]);
     result.entries[0].candidate.recommended = true;
@@ -244,13 +247,19 @@ std::unique_ptr<SpanScorer> LayaRerank::span_scorer(const Config& config,
 }
 
 bool LayaRerank::prepare_sentences(const Config&, const std::string&, const std::string&,
-                                   const TranslationResult&, SpanScorer&, const FuzzyPinyin*,
-                                   const AuxConstraint*, const SlotAuxConstraint*) {
+                                   const TranslationResult&, SpanScorer&, const FuzzyPinyin*) {
     return false;
 }
 
-bool LayaRerank::apply_english(const Config&, const std::string&, const std::string&,
-                               std::vector<EnglishWord>&, bool, const SecondScores&) {
+bool LayaRerank::apply_english(const Config& config, const std::string& context, const std::string&,
+                               std::vector<EnglishWord>& words, bool, const SecondScores& second_scores,
+                               std::string* context_read) {
+    if (context_read && laya_needs(config).words) *context_read = last_characters(context, fake_laya::kReadCharacters);
+    if (second_scores && words.size() >= 2) {
+        std::vector<std::string> texts;
+        for (const EnglishWord& word : words) texts.push_back(word.text);
+        second_scores(texts);
+    }
     return false;
 }
 
@@ -305,6 +314,24 @@ bool LayaRerank::compute_continuation(const Config&, const ContinuationWork& wor
 }
 
 void LayaRerank::set_capture(CaptureFn) {}
+
+// The candidate search gets no scores from the made-up model, only what it read: it goes on as without one.
+std::vector<double> LayaRerank::word_scores(const Config&, const std::string& context, const std::string&,
+                                            const std::string&, const std::vector<std::string>&, bool,
+                                            std::string* context_read) {
+    auto& s = fake_laya::state();
+    std::lock_guard<std::mutex> lock(s.mutex);
+    ++s.counters.applies;
+    if (context_read) *context_read = last_characters(context, fake_laya::kReadCharacters);
+    return {};
+}
+
+std::vector<std::vector<LayaRerank::PathSentence>> LayaRerank::sentence_scores(
+    const Config&, const std::string&, const std::vector<SentencePath>& paths, std::shared_ptr<const ContinuationWork>*) {
+    return std::vector<std::vector<PathSentence>>(paths.size());
+}
+
+std::string LayaRerank::ngram_file(const Config&) { return {}; }
 
 std::vector<std::string> LayaRerank::next_words(const Config&, const std::string& context,
                                                 const std::string& lang, size_t k, bool,

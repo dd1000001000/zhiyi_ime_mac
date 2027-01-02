@@ -119,12 +119,11 @@ private:
     std::size_t input_bytes_ = 0;
 };
 
-// A source of seq: its entries, the first aux_block of them the F1 matching block. wholes_by_pool (Lead,
+// A source of seq: its entries. wholes_by_pool (Lead,
 // in the first page's model or plugin order): its whole-input entries take their group (E or L) in the
 // last source (the pool), E when the pool does not hold them, wherever they stand among its parts.
 struct PagingSource {
     std::vector<CandidateEntry> entries;
-    int aux_block = 0;
     bool wholes_by_pool = false;
 };
 
@@ -132,9 +131,8 @@ struct PagingSource {
 // first part (wholes_by_pool: before it in the last source), an emoji or an entry at a fixed place with
 // the entry before it, then the parts, then the rest of the whole input; each in the sources' order;
 // then T, the extension words past the input's first kLeadingExtensionWords (by frequency), and R, the
-// rare characters (the whole input's, then the parts'). `aux` (F1): the block entries, then the tail
-// (in_block marks the block), the tail's T and R last.
-void order_later_pages(std::vector<PagingSource> sources, PagingAdmission& admission, bool aux,
+// rare characters (the whole input's, then the parts'). None is in an F1 matching block (in_block).
+void order_later_pages(std::vector<PagingSource> sources, PagingAdmission& admission,
                        std::vector<CandidateEntry>& seq, std::vector<std::uint8_t>& in_block);
 
 // Issue #59 (user, 2026-12-08): followers, a word's symbols and emoji (SymbolTable::emoji_for, switch

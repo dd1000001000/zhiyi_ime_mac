@@ -62,6 +62,7 @@ std::shared_ptr<const cxxime::Config> VoiceKeyReader::service_config(
 }
 
 void VoiceKeyReader::configure(const cxxime::Config& config) {
+    select_keys_ = config.select_second_third;
     std::vector<cxxime::GestureBinding> bindings;
     const bool hold = config.voice_key_mode == "hold";
     const auto hold_ms = static_cast<std::uint32_t>(config.shortcut_hold_ms);
@@ -139,6 +140,12 @@ void VoiceKeyReader::focus_lost(const Send& send) {
 
 bool VoiceKeyReader::needs_ticks() const { return hold_ && tracker_.active(); }
 
+bool VoiceKeyReader::picks_candidate(std::uint32_t key) const {
+    if (select_keys_ == "shift") return key == VK_LSHIFT || key == VK_RSHIFT;
+    if (select_keys_ == "ctrl") return key == VK_LCONTROL || key == VK_RCONTROL;
+    return false;
+}
+
 // text_service_gesture.cpp _handle_key_gestures; the combination is never a long press here.
 void VoiceKeyReader::handle(const std::vector<cxxime::Gesture>& gestures, const Send& send) {
     using cxxime::GestureEnd;
@@ -148,6 +155,9 @@ void VoiceKeyReader::handle(const std::vector<cxxime::Gesture>& gestures, const 
             if (g.type == GestureType::kPress) send(cxxime::kVoiceKeyPress);
             continue;
         }
+        // Issue #98: the engine picks a candidate with it, tapped or held.
+        const bool starts = g.type == GestureType::kTap || g.type == GestureType::kHoldStart;
+        if (starts && candidates_to_pick_ && picks_candidate(g.key)) continue;
         if (!hold_) {
             if (g.type == GestureType::kTap) send(cxxime::kVoiceKeyPress);
             continue;

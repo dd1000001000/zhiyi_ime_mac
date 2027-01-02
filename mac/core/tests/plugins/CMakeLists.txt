@@ -37,9 +37,9 @@ add_custom_command(OUTPUT "${ZHIYI_PLUGIN_TEST_GUARD}"
     VERBATIM)
 add_custom_target(mac_plugin_test_guard DEPENDS "${ZHIYI_PLUGIN_TEST_GUARD}")
 
-# zhiyi_plugin_test(NAME SOURCE): the executable, copied into the made-up application and signed.
-function(zhiyi_plugin_test name source)
-    add_executable(${name} ${source})
+# zhiyi_plugin_test(NAME SOURCE...): the executable, copied into the made-up application and signed.
+function(zhiyi_plugin_test name)
+    add_executable(${name} ${ARGN})
     target_link_libraries(${name} PRIVATE cxxime-session nlohmann_json "-framework ApplicationServices")
     target_compile_options(${name} PRIVATE ${ZHIYI_PLUGIN_TEST_WARNINGS})
     add_dependencies(${name} mac_plugin_test_guard)
@@ -70,18 +70,29 @@ target_compile_definitions(mac_plugin_admin_test PRIVATE
     ZHIYI_UI_DIR="${CMAKE_SOURCE_DIR}/data")
 set_tests_properties(mac_plugin_admin_test PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77)
 
+# A plugin in place of the downloaded 高级模型: the host, OwnModel, 高级联想 from two sources and 自动记忆.
+zhiyi_plugin_test(mac_plugin_own_model_test own_model_test.cc)
+add_dependencies(mac_plugin_own_model_test mac_plugin_fake)
+target_compile_definitions(mac_plugin_own_model_test PRIVATE
+    FAKE_PLUGIN="$<TARGET_FILE:mac_plugin_fake>"
+    ZHIYI_UI_DIR="${CMAKE_SOURCE_DIR}/data")
+set_tests_properties(mac_plugin_own_model_test PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77)
+
 zhiyi_plugin_test(mac_plugin_sdk_test plugin_sdk_test.cc)
 target_compile_definitions(mac_plugin_sdk_test PRIVATE ZHIYI_PLUGIN_SDK_DEFAULT="${ZHIYI_PLUGIN_SDK_DIR}")
 set_tests_properties(mac_plugin_sdk_test PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77)
 
-# What a session gives a plugin, over the dictionaries of the session tests.
+# What a session gives a plugin, over the dictionaries of the session tests. The second with the test-only LayaRerank.
 zhiyi_plugin_test(mac_plugin_session_test plugin_session_test.cc)
-target_link_libraries(mac_plugin_session_test PRIVATE cxxime-mac-core)
-target_include_directories(mac_plugin_session_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
-add_dependencies(mac_plugin_session_test mac_plugin_fake)
-target_compile_definitions(mac_plugin_session_test PRIVATE FAKE_PLUGIN="$<TARGET_FILE:mac_plugin_fake>")
-set_tests_properties(mac_plugin_session_test PROPERTIES
-    FIXTURES_REQUIRED mac_core_data
-    ENVIRONMENT "ZHIYI_TEST_DATA_DIR=${ZHIYI_TEST_DATA_DIR}"
-    TIMEOUT 300
-    SKIP_RETURN_CODE 77)
+zhiyi_plugin_test(mac_plugin_choice_test plugin_choice_test.cc ../fake_laya_rerank.cc)
+foreach(name mac_plugin_session_test mac_plugin_choice_test)
+    target_link_libraries(${name} PRIVATE cxxime-mac-core)
+    target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+    add_dependencies(${name} mac_plugin_fake)
+    target_compile_definitions(${name} PRIVATE FAKE_PLUGIN="$<TARGET_FILE:mac_plugin_fake>")
+    set_tests_properties(${name} PROPERTIES
+        FIXTURES_REQUIRED mac_core_data
+        ENVIRONMENT "ZHIYI_TEST_DATA_DIR=${ZHIYI_TEST_DATA_DIR}"
+        TIMEOUT 300
+        SKIP_RETURN_CODE 77)
+endforeach()

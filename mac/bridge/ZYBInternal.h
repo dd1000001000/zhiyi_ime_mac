@@ -43,7 +43,10 @@
 #include "config_write_coordinator.h"
 #include "correction_service.h"
 #include "correction_ui.h"
+#include "own_model.h"
+#include "plugin_trouble.h"
 #include "diagnostic_log_maintenance_worker.h"
+#include "list_tools.h"
 #include "phrase_service.h"
 #include "control_socket_posix.h"  // cxxime::ControlSocketOptions
 #include "mcp_service.h"
@@ -86,7 +89,7 @@ class UniTrial {
 public:
     // The time of one conversion in ms; 0: the model does not work there.
     using Measure = std::function<int(const cxxime::uni::InstalledModel& installed, const std::string& device,
-                                      int threads, const std::atomic<bool>& cancel)>;
+                                      int threads, int context_tokens, const std::atomic<bool>& cancel)>;
     explicit UniTrial(Measure measure);  // null: the real one
     ~UniTrial();
     UniTrial(const UniTrial&) = delete;
@@ -97,8 +100,8 @@ public:
 
 private:
     enum class State { kNone, kRunning, kDone, kFailed, kCancelled };
-    void run(const cxxime::uni::InstalledModel& installed, const std::string& device, int threads);
-    std::string status();
+    void run(const cxxime::uni::InstalledModel& installed, const std::string& device, int threads, int context_tokens);
+    std::string status(bool large);
 
     Measure measure_;
     std::atomic<bool> cancel_{false};
@@ -118,14 +121,13 @@ cxxime::CorrectionStart correction_start(cxxime::CorrectionRead read, NSString* 
                                          NSRect rect, NSInteger level);
 // CorrectionService::edits for `text`, which was sent; empty when they do not fit it.
 NSArray<ZYBTextEdit*>* text_edits(const std::string& encoded, const std::string& text);
-// The table of words for Config::ui_language, "zh-CN", "zh-TW" or "en-US" (ime_ui_table of
-// cxxime/ui_language.h, which is Windows'); another value follows the system's first language.
+// The table of words for Config::ui_language, "zh-CN", "zh-TW" or "en-US" (cxxime::ime_ui_table); another value follows the system's first language.
 std::string ui_table_code(const std::string& ui_language);
 // The UTF-16 offset of every character of `text`, and of its end.
 std::vector<std::size_t> utf16_offsets(const std::wstring& text);
 
 // The shell's window as CorrectionService sees it: every call is queued to the main queue in order.
-// The events are for the main thread; one for a text before the present one does nothing.
+// What the panel tells comes on the main thread; about a text before the present one it does nothing.
 class CorrectionWindow : public std::enable_shared_from_this<CorrectionWindow> {
 public:
     // `panel` is asked on the main thread each time; it may be nil.
@@ -139,15 +141,16 @@ public:
 
 private:
     class Ui;
-    std::shared_ptr<CorrectionUi::Events> events();
+    void click(cxxime::PopupHit hit);
 
     const std::function<id<ZYBCorrectionPanel> _Nullable()> panel_;
     __weak id<ZYBCorrectionPanel> shown_on_ = nil;  // main thread: hidden there, also when the service has gone
     std::atomic<std::uint64_t> opened_{0};     // the number of the text shown
     std::atomic<std::uint64_t> delivered_{0};  // of the one the panel was told about
     std::atomic<bool> visible_{false};
-    std::mutex mutex_;  // the two below
-    std::shared_ptr<CorrectionUi::Events> events_;
+    std::mutex mutex_;  // the three below
+    std::shared_ptr<CorrectionUi::Clicked> clicked_;
+    std::uint32_t session_ = 0;  // whose text it shows
     std::shared_ptr<const cxxime::Config> config_;
 };
 
@@ -288,7 +291,8 @@ public:
     bool correction_open(std::uint32_t session_id) const;
 
     // Capabilities the shell cannot have are dropped. 0: no session could be made.
-    std::uint32_t create_session(std::uint64_t capabilities);
+    // `application`: its bundle identifier, "" when it is not known.
+    std::uint32_t create_session(std::uint64_t capabilities, const std::string& application = {});
     void end_session(std::uint32_t session_id);
     // Whether `session_id` is a session of this run that was not ended.
     bool session_alive(std::uint32_t session_id);
@@ -377,6 +381,8 @@ private:
     // User model plugins (server/src/plugin_host.h): nothing runs unless one is enabled and chosen.
     // Before mgr_ and voice_, which use it: destroyed after them.
     std::unique_ptr<cxxime::plugin::Host> plugins_;
+    // 混输, 改错 and 自动记忆 with a plugin in the place of 高级模型 (server/src/own_model.h). The same.
+    std::unique_ptr<OwnModel> own_model_;
     SessionManager mgr_;
     // Before writer_ as control_ below: the writer's thread gives it the new settings. After
     // mgr_: it uses the SessionManager until its stop().
@@ -399,6 +405,8 @@ private:
     // The same: made before the control server starts, told to stop just before it.
     std::unique_ptr<McpService> mcp_;
     std::unique_ptr<UniTrial> uni_trial_;
+    // The same. Its requests end with the control server's.
+    std::unique_ptr<zhiyi::mac::ListTools> list_tools_;
     cxxime::ControlSocketOptions control_options_;
     CandidatePreferenceSaveWorker saver_;
     cxxime::DictionaryMonitor monitor_;
@@ -535,7 +543,10 @@ cxxime::ImeStatus engine_status_from(ZYBImeStatus* status);
 // Tests only: the engine core behind the session (its SessionManager).
 - (std::shared_ptr<zyb::Core>)coreForTesting;
 // Called by ZYBService on the main thread. `core` keeps the engine alive while the session lives.
-- (instancetype)initWithCore:(std::shared_ptr<zyb::Core>)core sessionID:(uint32_t)sessionID;
+// `application`: zhiyi::mac::application_key of its bundle identifier, "" when not known.
+- (instancetype)initWithCore:(std::shared_ptr<zyb::Core>)core
+                   sessionID:(uint32_t)sessionID
+                 application:(std::string)application;
 // The main-queue delivery of the notifier: calls candidatesDidChange unless the session ended or
 // is inside a call (then later).
 - (void)deliverCandidatesChanged;

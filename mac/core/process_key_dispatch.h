@@ -61,16 +61,16 @@ struct PreeditText {
     std::size_t focused_end = 0;
     // Aux codes (docs/aux-code.md): units at the end of `text` that are the lead key and letters.
     std::size_t aux_suffix = 0;
-    // Issue #64: the keys the highlighted candidate reads as other letters, drawn faded; equal:
-    // none. Inside the active text (after the converted prefix, before the aux suffix).
-    std::size_t corrected_start = 0;
-    std::size_t corrected_end = 0;
+    // Issue #64: the keys the highlighted candidate reads as other letters, drawn faded, in order.
+    // Inside the active text (after the converted prefix, before the aux suffix).
+    cxxime::KeyRanges corrected;
 };
 
 // The composition and candidates of one answer, decoded as engine_response.cpp does.
 struct DecodedPresentation {
     // The preedit as the engine gave it, with the syllable boundaries it marks (an apostrophe
-    // between pinyin syllables): what the candidate window shows ("popup" preedit).
+    // between pinyin syllables; a space between the groups of a Wubi sentence, issue #152): what the
+    // candidate window shows ("popup" preedit).
     PreeditText display_preedit;
     // The same without those boundaries after the converted prefix: what stays in the text
     // field if the application ends the composition by itself.
@@ -78,9 +78,8 @@ struct DecodedPresentation {
     // The focused part of the display preedit in UTF-8 bytes, for the candidate window.
     std::size_t display_focused_start_bytes = 0;
     std::size_t display_focused_end_bytes = 0;
-    // The corrected keys (PreeditText::corrected_start) of the display preedit in UTF-8 bytes.
-    std::size_t corrected_start_bytes = 0;
-    std::size_t corrected_end_bytes = 0;
+    // The corrected keys (PreeditText::corrected) of the display preedit in UTF-8 bytes.
+    cxxime::KeyRanges corrected_bytes;
     bool has_syllable_boundaries = false;
     bool letter_labels = false;  // V mode: candidates labelled a, b, c ...
     // PR #88 (PreeditPresentationFlag::CompositionOnly): nothing to offer but the text typed
@@ -88,6 +87,10 @@ struct DecodedPresentation {
     // made with kClientCapabilityCompositionOnly; the shell then shows no candidate window while
     // the marked text shows the typing.
     bool composition_only = false;
+    // Issue #103 (PreeditPresentationFlag::Sentence): the words of a sentence are being edited. Sent only
+    // to a session made with kClientCapabilityWordEditing; the marked text is then the preedit,
+    // whatever style.preedit_type says.
+    bool sentence = false;
     // The aux codes (PreeditText::aux_suffix) match no candidate: nothing is highlighted and
     // Enter commits the typed text.
     bool aux_error = false;
@@ -237,12 +240,24 @@ struct KeyDispatchInput {
     // what was typed (the request's kKeyTypedMayBeLogged). The session's own private state still
     // decides against it.
     bool typed_may_be_logged = false;
+    // The system repeats a key that is held (NSEvent.isARepeat): the key of 混输 switches once for a
+    // press. Key downs only.
+    bool is_repeat = false;
+    // The input box is known to be private (a password box): a switch of the language is not
+    // remembered for the application (kAppLanguagePrivate).
+    bool private_box = false;
 };
 
 // One key down or key up. In order, as the server and the text service do:
+//  0. the key of 混输 (cxxime::active_mixed_shortcut, issue #150) goes to
+//     SessionManager::try_legacy_mixed_key, with the repeat: 混输 begins, or the language typed before
+//     it comes back. The answer is a whole one, and the engine does not see the key. When 混输 cannot
+//     be used now (its model has just gone) the application gets the key;
 //  1. the visible candidate count (shared/key_gesture: cxxime::candidate_ui_visible_count, the
 //     function the server uses; presenter LOCAL with the window shown, NONE otherwise);
-//  2. SessionManager::process_key, with the caret text, expand_supported and typed_may_be_logged;
+//  2. SessionManager::process_key, with the caret text, expand_supported, typed_may_be_logged, and
+//     whether that count is only assumed (the window is shown and has not said how many it draws:
+//     next words then keep the last measured page for a quick Tab or arrow key);
 //  3. key_handled: the engine said so, or the result is SWITCH_INPUT_MODE,
 //     INPUT_MODE_SHORTCUT_HANDLED, TOGGLE_ENGLISH_STYLE or CYCLE_INPUT_STYLE (not TOGGLE_SHAPE
 //     and TOGGLE_PUNCT: the Windows server does not set it for them);
@@ -289,12 +304,24 @@ struct SessionStart {
     // 0 (START_SESSION's answer).
     uint64_t candidate_revision = 0;
 };
+// `app_key`: the application's key for its own input state (application_key; empty: not known, or
+// input_methods.memory_scope is not "app"). MixedShortcut is set here: dispatch_process_key takes the
+// key of 混输 itself.
 // The capabilities the macOS shell asks for: SegmentedSelection | SegmentedPreeditPresentation |
 // CandidateRefresh | NextWords (the last two need a RefreshNotifier) | NextWordKeys | AuxCode |
-// LongContext | LongText (a line of 混输 longer than 255 bytes) | Correction (改错), VoiceInput and VoiceKey with voice input, and ExpandedPanel when its candidate window draws the
+// LongContext | LongText (a line of 混输 longer than 255 bytes) | Correction (改错) | WordEditing |
+// MethodCommit (StatusOutput::committed), VoiceInput and VoiceKey with voice input, and ExpandedPanel when its candidate window draws the
 // expanded panel and sends its clicks and wheel steps (dispatch_select_global_candidate,
 // dispatch_expanded_panel).
-SessionStart start_session(SessionManager& sessions, uint64_t client_capabilities);
+SessionStart start_session(SessionManager& sessions, uint64_t client_capabilities,
+                           const std::string& app_key = {});
+// The key of an application's own input state (issue #134, app_languages.json): SHA-256 of "bundle:" and
+// its bundle identifier in lower case, 64 hexadecimal digits. The name itself is not kept. "" for an
+// empty identifier, which must never stand for an application.
+std::string application_key(const std::string& bundle_identifier);
+// Before a request of a session whose application is known (server_app.cc does it for every request):
+// nothing while the setting is off.
+void bind_application(SessionManager& sessions, uint32_t session_id, const std::string& app_key);
 void end_session(SessionManager& sessions, uint32_t session_id, VoiceHooks* voice = nullptr);
 
 // Every request below that answers a KeyDispatchOutput for a session fills `expanded` from the
@@ -330,25 +357,32 @@ KeyDispatchOutput dispatch_focus_out(SessionManager& sessions, uint32_t session_
 KeyDispatchOutput dispatch_refresh_candidates(SessionManager& sessions, uint32_t session_id);
 KeyDispatchOutput dispatch_set_chinese_mode(SessionManager& sessions, uint32_t session_id,
                                             bool chinese_mode);
+// `private_box` of the switches below: KeyDispatchInput::private_box.
 // Issue #62 SET_LANGUAGE: Simplified, English, Traditional, 混输 (kMixedTyping), or the next ticked language (kNext,
-// as a tapped Shift). Answered like SET_CHINESE_MODE: the letters being typed are committed as
+// as a tapped Shift), or into 混输 and back to what was typed with before (kToggleMixed; `key_handled` says
+// whether it switched). Answered like SET_CHINESE_MODE: the letters being typed are committed as
 // they are. A language that is not ticked (or Traditional without its data, 混输 without its model) changes nothing; an
 // unknown value is left to the session manager, which changes nothing either.
 KeyDispatchOutput dispatch_set_language(SessionManager& sessions, uint32_t session_id,
-                                        cxxime::LanguageCommand language);
+                                        cxxime::LanguageCommand language,
+                                        bool private_box = false);
 
 // Requests that answer with the switch states only.
 struct StatusOutput {
     cxxime::IPCStatus status = cxxime::IPCStatus::ERR_INVALID_SESSION;
     cxxime::ImeStatus ime_status;
     bool ascii_mode = false;  // !ime_status.chinese_mode()
+    // Issue #115: what was being typed goes in, because dispatch_switch_input_mode or dispatch_set_input_style
+    // chose another method: a whole answer, applied as a key's. Its commit_text is not empty. Only for a
+    // session made with kClientCapabilityMethodCommit.
+    std::optional<KeyDispatchOutput> committed;
 };
 StatusOutput dispatch_get_status(SessionManager& sessions, uint32_t session_id);
-StatusOutput dispatch_toggle_chinese(SessionManager& sessions, uint32_t session_id);
-StatusOutput dispatch_toggle_shape(SessionManager& sessions, uint32_t session_id);
-StatusOutput dispatch_toggle_punct(SessionManager& sessions, uint32_t session_id);
+StatusOutput dispatch_toggle_chinese(SessionManager& sessions, uint32_t session_id, bool private_box = false);
+StatusOutput dispatch_toggle_shape(SessionManager& sessions, uint32_t session_id, bool private_box = false);
+StatusOutput dispatch_toggle_punct(SessionManager& sessions, uint32_t session_id, bool private_box = false);
 StatusOutput dispatch_switch_input_mode(SessionManager& sessions, uint32_t session_id,
-                                        cxxime::InputMode mode);
+                                        cxxime::InputMode mode, bool private_box = false);
 // SET_INPUT_STYLE (server_app.cc 1.9.0): bit 0 English style (bit 1: word completion); bit 5
 // Traditional's table method cxxime::kStatusTableMethods[bits >> 8] (issue #76 S11; a number
 // of kStatusTableCount or more is ERR_UNKNOWN_COMMAND and changes nothing); bit 3 Traditional's
@@ -356,10 +390,14 @@ StatusOutput dispatch_switch_input_mode(SessionManager& sessions, uint32_t sessi
 // Bit 1 without bit 0 was the initials style, which Windows 1.8.3 removed (#79): it reads as
 // full pinyin. In that order: the first bit set decides.
 StatusOutput dispatch_set_input_style(SessionManager& sessions, uint32_t session_id,
-                                      uint32_t bits);
+                                      uint32_t bits, bool private_box = false);
 // The Caps Lock state the system reports (SYNC_CAPS_LOCK), as modifier bits (0x08).
 StatusOutput dispatch_sync_caps_lock(SessionManager& sessions, uint32_t session_id,
                                      bool caps_lock);
+
+// A shortcut the shell ran itself (issue #98): the Shift or Ctrl held with it is no tapped one. Nothing for a
+// session that is not there.
+void dispatch_note_shortcut(SessionManager& sessions, uint32_t session_id);
 
 cxxime::IPCStatus dispatch_set_input_target(SessionManager& sessions, uint32_t session_id,
                                             const std::string& app,

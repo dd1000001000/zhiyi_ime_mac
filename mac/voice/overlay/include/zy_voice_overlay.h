@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
 // Voice input's window on macOS (docs/voice-input.md), the C face of mac/voice/overlay. It has the
-// shape of server/src/voice_overlay.h (class VoiceOverlay): a bar at the bottom of the screen the
+// shape of mac/voice/voice_overlay_mac.h (class VoiceOverlay): a bar at the bottom of the screen the
 // caret is on that shows the recording (microphone, waveform, stop button, and the text recognized
 // so far), "Recognizing", or a short message that goes away by itself. It never takes the focus.
 //
@@ -34,7 +34,7 @@ typedef struct zy_voice_overlay zy_voice_overlay;
 
 typedef void (*zy_voice_overlay_stop_fn)(void* context);
 
-// VoiceOverlay::Message (server/src/voice_ui.h), in its order; values past kPluginLanguage are
+// VoiceOverlay::Message (server/src/voice_ui.h), in its order; values past kShortened are
 // macOS additions.
 enum {
     ZY_VOICE_MESSAGE_NO_SPEECH = 0,       // kNoSpeech
@@ -54,10 +54,14 @@ enum {
     ZY_VOICE_MESSAGE_PLUGIN_PRIVATE = 13,           // kPluginPrivate
     ZY_VOICE_MESSAGE_PLUGIN_SETTINGS_CHANGED = 14,  // kPluginSettingsChanged
     ZY_VOICE_MESSAGE_PLUGIN_LANGUAGE = 15,          // kPluginLanguage
+    // "Only my own voice": someone spoke, but not the user of the voice sample.
+    ZY_VOICE_MESSAGE_OWN_VOICE_NOT_FOUND = 16,      // kOwnVoiceNotFound
+    // The text was too long: only its beginning is typed.
+    ZY_VOICE_MESSAGE_SHORTENED = 17,                // kShortened
     // macOS: the system has just been asked for the microphone; nothing was recorded.
-    ZY_VOICE_MESSAGE_MICROPHONE_ASK = 16,
+    ZY_VOICE_MESSAGE_MICROPHONE_ASK = 18,
     // macOS: a password field or secure keyboard entry; recording is refused or dropped.
-    ZY_VOICE_MESSAGE_SECURE_INPUT = 17,
+    ZY_VOICE_MESSAGE_SECURE_INPUT = 19,
 };
 
 // The colours of the candidate window's theme the bar uses, each 0xBBGGRR as in themes.json and
@@ -100,6 +104,10 @@ void zy_voice_overlay_add_level(zy_voice_overlay* overlay, float level, bool spe
 // Ignored unless listening; cleared by show_listening. Its end is shown when it is long.
 void zy_voice_overlay_show_partial(zy_voice_overlay* overlay, const char* utf8, size_t length);
 
+// The recording ends by itself in `seconds`: said at the stop button, the waveform being short then.
+// Negative: not said. Ignored unless listening; cleared by show_listening.
+void zy_voice_overlay_show_time_left(zy_voice_overlay* overlay, int32_t seconds);
+
 void zy_voice_overlay_show_recognizing(zy_voice_overlay* overlay);
 
 // The same while a voice plugin recognizes: after the label the seconds waited and the plugin's
@@ -110,6 +118,10 @@ void zy_voice_overlay_show_recognizing_plugin(zy_voice_overlay* overlay, const c
 
 // A ZY_VOICE_MESSAGE_* value (anything else is ignored). Goes away after 2.2 s.
 void zy_voice_overlay_show_message(zy_voice_overlay* overlay, int32_t message);
+
+// The same with a text of its own (`length` bytes of UTF-8, "\u26A0 plugin: why") in the place of the
+// message's words; "" or NULL: the words. One too long for the bar is cut in its middle.
+void zy_voice_overlay_show_trouble(zy_voice_overlay* overlay, int32_t message, const char* utf8, size_t length);
 
 void zy_voice_overlay_hide(zy_voice_overlay* overlay);
 

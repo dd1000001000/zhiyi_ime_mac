@@ -8,6 +8,9 @@
 //               mode and V mode, unless the phrase edited has that code already), then maybe one "/"
 //               (the gather key), the place 1-9 and the text; one line, unless the phrase has
 //               several already
+//               Or a template (PhraseTemplates.swift, Windows 1.9.6): a day chosen with controls or
+//               expressions, and up to 8 ways to write it, tried on a day. An ordinary phrase made one is
+//               kept, and the template added.
 //   Remove      asked first
 //   Import      Sogou's phrases.ini or Rime's custom_phrase.txt; those not there yet (by letters
 //               and text) are added; what was left out is counted, by reason
@@ -38,6 +41,19 @@ struct PhraseTarget: Equatable, Sendable {
     }
 }
 
+/// What a phrase of the dialog is: its text as it is typed, a date the controls write, or expressions.
+enum PhraseMode: String, CaseIterable, Sendable {
+    case fixed, date, expression
+
+    var titleKey: String {
+        switch self {
+        case .fixed: return "phrases.fixed"
+        case .date: return "phrases.date_template"
+        case .expression: return "phrases.expression"
+        }
+    }
+}
+
 /// What the Add / Edit dialog holds.
 struct PhraseDraft: Equatable, Identifiable, Sendable {
     let id = UUID()
@@ -48,18 +64,77 @@ struct PhraseDraft: Equatable, Identifiable, Sendable {
     var text = ""
     /// The phrase has several lines already: the text field keeps them.
     let multiline: Bool
-    /// Why it was not saved; the dialog stays open with what was typed.
+    /// Why it was not saved, or cannot be a template; the dialog stays open with what was typed.
     var failure: LocalText?
+    private(set) var mode = PhraseMode.fixed
+    /// Made when a mode needs it, and kept: going back to the text and forth loses nothing.
+    var template: TemplateDraft?
 
     init(original: PhraseTarget?) {
         self.original = original
         if let phrase = original?.phrase {
             code = phrase.code
             position = phrase.position
-            text = phrase.text
+            if phrase.isTemplate {
+                let read = TemplateDraft(text: phrase.text, outputs: phrase.outputs.map { String(decoding: $0, as: UTF8.self) })
+                template = read
+                mode = read.fitsDate ? .date : .expression
+            } else {
+                text = phrase.text
+            }
         }
         multiline = original?.phrase.textBytes.contains(10) ?? false
     }
+
+    // MARK: Template
+
+    /// A template cannot become an ordinary phrase; a phrase can be made a template beside it.
+    var modes: [PhraseMode] { original?.phrase.isTemplate == true ? [.date, .expression] : PhraseMode.allCases }
+    /// The template goes beside the ordinary phrase edited, which stays.
+    var savesCopy: Bool { mode != .fixed && original?.phrase.isTemplate == false }
+    /// It takes the place of the phrase edited.
+    var replaces: Bool { original != nil && !savesCopy }
+
+    /// The type chosen, or (`selection`, of `text` in UTF-16) "Weekday or relative date…" at the caret: what
+    /// is typed becomes the text around next Tuesday.
+    mutating func choose(_ next: PhraseMode, at selection: NSRange? = nil, _ strings: UIStrings) {
+        failure = nil
+        if next != .fixed && (template == nil || selection != nil) {
+            if TemplateSource.hasOldVariables(text) {
+                failure = .key("phrases.old_variables")
+                return
+            }
+            let whole = text as NSString
+            let from = min(selection?.location ?? whole.length, whole.length)
+            let to = min(from + (selection?.length ?? 0), whole.length)
+            let day = TemplateDay()
+            template = TemplateDraft(text: TemplateSource.text(day) ?? "", outputs: [TemplateSource.output(.init(
+                format: TemplateSource.formats(strings)[0].format, before: TemplateSource.literal(whole.substring(to: from)),
+                after: TemplateSource.literal(whole.substring(from: to))))])
+        }
+        if next == .date {
+            guard let template, template.fitsDate, let day = TemplateSource.day(of: template.text) else {
+                failure = .key("phrases.keep_source")
+                return
+            }
+            self.template?.day = day
+        }
+        mode = next
+    }
+
+    /// "Add output": the first format not used yet, or an empty expression.
+    mutating func addOutput(_ strings: UIStrings) {
+        guard mode == .date else {
+            template?.addOutput("")
+            return
+        }
+        let sources = TemplateSource.formats(strings).map { TemplateSource.output(.init(format: $0.format)) }
+        let used = template?.outputs.map(\.source) ?? []
+        template?.addOutput(sources.first { !used.contains($0) } ?? TemplateSource.output(.init(format: "")))
+    }
+
+    /// What is asked about the template; nil: an ordinary phrase.
+    var question: TemplateDraft.Question? { mode == .fixed ? nil : template?.question(byDate: mode == .date) }
 
     /// The letters, lowercase (the Windows field is ES_LOWERCASE).
     static func lowercased(_ code: String) -> String {
@@ -108,14 +183,21 @@ struct PhraseDraft: Equatable, Identifiable, Sendable {
 
     /// Add / Save can be pressed.
     var canSave: Bool {
-        Self.isAllowedCode(code, before: original?.phrase.code ?? "") && !CustomPhrases.isBlank(Self.fileText(text))
+        Self.isAllowedCode(code, before: replaces ? original?.phrase.code ?? "" : "")
+            && (mode == .fixed ? !CustomPhrases.isBlank(Self.fileText(text)) : template?.isValid == true)
     }
 
     /// The phrase to write; throws why the file cannot hold it.
     func phrase() throws -> CustomPhrase {
-        let bytes = Self.fileText(text)
-        if bytes.count > CustomPhrases.maxPhraseBytes { throw PhraseError.tooLong }
-        let phrase = CustomPhrase(code: code, position: min(max(position, 1), CustomPhrases.maxPosition), textBytes: bytes)
+        let position = min(max(position, 1), CustomPhrases.maxPosition)
+        let phrase: CustomPhrase
+        if mode != .fixed, let template {  // as it was tried: nothing is trimmed
+            phrase = CustomPhrase(code: code, position: position, textBytes: Array(template.text.utf8),
+                                  outputs: template.outputs.map { Array($0.source.utf8) })
+        } else {
+            phrase = CustomPhrase(code: code, position: position, textBytes: Self.fileText(text))
+        }
+        if phrase.textBytes.count > CustomPhrases.maxPhraseBytes { throw PhraseError.tooLong }
         // As the input method would read it from the file.
         let file = [0xEF, 0xBB, 0xBF] + CustomPhrases.serialize([phrase])
         guard canSave, CustomPhrases.parse(file) == [phrase] else { throw PhraseError.unstorable }
@@ -167,10 +249,12 @@ enum PhraseMessages {
         with(skips.total > skips.badRow ? skips : PhraseSkips(), .key("phrases.error_format"))
     }
 
-    /// One line of the list: the letters, the place, the first line of the phrase (40 characters).
-    static func row(_ phrase: CustomPhrase) -> LocalText {
-        let end = phrase.textBytes.firstIndex(of: 10)
-        var shown = String(decoding: phrase.textBytes[..<(end ?? phrase.textBytes.endIndex)], as: UTF8.self)
+    /// One line of the list: the letters, the place, the first line of the phrase (40 characters), or of
+    /// what the first output of a template types now (`typed`; not known yet: its expression).
+    static func row(_ phrase: CustomPhrase, typed: String? = nil) -> LocalText {
+        let whole = typed.map { Array($0.utf8) } ?? phrase.outputs.first ?? phrase.textBytes
+        let end = whole.firstIndex(of: 10)
+        var shown = String(decoding: whole[..<(end ?? whole.endIndex)], as: UTF8.self)
         if end != nil { shown += "…" }
         if shown.count > 40 { shown = String(shown.prefix(40)) + "…" }
         return .joined([.literal(phrase.code), .key("phrases.position_n", named: ["n": .literal(String(phrase.position))]),
@@ -200,15 +284,59 @@ final class PhrasesController: ObservableObject {
     @Published private(set) var busy = false
     @Published var editor: PhraseDraft?
     @Published var prompt: Prompt?
+    /// What the first output of the templates of the list types now, as far as it was read.
+    @Published private(set) var typed: [CustomPhrase: String] = [:]
 
     let locator: any PhraseFolderLocator
+    /// Evaluates the templates; nil: there is nobody to ask.
+    let requester: (any ControlRequester)?
     /// Counts the changes: a read that began before one is out of date.
     private var generation = 0
     /// Called just before the file is replaced (the tests change it there).
     var beforeReplace: @Sendable () -> Void = {}
 
-    init(locator: any PhraseFolderLocator) {
+    init(locator: any PhraseFolderLocator, requester: (any ControlRequester)? = nil) {
         self.locator = locator
+        self.requester = requester
+    }
+
+    /// What the rows of the templates show: the day may have changed since.
+    func evaluateRows() async {
+        guard let requester else { return }
+        var read: [CustomPhrase: String] = [:]
+        for phrase in rows where phrase.isTemplate && read[phrase] == nil {
+            guard let result = try? await requester.evaluateTemplate(
+                text: phrase.text, outputs: [String(decoding: phrase.outputs[0], as: UTF8.self)]) else { break }
+            if Task.isCancelled { return }
+            if let text = result.texts.first, !text.isEmpty { read[phrase] = text }
+        }
+        if read != typed { typed = read }
+    }
+
+    // MARK: The template of the dialog
+
+    /// How long after the last change the template is tried.
+    static let templateDelay = Duration.milliseconds(160)
+
+    /// Tries the template of the dialog as it is; its task is cancelled when something changes.
+    func tryTemplate(_ strings: UIStrings, delay: Duration = templateDelay) async {
+        guard let mode = editor?.mode, mode != .fixed, editor?.template?.check(byDate: mode == .date, strings) == true,
+              let id = editor?.id, let question = editor?.question else { return }
+        if delay > .zero { guard (try? await Task.sleep(for: delay)) != nil else { return } }
+        let result: Result<PhraseTemplateResult, Error>
+        do {
+            guard let requester else { throw SettingsError.rejected }
+            result = .success(try await requester.evaluateTemplate(text: question.text, outputs: question.outputs, date: question.date))
+        } catch {
+            result = .failure(error)
+        }
+        // Closed or changed meanwhile: another try is on its way.
+        guard !Task.isCancelled, editor?.id == id, editor?.question == question else { return }
+        switch result {
+        case let .success(read): editor?.template?.show(read, strings)
+        case let .failure(error):
+            editor?.template?.problem = error is ListToolsRefusal ? .key("web.invalid_value") : PhraseMessages.reason(error)
+        }
     }
 
     var canChange: Bool { loaded && blocked == nil && !busy }
@@ -308,6 +436,13 @@ final class PhrasesController: ObservableObject {
         editor = PhraseDraft(original: nil)
     }
 
+    /// "Try a date template": the dialog with one, in the second place.
+    func beginDateTemplate(_ strings: UIStrings) {
+        beginAdd()
+        editor?.position = 2
+        editor?.choose(.date, strings)
+    }
+
     func beginEdit(_ index: Int) {
         guard canChange, index >= 0, index < phrases.count else { return }
         editor = PhraseDraft(original: PhraseTarget(index: index, phrase: phrases[index]))
@@ -322,7 +457,7 @@ final class PhrasesController: ObservableObject {
         guard !busy, let draft = editor, draft.canSave else { return }
         do {
             let phrase = try draft.phrase()
-            let original = draft.original
+            let original = draft.replaces ? draft.original : nil
             try await write { document in
                 var wanted = document.phrases
                 if let original {
@@ -349,7 +484,7 @@ final class PhrasesController: ObservableObject {
     func askRemove(_ index: Int) {
         guard canChange, index >= 0, index < phrases.count else { return }
         let target = PhraseTarget(index: index, phrase: phrases[index])
-        prompt = .confirmRemove(target, .key("phrases.remove_confirm", named: ["phrase": PhraseMessages.row(target.phrase)]))
+        prompt = .confirmRemove(target, .key("phrases.remove_confirm", named: ["phrase": PhraseMessages.row(target.phrase, typed: typed[target.phrase])]))
     }
 
     func remove(_ target: PhraseTarget) async {
@@ -423,15 +558,17 @@ final class PhrasesController: ObservableObject {
                 struct Known: Hashable {
                     let code: String
                     let text: [UInt8]
+                    let outputs: [[UInt8]]
+                    init(_ phrase: CustomPhrase) { (code, text, outputs) = (phrase.code, phrase.textBytes, phrase.outputs) }
                 }
                 var wanted = document.phrases
-                var known = Set(wanted.map { Known(code: $0.code, text: $0.textBytes) })
-                for phrase in read where !known.contains(Known(code: phrase.code, text: phrase.textBytes)) {
+                var known = Set(wanted.map(Known.init))
+                for phrase in read where !known.contains(Known(phrase)) {
                     if wanted.count >= CustomPhrases.maxPhrases {
                         count.overLimit += 1
                         continue
                     }
-                    known.insert(Known(code: phrase.code, text: phrase.textBytes))
+                    known.insert(Known(phrase))
                     wanted.append(phrase)
                     document.append(phrase)
                     count.added += 1

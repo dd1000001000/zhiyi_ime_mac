@@ -71,8 +71,8 @@ void test_find_installed() {
     const Folder folder(g_temporary, {"memory", "choice", "compose"});
     folder.use();
     uni::InstalledModel installed;
-    CHECK(uni::find_installed(&installed));
-    CHECK(uni::find_installed(nullptr));
+    CHECK(uni::find_installed(false, &installed));
+    CHECK(uni::find_installed(false, nullptr));
     CHECK(installed.version == 1);
     CHECK(installed.dir == wide(folder.version));
     CHECK(installed.base == wide(folder.base));
@@ -87,7 +87,7 @@ void test_find_installed() {
     state["loras"][1]["can"] = {"wubi", 5, "hant_wubi"};
     state["later"] = {{"unknown", true}};
     folder.save(state);
-    CHECK(uni::find_installed(&installed));
+    CHECK(uni::find_installed(false, &installed));
     CHECK((installed.can(uni::Lora::kChoice) == std::vector<std::string>{"wubi", "hant_wubi"}));
 
     // One bad LoRA is left out, the others stay.
@@ -97,7 +97,7 @@ void test_find_installed() {
         change(changed["loras"]);
         folder.save(changed);
         uni::InstalledModel found;
-        CHECK(uni::find_installed(&found));
+        CHECK(uni::find_installed(false, &found));
         return ids_of(found);
     };
     CHECK_TEXT(with([](json& loras) { loras[0]["base"] = "2"; }), "choice compose");
@@ -114,33 +114,45 @@ void test_find_installed() {
                              R"({"dir": 1, "base": {"version": "1", "file": "base-Q8_0.gguf"}})",
                              R"({"dir": "v2", "base": {"version": "1", "file": "base-Q8_0.gguf"}})"}) {
         write(folder.root + "uni.json", text);
-        CHECK(!uni::find_installed(&installed));
+        CHECK(!uni::find_installed(false, &installed));
     }
     CHECK(installed == all);  // untouched when there is none
     fs::remove(folder.root + "uni.json");
-    CHECK(!uni::find_installed(&installed));
+    CHECK(!uni::find_installed(false, &installed));
     folder.save(good);
     fs::rename(folder.base, folder.base + ".away");
-    CHECK(!uni::find_installed(&installed));
+    CHECK(!uni::find_installed(false, &installed));
     fs::rename(folder.base + ".away", folder.base);
-    CHECK(uni::find_installed(&installed));
+    CHECK(uni::find_installed(false, &installed));
 
     // The server is the application's: it must be there and be a program.
     fs::permissions(folder.server, fs::perms::owner_read);
-    CHECK(!uni::find_installed(&installed));
+    CHECK(!uni::find_installed(false, &installed));
     fs::remove(folder.server);
-    CHECK(!uni::find_installed(&installed));
+    CHECK(!uni::find_installed(false, &installed));
 
     // The product's place.
     uni::set_places_for_testing("", ZHIYI_FAKE_LLAMA_SERVER);
     const std::string user = g_temporary + "/user 目录/";
     cxxime::set_user_data_dir(user);
-    CHECK_TEXT(uni::uni_directory(), user + "uni/");
-    CHECK(!uni::find_installed(&installed));
+    CHECK_TEXT(uni::uni_directory(false), user + "uni/");
+    CHECK(!uni::find_installed(false, &installed));
     fs::create_directories(user);
     fs::copy(folder.root, user + "uni", fs::copy_options::recursive);
-    CHECK(uni::find_installed(&installed));
+    CHECK(uni::find_installed(false, &installed));
     CHECK(installed.base == wide(user + "uni/v1/base-Q8_0.gguf"));
+
+    // The 1.7B is in a folder of its own; one size is never taken for the other.
+    CHECK_TEXT(uni::uni_directory(true), user + "uni-1.7b/");
+    CHECK(!uni::find_installed(true, &installed));
+    fs::rename(user + "uni", user + "uni-1.7b");
+    CHECK(!uni::find_installed(false, &installed));
+    CHECK(uni::find_installed(true, &installed));
+    CHECK(installed.base == wide(user + "uni-1.7b/v1/base-Q8_0.gguf"));
+    uni::set_places_for_testing(folder.root, ZHIYI_FAKE_LLAMA_SERVER);
+    CHECK(uni::find_installed(false, nullptr) && !uni::find_installed(true, nullptr));
+    uni::set_places_for_testing(folder.root, ZHIYI_FAKE_LLAMA_SERVER, folder.root);
+    CHECK(uni::find_installed(true, nullptr));
 }
 
 void test_changes_are_seen() {
@@ -246,8 +258,13 @@ void test_note_scripts() {
     }
     for (const char* tag : {uni::kTagHantPinyin, uni::kTagZhuyin, uni::kTagJyutping, uni::kTagHantWubi, uni::kTagCorrectHant,
                             uni::kTagTidyHant, uni::kTagCangjie5, uni::kTagCangjie3, uni::kTagQuick, uni::kTagArray}) {
-        CHECK_TEXT(notes(tag), "臺灣的軟體\n頭髮裡");
+        // 1.9.5 (issue #107): what has no character that is Simplified and nothing else stays as written; before, the
+        // first one became 臺灣的軟體.
+        CHECK_TEXT(notes(tag), "台灣的軟體\n頭髮裡");
     }
+    prompt.recalled = {"台湾的软体", "幸福里", "朴元淳"};
+    CHECK_TEXT(notes(uni::kTagZhuyin), "臺灣的軟體\n幸福里\n朴元淳");
+    prompt.recalled = {"台灣的軟體", "头发里"};
     for (const char* tag : {uni::kTagEnglish, uni::kTagMemory, uni::kTagNotes}) CHECK_TEXT(notes(tag), "台灣的軟體\n头发里");
 }
 
@@ -281,7 +298,7 @@ struct Running {
     explicit Running(const std::vector<std::string>& loras = kAll, const char* device = "cpu") : folder(g_temporary, loras) {
         folder.use();
         uni::InstalledModel installed;
-        CHECK(uni::find_installed(&installed));
+        CHECK(uni::find_installed(false, &installed));
         std::string error;
         const bool started = model.start(installed, {device, 2}, &error);
         if (!started) std::printf("start: %s\n", error.c_str());

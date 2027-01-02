@@ -42,9 +42,14 @@ bool PinyinProcessor::gather_starts(const KeyEvent& event, const Context& contex
     // some schemes).
     const std::string& input = context.active_input();
     const std::size_t keys = input.size() - context.composition().active().last_mark();
-    return keys >= kGatheredLetters + 2 && keys % 2 == 0 &&
-           context.preedit_cursor() == input.size() &&
-           std::all_of(input.end() - kGatheredLetters, input.end(), [](char ch) { return ch >= 'a' && ch <= 'z'; });
+    if (keys < kGatheredLetters + 2 || context.preedit_cursor() != input.size() ||
+        !std::all_of(input.end() - kGatheredLetters, input.end(), [](char ch) { return ch >= 'a' && ch <= 'z'; })) {
+        return false;
+    }
+    if (keys % 2 == 0) return true;
+    // An earlier three-key syllable (uia + uibd/) makes this span odd.
+    // Leave punctuation alone unless the preceding code really has such a reading.
+    return keys >= 7 && gather_after_letter_ && gather_after_letter_(context.composition());
 }
 
 bool PinyinProcessor::aux_key_usable(const KeyEvent& event, const Context& context, uint32_t vk) const {
@@ -104,21 +109,21 @@ std::optional<ProcessResult> PinyinProcessor::process_aux_key(const KeyEvent& ev
     if (event.is_ctrl() || event.is_alt()) {
         return std::nullopt;
     }
-    // Letters, Shift or not, are the code in lower case; once it has ended (#96) they are the pinyin
-    // after it. Lower case there too: an uppercase letter in the input would keep the lead key from
-    // starting another code.
+    // The code and the first pinyin key after it still read as lowercase (another code may
+    // follow). Keep their actual case for the raw candidate and Enter (#145).
     if (is_letter_key(vk)) {
         const char letter = static_cast<char>(vk - 'A' + 'a');
+        const bool upper = event.is_shift() != event.is_caps_lock();
         if (joins_aux_code(letter, context)) {
-            context.append_aux(letter, aux_code_max_length(aux_scheme_ref_));
+            context.append_aux(letter, aux_code_max_length(aux_scheme_ref_), upper);
         } else {
-            context.insert_preedit(letter);
+            context.insert_preedit(letter, upper);
         }
         return ProcessResult::ACCEPTED;
     }
     if (!event.is_shift() && aux_state_eats(vk)) {  // not into the input
         const bool ends_code = vk == aux_lead_vk_ || vk == gather_vk_;
-        if (ends_code && !context.code_typed().empty()) context.close_aux(true);
+        if (ends_code && !context.code_typed().empty()) context.close_aux(true, aux_lead_char(vk));
         return ProcessResult::ACCEPTED;
     }
     if (context.aux_error() &&
@@ -181,14 +186,15 @@ ProcessResult PinyinProcessor::process_key(const KeyEvent& event, Context& conte
         return ProcessResult::ACCEPTED;
     }
 
-    // Tab locks; the keys that move in a list have none to move in after a locked part, and the program must not
-    // get them with the composition open.
-    if (context.tab_locks && context.is_composing() && context.composition_scheme() == CompositionScheme::kPinyin) {
-        if (is_cycle_key(event) && !event.is_shift()) return process_lock_key(context);
-        if (context.only_converted() && (is_cycle_key(event) || vk == VK_UP || vk == VK_DOWN || vk == VK_PRIOR ||
-                                         vk == VK_NEXT)) {
-            return ProcessResult::ACCEPTED;
-        }
+    if (context.tab_locks && context.is_composing() && context.composition_scheme() == CompositionScheme::kPinyin &&
+        is_cycle_key(event) && !event.is_shift()) {
+        return process_lock_key(context);
+    }
+    // The keys that move in a list have none to move in after a locked part, and the program must not get them with
+    // the composition open.
+    if (context.only_converted() && (is_cycle_key(event) || vk == VK_UP || vk == VK_DOWN || vk == VK_PRIOR ||
+                                     vk == VK_NEXT)) {
+        return ProcessResult::ACCEPTED;
     }
 
     // Space: the highlighted candidate; with none, what was typed stays, as in the error state of aux codes

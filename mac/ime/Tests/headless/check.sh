@@ -55,6 +55,9 @@
 #                               candidates (candidates_head), highlighted, labels, page, extent and
 #                               page_buttons (HeadlessTyping.swift): this set is about what the
 #                               window shows.
+#                               And mixed and correction while there is one: a model plugin that
+#                               does not work (group 18p).
+#                               And corrected, the typed keys that are read as other letters.
 #   m6    key_checklist_m6.txt  -> key_checklist_m6.expected.txt   group 19 (learning mode with
 #                               language packs: the translations of the page, Ctrl+number, the
 #                               swapped keys, the automatic space, horizontal layout). The fields of
@@ -98,6 +101,13 @@
 # the model as well, every case of these sets runs with laya.rank, laya.compose and laya.next_words false
 # (issue #95: the model's three switches) in its user default.json
 # (merged into the @config of the case, if any; the expected files record only the @config).
+# Two expected files: since Windows 1.9.5 the order of the candidates comes from the n-grams of the app
+# (Contents/Resources/ngram), also with those switches off. An app with them (what is published) is compared with
+# <case file>.ngram.expected.txt, one without them (ci_tests.sh) with <case file>.expected.txt; --update writes the
+# one of the app given, so a change needs a run with each app. Between the two only candidates and what follows from
+# them may differ.
+# style.language_notice (issue #128, off by default) is on unless the @config says otherwise, so that
+# the field "indicator" records every switch of the language.
 #
 # Every case runs in its own process with its own empty user data folder (ZHIYI_HOME, HOME and
 # TMPDIR are a fresh temporary folder), because the engine learns from what is committed and a
@@ -204,7 +214,7 @@ for text in open(sys.argv[1], encoding="utf-8"):
             out[k] = r.get("preedit_window", "")
         elif k == "highlighted":
             out[k] = r.get("highlighted", -1)
-        elif k in ("panel", "mixed", "correction", "selection"):
+        elif k in ("panel", "mixed", "sentence", "correction", "corrected", "selection", "voice_live", "language"):
             # Only while there is one: the other lines stay as they were.
             if k in r:
                 out[k] = r[k]
@@ -292,7 +302,9 @@ for line in open(sys.argv[1], encoding="utf-8"):
 import json, os, sys
 config = json.loads(os.environ["CONFIG"]) if os.environ["CONFIG"] else {}
 config.setdefault("laya", {}).update(rank=False, compose=False, next_words=False)
-# The UI language decides the wording of the Caps Lock indicator; the goldens were recorded in Chinese.
+# The language by the caret (issue #128) is off by default; on, "indicator" records every switch.
+config.setdefault("style", {}).setdefault("language_notice", True)
+# The UI language decides the wording of the notices; the goldens were recorded in Chinese.
 # "auto" would follow the language of the machine that runs the check. An @config of the case wins.
 config.setdefault("ui", {}).setdefault("language", "zh-CN")
 sys.stdout.write(json.dumps(config, ensure_ascii=False))
@@ -473,6 +485,10 @@ run_translator_check() {
     fi
 }
 
+# Which expected files base, m3, m6 and hant are compared with (see "Two expected files" above).
+order=
+[ ! -f "$app/Contents/Resources/ngram/zh.ngram" ] || order=.ngram
+
 status=0
 total=0
 hant_skipped=0
@@ -489,20 +505,20 @@ if [ "$only" = laya ]; then
     exit 0
 fi
 if [ "$only" = all ] || [ "$only" = base ]; then
-    run_set base "$here/key_checklist.txt" "$here/key_checklist.expected.txt" \
-        "line text marked composing passed indicator panel" || status=1
+    run_set base "$here/key_checklist.txt" "$here/key_checklist$order.expected.txt" \
+        "line text marked composing passed indicator panel language" || status=1
 fi
 if [ "$only" = all ] || [ "$only" = m3 ]; then
-    run_set m3 "$here/key_checklist_m3.txt" "$here/key_checklist_m3.expected.txt" \
-        "line text marked composing passed indicator window preedit_window candidate_count candidates_head highlighted labels page extent page_buttons panel" || status=1
+    run_set m3 "$here/key_checklist_m3.txt" "$here/key_checklist_m3$order.expected.txt" \
+        "line text marked composing passed indicator window preedit_window candidate_count candidates_head highlighted labels page extent page_buttons panel mixed correction corrected" || status=1
 fi
 if [ "$only" = all ] || [ "$only" = m6 ]; then
-    run_set m6 "$here/key_checklist_m6.txt" "$here/key_checklist_m6.expected.txt" \
+    run_set m6 "$here/key_checklist_m6.txt" "$here/key_checklist_m6$order.expected.txt" \
         "line text marked composing passed indicator window candidates highlighted page glosses drawn_glosses panel" || status=1
 fi
 if [ "$only" = all ] || [ "$only" = hant ]; then
     if app_has_hant; then
-        run_set hant "$here/key_checklist_hant.txt" "$here/key_checklist_hant.expected.txt" \
+        run_set hant "$here/key_checklist_hant.txt" "$here/key_checklist_hant$order.expected.txt" \
             "line text marked composing passed indicator window candidates_head panel" || status=1
     else
         echo "check.sh: hant set SKIPPED: the app has no Traditional data (pinyin-hant.dict.bin, zhuyin-tones.bin, zhuyin_layouts.json or jyutping.dict.bin missing next to dictionary_manifest.json; build_app.sh makes it with ZHIYI_TABLE_SOURCES)"
@@ -514,11 +530,11 @@ if [ "$only" = hant ] && [ "$hant_skipped" = 1 ]; then exit 77; fi
 # built app.
 if [ "$only" = voice ]; then
     run_set voice "$here/key_checklist_voice.txt" "$here/key_checklist_voice.expected.txt" \
-        "line text marked composing passed voice_shown voice_active recordings mic_open bar messages" || status=1
+        "line text marked composing passed voice_shown voice_live voice_active recordings mic_open bar messages" || status=1
 fi
 if [ "$only" = uni ]; then
     run_set uni "$here/key_checklist_uni.txt" "$here/key_checklist_uni.expected.txt" \
-        "line text marked caret selection composing passed indicator window candidates_head mixed correction" || status=1
+        "line text marked caret selection composing passed indicator window candidates_head mixed sentence correction language" || status=1
 fi
 if [ "$only" = all ] && [ -z "$match" ] && [ "$mode" != --update ]; then
     run_laya_smoke || status=1

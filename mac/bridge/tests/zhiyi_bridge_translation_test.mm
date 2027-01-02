@@ -159,8 +159,11 @@ int glossed(ZYBKeyResult* result, const std::string& tag = "tr") {
     return count;
 }
 
+// Every candidate but the letters as typed, which are one too since 1.9.6 (issue #145) and are not translated.
 bool page_filled(ZYBKeyResult* result) {
-    return result.page.items.count > 0 && glossed(result) == static_cast<int>(result.page.items.count);
+    int words = 0;
+    for (ZYBCandidate* item in result.page.items) words += str(item.text) != "shi";
+    return words > 0 && glossed(result) == words;
 }
 
 bool asked_for(const Installation& installation, const std::string& word) {

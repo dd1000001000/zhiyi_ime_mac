@@ -52,6 +52,8 @@ final class FakeBridgeSession: BridgeSession {
     var keyUpScript: [KeyOutput] = []
     /// Called for a key down when `keyScript` is empty; nil: echo.
     var onKeyDown: ((EngineKey) -> KeyOutput?)?
+    /// Told of every key up, before it is answered.
+    var onKeyUp: ((EngineKey) -> Void)?
     var onSelect: ((Int, UInt64) -> KeyOutput?)?
     /// Overrides of the other answers (nil: the default behaviour described in each method).
     var commitAnswer: KeyOutput?
@@ -198,6 +200,14 @@ final class FakeBridgeSession: BridgeSession {
         return true
     }
 
+    /// Other words take the place of those held (next_words_again) and the client is told.
+    func replaceNextWords(_ words: [String]) {
+        guard !heldNextWords.isEmpty else { return }
+        heldNextWords = words
+        nextRevision += 1
+        candidatesDidChange?()
+    }
+
     /// The part of SessionManager::process_key before the engine. nil: the key goes on.
     private func nextWordsKey(_ key: EngineKey) -> KeyOutput? {
         guard modelsNextWords, !key.isKeyUp, !Self.modifierKeys.contains(key.virtualKey) else { return nil }
@@ -266,6 +276,7 @@ final class FakeBridgeSession: BridgeSession {
         let chineseBefore = imeStatus.chineseMode
         let engine = { (out: KeyOutput) in self.afterKey(out, key: key, chineseBefore: chineseBefore) }
         if key.isKeyUp {
+            onKeyUp?(key)
             if !keyUpScript.isEmpty { return engine(adopt(keyUpScript.removeFirst())) }
             return engine(echo())
         }
@@ -412,6 +423,23 @@ final class FakeBridgeSession: BridgeSession {
         return out
     }
 
+    /// A method that is not ticked in the settings: choosing it changes nothing.
+    var methodsRefused = false
+
+    /// Another method: what is typed goes in as it is typed (SessionManager::commit_before_method).
+    private func methodAnswer(_ change: (inout ImeStatus) -> Void) -> StatusOutput {
+        guard !(ended || invalid), !methodsRefused else { return statusAnswer() }
+        let before = imeStatus
+        change(&imeStatus)
+        var out = statusAnswer()
+        if shown.composing, before != imeStatus {
+            out.committed = adopt(Reply.commit(typedLetters, eaten: false, status: imeStatus))
+        }
+        return out
+    }
+
+    func noteShortcut() { log(.noteShortcut) }
+
     func status() -> StatusOutput {
         log(.status)
         return statusAnswer()
@@ -437,14 +465,12 @@ final class FakeBridgeSession: BridgeSession {
 
     func switchInputMode(_ mode: InputMode) -> StatusOutput {
         log(.switchInputMode(mode))
-        if !(ended || invalid) { imeStatus.inputMode = mode }
-        return statusAnswer()
+        return methodAnswer { $0.inputMode = mode }
     }
 
     func setPinyinStyle(_ style: PinyinStyle) -> StatusOutput {
         log(.setPinyinStyle(style))
-        if !(ended || invalid) { imeStatus.pinyinStyle = style }
-        return statusAnswer()
+        return methodAnswer { $0.pinyinStyle = style }
     }
 
     func setEnglishWords(_ wordCompletion: Bool) -> StatusOutput {
@@ -455,12 +481,11 @@ final class FakeBridgeSession: BridgeSession {
 
     func setTraditionalMethod(_ method: TraditionalMethod) -> StatusOutput {
         log(.setTraditionalMethod(method))
-        if !(ended || invalid) {
-            imeStatus.zhuyin = method == .zhuyin
-            imeStatus.jyutping = method == .jyutping
-            imeStatus.inputMode = .pinyin
+        return methodAnswer {
+            $0.zhuyin = method == .zhuyin
+            $0.jyutping = method == .jyutping
+            $0.inputMode = .pinyin
         }
-        return statusAnswer()
     }
 
     func setTraditionalTable(_ table: Int) -> StatusOutput {
@@ -470,13 +495,12 @@ final class FakeBridgeSession: BridgeSession {
             if out.status == .ok { out.status = .processFailed }
             return out
         }
-        if !(ended || invalid) {
-            imeStatus.zhuyin = false
-            imeStatus.jyutping = false
-            imeStatus.inputMode = .wubi
-            imeStatus.table = table
+        return methodAnswer {
+            $0.zhuyin = false
+            $0.jyutping = false
+            $0.inputMode = .wubi
+            $0.table = table
         }
-        return statusAnswer()
     }
 
     func syncCapsLock(_ on: Bool) -> StatusOutput {

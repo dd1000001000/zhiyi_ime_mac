@@ -3,6 +3,7 @@
 // 改错 (server/src/correction_service.h) with a window that only remembers what it is shown and a model the test
 // answers for: the keys on macOS, every message, and what the window asks for.
 
+#include <zhiyi/plugin.h>
 #include <zhiyi/vk_codes.h>
 
 #include <fstream>
@@ -16,10 +17,22 @@
 #include <vector>
 
 #include <cxxime/config.h>
+#include <cxxime/utf8_path.h>
 
 #include "correction_panel_text.h"
 #include "correction_service.h"
 #include "support.h"
+
+// In place of platform/macos/plugin.cc: a plugin counts as chosen in this program, which is not signed as the input
+// method is. None is started.
+namespace zhiyi {
+namespace platform {
+bool is_plugin_process(int) { return false; }
+std::string plugin_guard_path() { return {}; }
+PluginBarrier plugin_barrier() { return PluginBarrier::kNone; }
+const char* plugin_barrier_name(PluginBarrier) { return ""; }
+}  // namespace platform
+}  // namespace zhiyi
 
 namespace {
 
@@ -28,32 +41,36 @@ using cxxime::CorrectionRead;
 using cxxime::CorrectionWrite;
 using uni_functions::written;
 namespace uni = cxxime::uni;
-using Notice = CorrectionView::Notice;
+using cxxime::PopupHit;
+using cxxime::PopupTarget;
+using Notice = CorrectionState::Notice;
 
 struct FakeUi : CorrectionUi {
     std::mutex mutex;
-    Events events;
-    CorrectionView view;
+    Clicked clicked;
+    CorrectionState view;
     bool visible = false;
     int opened = 0;
+    std::uint32_t session = 0;
+    std::wstring copied;
     cxxime::CorrectionStart place;
 
-    bool start(Events given) override {
-        events = std::move(given);
-        return true;
-    }
+    void start(Clicked given) override { clicked = std::move(given); }
     void stop() override {}
     void update_config(const std::shared_ptr<const cxxime::Config>&) override {}
-    void open(const cxxime::CorrectionStart& where) override {
+    void open(std::uint32_t id, const cxxime::CorrectionStart& where) override {
         ++opened;
+        session = id;
         place = where;
     }
-    void show(const CorrectionView& given) override {
+    void show(const CorrectionState& given) override {
         std::lock_guard<std::mutex> lock(mutex);
         view = given;
         visible = true;
     }
     void hide() override { visible = false; }
+    void copy(const std::wstring& text) override { copied = text; }
+    void click(PopupTarget target, std::uint32_t item = 0) { clicked(session, PopupHit{target, item}); }
 };
 
 struct Request {
@@ -69,11 +86,17 @@ struct Desk {
     std::map<UniQueue::Ticket, Request> requests;
     bool usable = true, loaded = true, may_use_model = true;
     int applied = 0;
+    // The user's own model.
+    bool own_loaded = true, own_refuses = false;
+    std::string trouble;
+    std::vector<uni::Prompt> own_prompts;
     std::shared_ptr<cxxime::Config> config = std::make_shared<cxxime::Config>();
     FakeUi* ui = nullptr;
     std::unique_ptr<CorrectionService> service;
 
-    Desk() {
+    explicit Desk(const std::string& own = "") {
+        config->plugins.enable = !own.empty();
+        config->plugins.correct = own;
         config->uni.enable = config->uni.correct.enable = true;
         config->uni.device = "cpu";
         CorrectionModel model;
@@ -82,6 +105,15 @@ struct Desk {
         model.write = [this](const UniQueue::Options&, uni::Prompt prompt, int, int, std::function<void(uni::Written)> done) {
             const UniQueue::Ticket ticket = requests.size() + 1;
             requests[ticket] = {std::move(prompt), std::move(done)};
+            return ticket;
+        };
+        model.own_ready = [this](const cxxime::Config&) { return own_loaded; };
+        model.own_trouble = [this](const cxxime::Config&) { return trouble; };
+        model.write_own = [this](const cxxime::Config&, const uni::Prompt& prompt, std::function<void(uni::Written)> done) {
+            own_prompts.push_back(prompt);
+            if (own_refuses) return UniQueue::Ticket(0);
+            const UniQueue::Ticket ticket = requests.size() + 1;
+            requests[ticket] = {prompt, std::move(done)};
             return ticket;
         };
         model.cancel = [this](UniQueue::Ticket ticket) { requests.at(ticket).cancelled = true; };
@@ -97,7 +129,7 @@ struct Desk {
         };
         sessions.user_word = [](const std::string&) { return false; };
         sessions.apply = [this](std::uint32_t) { ++applied; };
-        CHECK(service->start(std::move(sessions), config));
+        service->start(std::move(sessions), config);
     }
     ~Desk() { service->stop(); }
 
@@ -192,6 +224,8 @@ void test_the_application_refuses() {
     desk.open();
     desk.service->written(1, CorrectionWrite::kChanged);
     CHECK(desk.ui->view.notice == Notice::kLost && desk.ui->view.can_copy);
+    desk.ui->click(PopupTarget::kCopy);
+    CHECK(desk.ui->copied == cxxime::utf8_to_wide_path(kRight) && !desk.ui->visible);
 }
 
 void test_a_message_alone() {
@@ -263,13 +297,82 @@ void test_emoji() {
 void test_the_mouse() {
     Desk desk;
     desk.open();
-    desk.ui->events.toggled(0);
+    desk.ui->click(PopupTarget::kChange, 0);
     CHECK(!desk.ui->view.changes[0].on);
-    desk.ui->events.toggled(7);  // none there
-    desk.ui->events.apply();
+    desk.ui->click(PopupTarget::kChange, 7);  // none there
+    desk.ui->click(PopupTarget::kApply);
     CHECK(desk.applied == 1);
-    desk.ui->events.closed();
+    // A click that belongs to a window of another session is not for this one.
+    desk.ui->clicked(2, PopupHit{PopupTarget::kClosed, 0});
+    CHECK(desk.ui->visible);
+    desk.ui->click(PopupTarget::kClosed);
     CHECK(desk.key(VK_RETURN) == CorrectionAnswer::kNone);
+}
+
+// The user's own model is asked once for a piece, and its answer is shown as it is.
+void test_own_model() {
+    Desk desk("p");
+    desk.usable = false;  // the downloaded one is not looked at
+    const std::string right = "全部重写了一遍，和原来的一点也不像。";
+    desk.begin(kWrong);
+    CHECK(desk.waiting() == 1 && desk.own_prompts.size() == 1 && desk.own_prompts[0].input == kWrong);
+    CHECK(desk.own_prompts[0].tag == uni::kTagCorrectHans);
+    desk.answer(right);
+    CHECK(desk.ui->view.notice == Notice::kNone && desk.ui->view.can_apply && corrected_text(desk.ui->view) == cxxime::utf8_to_wide_path(right));
+    // Nothing to change comes as the piece itself.
+    desk.open(kWrong, kWrong);
+    CHECK(desk.ui->view.notice == Notice::kNoChanges && desk.ui->view.trouble.empty());
+    // Closed: the question ends.
+    desk.begin(kWrong);
+    CHECK(desk.key(VK_ESCAPE) == CorrectionAnswer::kClosed && desk.waiting() == 0);
+}
+
+// It is not there, or fails: the window says why, and the downloaded model is not asked instead.
+void test_own_model_in_trouble() {
+    Desk desk("p");
+    desk.trouble = "⚠ p：密钥不对";
+    desk.begin(kWrong);
+    desk.answer("", uni::Status::kFailed);
+    CHECK(desk.ui->view.notice == Notice::kFailed && desk.ui->view.trouble == L"⚠ p：密钥不对");
+    desk.own_refuses = true;
+    desk.begin(kWrong);
+    CHECK(desk.ui->view.notice == Notice::kUnavailable && desk.ui->view.trouble == L"⚠ p：密钥不对" && desk.waiting() == 0);
+    // Only the user's own model has such a line.
+    Desk builtin;
+    builtin.trouble = desk.trouble;
+    builtin.begin(kWrong);
+    builtin.answer("", uni::Status::kTimeout);
+    CHECK(builtin.ui->view.notice == Notice::kFailed && builtin.ui->view.trouble.empty());
+}
+
+// The plugin was still starting when the time was over: that is said, not what went wrong in the run before.
+void test_own_model_still_starting() {
+    Desk desk("p");
+    desk.trouble = "⚠ p：连不上";
+    desk.begin(kWrong);
+    desk.answer("", uni::Status::kLoading);
+    CHECK(desk.ui->view.notice == Notice::kStarting && desk.ui->view.trouble.empty() && !desk.ui->view.can_apply);
+    // It has started: the next one is as always.
+    desk.open(kWrong, kRight);
+    CHECK(desk.ui->view.notice == Notice::kNone && desk.ui->view.can_apply);
+    // A failure after that has its line again.
+    desk.begin(kWrong);
+    desk.answer("", uni::Status::kFailed);
+    CHECK(desk.ui->view.notice == Notice::kFailed && desk.ui->view.trouble == L"⚠ p：连不上");
+}
+
+// A line break it adds is written as the text's own; as macOS writes one when the text has none.
+void test_line_breaks() {
+    const auto written_back = [](const std::string& text, const std::string& answer) {
+        Desk desk("p");
+        desk.begin(text);
+        while (desk.waiting() != 0) desk.answer(answer);
+        return corrected_text(desk.ui->view);
+    };
+    CHECK(written_back("一二三四", "一二\n三四") == L"一二\n三四");
+    const std::wstring crlf = written_back("一二三四\r\n", "一二\n三四");
+    CHECK(crlf == L"一二\r\n三四\r\n");
+    CHECK(written_back("一二三四\n", "一二\n三四") == L"一二\n三四\n");
 }
 
 // Every message has its words in the three languages of the interface.
@@ -308,6 +411,10 @@ int main(int argc, char** argv) {
         {"other_messages", test_other_messages},
         {"emoji", test_emoji},
         {"the_mouse", test_the_mouse},
+        {"own_model", test_own_model},
+        {"own_model_in_trouble", test_own_model_in_trouble},
+        {"own_model_still_starting", test_own_model_still_starting},
+        {"line_breaks", test_line_breaks},
         {"words_and_settings", test_words_and_settings},
     };
     return uni_functions::run_cases(cases, argc, argv);

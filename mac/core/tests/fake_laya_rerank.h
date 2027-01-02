@@ -15,13 +15,17 @@
 //    second candidate to the front and marks it recommended: the model's sentence "wins", so a
 //    page composed with the model differs from one composed without it, deterministically.
 //  * next_words() returns what the test set; has_next_words() says whether it may.
-// Everything else (apply_english, promote_model_sentence, preload, set_capture) does nothing.
+//  * apply_english() asks 高级选词 for its scores, as the real one, and changes nothing.
+//  * apply() and apply_english() say what they read (context_read): the last kReadCharacters characters of
+//    the context they were given, so that it differs from the context itself.
+// Everything else (promote_model_sentence, preload, set_capture) does nothing.
 //
 // All state is process-wide (LayaRerank is a singleton), guarded by one mutex; hooks run outside
 // it, on the thread that calls the model (the continuation worker, the next words worker).
 #ifndef ZHIYI_MAC_CORE_TESTS_FAKE_LAYA_RERANK_H_
 #define ZHIYI_MAC_CORE_TESTS_FAKE_LAYA_RERANK_H_
 
+#include <cstddef>
 #include <functional>
 #include <string>
 #include <vector>
@@ -54,6 +58,9 @@ struct Counters {
     int background_on = 0;         // set_continuation_in_background(true) calls
     int background_off = 0;        // ... (false)
 };
+
+// How much of the context the model reads.
+constexpr std::size_t kReadCharacters = 6;
 
 // The fake is what is linked (also true of nothing else: the engine's stub has no such symbol).
 bool linked();

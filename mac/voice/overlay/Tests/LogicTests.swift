@@ -30,28 +30,20 @@ func registerTextTests() {
 
     T.test("strings: the Windows ones, but for the names of this system's pages") {
         let keys = windowsKeys()
-        T.expectEqual(keys.count, 16, "the messages of voice_bar_text.cc")
-        guard keys.count == 16 else { return }
+        T.expectEqual(keys.count, 18, "the messages of voice_bar_text.cc")
+        guard keys.count == 18 else { return }
         for (path, mine) in [("data/ui.zh-CN.json", VoiceOverlayStrings.chinese),
                              ("data/ui.zh-TW.json", VoiceOverlayStrings.traditional),
                              ("data/ui.en-US.json", VoiceOverlayStrings.english)] {
             let windows = windowsStrings(path)
             T.expectEqual(mine.recognizing, windows["voice.bar_recognizing"])
             T.expectEqual(mine.pluginWait, windows["voice.bar_plugin_wait"])
+            T.expectEqual(mine.timeLeft, windows["voice.bar_time_left"])
             T.expectEqual(mine.messages.count, VoiceOverlayMessage.allCases.count)
             for (i, key) in keys.enumerated() {
-                // The Windows privacy page is not here.
-                if i == Int(VoiceOverlayMessage.microphoneDenied.rawValue) {
+                // The Windows privacy page is not here, and no switch lets a voice plugin into a terminal.
+                if [VoiceOverlayMessage.microphoneDenied, .pluginPrivate].contains(where: { i == Int($0.rawValue) }) {
                     T.expect(windows[key] != nil && mine.messages[i] != windows[key], key)
-                } else if i == Int(VoiceOverlayMessage.disabled.rawValue) {
-                    // Since 1.8.3 the switch is on the Voice input page (nav.voice); the Windows
-                    // string still names the Models page of 1.8.0, so this one names the page.
-                    guard let page = windows["nav.voice"] else {
-                        T.expect(false, "nav.voice")
-                        continue
-                    }
-                    T.expect(windows[key] != nil && mine.messages[i] != windows[key]
-                                 && mine.messages[i].contains(page), key)
                 } else {
                     T.expectEqual(mine.messages[i], windows[key], key)
                 }
@@ -71,7 +63,7 @@ func registerTextTests() {
             let word = line.trimmingCharacters(in: .whitespaces).prefix { $0.isLetter }
             return word.hasPrefix("k") ? String(word.dropFirst()).lowercased() : nil
         }
-        T.expectEqual(names.count, 16)
+        T.expectEqual(names.count, 18)
         let mine = VoiceOverlayMessage.allCases.prefix(names.count).map { "\($0)".lowercased() }
         T.expectEqual(mine, names)
         let constants = [ZY_VOICE_MESSAGE_NO_SPEECH, ZY_VOICE_MESSAGE_NO_TEXT, ZY_VOICE_MESSAGE_NO_MICROPHONE,
@@ -81,6 +73,7 @@ func registerTextTests() {
                          ZY_VOICE_MESSAGE_PLUGIN_LOADING, ZY_VOICE_MESSAGE_PLUGIN_FAILED,
                          ZY_VOICE_MESSAGE_PLUGIN_TIMEOUT, ZY_VOICE_MESSAGE_PLUGIN_PRIVATE,
                          ZY_VOICE_MESSAGE_PLUGIN_SETTINGS_CHANGED, ZY_VOICE_MESSAGE_PLUGIN_LANGUAGE,
+                         ZY_VOICE_MESSAGE_OWN_VOICE_NOT_FOUND, ZY_VOICE_MESSAGE_SHORTENED,
                          ZY_VOICE_MESSAGE_MICROPHONE_ASK, ZY_VOICE_MESSAGE_SECURE_INPUT].map { Int32($0) }
         T.expectEqual(constants, VoiceOverlayMessage.allCases.map(\.rawValue))
     }
@@ -113,6 +106,27 @@ func registerTextTests() {
                  "the next second does not start the animation over")
         T.expect(state.showRecognizing(plugin: VoiceOverlayWait(name: "Echo", seconds: 2), keepText: false))
         T.expect(!state.keepsText)
+    }
+
+    T.test("middle: the start and the end of a text that is too long, whole characters only") {
+        let width: (String) -> CGFloat = { CGFloat($0.unicodeScalars.count) }
+        T.expectEqual(voiceOverlayFittedMiddle("abcdefghij", room: 10, width: width), "abcdefghij")
+        T.expectEqual(voiceOverlayFittedMiddle("abcdefghij", room: 7, width: width), "abc\u{2026}hij")
+        T.expectEqual(voiceOverlayFittedMiddle("abcdefghij", room: 6, width: width), "abc\u{2026}ij")
+        T.expectEqual(voiceOverlayFittedMiddle("abcdefghij", room: 0, width: width), "\u{2026}")
+        T.expectEqual(voiceOverlayFittedMiddle("", room: 0, width: width), "")
+        let text = "⚠ 👨‍👩‍👧‍👦 cafe\u{301} 🇨🇳🇺🇸 插件：額度用完 👍🏽"
+        let characters = Array(text)
+        for room in 1..<text.unicodeScalars.count {
+            let fitted = voiceOverlayFittedMiddle(text, room: CGFloat(room), width: width)
+            T.expect(width(fitted) <= CGFloat(room), "\(fitted) is wider than \(room)")
+            let parts = fitted.components(separatedBy: "\u{2026}")
+            T.expectEqual(parts.count, 2)
+            let head = Array(parts[0]).count, tail = Array(parts[1]).count
+            T.expect(head - tail == 0 || head - tail == 1, "\(head) and \(tail)")
+            T.expectEqual(Array(parts[0].utf8), Array(String(characters.prefix(head)).utf8))
+            T.expectEqual(Array(parts[1].utf8), Array(String(characters.suffix(tail)).utf8))
+        }
     }
 
     T.test("language: ui.language, else the system's") {
@@ -199,15 +213,28 @@ func registerStateTests() {
         let serial = state.serial
         T.expect(state.showPartial("one two"))
         T.expectEqual(state.serial, serial, "text does not restart the animation")
+        T.expect(state.showTimeLeft(10))
+        T.expect(!state.showTimeLeft(10), "the same number again")
+        T.expect(state.showTimeLeft(9))
+        T.expect(state.timeLeft == 9 && state.serial == serial, "nor do the seconds")
+        T.expect(state.showPartial("") && state.partial.isEmpty && state.timeLeft == 9)
         T.expect(state.showRecognizing())
+        T.expect(!state.showTimeLeft(8), "seconds after listening are ignored")
         T.expect(!state.showPartial("late"), "text after listening is ignored")
         T.expect(state.showListening())
         T.expectEqual(state.partial, "")
+        T.expect(state.timeLeft == nil)
         T.expectEqual(state.levels, [Float](repeating: 0, count: 22))
         T.expect(state.showMessage(.noText))
         let first = state.serial
         T.expect(state.showMessage(.noText))
         T.expect(state.serial != first, "the same message again starts its time again")
+        // A plugin's trouble in the place of the words: gone with the next message.
+        T.expectEqual(state.trouble, "")
+        T.expect(state.showMessage(.pluginFailed, trouble: "⚠ Echo: error"))
+        T.expect(state.message == .pluginFailed && state.trouble == "⚠ Echo: error")
+        T.expect(state.showMessage(.noText))
+        T.expectEqual(state.trouble, "")
         T.expect(state.hide())
         T.expectEqual(state.mode, .hidden)
     }
@@ -270,15 +297,20 @@ func registerLayoutTests() {
         T.expect(!M.isOverStop(CGPoint(x: 210 - 15, y: 26 - 15), width: 236), "a circle, not a square")
         var levels = [Float](repeating: 0, count: 22)
         levels[21] = 1
-        let quiet = M.waveBarRects(width: 236, hasPartial: false, levels: levels)
+        let quiet = M.waveBarRects(width: 236, short: false, levels: levels)
         T.expectEqual(quiet.count, 22)
         T.expectEqual(quiet[0].height, 3, "a dot where nobody spoke")
         T.expectEqual(quiet[21].height, 33)
-        let short = M.waveBarRects(width: 560, hasPartial: true, levels: levels)
+        let short = M.waveBarRects(width: 560, short: true, levels: levels)
         T.expectEqual(short.count, 8)
         T.expectEqual(short[7].height, 33, "the newest levels")
         T.expect(M.partialText(width: 560).from > short[7].maxX)
         T.expect(M.partialText(width: 560).to < M.stopCenter(width: 560).x - 17)
+        // The seconds left before the stop button, and the text before them.
+        T.expect(M.timeText(width: 236, timeWidth: 60) == (from: 121, to: 181))
+        T.expect(M.timeText(width: 560, timeWidth: 60).to == M.partialText(width: 560).to)
+        T.expectEqual(M.partialText(width: 560, timeWidth: 60).to, M.partialText(width: 560).to - 72)
+        T.expectEqual(M.partialText(width: 560, timeWidth: 60).from, M.partialText(width: 560).from)
         T.expectEqual(voiceOverlaySmoothedLevels(wanted: [1, 0, 0.5], shown: [0, 1, 0.5]), [1, 0.82, 0.5])
     }
 

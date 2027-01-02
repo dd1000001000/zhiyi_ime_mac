@@ -15,7 +15,9 @@
 #include <utility>
 
 #include <cxxime/data_path.h>
+#include <cxxime/uni_model.h>
 
+#include "fake_recognizers.h"
 #include "service_world.h"
 #include "uni_queue.h"
 #include "voice_feature.h"
@@ -67,6 +69,8 @@ std::string answer_text(const uni::Prompt& prompt) {
     return text;
 }
 
+std::atomic<int> g_answers{0};  // on their way (the engine's own queue joins its threads instead)
+
 UniQueue::Ticket write_answer(const uni::Prompt& prompt, std::function<void(uni::Written)> done) {
     static std::atomic<UniQueue::Ticket> tickets{0};
     uni::Written written;
@@ -74,9 +78,11 @@ UniQueue::Ticket write_answer(const uni::Prompt& prompt, std::function<void(uni:
     written.text = answer_text(prompt);
     written.tokens = {{written.text, 0.9f}};
     written.ended = true;
+    ++g_answers;
     std::thread([written = std::move(written), done = std::move(done)] {
         std::this_thread::sleep_for(std::chrono::milliseconds(20));
         done(written);
+        --g_answers;
     }).detach();
     return ++tickets;
 }
@@ -101,6 +107,19 @@ bool wait_open() {
 }
 
 + (void)prepare:(ZYBServiceConfiguration*)configuration {
+    // 改错 has its shortcut only while its model is installed (1.9.5): files of that name, never started, because
+    // the answers come from the made-up models below.
+    const std::string folder = std::string(configuration.userDataDirectory.fileSystemRepresentation) + "/uni/";
+    [NSFileManager.defaultManager createDirectoryAtPath:[NSString stringWithUTF8String:(folder + "v1").c_str()]
+                            withIntermediateDirectories:YES
+                                             attributes:nil
+                                                  error:nil];
+    voice_test::write_file(folder + "v1/base.gguf", "x");
+    voice_test::write_file(folder + "v1/correct.gguf", "x");
+    voice_test::write_file(folder + "uni.json",
+                           R"({"version":1,"dir":"v1","base":{"version":"1","file":"base.gguf"},)"
+                           R"("loras":[{"id":"correct","base":"1","file":"correct.gguf"}]})");
+    uni::set_places_for_testing(folder, "/usr/bin/true");
     configuration.startParamsHookForTesting = ^(zyb::StartParams* params) {
       params->mixed_model_for_testing = {
           [](const cxxime::Config& config) { return config.uni.enable; }, [] { return true; },
@@ -123,6 +142,10 @@ bool wait_open() {
     voice_test::install_models(cxxime::local_data_dir());
 }
 
++ (void)waitForAnswers {
+    while (g_answers > 0) turn();
+}
+
 + (BOOL)command:(NSString*)name {
     if ([name isEqualToString:@"speak"]) {
         return wait_open() && g_mic.push(fake::sound(1.0));
@@ -135,6 +158,11 @@ bool wait_open() {
             const auto next = Clock::now() + std::chrono::milliseconds(50);
             while (Clock::now() < next) turn();
         }
+        return YES;
+    }
+    if ([name hasPrefix:@"hears:"]) {
+        const std::string text = [name substringFromIndex:6].UTF8String;
+        fake::set_recognizers([&](fake::Recognizers& state) { state.text = text; });
         return YES;
     }
     if ([name hasPrefix:@"permission:"]) {
@@ -171,10 +199,10 @@ bool wait_open() {
     static NSString* const kMessages[] = {
         @"no_speech", @"no_text",     @"no_microphone",   @"microphone_denied", @"microphone_failed",
         @"no_model",  @"disabled",    @"restart_program", @"failed",
-        // A voice plugin's, then the two of macOS.
+        // A voice plugin's, nobody but others, the text that was cut, then the two of macOS.
         @"plugin_not_ready",  @"plugin_loading", @"plugin_failed",    @"plugin_timeout",
         @"plugin_private",    @"plugin_settings_changed",             @"plugin_language",
-        @"microphone_ask",    @"secure_input"};
+        @"own_voice_not_found", @"shortened",         @"microphone_ask",    @"secure_input"};
     static_assert(sizeof(kMessages) / sizeof(kMessages[0]) == ZY_VOICE_MESSAGE_SECURE_INPUT + 1,
                   "a name for every ZY_VOICE_MESSAGE_*");
     NSMutableArray<NSString*>* messages = [NSMutableArray array];

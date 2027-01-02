@@ -24,9 +24,10 @@
 #    CMake builds the engine with -DZHIYI_LAYA=ON, the executable gets the rpath
 #    @executable_path/../Frameworks, ONNX Runtime goes to Contents/Frameworks/libonnxruntime.dylib
 #    (exactly that name: the engine dlopens "@rpath/libonnxruntime.dylib" and links nothing), the
-#    model files to Contents/Resources/laya/, the n-grams to Contents/Resources/ngram/zh.ngram and
-#    zh-Hant.ngram (the engine resolves the relative laya.model_dir "laya", laya.ngram
-#    "ngram/zh.ngram" and laya.ngram_hant "ngram/zh-Hant.ngram" under Contents/Resources), ONNX Runtime's LICENSE and ThirdPartyNotices.txt to the licences, and the
+#    model files to Contents/Resources/laya/, the n-grams to Contents/Resources/ngram/zh.ngram,
+#    zh-Hant.ngram and zh-yue.ngram (the engine resolves the relative laya.model_dir "laya",
+#    laya.ngram "ngram/zh.ngram", laya.ngram_hant "ngram/zh-Hant.ngram" and laya.ngram_yue
+#    "ngram/zh-yue.ngram" under Contents/Resources), ONNX Runtime's LICENSE and ThirdPartyNotices.txt to the licences, and the
 #    bundled default.json gets laya.rank, laya.compose and laya.next_words true. Without the model:
 #    all three false (as default.mac.json says) and, unless voice input needs ONNX Runtime, no ZHIYI_LAYA, no rpath and no
 #    Frameworks. Checked both ways (verify_laya).
@@ -157,6 +158,10 @@
 #   ZHIYI_NGRAM_HANT_PATH  Traditional Chinese's zh-Hant.ngram (optional, with the two above; the
 #                        pinned models/ngram/zh-Hant-free.ngram of scripts/fetch_model.py), put at
 #                        Contents/Resources/ngram/zh-Hant.ngram: without it laya.ngram_hant is "".
+#   ZHIYI_NGRAM_YUE_PATH Cantonese's zh-yue.ngram for jyutping (optional, with the model; the pinned
+#                        models/ngram/zh-yue.ngram of scripts/fetch_model.py), put at
+#                        Contents/Resources/ngram/zh-yue.ngram: without it laya.ngram_yue is "" and
+#                        jyutping keeps its old order. make_pkg.sh makes no release package without it.
 #   A missing or empty model file, a dylib without arm64, without OrtGetApiBase or for a newer
 #   macOS than MIN_MACOS, or a missing licence stops the build before anything is built.
 # Offline translation (all four empty or unset: the app has no translator and no language packs):
@@ -372,11 +377,15 @@ NGRAM_HANT_REL=ngram/zh-Hant.ngram
 # Its notice, with it in the licences: the NOTICE-jieba.txt of its pinned archive (its vocabulary
 # started from jieba's word list, MIT), kept in mac/package/ngram/ as it is in the archive.
 NGRAM_HANT_NOTICE=ngram-hant-NOTICE.txt
+# Cantonese's (laya.ngram_yue), for jyutping. CC BY 4.0: the text (licenses/CC-BY-4.0.txt) and the
+# attribution (THIRD_PARTY_NOTICES.txt) are in every app.
+NGRAM_YUE_REL=ngram/zh-yue.ngram
 ORT_LICENSES="LICENSE:onnxruntime-LICENSE.txt ThirdPartyNotices.txt:onnxruntime-ThirdPartyNotices.txt"
 laya_ort_dir=${LAYA_ORT_DIR:-}
 laya_model_dir=${ZHIYI_LAYA_MODEL_DIR:-}
 laya_ngram=${ZHIYI_NGRAM_PATH:-}
 laya_ngram_hant=${ZHIYI_NGRAM_HANT_PATH:-}
+laya_ngram_yue=${ZHIYI_NGRAM_YUE_PATH:-}
 laya_embed=0      # the Laya model goes into the app
 ort_embed=0       # ONNX Runtime goes into the app from LAYA_ORT_DIR: for the model, for voice input, or both
 ort_dylib=
@@ -440,6 +449,8 @@ check_laya_inputs() {
             die "ZHIYI_NGRAM_PATH is set without LAYA_ORT_DIR and ZHIYI_LAYA_MODEL_DIR: the n-gram is only used with the model"
         [ -z "$laya_ngram_hant" ] ||
             die "ZHIYI_NGRAM_HANT_PATH is set without LAYA_ORT_DIR and ZHIYI_LAYA_MODEL_DIR: the n-gram is only used with the model"
+        [ -z "$laya_ngram_yue" ] ||
+            die "ZHIYI_NGRAM_YUE_PATH is set without LAYA_ORT_DIR and ZHIYI_LAYA_MODEL_DIR: the n-gram is only used with the model"
         return 0
     fi
     [ -n "$laya_ort_dir" ] ||
@@ -452,6 +463,7 @@ check_laya_inputs() {
             die "LAYA_ORT_DIR is set but ZHIYI_LAYA_MODEL_DIR is not: give the model folder too (or neither; the runtime alone is for ZHIYI_VOICE=1)"
         [ -z "$laya_ngram" ] || die "ZHIYI_NGRAM_PATH is set without ZHIYI_LAYA_MODEL_DIR: the n-gram is only used with the model"
         [ -z "$laya_ngram_hant" ] || die "ZHIYI_NGRAM_HANT_PATH is set without ZHIYI_LAYA_MODEL_DIR: the n-gram is only used with the model"
+        [ -z "$laya_ngram_yue" ] || die "ZHIYI_NGRAM_YUE_PATH is set without ZHIYI_LAYA_MODEL_DIR: the n-gram is only used with the model"
         check_ort_inputs
         return 0
     fi
@@ -471,6 +483,11 @@ check_laya_inputs() {
         case $laya_ngram_hant in /*) ;; *) die "ZHIYI_NGRAM_HANT_PATH must be an absolute path: $laya_ngram_hant" ;; esac
         [ -f "$laya_ngram_hant" ] || die "ZHIYI_NGRAM_HANT_PATH is not a file: $laya_ngram_hant"
         [ -s "$laya_ngram_hant" ] || die "ZHIYI_NGRAM_HANT_PATH is an empty file: $laya_ngram_hant"
+    fi
+    if [ -n "$laya_ngram_yue" ]; then
+        case $laya_ngram_yue in /*) ;; *) die "ZHIYI_NGRAM_YUE_PATH must be an absolute path: $laya_ngram_yue" ;; esac
+        [ -f "$laya_ngram_yue" ] || die "ZHIYI_NGRAM_YUE_PATH is not a file: $laya_ngram_yue"
+        [ -s "$laya_ngram_yue" ] || die "ZHIYI_NGRAM_YUE_PATH is an empty file: $laya_ngram_yue"
     fi
     check_ort_inputs
     laya_embed=1
@@ -512,7 +529,7 @@ else
     echo "voice      no (ZHIYI_VOICE is not 1)"
 fi
 if [ "$laya_embed" = 1 ]; then
-    echo "laya       the model is embedded (n-gram: $([ -n "$laya_ngram" ] && echo yes || echo no), Traditional n-gram: $([ -n "$laya_ngram_hant" ] && echo yes || echo no))"
+    echo "laya       the model is embedded (n-gram: $([ -n "$laya_ngram" ] && echo yes || echo no), Traditional n-gram: $([ -n "$laya_ngram_hant" ] && echo yes || echo no), Cantonese n-gram: $([ -n "$laya_ngram_yue" ] && echo yes || echo no))"
 else
     echo "laya       no model (LAYA_ORT_DIR and ZHIYI_LAYA_MODEL_DIR are not set): laya.rank, laya.compose, laya.next_words false"
 fi
@@ -525,7 +542,8 @@ embed_laya() {
     local data_json="$contents/Resources/$DATA_SUBDIR/default.json" name pair keep_ort=0
     [ -f "$data_json" ] || die "no default.json in the app: Contents/Resources/$DATA_SUBDIR/default.json"
     if [ "$voice" = 1 ] && [ "$ort_embed" = 0 ]; then keep_ort=1; fi
-    rm -rf "$contents/Resources/$LAYA_DIR_REL" "$contents/Resources/$NGRAM_REL" "$contents/Resources/$NGRAM_HANT_REL"
+    rm -rf "$contents/Resources/$LAYA_DIR_REL" "$contents/Resources/$NGRAM_REL" "$contents/Resources/$NGRAM_HANT_REL" \
+        "$contents/Resources/$NGRAM_YUE_REL"
     rm -f "$contents/Resources/licenses/$NGRAM_HANT_NOTICE"
     rmdir "$contents/Resources/$(dirname "$NGRAM_REL")" 2>/dev/null || true
     if [ "$keep_ort" = 0 ]; then
@@ -560,13 +578,18 @@ embed_laya() {
             cp "$laya_ngram_hant" "$contents/Resources/$NGRAM_HANT_REL"
             cp "$here/ngram/$NGRAM_HANT_NOTICE" "$contents/Resources/licenses/$NGRAM_HANT_NOTICE"
         fi
+        if [ -n "$laya_ngram_yue" ]; then
+            mkdir -p "$contents/Resources/$(dirname "$NGRAM_YUE_REL")"
+            cp "$laya_ngram_yue" "$contents/Resources/$NGRAM_YUE_REL"
+        fi
     fi
     # The switches on only with the model; with it, the paths the files were put at (the engine's own
-    # defaults, written out), and laya.ngram / laya.ngram_hant "" when that n-gram was not given.
+    # defaults, written out), and laya.ngram / ngram_hant / ngram_yue "" when that n-gram was not given.
     "${python:-/usr/bin/python3}" -I - "$data_json" "$laya_embed" "$LAYA_DIR_REL" \
-        "$([ -n "$laya_ngram" ] && echo "$NGRAM_REL")" "$([ -n "$laya_ngram_hant" ] && echo "$NGRAM_HANT_REL")" <<'PY'
+        "$([ -n "$laya_ngram" ] && echo "$NGRAM_REL")" "$([ -n "$laya_ngram_hant" ] && echo "$NGRAM_HANT_REL")" \
+        "$([ -n "$laya_ngram_yue" ] && echo "$NGRAM_YUE_REL")" <<'PY'
 import json, sys
-path, embed, model_dir, ngram, ngram_hant = sys.argv[1], sys.argv[2] == "1", sys.argv[3], sys.argv[4], sys.argv[5]
+path, embed, model_dir, ngram, ngram_hant, ngram_yue = sys.argv[1], sys.argv[2] == "1", *sys.argv[3:7]
 with open(path, encoding="utf-8") as f:
     config = json.load(f)
 laya = config.setdefault("laya", {})
@@ -580,6 +603,7 @@ if embed:
     laya["model_dir"] = model_dir
     laya["ngram"] = ngram
     laya["ngram_hant"] = ngram_hant
+    laya["ngram_yue"] = ngram_yue
 with open(path, "w", encoding="utf-8") as f:
     json.dump(config, f, ensure_ascii=False, indent=4)
     f.write("\n")
@@ -603,7 +627,7 @@ laya = json.load(open(sys.argv[1], encoding="utf-8")).get("laya", {})
 switches = {repr(laya.get(key)) for key in ("rank", "compose", "next_words")}
 print(switches.pop() if len(switches) == 1 and "enable" not in laya else "mixed",
       repr(laya.get("model_dir", "-")), repr(laya.get("ngram", "-")),
-      repr(laya.get("ngram_hant", "-")))
+      repr(laya.get("ngram_hant", "-")), repr(laya.get("ngram_yue", "-")))
 ' "$data_json") || die "default.json of the app cannot be read"
     rpaths=$(otool -l "$exe" | awk '$1 == "cmd" && $2 == "LC_RPATH" { want = 1; next } want && $1 == "path" { print $2; want = 0 }')
     if otool -L "$exe" | tail -n +2 | grep -i onnxruntime >/dev/null; then
@@ -643,7 +667,7 @@ print(switches.pop() if len(switches) == 1 and "enable" not in laya else "mixed"
         done
     fi
     if [ "$laya_embed" = 1 ]; then
-        [ "$settings" = "True '$LAYA_DIR_REL' '$([ -n "$laya_ngram" ] && echo "$NGRAM_REL")' '$([ -n "$laya_ngram_hant" ] && echo "$NGRAM_HANT_REL")'" ] ||
+        [ "$settings" = "True '$LAYA_DIR_REL' '$([ -n "$laya_ngram" ] && echo "$NGRAM_REL")' '$([ -n "$laya_ngram_hant" ] && echo "$NGRAM_HANT_REL")' '$([ -n "$laya_ngram_yue" ] && echo "$NGRAM_YUE_REL")'" ] ||
             die "default.json of the app does not turn the embedded model on with its paths (laya: $settings)"
         for name in $LAYA_FILES; do
             cmp -s "$laya_model_dir/$name" "$contents/Resources/$LAYA_DIR_REL/$name" ||
@@ -673,6 +697,15 @@ print(switches.pop() if len(switches) == 1 and "enable" not in laya else "mixed"
                 die "the licences lack the notice of the Traditional n-gram (licenses/$NGRAM_HANT_NOTICE, from mac/package/ngram)"
         else
             [ ! -e "$contents/Resources/$NGRAM_HANT_REL" ] || die "Resources/$NGRAM_HANT_REL is there, but no ZHIYI_NGRAM_HANT_PATH was given"
+        fi
+        if [ -n "$laya_ngram_yue" ]; then
+            cmp -s "$laya_ngram_yue" "$contents/Resources/$NGRAM_YUE_REL" ||
+                die "Resources/$NGRAM_YUE_REL is not the file of ZHIYI_NGRAM_YUE_PATH (missing, cut or changed)"
+            size=$(stat -f %z "$contents/Resources/$NGRAM_YUE_REL")
+            echo "embedded   Resources/$NGRAM_YUE_REL  $size bytes"
+            total=$((total + size))
+        else
+            [ ! -e "$contents/Resources/$NGRAM_YUE_REL" ] || die "Resources/$NGRAM_YUE_REL is there, but no ZHIYI_NGRAM_YUE_PATH was given"
         fi
         echo "laya: the model is embedded ($total bytes), laya.rank/compose/next_words true, LC_RPATH $ORT_RPATH, ONNX Runtime opened by dlopen only"
     else

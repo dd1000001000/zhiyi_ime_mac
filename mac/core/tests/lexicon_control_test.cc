@@ -800,6 +800,7 @@ void test_word_list_import_in_every_encoding() {
         if (!imported.result.succeeded) continue;
 
         // The words can be typed: the characters outside the BMP arrive as they are.
+        mgr.wait_for_word_lists();  // since 1.9.5 they are applied by a thread of their own
         Typist typist(mgr);
         typist.text("qiyejia");
         bool found = false;
@@ -826,6 +827,7 @@ void test_word_list_import_in_every_encoding() {
         CHECK(preview.result.list.read == 2);
         const WordListReply imported = import_list(service, path);
         CHECK(imported.result.succeeded);
+        mgr.wait_for_word_lists();
         Typist typist(mgr);
         typist.text("zhiyiceshici");
         bool found = false;
@@ -1113,6 +1115,7 @@ void test_my_words() {
         CHECK(lists[1].id == kMyEnglishWordListId && lists[1].added == 1);
     }
     {
+        mgr.wait_for_word_lists();
         Typist typist(mgr);
         typist.text("zhiyiceshici");
         bool found = false;

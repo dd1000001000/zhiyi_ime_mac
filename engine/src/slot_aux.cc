@@ -58,57 +58,6 @@ bool has_codes(const SlotAuxConstraint& slots, const std::string& character, con
     });
 }
 
-std::string slots_key(const std::string& input, const SlotAuxConstraint& slots, bool whole_syllables) {
-    const std::string key = slots.on() ? input + '\x1f' + slots.key() : input;
-    return whole_syllables ? key + '\x1e' : key;
-}
-
-std::string codes_key(const SlotCodeList& codes, std::size_t first, std::size_t count) {
-    std::string key;
-    bool any = false;
-    for (std::size_t i = first; i < first + count && i < codes.size(); ++i) {
-        for (const std::string& code : codes[i]) {
-            key += code + '+';
-            any = true;
-        }
-        key += ',';
-    }
-    return any ? key : std::string();
-}
-
-std::optional<SlotCodeList> path_slot_codes(const SlotAuxConstraint& slots, const std::string& input,
-                                            const std::vector<std::uint16_t>& input_lengths) {
-    SlotCodeList codes(input_lengths.size());
-    std::vector<std::size_t> ends;
-    std::size_t end = 0;
-    for (const std::uint16_t length : input_lengths) ends.push_back(letters_end(input, end += length));
-    for (const SlotAux& mark : slots.marks) {
-        if (ends.empty() || mark.at > ends.back()) continue;
-        const auto found = std::find(ends.begin(), ends.end(), mark.at);
-        if (found == ends.end()) return std::nullopt;
-        codes[static_cast<std::size_t>(found - ends.begin())].push_back(mark.code);
-    }
-    return codes;
-}
-
-bool word_has_codes(const SlotAuxConstraint& slots, const SlotCodeList& codes, std::size_t first,
-                    const std::string& text) {
-    const std::vector<std::string> characters = utf8_characters(text);
-    for (std::size_t i = first; i < codes.size(); ++i) {
-        if (codes[i].empty()) continue;
-        if (i - first >= characters.size()) break;
-        if (!has_codes(slots, characters[i - first], codes[i])) return false;
-    }
-    return true;
-}
-
-void keep_words_with_codes(const SlotAuxConstraint& slots, const SlotCodeList& codes, std::size_t first,
-                           std::vector<Candidate>& words) {
-    words.erase(std::remove_if(words.begin(), words.end(),
-                               [&](const Candidate& word) { return !word_has_codes(slots, codes, first, word.text); }),
-                words.end());
-}
-
 bool candidate_has_codes(const SlotAuxConstraint& slots, const Candidate& candidate, std::size_t consumed) {
     const std::vector<std::string> characters = utf8_characters(candidate.text);
     return std::all_of(slots.marks.begin(), slots.marks.end(), [&](const SlotAux& mark) {
@@ -175,28 +124,6 @@ bool SlotAuxFilter::align(Candidate& candidate) const {
     if (!read(0, 0)) return false;
     candidate.typed_ends = std::move(ends);
     return true;
-}
-
-void SlotAuxFilter::keep_matches(std::vector<Candidate>& candidates) const {
-    candidates.erase(std::remove_if(candidates.begin(), candidates.end(),
-                                    [&](Candidate& candidate) { return !align(candidate); }),
-                     candidates.end());
-}
-
-std::vector<std::string> SlotAuxFilter::syllables_ending_at(std::size_t at) const {
-    std::vector<std::string> syllables;
-    for (const auto& [begin, edges] : graph_) {
-        if (!reached_[begin]) continue;
-        for (const auto& [next, spelled] : edges) {
-            if (letters_end(input_, next) != at || !uncut(begin, at)) continue;
-            for (const SyllableEdge& edge : spelled) {
-                if (std::find(syllables.begin(), syllables.end(), edge.syllable) == syllables.end()) {
-                    syllables.push_back(edge.syllable);
-                }
-            }
-        }
-    }
-    return syllables;
 }
 
 }  // namespace cxxime

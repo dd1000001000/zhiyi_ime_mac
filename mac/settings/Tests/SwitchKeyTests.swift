@@ -17,7 +17,8 @@ private func object(_ members: [String: String]) -> JSONValue {
 /// A document as the input method reports it.
 private func reported(shortcuts: [String: String] = [:], taps: [String: String] = [:]) -> JSONValue {
     var keys = ["activate_ime": "disabled", "ascii_toggle": "disabled", "english_style": "Ctrl+;",
-                "punct_toggle": "Ctrl+.", "shape_toggle": "Shift+Space", "voice_input": "disabled", "correct": "Ctrl+Alt+G"]
+                "punct_toggle": "Ctrl+.", "shape_toggle": "Shift+Space", "voice_input": "disabled", "correct": "Ctrl+Alt+G",
+                "mixed": "Ctrl+Alt+M"]
     keys.merge(shortcuts) { _, new in new }
     var switchKey = ["Shift_L": "code", "Shift_R": "code", "Control_L": "noop", "Control_R": "noop", "Caps_Lock": "clear"]
     switchKey.merge(taps) { _, new in new }
@@ -28,7 +29,10 @@ private func keys(shortcuts: [String: String] = [:], taps: [String: String] = [:
     SwitchKeys(document: reported(shortcuts: shortcuts, taps: taps))
 }
 
-private let defaultChoices: [KeyChoice] = [.tap(.shift, .either), combo("Ctrl+;"), combo("Ctrl+."), combo("Shift+Space"), .none, combo("Ctrl+Alt+G")]
+private let defaultChoices: [KeyChoice] = [.tap(.shift, .either), combo("Ctrl+;"), combo("Ctrl+."), combo("Shift+Space"), .none, combo("Ctrl+Alt+G"), combo("Ctrl+Alt+M")]
+
+/// What Restore defaults gives: no punctuation nor width key since Windows 1.9.5.
+private let restoredChoices: [KeyChoice] = [.tap(.shift, .either), combo("Ctrl+;"), .none, .none, .none, combo("Ctrl+Alt+G"), combo("Ctrl+Alt+M")]
 
 @MainActor
 func registerSwitchKeyTests() {
@@ -126,7 +130,7 @@ func registerSwitchKeyTests() {
         let patch = SwitchKeys.completing(MergePatch.diff(from: document, to: written)!, from: written)
         TestKit.expectEqual(patch, .object([
             "shortcuts": object(["ascii_toggle": "disabled", "english_style": "Ctrl+;", "punct_toggle": "Ctrl+,",
-                                 "shape_toggle": "Shift+Space", "voice_input": "disabled", "correct": "Ctrl+Alt+G"]),
+                                 "shape_toggle": "Shift+Space", "voice_input": "disabled", "correct": "Ctrl+Alt+G", "mixed": "Ctrl+Alt+M"]),
             "ascii_composer": .object(["switch_key": object(["Shift_L": "code", "Shift_R": "code", "Control_L": "noop",
                                                              "Control_R": "noop"])]),
         ]), "the voice key as it is reported, not Caps Lock, not activate_ime")
@@ -135,7 +139,7 @@ func registerSwitchKeyTests() {
         // A document without switch_key gets it whole: one member alone would silence the others.
         let bare = SwitchKeys(document: .object([:])).setting(.punctuation, to: .tap(.control, .either))
         TestKit.expectEqual(SwitchKeys(document: bare.writing(to: .object([:]))).choices,
-                            [.tap(.shift, .either), combo("Ctrl+;"), .tap(.control, .either), combo("Shift+Space"), .none, combo("Ctrl+Alt+G")])
+                            [.tap(.shift, .either), combo("Ctrl+;"), .tap(.control, .either), combo("Shift+Space"), .none, combo("Ctrl+Alt+G"), combo("Ctrl+Alt+M")])
     }
 
     TestKit.test("switch keys: the voice key's box takes all its keys with it") {
@@ -232,20 +236,20 @@ func registerSwitchKeyTests() {
                                        "shape_toggle": "F8", "voice_input": "F9"],
                            taps: ["Shift_L": "noop", "Shift_R": "noop", "Control_L": "toggle_punct", "Alt_R": "toggle_voice"])
         let keysPage = changed.restoringDefaults(slots: SwitchSlot.keysPage)
-        TestKit.expectEqual(Array(keysPage.keys.choices.prefix(4)), Array(defaultChoices.prefix(4)))
+        TestKit.expectEqual(Array(keysPage.keys.choices.prefix(4)), Array(restoredChoices.prefix(4)))
         TestKit.expectEqual(keysPage.keys.choice(.voice), combo("F9"), "the voice key is the Voice input page's")
         TestKit.expectEqual(keysPage.keys.tapActions["Alt_R"], "toggle_voice")
         TestKit.expectEqual(keysPage.keys.tapActions["Control_L"], "noop")
         TestKit.expectEqual(keysPage.cleared, [])
         // The whole set at its defaults is still what the engine's reset is (SwitchKeyOracleTests).
-        TestKit.expectEqual(changed.restoringDefaults().choices, defaultChoices)
+        TestKit.expectEqual(changed.restoringDefaults().choices, restoredChoices)
         // A voice key on a key a restored box takes: cleared, and said.
-        for clash in [keys(shortcuts: ["shape_toggle": "F8", "voice_input": "Shift+Space"]),
+        for clash in [keys(shortcuts: ["shape_toggle": "F8", "voice_input": "Ctrl+;", "english_style": "F6"]),
                       keys(taps: ["Shift_L": "noop", "Shift_R": "toggle_voice"])] {
             let restored = clash.restoringDefaults(slots: SwitchSlot.keysPage)
             TestKit.expectEqual(restored.cleared, [.voice])
             TestKit.expectEqual(restored.keys.choice(.voice), .none)
-            TestKit.expectEqual(Array(restored.keys.choices.prefix(4)), Array(defaultChoices.prefix(4)))
+            TestKit.expectEqual(Array(restored.keys.choices.prefix(4)), Array(restoredChoices.prefix(4)))
         }
         TestKit.expectEqual(SwitchKeyText.clearedNote([.voice], restoredOn: .keys, strings("en-US")), strings("en-US")("keys.voice_cleared"))
         TestKit.expectEqual(SwitchKeyText.clearedNote([], restoredOn: .keys, strings("en-US")), nil)
@@ -267,8 +271,10 @@ func registerSwitchKeyTests() {
                             english.format("keys.taken_on_page", [SwitchKeyText.slot(.width, english), english("nav.keys")]))
         TestKit.expectEqual(SwitchKeyText.refusal(.takenBy(.width), for: .punctuation, english),
                             english.format("keys.taken", [SwitchKeyText.slot(.width, english)]))
-        for language in ["zh-CN", "en-US"] {
+        for (language, none) in [("zh-CN", "中英文标点：无\n全角/半角：无"), ("zh-TW", "中英文標點：無\n全形/半形：無"),
+                                 ("en-US", "Punctuation: none\nFull/half width: none")] {
             TestKit.expect(strings(language)("keys.restore_confirm").contains("Control + ;"), "the question names the Mac default")
+            TestKit.expect(strings(language)("keys.restore_confirm").contains(none), "and what has no key")
         }
     }
 
@@ -503,7 +509,7 @@ func registerSwitchKeyTests() {
         TestKit.expect(editor.restoreDefaults(on: .keys, in: model))
         await editor.checking?.value
         let restored = await backend.config
-        TestKit.expectEqual(SwitchKeys(document: restored).choices, defaultChoices)
+        TestKit.expectEqual(SwitchKeys(document: restored).choices, restoredChoices)
         TestKit.expectEqual(restored.value(at: ["ascii_composer", "switch_key", "Caps_Lock"]), .string("clear"), "kept")
         // The Voice input page's: the voice key and how it is pressed.
         TestKit.expect(editor.choose(.voice, combo("F9"), in: model))
@@ -516,6 +522,29 @@ func registerSwitchKeyTests() {
         TestKit.expectEqual(SwitchKeys(document: voice).choice(.voice), .none)
         TestKit.expectEqual(model.string("voice.key_mode"), "tap")
         TestKit.expectEqual(editor.cleared, [])
+    }
+
+    TestKit.test("switch keys: under 改错 and under 混输, Restore defaults restores that key alone") {
+        func own(voice: String = "disabled") -> JSONValue {
+            reported(shortcuts: ["correct": "Ctrl+Alt+K", "mixed": "Ctrl+Alt+J", "voice_input": voice])
+                .setting(AdvancedKeys.enable.path, to: .bool(true)).setting(AdvancedKeys.correct.path, to: .bool(true))
+        }
+        // A voice key on 混输's default is no concern of 改错's.
+        for voice in ["disabled", "Ctrl+Alt+M"] {
+            let (model, _) = await loaded(own(voice: voice)), editor = SwitchKeysEditor()
+            TestKit.expect(editor.restoreDefaults(on: .playground, in: model))
+            await editor.checking?.value
+            let now = SwitchKeys(document: model.document)
+            TestKit.expectEqual(now.choice(.correct), combo("Ctrl+Alt+G"))
+            TestKit.expectEqual(now.choice(.mixed), combo("Ctrl+Alt+J"))
+            TestKit.expectEqual(editor.blocked, nil)
+        }
+        let (model, _) = await loaded(own()), editor = SwitchKeysEditor()
+        TestKit.expect(editor.restoreMixed(in: model))
+        await editor.checking?.value
+        let now = SwitchKeys(document: model.document)
+        TestKit.expectEqual(now.choice(.mixed), combo("Ctrl+Alt+M"))
+        TestKit.expectEqual(now.choice(.correct), combo("Ctrl+Alt+K"))
     }
 
     TestKit.test("switch keys: keys the input method did not keep are said, a failed save has its own message") {
@@ -539,6 +568,21 @@ func registerSwitchKeyTests() {
         TestKit.expectEqual(SwitchKeys(document: model.document).choice(.width), combo("F8"), "back to what is saved")
     }
 
+    TestKit.test("switch keys: 混输's key is a combination of its own, and says why it does nothing (Windows 1.9.6)") {
+        TestKit.expectEqual(keys().mixedIssue, nil)
+        TestKit.expectEqual(keys(shortcuts: ["mixed": "disabled"]).mixedIssue, "keys.mixed_required")
+        TestKit.expectEqual(keys(shortcuts: ["mixed": "Ctrl+Alt+G"]).mixedIssue, "keys.mixed_conflict", "改错's")
+        TestKit.expectEqual(keys(shortcuts: ["mixed": "F8", "activate_ime": "F8"]).mixedIssue, "keys.mixed_conflict")
+        TestKit.expectEqual(keys(shortcuts: ["mixed": "F8", "shape_toggle": "F8"]).mixedIssue, "keys.mixed_conflict")
+        // Shown with it, it stays valid for the others: only 混输 cannot be reached.
+        TestKit.expectEqual(keys(shortcuts: ["mixed": "F8"]).choice(.mixed), combo("F8"))
+        for language in ["zh-CN", "zh-TW", "en-US"] {
+            for key in ["keys.mixed_required", "keys.mixed_conflict", "keys.mixed_reserved", "keys.mixed_restore"] {
+                TestKit.expect(strings(language).resolution(of: key).layer != nil, "\(language) \(key)")
+            }
+        }
+    }
+
     TestKit.test("switch keys: nothing is written before the settings are loaded") {
         let model = ConfigModel(backend: FakeBackend(), scheduler: ManualScheduler())
         let editor = SwitchKeysEditor()
@@ -556,7 +600,9 @@ func registerSwitchKeyTests() {
         TestKit.expectEqual(SwitchSlot.allCases.filter { $0.page == .keys }, SwitchSlot.keysPage)
         TestKit.expectEqual(SwitchSlot.allCases.filter { $0.page == .voice }, [.voice])
         let views = readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/SwitchKeyViews.swift")
-        TestKit.expect(views.contains("ForEach(SwitchSlot.allCases.filter { $0.page == page })"), "the page's boxes")
+        TestKit.expect(views.contains("ForEach(SwitchSlot.allCases.filter { $0.page == page && $0 != .mixed })"), "the page's boxes")
+        // 混输's row is among its other settings (Windows 1.9.6).
+        TestKit.expect(readText(TestKit.repositoryRoot + "/mac/settings/Sources/App/AdvancedViews.swift").contains("MixedKeyRows("))
         // Windows 1.9.0 dropped the Keys page's line that pointed to the voice key; the tap card took its place.
         TestKit.expect(!views.contains("keys.voice_moved"), "no line to the voice key")
         TestKit.expect(page.contains("TapAloneCard()") && views.contains("keys.settingShiftAction(chosen)"), "the tap card")

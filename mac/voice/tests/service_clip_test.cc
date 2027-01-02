@@ -4,7 +4,7 @@
 // the voice service and recorder, the real speech detector in this process, the real
 // zhiyi-asr-worker through the proxy. The service's text must be what the proxy gives for the same
 // samples, the clip without speech (10.m4a) must end as such, every other one must give text, and
-// one longer than voice.max_seconds must end by itself. The overlay, permission and sessions are
+// one longer than voice.max_seconds (kMaxSeconds here) must end by itself. The overlay, permission and sessions are
 // made up; no device is opened.
 //
 // ZHIYI_VOICE_MODEL_DIR and ZHIYI_VOICE_CLIPS_DIR as clip_regression_test.cc; exit 77 without
@@ -37,7 +37,7 @@ namespace voice = cxxime::voice;
 namespace remote = cxxime::voice::remote;
 
 constexpr std::uint32_t kA = 1;
-constexpr int kMaxSeconds = 60;  // voice.max_seconds' default
+constexpr int kMaxSeconds = 60;  // this test's voice.max_seconds (its default is 120): long clips reach it
 
 // To 16 kHz float mono, in memory (as clip_regression_test.cc).
 bool decode(const std::string& path, std::vector<float>* out) {
@@ -100,7 +100,7 @@ void run_model(bool qwen, const std::string& model_dir, const std::vector<std::p
     ::VoiceService::Sessions sessions;
     sessions.set_capture = [](std::uint32_t, bool) { return true; };
     sessions.capabilities = [](std::uint32_t) { return cxxime::kClientCapabilityVoiceInput; };
-    CHECK(hooks.start(std::move(sessions), config));
+    hooks.start(std::move(sessions), config);
 
     // The same recognizer called directly, in a worker of its own.
     voice::SpeechRecognizer sense;

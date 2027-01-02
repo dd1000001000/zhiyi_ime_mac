@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
 // What the voice bar is to show, changed from any thread and read by the main thread. The rules of
-// each change are those of the public functions of server/src/voice_overlay.cc. No AppKit.
+// each change are those of the public functions of server/src/voice_overlay.cc (Windows 1.9.4). No AppKit.
 
 import CoreGraphics
 import Foundation
@@ -60,9 +60,13 @@ enum VoiceOverlayMode: Equatable, Sendable {
 struct VoiceOverlayState: Equatable, Sendable {
     var mode = VoiceOverlayMode.hidden
     var message = VoiceOverlayMessage.noSpeech
+    /// Shown in the place of the message's words ("" the words).
+    var trouble = ""
     /// Newest last; 0 while nobody speaks.
     var levels = [Float](repeating: 0, count: voiceOverlayLevelCount)
     var partial = ""
+    /// The seconds until the recording ends by itself; nil: not shown.
+    var timeLeft: Int?
     /// While a plugin recognizes.
     var wait: VoiceOverlayWait?
     /// Recognizing: `partial`, the plugin's text while speaking, stays on the bar.
@@ -78,6 +82,7 @@ struct VoiceOverlayState: Equatable, Sendable {
         mode = .listening
         levels = [Float](repeating: 0, count: voiceOverlayLevelCount)
         partial = ""
+        timeLeft = nil
         wait = nil
         keepsText = false
         serial &+= 1
@@ -93,6 +98,12 @@ struct VoiceOverlayState: Equatable, Sendable {
     mutating func showPartial(_ text: String) -> Bool {
         guard mode == .listening, partial.utf8.elementsEqual(text.utf8) == false else { return false }
         partial = text
+        return true
+    }
+
+    mutating func showTimeLeft(_ seconds: Int?) -> Bool {
+        guard mode == .listening, timeLeft != seconds else { return false }
+        timeLeft = seconds
         return true
     }
 
@@ -116,9 +127,10 @@ struct VoiceOverlayState: Equatable, Sendable {
         return true
     }
 
-    mutating func showMessage(_ shown: VoiceOverlayMessage) -> Bool {
+    mutating func showMessage(_ shown: VoiceOverlayMessage, trouble text: String = "") -> Bool {
         mode = .message
         message = shown
+        trouble = text
         serial &+= 1
         return true
     }

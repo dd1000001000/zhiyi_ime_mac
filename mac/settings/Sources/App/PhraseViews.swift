@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
 // The phrase list of the Quick phrases page (settings/editor_phrase_panel.cc): Add, Import, Export,
-// Clear, the list with Edit and Remove, and the dialog that adds or edits one phrase. What they do
-// is Core/PhrasesLogic.swift (PhrasesController). As in BackupViews.swift every question is an
+// Clear, the list with Edit and Remove, and the dialog that adds or edits one phrase or template (its
+// template part: PhraseTemplateViews.swift). What they do is Core/PhrasesLogic.swift (PhrasesController). As in BackupViews.swift every question is an
 // `.alert(` with `isPresented: shows(.<case>)` whose buttons each move the prompt on before they
 // return, Tests/PhraseViewTests.swift reads this file to check what each button calls, and
 // Tests/alerts/ clicks them.
@@ -19,6 +19,8 @@ struct PhrasesSection: View {
         Section {
             HStack {
                 Button(text.tr("phrases.add")) { phrases.beginAdd() }
+                    .disabled(!phrases.canChange)
+                Button(text.tr("phrases.try_date")) { phrases.beginDateTemplate(text.strings) }
                     .disabled(!phrases.canChange)
                 Button(text.tr("phrases.import")) { chooseFileToImport() }
                     .disabled(!phrases.canChange)
@@ -48,9 +50,16 @@ struct PhrasesSection: View {
             }
             ForEach(Array(phrases.rows.enumerated()), id: \.offset) { index, phrase in
                 HStack {
-                    Text(PhraseMessages.row(phrase).resolve(text.strings))
+                    Text(PhraseMessages.row(phrase, typed: phrases.typed[phrase]).resolve(text.strings))
                         .lineLimit(1)
                         .truncationMode(.tail)
+                    if phrase.isTemplate {
+                        Text(text.strings.format("phrases.n_outputs", [String(phrase.outputs.count)]))
+                            .font(.caption).foregroundStyle(.secondary)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(.quaternary, in: Capsule())
+                            .fixedSize()
+                    }
                     Spacer()
                     Button(text.tr("phrases.edit")) { phrases.beginEdit(index) }
                         .disabled(!phrases.canChange)
@@ -98,9 +107,13 @@ struct PhraseDialogs: ViewModifier {
     func body(content: Content) -> some View {
         content
             .task { await phrases.load() }
+            .task(id: phrases.rows) { await phrases.evaluateRows() }
             // The file may have been edited by hand, or the data folder moved, while away.
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                Task { await phrases.load() }
+                Task {
+                    await phrases.load()
+                    await phrases.evaluateRows()
+                }
             }
             .sheet(isPresented: showsEditor) {
                 PhraseEditorSheet(phrases: phrases, text: text)
@@ -176,6 +189,10 @@ struct PhraseDialogs: ViewModifier {
 struct PhraseEditorSheet: View {
     @ObservedObject var phrases: PhrasesController
     @ObservedObject var text: Localizer
+    /// The phrase's box has the keyboard: "Insert date" goes to its caret.
+    @FocusState private var writing: Bool
+    /// What a phrase with variables types now, a moment after the last key.
+    @State private var now: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -185,25 +202,23 @@ struct PhraseEditorSheet: View {
                 .textFieldStyle(.roundedBorder)
                 .autocorrectionDisabled()
                 .accessibilityLabel(text.tr("phrases.code_label"))
-            Text(text.tr("phrases.position_label"))
-            Picker(text.tr("phrases.position_label"), selection: position) {
-                ForEach(1...CustomPhrases.maxPosition, id: \.self) { Text(String($0)).tag($0) }
+            HStack(spacing: 20) {
+                Picker(text.tr("phrases.type"), selection: mode) {
+                    ForEach(phrases.editor?.modes ?? [], id: \.self) { Text(text.tr($0.titleKey)).tag($0) }
+                }
+                .fixedSize()
+                Picker(text.tr("phrases.position_label"), selection: position) {
+                    ForEach(1...CustomPhrases.maxPosition, id: \.self) { Text(String($0)).tag($0) }
+                }
+                .fixedSize()
             }
-            .labelsHidden()
-            .fixedSize()
-            Text(text.tr("phrases.text_label"))
-            if phrases.editor?.multiline == true {
-                TextEditor(text: phraseText)
-                    .font(.body)
-                    .autocorrectionDisabled()
-                    .frame(height: 96)
-                    .border(.separator)
-                    .accessibilityLabel(text.tr("phrases.text_label"))
+            .disabled(phrases.busy)
+            if phrases.editor?.savesCopy == true { HintText(text.tr("phrases.copy_hint")) }
+            if isTemplate {
+                ScrollView { PhraseTemplateFields(phrases: phrases, text: text).padding(.trailing, 12) }
+                    .frame(height: 400)
             } else {
-                TextField("", text: phraseText)
-                    .textFieldStyle(.roundedBorder)
-                    .autocorrectionDisabled()
-                    .accessibilityLabel(text.tr("phrases.text_label"))
+                phrasePart
             }
             if let failure = phrases.editor?.failure {
                 Text(failure.resolve(text.strings))
@@ -215,14 +230,112 @@ struct PhraseEditorSheet: View {
                 Button(text.tr("phrases.cancel")) { phrases.cancelEditor() }
                     .keyboardShortcut(.cancelAction)
                     .disabled(phrases.busy)
-                Button(text.tr(adding ? "phrases.add" : "phrases.save")) { Task { await phrases.saveEditor() } }
+                Button(text.tr(saveKey)) { Task { await phrases.saveEditor() } }
                     .keyboardShortcut(.defaultAction)
                     .disabled(phrases.busy || phrases.editor?.canSave != true)
             }
             .padding(.top, 8)
         }
         .padding(20)
-        .frame(width: 440)
+        .frame(width: 560)
+        .task(id: phrases.editor?.text) {
+            guard let typed = phrases.editor?.text, typed.hasPrefix("#") else {
+                now = nil
+                return
+            }
+            guard (try? await Task.sleep(for: .milliseconds(200))) != nil else { return }
+            now = PhraseDates.preview(typed)
+        }
+        .task(id: phrases.editor?.question) { await phrases.tryTemplate(text.strings) }
+    }
+
+    private var isTemplate: Bool { phrases.editor.map { $0.mode != .fixed } ?? false }
+    private var saveKey: String {
+        phrases.editor?.savesCopy == true ? "phrases.save_copy" : adding ? "phrases.add" : "phrases.save"
+    }
+
+    private var mode: Binding<PhraseMode> {
+        Binding(get: { MainActor.assumeIsolated { phrases.editor?.mode ?? .fixed } },
+                set: { new in MainActor.assumeIsolated { phrases.editor?.choose(new, text.strings) } })
+    }
+
+    /// The text of an ordinary phrase.
+    private var phrasePart: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(text.tr("phrases.text_label"))
+                Spacer()
+                dateMenu
+            }
+            if phrases.editor?.multiline == true {
+                TextEditor(text: phraseText)
+                    .font(.body)
+                    .autocorrectionDisabled()
+                    .frame(height: 96)
+                    .border(.separator)
+                    .focused($writing)
+                    .accessibilityLabel(text.tr("phrases.text_label"))
+            } else {
+                TextField("", text: phraseText)
+                    .textFieldStyle(.roundedBorder)
+                    .autocorrectionDisabled()
+                    .focused($writing)
+                    .accessibilityLabel(text.tr("phrases.text_label"))
+            }
+            if let now {
+                Text(text.strings.format("phrases.now", [now]))
+                    .font(.callout).foregroundStyle(.secondary)
+                    .lineLimit(6).truncationMode(.tail)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityAddTraits(.updatesFrequently)
+            }
+        }
+    }
+
+    /// "Insert date": each item with what it types now.
+    private var dateMenu: some View {
+        TimelineView(.everyMinute) { _ in
+            Menu(text.tr("phrases.insert_date")) {
+                ForEach(PhraseDates.items(language: text.strings.language), id: \.titleKey) { item in
+                    Button(text.tr(item.titleKey) + "   " + (PhraseDates.preview("#" + item.variables) ?? "")) {
+                        insertDate(item.variables)
+                    }
+                }
+                Divider()
+                Button(text.tr("phrases.insert_relative")) { insertRelative() }
+            }
+        }
+        .fixedSize()
+        .disabled(phrases.busy)
+    }
+
+    private func insertDate(_ variables: String) {
+        if writing, let box = NSApp.keyWindow?.firstResponder as? NSTextView {
+            Self.insert(variables, into: box, selection: box.selectedRange())
+            return
+        }
+        // The box was not in use: at the end of the phrase.
+        writing = true
+        DispatchQueue.main.async {
+            guard let box = NSApp.keyWindow?.firstResponder as? NSTextView, box.string == phrases.editor?.text else { return }
+            Self.insert(variables, into: box, selection: NSRange(location: (box.string as NSString).length, length: 0))
+        }
+    }
+
+    /// "Weekday or relative date…": the phrase becomes a template with a date at the caret.
+    private func insertRelative() {
+        var place = NSRange(location: ((phrases.editor?.text ?? "") as NSString).length, length: 0)
+        if writing, let box = NSApp.keyWindow?.firstResponder as? NSTextView, box.string == phrases.editor?.text {
+            place = box.selectedRange()
+        }
+        phrases.editor?.choose(.date, at: place, text.strings)
+    }
+
+    /// Through the box, so that Undo takes it back.
+    static func insert(_ variables: String, into box: NSTextView, selection: NSRange) {
+        let place = PhraseDates.insertion(in: box.string, selection: selection)
+        if place.addsMark { box.insertText("#", replacementRange: NSRange(location: 0, length: 0)) }
+        box.insertText(variables, replacementRange: place.range)
     }
 
     private var adding: Bool { phrases.editor?.original == nil }

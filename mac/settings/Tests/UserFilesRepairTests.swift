@@ -287,14 +287,15 @@ func registerUserFilesRepairTests() {
         TestKit.expectEqual(FilesTest.staged(s.staging).count, 1)
         await s.lists.beginImport(from: second)
         TestKit.expectEqual(FilesTest.staged(s.staging).count, 1, "only the second copy")
-        TestKit.expect(s.lists.pending?.file.lastPathComponent == "二.txt")
+        guard case let .file(second, _, _)? = s.lists.pending else { return TestKit.fail("nothing waits") }
+        TestKit.expect(second.file.lastPathComponent == "二.txt")
         await s.lists.beginImport(from: folder.appendingPathComponent("三.doc"))
         TestKit.expectEqual(s.lists.prompt, .failed(.key("wordlists.error_extension")))
         TestKit.expectEqual(FilesTest.staged(s.staging), [], "the waiting copy goes")
         TestKit.expect(s.lists.pending == nil)
     }
 
-    TestKit.test("repair: My words: a failed removal still removes the other list; the switch and the time take either list") {
+    TestKit.test("repair: My words: a failed removal keeps both lists; the switch and the time take either list") {
         let s = await FilesTest.setup()
         let mineZh = WordListInfo(id: "my-zh", name: "我的词表", language: "zh", importedAt: "2026-12-05 09:00", enabled: true, added: 4)
         let mineEn = WordListInfo(id: "my-en", name: "My words", language: "en", importedAt: "2026-12-03 09:00", enabled: false, added: 2)
@@ -309,10 +310,11 @@ func registerUserFilesRepairTests() {
         await s.fake.scriptAnswer(.wordList, SocketTest.json(#"{"operation":"remove","succeeded":false,"error_code":\#(WordListOps.errorStorage)}"#))
         await s.lists.removeMyWords()
         TestKit.expectEqual(s.lists.prompt, .failed(.key("wordlists.error_storage")))
-        let removes = await s.fake.requests.filter { $0.value.value(at: ["operation"]) == .string("remove") }
-        TestKit.expectEqual(removes.map { $0.value.value(at: ["id"])?.stringValue ?? "" }, ["my-zh", "my-en"], "both were asked")
-        TestKit.expectEqual(await s.fake.wordListsKept.map(\.id), ["my-zh"], "the second was removed")
-        TestKit.expectEqual(s.lists.lists.map(\.id), ["my-zh"], "reloaded")
+        // One request for both since Windows 1.9.6: they go together or not at all.
+        let removes = await s.fake.requests.filter { $0.value.value(at: ["operation"]) == .string("source_remove") }
+        TestKit.expectEqual(removes.map { $0.value.value(at: ["id"])?.stringValue ?? "" }, ["my-all"], "both were asked")
+        TestKit.expectEqual(await s.fake.wordListsKept.map(\.id), ["my-zh", "my-en"], "nothing was removed")
+        TestKit.expectEqual(s.lists.lists.map(\.id), ["my-zh", "my-en"], "reloaded")
     }
 
     TestKit.test("repair: an export stops when the page's edits could not be saved (editor_backup.cc save_config)") {

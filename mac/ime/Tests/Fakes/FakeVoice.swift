@@ -20,6 +20,7 @@ final class FakeVoiceKeys: VoiceKeys {
 
     private(set) var calls: [Call] = []
     var needsTicks = false
+    var candidatesToPick = false
     /// Answers whether the key is the voice shortcut (and may send).
     var onKeyDown: ((UInt32, Send) -> Bool)?
     var onModifier: ((UInt32, Bool, Send) -> Void)?

@@ -6,7 +6,7 @@
 //
 //  * export, inspect and import of every component, from one World into another (the user
 //    lexicon with a character outside the BMP, the candidate order, disabled system words, word
-//    lists, custom phrases, settings, the device settings);
+//    lists, custom phrases, settings with the voice sample);
 //  * the archive as a file that can be wrong: empty, garbage, cut short at every length, with a
 //    byte flipped (CRC and SHA-256 are checked), another format or version, a manifest that lies,
 //    entries named "../x" or "/x", duplicates, directories, unknown names, local headers that
@@ -62,6 +62,7 @@
 #include <cxxime/data_path.h>
 #include <cxxime/dict.h>
 #include <cxxime/fuzzy_pinyin.h>
+#include <cxxime/own_voice.h>
 #include <cxxime/profile_stats.h>
 #include <cxxime/lexicon_control.h>
 #include <cxxime/typo_suppressions.h>
@@ -91,7 +92,10 @@ namespace {
 using namespace world_support;
 using namespace cxxime;
 
-constexpr std::uint32_t kAll = kAllUserBackupComponents;
+// Every component but the device settings: since Windows 1.9.5 no backup has them, and a request for a part
+// that a backup lacks is refused.
+constexpr std::uint32_t kDevicePart = user_backup_component_flag(UserBackupComponent::kDeviceSettings);
+constexpr std::uint32_t kAll = kAllUserBackupComponents & ~kDevicePart;
 // 1.9.0: the folders copied file by file (tables, schemes, skins, plugins) are in kAll, and each is
 // left out of a backup that has none of its files; the worlds here have none.
 constexpr std::uint32_t kFolderParts = user_backup_component_flag(UserBackupComponent::kTables) |
@@ -101,7 +105,6 @@ constexpr std::uint32_t kFolderParts = user_backup_component_flag(UserBackupComp
 constexpr std::uint32_t kAllButFolders = kAll & ~kFolderParts;
 constexpr std::uint32_t kLexiconPart = user_backup_component_flag(UserBackupComponent::kUserLexicon);
 constexpr std::uint32_t kSettingsPart = user_backup_component_flag(UserBackupComponent::kSettings);
-constexpr std::uint32_t kDevicePart = user_backup_component_flag(UserBackupComponent::kDeviceSettings);
 
 const char* const kPairText = "\xF0\xA0\xAE\xB7\xE9\x87\x8E\xE5\xAE\xB6";  // U+20BB7 + 野家
 
@@ -664,23 +667,24 @@ void fill(World& world, const std::string& scratch) {
     ::mkdir((world.user_dir() + "/phrases").c_str(), 0700);
     CHECK(write_file(custom_phrases_path(), "zdy,1=" + std::string(kPairText) + "\nwxy,2=\xE6\x88\x91\xE6\x98\xAF\n"));
     load_custom_phrases();
-    // settings: two portable (the diagnostics are since Windows 1.9.3) and one of this computer (the
-    // privacy choice, user_backup_service.cc)
+    // settings: two sections a backup carries, and what stays on this computer (user_backup_service.cc): the
+    // "privacy" section and the switches profile.enabled, diagnostics.trace_mode, plugins.in_private_boxes
     std::string applied;
     unsigned long error = 0;
     CHECK(world.writer().submit(UserConfigMutationKind::kMergePatch,
                                 "{\"engine\":{\"page_size\":5},\"privacy\":{\"experience_program\":true},"
-                                "\"diagnostics\":{\"trace_mode\":\"verbose\"}}",
+                                "\"profile\":{\"enabled\":false,\"keep_days\":123},"
+                                "\"diagnostics\":{\"trace_mode\":\"verbose\"},"
+                                "\"plugins\":{\"in_private_boxes\":true}}",
                                 &applied, &error));
 }
 
 // What fill() leaves, as the import counts it (see test_round_trip_into_another_world).
-// The settings of a backup are whole: the sections fill() set (engine, diagnostics) and the three
-// the export completes (schema, learning, context: ConfigStore::engine_user_json); then privacy,
-// of the device settings.
+// The settings of a backup are whole: the sections fill() set (engine, profile), the one a new installation
+// begins with (shortcuts: ConfigStore, 1.9.5) and the three the export completes (schema, learning, context:
+// ConfigStore::engine_user_json).
 constexpr std::uint64_t kCompletedSections = 3;
-constexpr std::uint64_t kFilledPortableSections = 2 + kCompletedSections;
-constexpr std::uint64_t kFilledSettingsSections = kFilledPortableSections + 1;
+constexpr std::uint64_t kFilledSettingsSections = 2 + 1 + kCompletedSections;
 // The records of the user data (SessionManager::merge_user_data, engine/src/user_data_merge.cc):
 // 3 words (2 pinyin, 1 Wubi), the 2 entries of the manual order of "ni", 1 disabled word. The
 // learning files are empty.
@@ -729,7 +733,7 @@ void test_round_trip_into_another_world() {
     std::set<std::string> names;
     for (const ZipEntry& part : parts) names.insert(part.name);
     for (const char* expected :
-         {"manifest.json", "config/settings.json", "config/device.json", "lexicon/user_pinyin.tsv",
+         {"manifest.json", "config/settings.json", "lexicon/user_pinyin.tsv",
           "lexicon/user_wubi.tsv", "ranking/candidate_order_pinyin.tsv", "learning/learning_english.json",
           "disabled/disabled_pinyin.tsv", "wordlists/wordlists.json", "phrases/phrases.ini"}) {
         if (names.count(expected) == 0) std::printf("  missing in the archive: %s\n", expected);
@@ -739,22 +743,21 @@ void test_round_trip_into_another_world() {
     CHECK(!parts.empty() && parts.back().name == "manifest.json");
     CHECK(names.count("state/input_state.json") == 1);
     CHECK(names.count("state/ai_changes.json") == 0);  // this service has no callbacks for it
+    CHECK(names.count("state/own-voice-sample.wav") == 0);  // none was recorded
+    CHECK(names.count("config/device.json") == 0);  // since 1.9.5
     for (const std::string& name : names) CHECK(name.find('\\') == std::string::npos);
     for (const ZipEntry& part : parts) {
-        // The portable settings carry no privacy choice; the device settings carry only that. The
-        // diagnostics are portable since Windows 1.9.3.
+        // The settings carry nothing of the Privacy page, and not the switch for private boxes.
         if (part.name == "config/settings.json") {
             CHECK(part.data.find("experience_program") == std::string::npos);
             CHECK(part.data.find("privacy") == std::string::npos);
-            CHECK(part.data.find("\"trace_mode\": \"verbose\"") != std::string::npos);
+            CHECK(part.data.find("trace_mode") == std::string::npos);
+            CHECK(part.data.find("in_private_boxes") == std::string::npos);
+            const nlohmann::json settings = nlohmann::json::parse(part.data);
+            CHECK(settings.contains("profile") && settings["profile"] == nlohmann::json({{"keep_days", 123}}));
             CHECK(part.data.find("\"version\"") != std::string::npos);  // whole, as Windows writes them
             CHECK(part.data.find("\"context\"") != std::string::npos);
             CHECK(part.data.find("\"page_size\": 5") != std::string::npos);
-        }
-        if (part.name == "config/device.json") {
-            CHECK(part.data.find("experience_program") != std::string::npos);
-            CHECK(part.data.find("trace_mode") == std::string::npos);
-            CHECK(part.data.find("page_size") == std::string::npos);
         }
         if (part.name == "lexicon/user_pinyin.tsv") CHECK(part.data.find(kPairText) != std::string::npos);
     }
@@ -807,7 +810,10 @@ void test_round_trip_into_another_world() {
     CHECK(!after.pinyin_entries.empty() && !after.phrases.empty() && !after.disabled.empty());
     CHECK(after.word_lists.find(kPairText) != std::string::npos);
     CHECK(after.config.find("\"page_size\": 5") != std::string::npos);
-    CHECK(after.config.find("experience_program") != std::string::npos);
+    CHECK(after.config.find("\"keep_days\": 123") != std::string::npos);
+    for (const char* mine : {"experience_program", "trace_mode", "in_private_boxes"}) {
+        CHECK(after.config.find(mine) == std::string::npos);
+    }
 
     // Importing the same backup again changes nothing, but the counts are not "all skipped": each
     // part counts by its own rule (written down here and in the README, a question for the
@@ -980,68 +986,163 @@ void test_selected_components() {
     CHECK(!file_exists(nothing.path));
 }
 
-// The settings of this computer (privacy) and the portable ones are taken apart: an
-// import of the settings takes none of the computer's, an import of the device settings none of
-// the portable ones, also from an archive whose parts carry the other kind (made by hand, or by a
-// version that split them otherwise).
-void test_settings_and_device_settings_are_taken_apart() {
+std::string problems_text(const UserBackupProblems& problems);
+std::string forged_with(std::vector<ZipEntry> files, const std::string& name, const std::string& data);
+std::vector<ZipEntry> files_of(const std::string& bytes);
+
+// The Privacy page's switches and "plugins in private boxes" stay as they are on each computer (Windows 1.9.5):
+// a backup that has them, in its settings or in the device settings of an older version, changes none of them,
+// and a whole one (1.9.3 and later) does not remove them.
+void test_the_switches_of_this_computer_stay() {
     const Exported exported = make_export();
-    {
-        Rig rig;
-        const Out out = import_from(rig.service, exported.path, kSettingsPart);
-        CHECK(out.result.succeeded);
-        CHECK(out.result.imported_count == kFilledPortableSections);
-        CHECK(out.result.skipped_count == 0);
-        const std::string config = holdings(rig.world).config;
-        CHECK(config.find("\"page_size\": 5") != std::string::npos);
-        CHECK(config.find("\"trace_mode\": \"verbose\"") != std::string::npos);
-        CHECK(config.find("experience_program") == std::string::npos);
-    }
-    {
-        Rig rig;
-        const Out out = import_from(rig.service, exported.path, kDevicePart);
-        CHECK(out.result.succeeded);
-        CHECK(out.result.imported_count == 1);  // privacy
-        const std::string config = holdings(rig.world).config;
-        CHECK(config.find("trace_mode") == std::string::npos);
-        CHECK(config.find("experience_program") != std::string::npos);
-        CHECK(config.find("\"page_size\": 5") == std::string::npos);
-    }
-    // An archive whose portable settings carry the computer's section, and whose device settings
-    // carry a portable one and the diagnostics (as backups of 1.9.2 and before do: taken from there).
+    const auto config_of = [](Rig& rig) { return nlohmann::json::parse(holdings(rig.world).config); };
+    // As an older version wrote it: the switches in the settings, and the part of the device settings.
     std::vector<ZipEntry> files;
     for (const ZipEntry& part : parse_zip(exported.bytes)) {
         if (part.name == "manifest.json") continue;
         ZipEntry changed = part;
         if (part.name == "config/settings.json") {
             changed.data = "{\"engine\":{\"page_size\":6},\"privacy\":{\"experience_program\":true},"
+                           "\"profile\":{\"enabled\":true,\"keep_days\":77},"
+                           "\"plugins\":{\"in_private_boxes\":true},"
                            "\"diagnostics\":{\"trace_mode\":\"verbose\"}}";
-        }
-        if (part.name == "config/device.json") {
-            changed.data = "{\"engine\":{\"page_size\":7},\"diagnostics\":{\"trace_mode\":\"normal\"}}";
         }
         files.push_back(changed);
     }
-    const std::string path = temp_name("mixed") + ".zip";
-    CHECK(write_file(path, forge(files)));
+    files.push_back(file_entry("config/device.json", "{\"privacy\":{\"experience_program\":true},"
+                                                     "\"diagnostics\":{\"trace_mode\":\"verbose\"}}"));
+    const std::string old = temp_name("old") + ".zip";
+    CHECK(write_file(old, forge(files)));
+    const nlohmann::json mine = nlohmann::json::parse(
+        R"({"privacy":{"experience_program":false},"profile":{"enabled":false},"diagnostics":{"trace_mode":"off"},)"
+        R"("plugins":{"in_private_boxes":false}})");
+    for (const std::string& path : {exported.path, old}) {
+        const bool whole = path == exported.path;
+        {   // This computer has set them: they stay, and the rest comes in.
+            Rig rig;
+            std::string applied;
+            unsigned long error = 0;
+            CHECK(rig.world.writer().submit(UserConfigMutationKind::kMergePatch, mine.dump(), &applied, &error));
+            CHECK(import_from(rig.service, path, kSettingsPart).result.succeeded);
+            const nlohmann::json config = config_of(rig);
+            CHECK(config["privacy"] == mine["privacy"]);
+            CHECK(config["diagnostics"] == mine["diagnostics"]);
+            CHECK(config["plugins"] == mine["plugins"]);
+            CHECK(config["profile"] ==
+                  nlohmann::json({{"enabled", false}, {"keep_days", whole ? 123 : 77}}));
+            CHECK(config["engine"]["page_size"] == (whole ? 5 : 6));
+        }
+        {   // It has not: nothing of them comes in.
+            Rig rig;
+            CHECK(import_from(rig.service, path, kSettingsPart).result.succeeded);
+            const std::string config = holdings(rig.world).config;
+            for (const char* name : {"experience_program", "trace_mode", "in_private_boxes", "\"enabled\""}) {
+                CHECK(config.find(name) == std::string::npos);
+            }
+        }
+    }
+    // The device settings: an older backup is said to have them, and they are taken without doing anything. One
+    // of this version has none.
+    Rig rig;
+    const Holdings before = holdings(rig.world);
+    CHECK(inspect(rig.service, old).result.summary.components == (kAllButFolders | kDevicePart));
+    const Out device = import_from(rig.service, old, kDevicePart);
+    CHECK(device.result.succeeded && device.result.imported_count == 0);
+    const Out none = import_from(rig.service, exported.path, kDevicePart);
+    CHECK(!none.result.succeeded && seen(none.result.error_code) == ENOENT);
+    CHECK(holdings(rig.world) == before);
+}
+
+// A backup from before 1.9.5 without the keys for punctuation and full/half width means the old ones; one that
+// says "disabled" means none.
+void test_the_switch_keys_of_an_older_backup() {
+    const Exported exported = make_export();
+    for (const bool older : {true, false}) {
+        Rig rig;
+        const std::string path = forged_with(
+            files_of(exported.bytes), "config/settings.json",
+            older ? R"({"engine":{"page_size":5}})"
+                  : R"({"shortcuts":{"punct_toggle":"disabled","shape_toggle":"disabled"}})");
+        CHECK(import_from(rig.service, path, kSettingsPart).result.succeeded);
+        Config config;
+        CHECK(config.load(data_path("default.json")) && config.load_user_json(holdings(rig.world).config));
+        CHECK(config.punct_toggle_shortcut.enabled() == older && config.shape_toggle_shortcut.enabled() == older);
+    }
+}
+
+// The voice sample (own_voice.h) goes with the settings (Windows 1.9.5). The one of this computer stays.
+void test_the_voice_sample() {
+    std::vector<float> theirs(16000 * 10), mine(16000 * 9);
+    for (std::size_t i = 0; i < theirs.size(); ++i) theirs[i] = 0.25f * static_cast<float>((i / 40) % 2 ? 1 : -1);
+    for (std::size_t i = 0; i < mine.size(); ++i) mine[i] = 0.125f * static_cast<float>((i / 20) % 2 ? 1 : -1);
+    const std::string path = temp_name("voice") + ".zip";
+    const char kEntry[] = "state/own-voice-sample.wav";
+    std::string wav;
+    const auto kept = [] {
+        std::vector<float> sample;
+        return voice::read_own_voice_sample(&sample) ? voice::own_voice_sample_to_wav(sample) : std::string();
+    };
     {
         Rig rig;
-        const Out out = import_from(rig.service, path, kSettingsPart);
-        CHECK(out.result.succeeded);
-        CHECK(out.result.imported_count == 2);  // engine, diagnostics
-        const std::string config = holdings(rig.world).config;
-        CHECK(config.find("\"page_size\": 6") != std::string::npos);
-        CHECK(config.find("\"trace_mode\": \"verbose\"") != std::string::npos);
-        CHECK(config.find("experience_program") == std::string::npos);
+        CHECK(voice::write_own_voice_sample(theirs));
+        wav = kept();
+        CHECK(!wav.empty());
+        CHECK(export_to(rig.service, path).result.succeeded);
+        bool found = false;
+        for (const ZipEntry& part : parse_zip(read_file(path))) {
+            if (part.name == kEntry) found = part.data == wav;
+        }
+        CHECK(found);
+        // Not with other parts alone.
+        const std::string words = temp_name("words") + ".zip";
+        CHECK(export_to(rig.service, words, kLexiconPart).result.succeeded);
+        for (const ZipEntry& part : parse_zip(read_file(words))) CHECK(part.name != kEntry);
     }
     {
         Rig rig;
-        const Out out = import_from(rig.service, path, kDevicePart);
+        CHECK(kept().empty());
+        CHECK(import_from(rig.service, path, kLexiconPart).result.succeeded && kept().empty());
+        const Out taken = import_from(rig.service, path, kSettingsPart);
+        CHECK(taken.result.succeeded && taken.result.problems.empty() && taken.result.skipped_count == 0);
+        CHECK(kept() == wav);
+        const std::string file = zhiyi::platform::wide_to_utf8(voice::own_voice_sample_path());
+        CHECK(file.compare(0, rig.world.user_dir().size(), rig.world.user_dir()) == 0);  // in this World's folder
+        struct stat info = {};
+        CHECK(::stat(file.c_str(), &info) == 0 && (info.st_mode & 0077) == 0);  // for the user alone
+    }
+    {
+        Rig rig;
+        CHECK(voice::write_own_voice_sample(mine));
+        const std::string before = kept();
+        const Out out = import_from(rig.service, path, kSettingsPart);
+        CHECK(out.result.succeeded && out.result.problems.empty() && out.result.skipped_count == 1);
+        CHECK(kept() == before && before != wav);
+    }
+    {
+        Rig rig;
+        const Out out = import_from(rig.service, forged_with(files_of(read_file(path)), kEntry, "RIFF?"), kSettingsPart);
+        CHECK(out.result.succeeded && kept().empty());
+        CHECK(problems_text(out.result.problems) == "broken:own-voice-sample.wav;");
+    }
+}
+
+// A model plugin the settings choose that is not on this computer: named, and the choice stays in the settings.
+void test_plugins_that_are_not_here_are_named() {
+    const Exported exported = make_export();
+    const std::string path = forged_with(files_of(exported.bytes), "config/settings.json",
+                                         R"({"plugins":{"enable":true,"rank":"example.rank","next":"example.next"}})");
+    for (const bool here : {false, true}) {
+        Rig rig;
+        const std::string plugins = rig.world.user_dir() + "/plugins";
+        if (here) CHECK(zhiyi::platform::create_directories(plugins + "/example.rank"));
+        const Out out = import_from(rig.service, path, kSettingsPart);
         CHECK(out.result.succeeded);
-        CHECK(out.result.imported_count == 1);  // diagnostics only
-        const std::string config = holdings(rig.world).config;
-        CHECK(config.find("\"trace_mode\": \"normal\"") != std::string::npos);
-        CHECK(config.find("page_size") == std::string::npos);
+        const std::string problems = problems_text(out.result.problems);
+        if (!here) CHECK(problems.find("example.rank") != std::string::npos);
+        CHECK(problems.compare(0, 10, "no_plugin:") == 0 && problems.find("example.next") != std::string::npos);
+        if (here) CHECK(problems == "no_plugin:example.next;");
+        const nlohmann::json config = nlohmann::json::parse(holdings(rig.world).config);
+        CHECK(config["plugins"]["rank"] == "example.rank" && config["plugins"]["next"] == "example.next");
     }
 }
 
@@ -1062,7 +1163,7 @@ void test_a_backup_without_word_lists_or_phrases() {
         names.insert(part.name);
         if (part.name != "manifest.json") files.push_back(part);
     }
-    CHECK(names.count("config/settings.json") == 1 && names.count("config/device.json") == 1);
+    CHECK(names.count("config/settings.json") == 1 && names.count("config/device.json") == 0);
     CHECK(names.count("wordlists/wordlists.json") == 0);
     CHECK(names.count("phrases/phrases.ini") == 0);
 
@@ -1074,9 +1175,9 @@ void test_a_backup_without_word_lists_or_phrases() {
         CHECK(all.result.succeeded);
         CHECK(all.result.error_code == 0);
         CHECK(all.result.summary.components == (kAllButFolders & ~kListsAndPhrases));
-        // Nothing but the sections the export completes the settings with, and "engine" for the
-        // empty list of fuzzy pairs a whole backup without one is read as.
-        CHECK(all.result.imported_count == kCompletedSections + 1);
+        // Nothing but the sections the export completes the settings with, "engine" for the empty list of
+        // fuzzy pairs a whole backup without one is read as, and the "shortcuts" of a new installation.
+        CHECK(all.result.imported_count == kCompletedSections + 2);
         CHECK(all.result.problems.empty());
         Holdings after = holdings(other.world);
         Config fresh, taken;
@@ -1091,10 +1192,10 @@ void test_a_backup_without_word_lists_or_phrases() {
         CHECK(lists.result.imported_count == 0 && lists.result.skipped_count == 0);
     }
     {
-        // the same backup without the device settings: asked for with all, they are missing
+        // the same backup without the settings: asked for with all, they are missing
         std::vector<ZipEntry> fewer;
         for (const ZipEntry& file : files) {
-            if (file.name != "config/device.json") fewer.push_back(file);
+            if (file.name != "config/settings.json" && file.name.compare(0, 6, "state/") != 0) fewer.push_back(file);
         }
         const std::string lacking = temp_name("lacking") + ".zip";
         CHECK(write_file(lacking, forge(fewer)));
@@ -1104,7 +1205,7 @@ void test_a_backup_without_word_lists_or_phrases() {
         CHECK(!all.result.succeeded);
         CHECK(seen(all.result.error_code) == ENOENT);
         CHECK(holdings(other.world) == before);
-        CHECK(import_from(other.service, lacking, kAll & ~kDevicePart).result.succeeded);
+        CHECK(import_from(other.service, lacking, kAll & ~kSettingsPart).result.succeeded);
     }
     {
         // The settings writer has stopped (the input method is going away). Since 1.9.0
@@ -1122,13 +1223,85 @@ void test_a_backup_without_word_lists_or_phrases() {
         // has kTables, but this archive has no table: import_backup drops a folder part the
         // backup has none of (request->components &= ...) before it decides to read the
         // settings, so the tables do not ask the writer either.
-        CHECK(import_from(other.service, path, kAll & ~kSettingsPart & ~kDevicePart).result.succeeded);
+        CHECK(import_from(other.service, path, kAll & ~kSettingsPart).result.succeeded);
         const Out with_settings = import_from(other.service, filled.path, kAll);
         CHECK(!with_settings.result.succeeded);
         CHECK(seen(with_settings.result.error_code) == ECANCELED);
         CHECK(lexicon_entries(other.world.mgr(), UserDictKind::PINYIN).empty());
         CHECK(phrases_now().empty());
     }
+}
+
+// Windows 1.9.6: the alternatives of the word lists, the phrase templates, how the input state is kept and the key of
+// 混输 are in a backup; the applications' own states stay on this computer.
+void test_alternatives_and_templates() {
+    const std::string settings = R"({"languages":{"memory_scope":"app"},"shortcuts":{"mixed":"Ctrl+Alt+J"}})";
+    const std::string path = temp_name("alternatives") + ".zip";
+    {
+        Rig from;
+        std::string applied;
+        unsigned long error = 0;
+        CHECK(from.world.writer().submit(UserConfigMutationKind::kMergePatch, settings, &applied, &error));
+        WordListControlRequest import;
+        import.operation = WordListOperation::kImport;
+        import.name = "both";
+        import.path = temp_name("words") + ".txt";
+        import.followers_path = temp_name("groups") + ".zyf";
+        CHECK(write_file(import.path, "匀鞭笑阵\tyun bian xiao zhen\n"));
+        CHECK(write_file(import.followers_path, "开心\t开心呀呀\n"));
+        std::string payload, response;
+        WordListControlResult result;
+        CHECK(encode_word_list_request(import, &payload));
+        CHECK(WordListService(&from.world.mgr()).handle_request(payload, &response));
+        CHECK(decode_word_list_result(response, &result) && result.succeeded);
+        ::mkdir((from.world.user_dir() + "/phrases").c_str(), 0700);
+        CHECK(write_file(custom_phrases_path(),
+                         "; 知意输入法快捷短语\nwxy,2=我是\n"
+                         R"(; zhiyi-template-v1={"code":"mbyi","outputs":["${upper(word)}"],"position":1,"text":"${let word = \"template\"}"})"
+                         "\n"));
+        load_custom_phrases();
+        ::mkdir((from.world.user_dir() + "/local").c_str(), 0700);
+        CHECK(write_file(from.world.user_dir() + "/local/app_languages.json", R"({"version":1,"apps":{}})"));
+        CHECK(export_to(from.service, path, kAll).result.succeeded);
+    }
+    bool settings_seen = false;
+    for (const ZipEntry& part : parse_zip(read_file(path))) {
+        CHECK(part.name.find("app_languages") == std::string::npos);
+        if (part.name != "config/settings.json") continue;
+        settings_seen = part.data.find("\"memory_scope\"") != std::string::npos && part.data.find("Ctrl+Alt+J") != std::string::npos;
+    }
+    CHECK(settings_seen);
+
+    Rig to;
+    const Out taken = import_from(to.service, path, kAll);
+    CHECK(taken.result.succeeded && taken.result.problems.empty());
+    to.world.mgr().wait_for_word_lists();
+    const std::string phrases = phrases_now();
+    CHECK(phrases.find("zhiyi-template-v1") != std::string::npos && phrases.find("wxy,2=") != std::string::npos);
+    const auto offers = [&](const char* keys, const char* word) {
+        const std::uint32_t id = zhiyi::mac::start_session(to.world.mgr(), 0).session_id;
+        zhiyi::mac::KeyDispatchOutput out;
+        for (const char* c = keys; *c; ++c) {
+            zhiyi::mac::KeyDispatchInput input;
+            input.session_id = id;
+            input.event.keycode = static_cast<std::uint32_t>(*c - 'a' + 'A');
+            input.was_composing = c != keys;
+            out = zhiyi::mac::dispatch_process_key(to.world.mgr(), input);
+        }
+        bool found = false;
+        for (const auto& item : out.presentation.candidates.items) found |= item.text == word;
+        zhiyi::mac::end_session(to.world.mgr(), id);
+        return found;
+    };
+    CHECK(offers("kaixin", "开心呀呀"));
+    CHECK(offers("yunbianxiaozhen", "匀鞭笑阵"));
+    CHECK(offers("mbyi", "TEMPLATE"));
+    CHECK(to.world.mgr().app_memory_enabled());
+    CHECK(!file_exists(to.world.user_dir() + "/local/app_languages.json"));
+
+    // Once more: nothing twice.
+    CHECK(import_from(to.service, path, kAll).result.succeeded);
+    CHECK(phrases_now() == phrases);
 }
 
 // Every flaw made on its own in an archive built from the parts of a real export (and the
@@ -1141,7 +1314,7 @@ void test_archives_that_are_wrong() {
     for (const ZipEntry& part : parts) {
         if (part.name != "manifest.json") files.push_back(part);
     }
-    CHECK(files.size() >= 10);
+    CHECK(files.size() >= 9);
 
     // the forger is faithful: what it builds from the real parts is read
     Rig rig;
@@ -1724,8 +1897,8 @@ void test_broken_settings_take_nothing() {
     const Exported exported = make_export();
     Rig rig;
     const Holdings before = holdings(rig.world);
-    for (const char* broken : {"config/settings.json", "config/device.json"}) {
-        const std::string path = forged_with(files_of(exported.bytes), broken, "\x01 garbage \xFF");
+    {
+        const std::string path = forged_with(files_of(exported.bytes), "config/settings.json", "\x01 garbage \xFF");
         const Out out = import_from(rig.service, path);
         CHECK(!out.result.succeeded);
         CHECK(seen(out.result.error_code) == EILSEQ);
@@ -2423,7 +2596,7 @@ void test_requests_at_the_same_time() {
             for (int i = 0; i < 4; ++i) {
                 const std::string path = dir + "/t" + std::to_string(t) + ".zip";
                 const Out out = t % 2 == 0 ? export_to(rig.service, path)
-                                           : import_from(rig.service, exported.path, kAll & ~kDevicePart & ~kSettingsPart);
+                                           : import_from(rig.service, exported.path, kAll & ~kSettingsPart);
                 CHECK(out.result.succeeded);
                 if (t % 2 == 0) CHECK(inspect(rig.service, path).result.succeeded);
                 ++done;
@@ -2504,15 +2677,27 @@ std::set<std::string> names_of(const std::string& archive) {
     return names;
 }
 
-// Exports a filled World's folders; the archive's path.
+// Exports a filled World's folders. The plugins stay out since Windows 1.9.5 (they may hold keys); the archive
+// returned has them as an older version wrote them, which is still taken.
 std::string export_folders() {
     Rig rig;
     fill_folders(rig);
     const std::string path = temp_name("folders") + ".zip";
     const Out out = export_to(rig.service, path, kAll);
     CHECK(out.result.succeeded);
-    CHECK((out.result.summary.components & kFolderParts) == kFolderParts);
-    return path;
+    constexpr std::uint32_t kPluginsPart = user_backup_component_flag(UserBackupComponent::kPlugins);
+    CHECK((out.result.summary.components & kFolderParts) == (kFolderParts & ~kPluginsPart));
+    std::vector<ZipEntry> files;
+    for (const ZipEntry& part : parse_zip(read_file(path))) {
+        CHECK(part.name.compare(0, 14, "files/plugins/") != 0);
+        if (part.name != "manifest.json") files.push_back(part);
+    }
+    files.push_back(file_entry("files/plugins/fake/plugin.json", kPlugin));
+    files.push_back(file_entry("files/plugins/fake/bin/tool", kMachO));
+    files.push_back(file_entry(std::string("files/plugins/fake/") + kModelName, "weights"));
+    const std::string older = temp_name("older-folders") + ".zip";
+    CHECK(write_file(older, forge(files)));
+    return older;
 }
 
 // What the import of export_folders() leaves in a World.
@@ -2679,7 +2864,7 @@ void test_folder_imports_at_the_same_time() {
     std::vector<std::thread> threads;
     for (int t = 0; t < 4; ++t) {
         threads.emplace_back([&] {
-            const Out out = import_from(rig.service, path, kAll & ~kSettingsPart & ~kDevicePart);
+            const Out out = import_from(rig.service, path, kAll & ~kSettingsPart);
             if (out.result.succeeded) ++succeeded;
         });
     }
@@ -2835,8 +3020,12 @@ int main() {
         {"optional fuzzy and typo learning files", test_optional_fuzzy_and_typo_learning_files},
         {"import merges", test_import_merges_with_what_the_world_has},
         {"selected components", test_selected_components},
-        {"settings and device settings apart", test_settings_and_device_settings_are_taken_apart},
+        {"the switches of this computer stay", test_the_switches_of_this_computer_stay},
+        {"the switch keys of an older backup", test_the_switch_keys_of_an_older_backup},
+        {"the voice sample", test_the_voice_sample},
+        {"plugins the settings choose", test_plugins_that_are_not_here_are_named},
         {"a backup without word lists or phrases", test_a_backup_without_word_lists_or_phrases},
+        {"alternatives and templates (1.9.6)", test_alternatives_and_templates},
         {"archives that are wrong", test_archives_that_are_wrong},
         {"what the reader accepts", test_what_the_reader_accepts_that_it_need_not},
         {"size limits of an entry and the manifest", test_the_size_limits_of_an_entry_and_the_manifest},

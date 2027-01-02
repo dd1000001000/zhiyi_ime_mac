@@ -96,6 +96,8 @@ private func madeUserFile(_ rng: inout SeededGenerator) -> JSONValue {
             // aux_direct_sentence (#96) false and no "," as the old gather key (#97) for the same reason:
             // full pinyin's copy reads as "/" from the first file with "methods". Shuangpin's own are below.
             file = file.setting(["advanced", "aux_direct_sentence"], to: .bool(false))
+            // aux_direct_first (#116) too.
+            file = file.setting(["advanced", "aux_direct_first"], to: .bool(false))
             file = file.setting(["advanced", "aux_gather_key"], to: .string(pick(["/", "`", "x"])))
         }
     }
@@ -131,6 +133,7 @@ private func madeUserFile(_ rng: inout SeededGenerator) -> JSONValue {
             file = file.setting(["methods", language, "shuangpin", "aux_code_key"], to: .string(pick(["`", "/"])))
             file = file.setting(["methods", language, "shuangpin", "aux_gather_key"], to: .string(pick(["/", "`", ",", "?"])))
             file = file.setting(["methods", language, "shuangpin", "aux_direct_sentence"], to: .bool(rng.below(2) == 0))
+            file = file.setting(["methods", language, "shuangpin", "aux_direct_first"], to: .bool(rng.below(2) == 0))
             if rng.below(3) == 0 {
                 file = file.setting(["methods", language, "full", "aux_direct"], to: .bool(true))
                 file = file.setting(["methods", language, "full", "aux_gather_key"], to: .string("`"))
@@ -149,6 +152,19 @@ private func madeUserFile(_ rng: inout SeededGenerator) -> JSONValue {
             file = file.setting(["methods", "mixed", pick(["en", "space", "expand_on_down"])], to: .bool(rng.below(2) == 0))
             file = file.setting(["languages", "mixed", "input_style"], to: .string(pick(["zh_hans", "zh_hant", "x"])))
             file = file.setting(["style", "layout"], to: .string(pick(["horizontal", "vertical"])))
+        }
+        // Windows 1.9.6, from numbers of their own, so that the cases above stay the ones they were. One
+        // of them would differ by nothing that matters: "aux_direct" of full pinyin, which only a
+        // hand-made file has and nothing uses, is reset in memory but stays in the file, on Windows too.
+        var more = SeededGenerator(state: rng.state ^ 0x196)
+        if more.below(2) == 0 {
+            // A state per application; whole sentences with Wubi 86 (of Traditional: never).
+            file = file.setting(["languages", "memory_scope"], to: .string(["app", "global", "x"][more.below(3)]))
+            file = file.setting(["methods", ["zh_hans", "zh_hant"][more.below(2)], "wubi", "sentence_input"], to: .bool(more.below(3) != 0))
+        }
+        if more.below(2) == 0 {
+            // 混输's key, which may be one it cannot have.
+            file = file.setting(["shortcuts", "mixed"], to: .string(["Ctrl+Alt+M", "disabled", "Ctrl+;", "F8"][more.below(4)]))
         }
         if rng.below(3) == 0 {
             file = file.setting(["methods", "zh_hans", "shuangpin", "shuangpin_scheme"], to: .string("ziranma_shuangpin"))
@@ -192,6 +208,7 @@ private func madeValues(_ path: String, _ current: JSONValue?, _ rng: inout Seed
     case "select_from": out += [.string("after")]
     case "space": out += [.string("commit")]
     case "esc": out += [.string("close")]
+    case "memory_scope": out += [.string("app"), .string("global")]
     case "variant": out += [.string("tw"), .string("hk"), .string("auto")]
     case "input_style": out += [.string("full"), .string("shuangpin"), .string("wubi"), .string("zhuyin"), .string("jyutping"),
                                 .string("table:cangjie5"), .string("table:x")]
@@ -252,7 +269,7 @@ func registerInputOracleTests(oracle: String) {
                            "auto_space":false,"wubi_auto_commit":false,"wubi_code_hint":true,"wubi_pinyin_lookup":false,
                            "wubi_commit_first_on_fifth_key":false,"wubi_restart_on_fifth_after_miss":false},
                  "advanced":{"aux_code":true,"aux_code_scheme":"strokes","aux_code_key":"/","aux_code_match":"any","aux_code_show":true,
-                             "aux_direct":true,"aux_gather_key":"`","aux_direct_sentence":true},
+                             "aux_direct":true,"aux_gather_key":"`","aux_direct_sentence":true,"aux_direct_first":true},
                  "english":{"correction":false,"mixed_in_chinese":false,"mixed_in_sentence":true}}
                 """#),
             SocketTest.json(#"{"engine":{"fuzzy_pinyin":true,"fuzzy_groups":["n_l"],"input_style":"shuangpin"},"advanced":{"aux_code":true}}"#),
@@ -294,7 +311,7 @@ func registerInputOracleTests(oracle: String) {
                 for key in ["fuzzy_pinyin", "fuzzy_groups", "shuangpin_scheme", "auto_space", "wubi_auto_commit", "wubi_code_hint"] {
                     TestKit.expectEqual(runtimeAfter.value(at: ["engine", key]), runtime.value(at: ["engine", key]), "\(label): engine.\(key)")
                 }
-                // Not advanced.aux_direct and aux_direct_sentence (see madeUserFile): shuangpin's is checked below.
+                // Not advanced.aux_direct, aux_direct_sentence and aux_direct_first (see madeUserFile): shuangpin's is checked below.
                 for key in ["aux_code", "aux_code_scheme", "aux_code_key", "aux_code_match", "aux_code_show", "aux_gather_key"] {
                     TestKit.expectEqual(runtimeAfter.value(at: ["advanced", key]), runtime.value(at: ["advanced", key]), "\(label): advanced.\(key)")
                 }
@@ -304,6 +321,7 @@ func registerInputOracleTests(oracle: String) {
                         TestKit.expectEqual(valuesAfter["methods.\(language).shuangpin.aux_direct"], .bool(true), "\(label): \(language)")
                         TestKit.expectEqual(valuesAfter["methods.\(language).shuangpin.aux_gather_key"], .string("`"), "\(label): \(language)")
                         TestKit.expectEqual(valuesAfter["methods.\(language).shuangpin.aux_direct_sentence"], .bool(true), "\(label): \(language)")
+                        TestKit.expectEqual(valuesAfter["methods.\(language).shuangpin.aux_direct_first"], .bool(true), "\(label): \(language)")
                     }
                 }
                 for key in ["correction", "mixed_in_chinese", "mixed_in_sentence"] {
@@ -500,13 +518,21 @@ func registerInputOracleTests(oracle: String) {
         let again = inputOracle(oracle, saved)
         TestKit.expectEqual(again.count, saved.count, "the oracle read every saved file")
         for ((reread, answer), what) in zip(zip(again, expected), savedWhat) {
-            TestKit.expect(reread.value(at: ["runtime"]) == answer.value(at: ["runtime"]), "\(what): the saved file reads otherwise")
+            let mine = reread.value(at: ["runtime"]) ?? .null, theirs = answer.value(at: ["runtime"]) ?? .null
+            let paths = MergePatch.diff(from: theirs, to: mine).map { MergePatch.leafPaths(of: $0) } ?? []
+            TestKit.expect(mine == theirs, "\(what): the saved file reads otherwise: "
+                + paths.map { "\($0.joined(separator: ".")) C++ \(theirs.value(at: $0)?.serialized() ?? "-"), Swift \(mine.value(at: $0)?.serialized() ?? "-")" }
+                    .joined(separator: "; "))
         }
 
         // The method in use, from input_state.json as the input method writes it.
         let states: [JSONValue] = [.null, .object(["language": .string("zh_hant")]), .object(["language": .string("en")]),
                                    .object(["chinese_mode": .bool(false)]), .object(["chinese_mode": .bool(true)]),
-                                   .object(["language": .string("mixed")]), .object(["language": .string("xx")]), .string("bad")]
+                                   .object(["language": .string("mixed")]), .object(["language": .string("xx")]), .string("bad"),
+                                   // 混输 with the state it was entered from, whole and not.
+                                   SocketTest.json(#"{"language":"mixed","mixed_return":{"language":"en","full_shape":false,"chinese_punct":true}}"#),
+                                   SocketTest.json(#"{"language":"mixed","mixed_return":{"language":"zh_hant","full_shape":true,"chinese_punct":true}}"#),
+                                   SocketTest.json(#"{"language":"mixed","mixed_return":{"language":"en"}}"#)]
         var nowRequests: [JSONValue] = []
         for _ in 0..<20 {
             let user = madeUserFile(&rng)

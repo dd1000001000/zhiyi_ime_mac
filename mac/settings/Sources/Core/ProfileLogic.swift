@@ -714,7 +714,7 @@ enum ProfileSample {
                 typing["hant"] = .object(["zhuyin": counts(["han": next(50, 900), "commits": next(20, 200)])])
             }
             typing["en"] = .object(["english": counts(["latin": next(20, 400), "commits": next(10, 200)])])
-            let model = day < today - 20 ? "builtin:zhiyi_feather_1212" : "builtin:zhiyi_feather_1222"
+            let model = day < today - 20 ? "builtin:zhiyi_feather_1222" : "builtin:zhiyi_feather_1225"
             let words = volume / 4, sentences = volume / 25, shown = volume / 3
             let taken = shown * next(10, 17) / 100
             var word = counts(["use": words, "top": words * next(88, 95) / 100, "helped": words * next(3, 7) / 100])

@@ -463,6 +463,22 @@ if [ "$rc" -eq 0 ] && ! /usr/bin/grep -q 'laya smoke' "$scratch/a3.out" "$scratc
 else
     fail "--match and the smoke set: exit $rc"; /bin/cat "$scratch/a3.out" "$scratch/a3.err" >&2
 fi
+# The expected files of an app with the n-grams are the .ngram ones, and only those.
+make_all_app allngram good
+/bin/mkdir -p "$scratch/allngram.app/Contents/Resources/ngram"
+: >"$scratch/allngram.app/Contents/Resources/ngram/zh.ngram"
+/bin/cp "$all/key_checklist.expected.txt" "$all/key_checklist.ngram.expected.txt"
+run_all "$scratch/a5" "$scratch/allngram.app" --set base
+/usr/bin/sed -e 's/"text": "/&X/' "$all/key_checklist.expected.txt" >"$all/key_checklist.ngram.expected.txt"
+first=$rc
+run_all "$scratch/a6" "$scratch/allngram.app" --set base
+second=$rc
+run_all "$scratch/a7" "$scratch/allgood.app" --set base
+if [ "$first" -eq 0 ] && [ "$second" -eq 1 ] && [ "$rc" -eq 0 ] && /usr/bin/grep -q 'differs from the expected file' "$scratch/a6.err"; then
+    ok "an app with the n-grams is compared with the .ngram expected file, one without them with the other"
+else
+    fail "the two expected files: exits $first, $second and $rc (0, 1 and 0 wanted)"; /bin/cat "$scratch/a5.err" "$scratch/a6.err" "$scratch/a7.err" >&2
+fi
 run_all "$scratch/a4" "$scratch/allempty.app" --update
 if [ "$rc" -eq 0 ] && /usr/bin/grep -q 'wrote 1 base cases' "$scratch/a4.out" && ! /usr/bin/grep -q 'laya smoke' "$scratch/a4.out" "$scratch/a4.err"; then
     ok "--update over every set does not run the smoke set (exit 0)"

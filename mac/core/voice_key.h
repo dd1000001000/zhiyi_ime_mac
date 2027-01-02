@@ -9,6 +9,8 @@
 // Shift / Control / Option that ascii_composer.switch_key binds to "toggle_voice", both only with
 // voice.enable. voice.key_mode "tap": a press of the combination, or a tap of the modifier, starts
 // or stops recording. "hold": the modifier records while held (from shortcuts.hold_ms on).
+// A modifier that picks the second or third candidate (shortcuts.select_second_third) is no voice key
+// while there are candidates to pick (issue #98): the shell says when, set_candidates_to_pick.
 //
 // What differs, because InputMethodKit delivers no key up for a key that is not a modifier:
 //  * the combination is never held: it starts and stops by presses in both modes (service_config
@@ -27,6 +29,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include <cxxime/config.h>
@@ -43,6 +46,10 @@ public:
     // The bindings of `config`; presses in progress are forgotten when the voice key's settings
     // differ from those in force (any other setting changes nothing here).
     void configure(const cxxime::Config& config);
+
+    // Chinese is composed (not in 混输), there are candidates and nothing is recorded: before each call
+    // below, as it is then.
+    void set_candidates_to_pick(bool to_pick) { candidates_to_pick_ = to_pick; }
 
     // A key that is no modifier went down. true: it is the voice combination (its auto-repeats
     // included), which is neither the engine's nor the application's.
@@ -75,10 +82,14 @@ public:
 
 private:
     void handle(const std::vector<cxxime::Gesture>& gestures, const Send& send);
+    // `key` picks the second or the third candidate (_select_key_position of the text service).
+    bool picks_candidate(std::uint32_t key) const;
 
     cxxime::KeyGestureTracker tracker_;
     std::vector<cxxime::GestureBinding> bindings_;  // as the tracker has them
     std::uint32_t hold_ms_ = 0;
+    std::string select_keys_;  // shortcuts.select_second_third
+    bool candidates_to_pick_ = false;
     bool hold_ = false;
     bool bound_ = false;
     bool armed_ = false;  // a long press started a recording that its end must end

@@ -45,7 +45,6 @@ struct AuxConstraint {
     std::string aux;  // the typed letters after the lead key (a-z); may be empty
 
     bool on() const { return active && table != nullptr; }
-    std::uint64_t table_version() const { return table ? table->version() : 0; }
 };
 
 // Issue #96: an aux code typed inside the input, for the character whose syllable ends at the byte `at` (before
@@ -105,9 +104,6 @@ private:
     }
 };
 
-// The codes each syllable's character must have, a list a syllable (empty: any character).
-using SlotCodeList = std::vector<std::vector<std::string>>;
-
 struct TranslationRequest {
     CompositionScheme scheme = CompositionScheme::kPinyin;
     std::string input;
@@ -131,10 +127,6 @@ struct TranslationRequest {
     AuxConstraint aux;
     // Issue #96: the codes inside the input (off: none).
     SlotAuxConstraint slots;
-    // Issues #93, #96: `input` is whole two-key shuangpin syllables, found so by the direct aux codes
-    // (direct_aux.h): no key is read as an initial and nothing is completed. Such readings only cost time there
-    // (most of a translation of 8 syllables or more), and these requests have a few ms.
-    bool whole_syllables = false;
     // Issue #57 (later_pages.h): the later pages' query of long pinyin. The single characters of the
     // first syllable are looked up first, with a scan budget and a limit of their own
     // (kMaxFirstSyllableCharCount), outside the 32 parts taken in turn. Off for every first page.
@@ -154,6 +146,17 @@ struct CandidateEntry {
     Candidate candidate;
     std::string hint;
     CandidateSelection selection;
+    bool aux_reading = false;  // issues #93, #96: of a direct aux reading, its letters among the keys
+    // Issue #126, with aux_reading: has more characters than were typed (我想 for wom: the m is 想's code, of which no
+    // key was typed). Never the page's first.
+    bool aux_longer = false;
+    bool raw_input = false;  // #145: explicit choice of the original keys, never learned
+    // #135. A group is local to this first page (the original ranked index + 1).
+    // Only its head asks for a slot. A shortcut identical to a private choice
+    // keeps its fixed place and the private commit flag, even on a later page.
+    std::uint8_t follower_group = 0;
+    std::uint8_t follower_position = 0;
+    bool fixed_follower = false;
 };
 
 inline bool same_candidate_entry_identity(const CandidateEntry& left, const CandidateEntry& right) {
@@ -164,21 +167,24 @@ inline bool same_candidate_entry_identity(const CandidateEntry& left, const Cand
 // A candidate at a fixed place on the first page (candidate_placement.h has the rules): who wins a
 // slot two requests ask for.
 enum class PlacementPriority : int {
-    kTypoCorrection = 0,   // issue #64 step 2 (pinyin_typo.h): a reading with one key changed, below all
     kEnglishSentence = 1,  // F2 中英混输: the English lane's sentence (english_sentence_lane.h)
-    kEnglish = 2,
-    kBuiltinPhrase = 3,  // rq / sj / xq
-    kUserPhrase = 4,     // phrases.ini
+    kOwnWord = 2,          // issue #119: the user's own long word, not typed to the end yet
+    kEnglish = 3,
+    kBuiltinPhrase = 4,  // rq / sj / xq
+    kTemplate = 5,
+    kUserPhrase = 6,     // phrases.ini
 };
 
 struct SlotRequest {
     CandidateEntry entry;
     int slot = 1;  // the place on the page, from 1, counting every candidate
     PlacementPriority priority = PlacementPriority::kEnglish;
-    // The ranked list's first candidate stays first and a ranked candidate with the same text stays
-    // where it is: such a request is left out when the ranked list is empty or already has its text
-    // (it never changes the first choice).
-    bool yields_to_ranked = false;
+    // A ranked candidate with the same text comes up to the slot, but the ranked list's first one stays first:
+    // such a request is left out when it is that one, or when nothing is ranked.
+    bool never_first = false;
+    // The place the user's picks give it (Engine::picked_english_slot; 0: never picked), taken when it is before
+    // `slot`, but behind the ranked candidates the user pinned by hand.
+    int learned_slot = 0;
 };
 
 struct TranslationResult {
@@ -214,10 +220,6 @@ struct TranslationResult {
     // pages keep set_aside in that order only while the plugin is still applied, else in the
     // translator's (issue #57 §3.2b).
     bool plugin_ordered = false;
-    // The translator's candidates for fixed places on the first page (issue #64 step 2: a typo
-    // correction at the 2nd place); Engine::translate_composition places them with its own requests.
-    // Not copied into a result made from another one.
-    std::vector<SlotRequest> slot_requests;
 
     bool usable() const { return status != TranslationStatus::kFailed; }
 
@@ -296,6 +298,15 @@ inline CandidateEntry make_text_candidate_entry(Candidate candidate,
     action.english_start = action.english_end = english_candidate_text(candidate);
     entry.candidate = std::move(candidate);
     entry.selection = std::move(action);
+    return entry;
+}
+
+inline CandidateEntry make_raw_input_entry(const std::string& text, std::size_t consumed) {
+    Candidate candidate;
+    candidate.source = CandidateSource::kPhrase;
+    candidate.text = text;
+    CandidateEntry entry = make_text_candidate_entry(std::move(candidate), consumed);
+    entry.raw_input = true;
     return entry;
 }
 

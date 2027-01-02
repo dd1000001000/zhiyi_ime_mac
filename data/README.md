@@ -99,6 +99,12 @@ WildChat-1M 数出来，里面没有原文。
 
 少了这三个文件，混输不会报错，只是分词变差，所以打包时会检查它们（`mac/package/data_checks.sh`）。
 
+### 粤语 n-gram
+
+粤拼的候选搜索用粤语词语 n-gram `zh-yue.ngram`（`laya.ngram_yue`，21 MB）。它不在仓库里，由 `scripts/fetch_model.py` 按固定的 SHA-256
+下载，和另外两份 n-gram 一起装进 app。词只有粤拼词库的词，概率由 FineWeb-2 的粤语网页（yue_Hani）的计数、词库的权重和繁体 n-gram
+合成，不含原文；生成它的脚本不公开。少了它，粤拼不报错，只是退回旧的候选顺序，所以打包时会检查。
+
 ## 数据授权
 
 - **拼音词典**和**字母词**派生自 [rime-ice](https://github.com/iDvel/rime-ice)，按 GPL-3.0-only 发布（`licenses/rime-ice-GPL-3.0.txt`）。
@@ -111,6 +117,7 @@ WildChat-1M 数出来，里面没有原文。
 - **注音字调表**派生自 libchewing-data 的 `tsi.csv`，作为独立数据文件按 LGPL-2.1-or-later 发布（`licenses/LGPL-2.1.txt`）。
 - **粤拼词库**和**粤语口语表**派生自 [rime-cantonese](https://github.com/rime/rime-cantonese)（CC BY 4.0，已修改，`licenses/CC-BY-4.0.txt`）
   和 words.hk 的公有领域数据。
+- **粤语 n-gram** `zh-yue.ngram` 按 CC BY 4.0 发布；统计用的网页来自 FineWeb-2（ODC-By 1.0）。
 - **内置繁体码表**：倉頡五代来自 [rime-cangjie](https://github.com/rime/rime-cangjie)（码表头写“License: GPL”，没有写版本，按 GPL-3.0 分发；
   《五倉世紀》出自 www.chinesecj.com，方法是朱邦復的公有领域作品）；倉頡三代、速成来自
   [ibus-table-chinese](https://github.com/mike-fabian/ibus-table-chinese)（文件头写“Freely redistributable without restriction”，出自 chinesecj.com）；

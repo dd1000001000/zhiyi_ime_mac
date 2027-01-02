@@ -5,14 +5,14 @@
 // Every Chinese input method shares one page frame (Engine::translate_composition and the later pages):
 // the learned words and manual pins, the model and the plugins, the candidates at fixed places (custom
 // phrases, the built-in date, an English word, emoji; candidate_placement.h), a full first page, each text
-// once across the pages, a typo correction never first, the paging pool (later_pages.h). Per method only
+// once across the pages, the paging pool (later_pages.h). Per method only
 // two things differ:
-//   - where its candidates come from and how its keys match a dictionary reading: the translators
-//     (pinyin_translator.cc; shuangpin_source.cc and shuangpin_bridge.cc; wubi_translator.cc) and
+//   - where its candidates come from and how its keys match a dictionary reading: the candidate
+//     search (engine_lattice.cc) or the translators (pinyin_translator.cc, wubi_translator.cc), and
 //     TypedReadingMatcher (reading_match.h);
 //   - the switches below.
 // The page frame asks these traits, never which method is on (test/data/page_layer_method_check_test.py).
-// Initials (简拼) are a way of reading pinyin keys, not a method: the translators read them.
+// Initials (简拼) are a way of reading pinyin keys, not a method.
 #pragma once
 
 #include <cxxime/candidate_selection.h>
@@ -23,7 +23,8 @@ enum class InputMethod {
     kNone,  // no dictionary page: symbols, U / V mode, inline ASCII
     kFullPinyin,
     kShuangpin,
-    kWubi,
+    kWubi,       // Simplified's code tables: Wubi 86 and the imported ones
+    kHantTable,  // Traditional's: Wubi 86, 倉頡, 速成, 行列, imported ones
     // Issue #62 Z4: zhuyin, typed as Traditional full pinyin underneath (cxxime/zhuyin_input.h).
     kZhuyin,
     // Issue #62 J2: Cantonese jyutping, its own scheme (PinyinSchemeKind::kJyutping) and dictionary.
@@ -54,6 +55,11 @@ struct MethodTraits {
     // typed text is offered when nothing reads, F2 (中英混输) adds its English lane.
     bool pinyin_readings = false;
     ModelReading model_reading = ModelReading::kNothing;
+    // The candidate search reads it (Engine::reads_by_lattice); the others' candidates come from the translators.
+    bool lattice = false;
+    // In the search: the first words typed by initials stay on the page (lattice.initials_on_page). Shuangpin's keys may be
+    // whole syllables or initials, and the whole ones are always cheaper.
+    bool initials_kept = false;
     // The scheme name a rank plugin is told (plugin protocol).
     const char* plugin_scheme = "";
     // The keys are the pinyin letters themselves: fuzzy pinyin's cost of a reading is counted on them,
@@ -67,21 +73,23 @@ struct MethodTraits {
     // Emoji follow their words (issue #59).
     bool emoji_followers = false;
     // A letter word spelled in full leads (U盘 for "upan"); shuangpin reads letter words by its own
-    // keys and the full-pinyin bridge (shuangpin_bridge.cc) instead.
+    // keys instead.
     bool letter_words_lead = false;
     // Two keys: a candidate of the syllable they spell keeps first place (user 2026-12-10: vg 正, then
-    // 中国 by the bridge).
+    // 中国 by initials).
     bool two_keys_spelled_first = false;
-    // Only a candidate the keys spell in full may go first (laya.exact_pinyin_first, always on): the model
-    // was never shown completions for these keys (jyutping, issue #62 M: 累計值 before 累計 for "leoigai").
-    bool spelled_first = false;
-    // Keys typed alone are also read through the full-pinyin translator (shuangpin_bridge.cc); what the
-    // model and the plugins add learns by its syllables.
-    bool full_pinyin_bridge = false;
+    // The same syllable sequence can contain both inline and gathered auxiliary codes.
+    bool mixed_aux_gather = false;
+    // The words with exactly the code typed stay before the longer codes, in the table's order: the models choose
+    // among those words only, or among the longer codes where no word has the code (table_choice.h).
+    bool typed_code_first = false;
+    // A sequence of exact four-key lookups can already form a complete sentence.
+    // Preserve its order instead of passing the concatenated codes to either model.
+    bool supports_sentence_groups = false;
     // The paging pool grows a page at a time (Wubi's snapshot); pinyin's is the whole list at once.
     bool paging_pool_grows = false;
-    // U and V start U / V mode (without Shift where keys_spell_pinyin, else with it). Zhuyin's letters
-    // are its symbols and Shift+letter types the capital letter.
+    // U/V modes use lowercase in full pinyin (including Wubi's temporary
+    // pinyin), Shift in shuangpin and other tables. Disabled in Zhuyin and Jyutping.
     bool uv_modes = true;
     // The erhua key (F8 §6.5) reads r after a syllable as 儿化. Zhuyin writes an initial ㄖ typed alone
     // as r: never erhua.
@@ -97,8 +105,9 @@ struct MethodTraits {
 };
 
 // The method a composition in `scheme` is typed with (`shuangpin`: pinyin mode reads the keys as
-// shuangpin; `zhuyin`: they are zhuyin's pinyin; `jyutping`: they are jyutping).
-InputMethod input_method(CompositionScheme scheme, bool shuangpin, bool zhuyin = false, bool jyutping = false);
+// shuangpin; `zhuyin`: they are zhuyin's pinyin; `jyutping`: they are jyutping; `hant`: Traditional).
+InputMethod input_method(CompositionScheme scheme, bool shuangpin, bool zhuyin = false, bool jyutping = false,
+                         bool hant = false);
 const MethodTraits& method_traits(InputMethod method);
 
 }  // namespace cxxime

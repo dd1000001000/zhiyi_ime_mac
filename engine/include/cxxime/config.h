@@ -13,8 +13,8 @@
 #include <cxxime/input_methods.h>
 #include <cxxime/ipc_protocol.h>
 #include <cxxime/keyboard_shortcut.h>
+#include <cxxime/lattice_config.h>
 #include <cxxime/punct_types.h>
-#include <cxxime/reading_penalty.h>
 
 namespace cxxime {
 
@@ -122,6 +122,9 @@ struct Config {
     // the wubi_* fields above stay in step with Wubi 86's for the code that reads them.
     TableOptions table;
     TableTraits table_traits;
+    bool wubi_sentence_input() const {
+        return table.sentence_input && script == Language::kHans && table_traits.method == "wubi";
+    }
     // tables.import_max_entries / tables.import_max_bad_ratio: an imported table with more entries,
     // or a larger share of lines that cannot be read, is refused (SHAPE_DESIGN §2).
     int tables_import_max_entries = 1000000;
@@ -139,6 +142,8 @@ struct Config {
     // word of this many single characters committed one after another from a table.
     int tables_auto_word_min_chars = 2;
     int tables_auto_word_max_chars = 4;
+    // lattice.*: the prices and limits of the candidate search (settings file only).
+    LatticeConfig lattice;
     bool candidate_learning = true;   // self-learning: picked candidates move up
     // User experience improvement program, two opt-in tiers (experience_log.h,
     // docs/privacy.md): privacy.experience_program logs versions, settings and health;
@@ -181,13 +186,20 @@ struct Config {
         }
     };
     McpConfig mcp;
-    // playground.uni: 高级模型 (uni_model.h), a downloaded 0.5B model.
+    // playground.uni: 高级模型 (uni_model.h), a downloaded model of 0.5B or 1.7B.
     struct UniConfig {
         bool enable = false;
+        std::string model = "0.5b";    // or "1.7b", for all functions; also while it is not downloaded
+        bool large_model() const { return model == "1.7b"; }
         std::string device;            // "" = none chosen yet, "cpu", or a card key (gpu_adapters.h)
         int cpu_threads = 4;
         int idle_seconds = 300;        // unloaded after this long without a request
         int min_gpu_memory_mb = 1500;  // cards offered
+        struct Large {                 // the 1.7B's own
+            int context_tokens = 6144;     // llama-server's -c, less than the 0.5B gets: it is what costs memory; 0: as the 0.5B
+            int min_gpu_memory_mb = 3500;
+        };
+        Large large;
         // A word of an imported list that the dictionary uses this often (我的) is any word, not one of the user's own
         // (listed_words.h).
         int common_word = 5000;
@@ -208,6 +220,16 @@ struct Config {
             int user_words = 5;              // the user's own words that read as a part of the piece, given to it; 0: none
         };
         Correct correct;
+
+        // The functions of 高级模型 served by the user's own model, a plugin (PluginsConfig::convert ...).
+        struct OwnModel {
+            int timeout_ms = 30000;          // one question, 1000-45000
+            // Of the text before the caret, one of kContextSteps (context_budget.h); 改错's does not change.
+            int rank_chars = 256;
+            int next_chars = 512;
+            int convert_chars = 512;
+        };
+        OwnModel own_model;
 
         // playground.uni.memory: 记忆 (memory_finder.h) and 自动记忆 (memory_rules.h). Only `enable` and `model_access`
         // are in Settings.
@@ -235,7 +257,7 @@ struct Config {
             int auto_timeout_ms = 20000;
             double sure_add = -1.0;      // the lowest ln probability of a token of the edit
             double sure_change = -0.7;
-            double sure_delete = -1.0;
+            double sure_delete = -0.2;
 
             bool model_may_add() const { return model_access == "add" || model_may_edit(); }
             bool model_may_edit() const { return model_access == "edit"; }
@@ -243,7 +265,8 @@ struct Config {
         Memory memory;
         struct Choice {                // 高级选词; works while laya.rank is on
             bool enable = false;
-            double weight = 0.5;       // its share against the present model
+            double weight = 0.55;      // its share against the built-in model
+            double other_weight = 0.5; // the same where one of the two is a plugin, or for a LoRA before 1.9.5
             int context_chars = 256;   // before the caret; what the LoRA was trained with
             int after_chars = 16;      // after it
             int user_words = 5;        // the user's own words among the candidates, given to it; 0: none
@@ -310,6 +333,9 @@ struct Config {
     // Offline translation (docs/learning-mode.md): candidates the language pack has no
     // translation for are translated by a downloaded model (Hy-MT2) on a graphics card.
     bool mt_enable = false;        // learning.translator
+    // learning.translator_only (issue #125): with a translator on, it translates every candidate and the
+    // language pack serves only where the translator cannot be asked or has no answer.
+    bool mt_only = false;
     std::string mt_device;         // learning.translator_device: a card key (gpu_adapters.h)
     int mt_idle_seconds = 60;      // learning.translator_idle_seconds: unloaded after this
     int mt_min_gpu_memory_mb = 1000;  // learning.translator_min_gpu_memory_mb: cards offered
@@ -327,14 +353,30 @@ struct Config {
     std::string voice_device;             // voice.device: "" the CPU, else a card key (gpu_adapters.h)
     std::string voice_language = "auto";  // voice.language: auto, zh, en or yue
     bool voice_itn = true;                // voice.itn: numbers and dates as digits ("3点")
-    int voice_max_seconds = 60;           // voice.max_seconds: recording stops by itself after this
+    // voice.text_in_box (issue #117): the text while speaking is shown in the input box, not on the voice bar.
+    bool voice_text_in_box = false;
+    int voice_max_seconds = 120;          // voice.max_seconds: recording stops by itself after this
     // voice.key_mode: "tap" (press to start, press again to stop) or "hold" (speak while the key
     // is held, docs/key-gestures.md).
     std::string voice_key_mode = "tap";
     // voice.auto_stop_ms: with "tap", recording ends by itself after this long without speech
     // (at least 5 s before any speech) and the text goes in at once; 0 never, else 500-10000.
     int voice_auto_stop_ms = 2000;
+    int voice_message_ms = 2200;          // voice.message_ms: how long "No speech detected" and the like stay on the bar
     int voice_min_gpu_memory_mb = 1000;   // voice.min_gpu_memory_mb: cards offered
+    // Issue #118 (own_voice.h): voice.own_voice, only the voice of the user's sample is recognized; it needs the
+    // downloaded speaker model and the sample. The user speaks where the model's probability is above
+    // voice.own_voice_threshold (0.05-0.95); that much is kept before and after (own_voice_margin_ms, 0-1000), faded
+    // over own_voice_fade_ms (0-100), with at least own_voice_lead_ms (0-1000) of sound before the first word.
+    bool voice_own_voice = false;
+    double voice_own_voice_threshold = 0.5;
+    int voice_own_voice_margin_ms = 100;
+    int voice_own_voice_fade_ms = 20;
+    int voice_own_voice_lead_ms = 300;
+    // The sample recorded in Settings: at most own_voice_sample_max_seconds (5-30), and at least
+    // own_voice_sample_min_ms (1000-10000) of speech in it.
+    int voice_own_voice_sample_max_seconds = 15;
+    int voice_own_voice_sample_min_ms = 4000;
     // A "learning" section was read. User configs written before it hold style.layout
     // "horizontal" without the user having chosen it (there was no setting), so load_user keeps
     // the default (vertical) for them.
@@ -365,10 +407,8 @@ struct Config {
     bool zhuyin_tone_relax = true;
     int zhuyin_space_tone_demote = 3;
     double zhuyin_space_tone_penalty = 2.0;
-    // zhuyin.pick_max_syllables: the longest word Down lists at the caret (Z5); zhuyin.pick_char_limit:
-    // how many characters it lists for one syllable (逐字式 pages its own list).
+    // zhuyin.pick_max_syllables: the longest word Down lists at the caret (Z5).
     int zhuyin_pick_max_syllables = 4;
-    int zhuyin_pick_char_limit = 60;
     double jyutping_lazy_penalty = 1.5;
     double jyutping_colloquial_boost = 0.8;
     // zh_hant.extension_extra_chars (data/default.json; not in Settings): Traditional's pinyin methods
@@ -381,30 +421,29 @@ struct Config {
     uint16_t fuzzy_groups = 0;
     // engine.fuzzy_presets: the user's saved presets, listed after the regions in Settings.
     std::vector<FuzzyPreset> fuzzy_presets;
-    // engine.typo_composer_weight: issue #64 step 2's gate (pinyin_typo.h). Input that reads as
-    // typed is corrected only when the dictionary composer reads the changed keys' window better
-    // than the same keys as typed by more than this (ln). Larger = fewer corrections; 0-100
-    // (100: in practice none). No control in the settings program (maintainer 2026-12-11: 18).
-    double typo_composer_weight = kTypoComposerWeight;
     // How many whole-input sentences the composer wrote lead the first page of pinyin (issue #80,
     // #89; Engine move_extra_sentences_back); the others go after the parts of the input. No control
     // in the settings program.
     // engine.shown_sentences: at most this many when the last syllable is typed in full and the
     // input is shorter than long_input_syllables (and at most kSentencesPerReading of one reading); 1-12.
     int shown_sentences = 5;
-    // engine.unfinished_sentence_gap: the last syllable not typed in full (the last letters only
-    // begin one or two, "womenquchifanb", "...zaitl"), or a long input (long_input_syllables): one sentence, and a second only when its
-    // composer score (ln) is at most this much below the first's (as librime's
-    // sentence_cutoff_threshold); 0 = never a second; the others open the second page. 0-20.
-    double unfinished_sentence_gap = 1.5;
     // engine.long_input_syllables: an input typed in full of at least this many syllables (the fewest
-    // any reading has; "womenquchifan" 5) gets the same one or two sentences (owner 2026-12-19, #89);
-    // a shorter one keeps engine.shown_sentences. 0 = off; 0-30. Not for Wubi or English.
+    // any reading has; "womenquchifan" 5) gets one sentence (owner 2026-12-19, #89), a second only when
+    // its score is close (lattice.second_sentence); a shorter one keeps engine.shown_sentences. 0 = off; 0-30. Not for Wubi or English.
     int long_input_syllables = 4;
-    // engine.unfinished_prefix_sentence: in that state, the sentence of the syllables typed in full
+    // engine.unfinished_prefix_sentence: while the last syllable is not typed in full, the sentence of the syllables typed in full
     // right after the whole-input sentences: the first one's characters for them (我们去吃饭 of
     // 我们去吃饭吧 for "womenquchifanb").
     bool unfinished_prefix_sentence = true;
+    // Issue #119, the user's own long word at the 2nd place before it is typed to the end (Engine::own_word_request):
+    // one of My words, or one the user has committed several times. No control in the settings program.
+    // engine.own_word_min_chars: characters of the word at least; 2-30.
+    int own_word_min_chars = 5;
+    // engine.own_word_min_syllables: syllables typed at least, an initial alone being one; 0 = off, 0-30.
+    int own_word_min_syllables = 4;
+    // engine.own_word_min_uses: commits of a word that is not in My words; 2-100. Three: a word committed twice is
+    // never forgotten (candidate_preference.h), so 2 would let in any sentence ever typed twice.
+    int own_word_min_uses = 3;
 
     // Older versions' "initial_state" (width and punctuation a new session started with). The
     // server now saves the current state in input_state.json and reads these only when that file
@@ -432,6 +471,14 @@ struct Config {
     // Off = the line only where it was before (no candidates, the "preview" style, hosts that
     // draw no composition). The text in the document is the same either way. style.pinyin_in_candidates.
     bool pinyin_in_candidates = false;
+    // Issue #128: after the user switches the language, the one switched to is shown by the text caret for
+    // language_notice_ms. style.language_notice, style.language_notice_ms.
+    bool language_notice = false;
+    int language_notice_ms = 800;
+    // Issue #131: how often a popup that moves is drawn, and how often a program that draws the popups itself asks for
+    // one that waits for something. style.popup_frame_ms, style.popup_refresh_ms.
+    int popup_frame_ms = 33;
+    int popup_refresh_ms = 1000;
 
     // theme
     std::string theme = "moon_light";  // "moon_light" (light) or "moon_dark" (dark)
@@ -452,9 +499,18 @@ struct Config {
     // The server applies the one of the current mode, again when the mode changes (skin_loader.h).
     std::string skin_light;
     std::string skin_dark;
-    // The loaded skin, set by the server from `skin` (never serialized; empty in the TSF
-    // modules, which get the skin's colors and geometry through the runtime config).
+    // The loaded skin, set by the server from `skin` (never serialized). The TSF modules get the
+    // skin's colors and geometry through the runtime config; the package only in a program whose
+    // candidate window they draw, by asking the server for `skin_version` (local_skin.h).
     std::shared_ptr<const SkinPackage> skin_package;
+    // Names the files of that package; empty: there is none to ask for. Runtime configuration only.
+    std::string skin_version;
+    // style.local_skin_max_kb: the largest skin, all its files together, given to such programs, each
+    // of which keeps a copy. A larger one shows there with its colors only; 0: every one does.
+    int local_skin_max_kb = 8192;
+    // style.local_skin_retries: how often such a program asks again for a skin a busy server did not give, after 1 s, 2 s,
+    // 4 s and so on.
+    int local_skin_retries = 8;
     // A skin was applied to this configuration. Carried by the runtime configuration only, so
     // that the TSF modules shape the box's corners as the server does.
     bool skin_applied = false;
@@ -479,12 +535,22 @@ struct Config {
         // translator / recognizer.
         std::string translate;
         std::string voice;
+        // 高级模型's functions (own_model, model_provider.h): 混输, 改错, 自动记忆, 高级选词, 高级联想; empty = the
+        // downloaded model (uni_model.h).
+        std::string convert;
+        std::string correct;
+        std::string remember;
+        std::string advanced_rank;
+        std::string advanced_next;
         // 2026-12-10 (dev/settings_models_pages/DESIGN.md 4.1): the plugin chosen for translation / voice while
         // that feature is switched off. Only Settings reads and writes these; the engine and the plugin host
         // never look at them, so a paused plugin gets nothing. At most one of translate / translate_paused
         // (voice / voice_paused) is set.
         std::string translate_paused;
         std::string voice_paused;
+        // The user's plugins may also be used in private boxes and those not known to be none (plugins_allowed). Only
+        // the user switches it, on the General page.
+        bool in_private_boxes = false;
         // F4: no context number here: each role has its own (context.*, role_chars). "plugins.context_chars"
         // in the file is read into legacy_context (a migration input) and written as the downgrade mirror
         // (min(rank, compose, next), at most 256).
@@ -492,9 +558,9 @@ struct Config {
     };
     PluginsConfig plugins;
     // F4 (docs/settings-guide.md, dev/skin_model_plugin_design/v4/F4_context_per_role_design.md): how many
-    // characters (code points) before the caret each model role gets, 0-1024, 0 = none. The same number
-    // for a plugin (it gets exactly that many, English too) and the built-in model (which uses at most its
-    // own window: context_budget.h). The "context" section; read through role_chars (context_budget.h).
+    // characters (code points) before the caret a plugin gets at most for each role: one of kContextSteps, 0 = none.
+    // The built-in models always get the defaults here. The "context" section; read through role_chars
+    // (context_budget.h).
     struct ContextConfig {
         int rank = 128;      // 选词 (also English word completion)
         int compose = 128;   // 组句
@@ -538,20 +604,27 @@ struct Config {
     // instead of or next to tapping a modifier alone (ascii_composer.switch_key).
     KeyboardShortcut ascii_toggle_shortcut;
     // Chinese/English punctuation (shortcuts.punct_toggle) and full/half width
-    // (shortcuts.shape_toggle).
-    KeyboardShortcut punct_toggle_shortcut = {kKeyModifierControl, 0xBE /* VK_OEM_PERIOD */};
-    KeyboardShortcut shape_toggle_shortcut = {kKeyModifierShift, 0x20 /* VK_SPACE */};
+    // (shortcuts.shape_toggle). None by default since 1.9.5; a user file without the two keys is an
+    // earlier user's and has the old ones (load_user, load_user_json).
+    KeyboardShortcut punct_toggle_shortcut;
+    KeyboardShortcut shape_toggle_shortcut;
     // Voice input (shortcuts.voice_input, or a tapped Shift / Ctrl bound to "toggle_voice" in
     // ascii_composer.switch_key): starts recording, and stops it. None by default.
     KeyboardShortcut voice_input_shortcut;
     // 改错 (shortcuts.correct), a combination only. Not one of switch_keys_valid's: this one gives way to them.
     KeyboardShortcut correct_shortcut = {kKeyModifierControl | kKeyModifierAlt, 'G'};
+    // Keep the requested key even if an older binding takes precedence (Settings reports the conflict).
+    KeyboardShortcut mixed_shortcut = {kKeyModifierControl | kKeyModifierAlt, 'M'};
     // Candidate paging besides PageUp/PageDown, pressed alone while candidates are shown:
     // shortcuts.page_up is "-", "," or "[", shortcuts.page_down "=", "." or "]". - and = by
     // default (issue #57, as before 1.4.3); 0 ("" in the file, and anything else found there) is
     // none. A user file that says "" keeps none (no migration).
     char page_up_key = '-';
     char page_down_key = '=';
+    // shortcuts.select_second_third (issue #98): the keys that pick the second and the third candidate as 2
+    // and 3 do, "semicolon_quote" (; and '), "shift" or "ctrl" (left and right, tapped); "" is none, and so
+    // is anything else found there.
+    std::string select_second_third;
     // shortcuts.hold_ms: how long a shortcut is held before it is a long press (the voice key:
     // speak while holding it), 100-2000 ms (docs/key-gestures.md).
     int shortcut_hold_ms = 400;
@@ -587,12 +660,11 @@ struct Config {
         // default: typists who stop inside the last syllable (jinti for 今天) lose the model's
         // pick (bench eng_test, last syllable cut short: 67.2 -> 50.4%; full pinyin 86.7 -> 87.2).
         bool exact_pinyin_first = false;
-        // The softer rule while that is off: when a compared candidate spells the input exactly, one that
-        // does not (国家 for "guoji") loses this much of its ln score, so it goes first only when the
-        // context clearly asks for it. Not a learned word. 0: no difference. Not in Settings. 3 against 0
-        // (2026-12-21, neutral v3 / v4 rows): typed in full +10 of 2600 right, last syllable cut short -12 of
-        // 2600; the strict rule costs the latter 192 of 1200.
-        double unfinished_penalty = 3.0;
+        // Simplified's code tables: among the words with exactly the code typed, the model's pick must beat the
+        // table's first by this much (natural log) to go before it. 1,149 right codes of Wubi 86: 38 rows better and
+        // 27 worse without it, 31 and 4 with 3.0 (rqyy stays 的, not 换句话说). The built-in model's own score only: beside
+        // 高级选词 it is taken off before the two are averaged, and a rank plugin's scores have no fixed unit.
+        double table_margin = 3.0;
         // Leading candidates the model looks at (those covering the whole input are compared);
         // 0 = 2 * page_size. See Config::laya_candidate_count.
         int max_candidates = 0;
@@ -607,11 +679,11 @@ struct Config {
         // sentence_score_weight * the composer's ln score (Candidate::composed_score).
         double sentence_score_weight = 1.0;
         int sentence_min_chars = 4;
-        // Trailing characters before the caret fed to the model's word choice: derived from context.rank
-        // (normalize_context, context_budget.h: min(rank, 512)); the file's laya.context_chars is only a
-        // migration input now (legacy_context).
+        // Trailing characters before the caret fed to the model's word choice: always the default of
+        // ContextConfig::rank (normalize_context); the file's laya.context_chars is only a migration input
+        // (legacy_context).
         int context_chars = 128;
-        // The same for its composition (min(context.compose, 640)); derived, not in the file.
+        // The same for its composition; not in the file.
         int compose_context_chars = 128;
         // Where the input box cannot be read, the text typed before is the context; it is
         // forgotten after this many seconds without typing (0 = kept).
@@ -661,8 +733,7 @@ struct Config {
         int next_max_chars = 4;
         // English word mode (see EnglishConfig): completions are reranked too.
         bool english = true;
-        // English needs more characters for the same context: derived, min(english_chars(context.rank), 512)
-        // (context_budget.h); no longer read from or written to the file.
+        // English needs more characters for the same context: english_chars of the same default; not in the file.
         int english_context_chars = 192;
         double english_freq_weight = 0.0;  // weight of log P_freq next to log P_laya
         // Spelling corrections: log10 P penalty per unit of typing cost (1 = a wrong letter
@@ -713,6 +784,10 @@ struct Config {
         // model_sentence_ngram_weight) under Traditional. Loaded only while Traditional is ticked (or in use);
         // "" or a missing file: Traditional goes without an n-gram.
         std::string ngram_hant = "ngram/zh-Hant.ngram";
+        // Jyutping's, for its candidate search alone (bench/yue_ngram.py): Cantonese words are rare or missing
+        // in Traditional's. "" or a missing file: jyutping's candidates come from the
+        // translators (LatticeSource::make).
+        std::string ngram_yue = "ngram/zh-yue.ngram";
         double ngram_weight = 1.0;
         // Issue #62 P17: ngram_weight under Traditional (with ngram_hant). Tuned on the Traditional pinyin dev rows
         // (bench/data/ml/dev/zh_hant_luna_pinyin.jsonl, 1000 rows, tools/laya_smoke/hant_eval): without the n-gram
@@ -775,6 +850,7 @@ struct Config {
         double sentence_weight = 0.01;            // lambda: an English word's share against the dictionary's
         int sentence_ambiguous_position = 2;      // 1-based slot of a close English sentence
         double sentence_progress_margin = 6.907755;  // ln 1000 (mid-syllable lead, close window)
+        double sentence_later_margin = 11.0;  // further below the reading without English: not offered at all
         int sentence_max_paths = 4;               // English sentences kept (the first goes on page 1)
         int sentence_deadline_ms = 8;             // the lane's own time
         // English (ASCII) mode: word completion while typing letters ("word" style) or plain
@@ -818,21 +894,14 @@ struct Config {
         std::string aux_gather_key = "/";
         // How many candidates of that reading go in right after the first (0-3; not in Settings).
         int aux_direct_slots = 2;
-        // The time that reading may take on a key (ms, 0-100; 0: the key's own deadline only); past
-        // it the key shows the usual page (not in Settings).
-        int aux_direct_budget_ms = 8;
-        // Not that reading past this many keys (0: no limit; not in Settings): on long input it rarely
-        // ends within its time and rarely changes the page.
-        int aux_direct_max_keys = 15;
         // Issue #96 (direct_aux.h), only with aux_code and aux_direct on: shuangpin input also reads with an
         // aux letter after any syllable, not only the last (vfjxm = vf + j, xm); its best candidates take
         // the same places after the first. Off by default.
         bool aux_direct_sentence = false;
-        // Up to how many keys (not in Settings): with one such letter (an odd number of keys, 3-64); with
-        // two, each after another syllable (an even number, 0-64; 0: two are never read). Two have many
-        // more places to stand, so they stop earlier.
-        int aux_sentence_max_keys = 25;
-        int aux_sentence_two_max_keys = 16;
+        // Issues #116, #126, only with aux_code and aux_direct on: the best word with a code goes before the usual first
+        // candidate, which follows it (Engine::code_letters_lead), wherever its letters are, in the input too
+        // (aux_direct_sentence need not be on), also a letter after each of 3 or 4 characters. Off by default.
+        bool aux_direct_first = false;
         // Issue #57: long pinyin's pages after the first list the input's parts (words, the first
         // syllable's characters, the first sentence without its last word); not in Settings.
         bool later_page_segments = true;
@@ -891,8 +960,12 @@ bool switch_keys_valid(const Config& config);
 // 改错's key becomes none when it is not valid or another key has it: a user who gave Ctrl+Alt+G to another function
 // before 改错 came keeps that one.
 void drop_taken_correct_shortcut(Config& config);
-// Defaults: tap Shift, Ctrl+Space (Ctrl+; on macOS), Ctrl+., Shift+Space, no voice key (one
-// equal to the IME activation shortcut is left unset).
+// Ctrl+digit selects a translation while typing, including through the translation key hook.
+bool is_reserved_mixed_shortcut(const KeyboardShortcut& key);
+// Empty on conflict or invalid binding. Callers separately check whether mixed typing is enabled and ready.
+KeyboardShortcut usable_mixed_shortcut(const Config& config);
+// Defaults: tap Shift, Ctrl+Space (Ctrl+; on macOS; left unset when it is the IME activation shortcut), no key for
+// punctuation, full/half width and voice.
 void reset_switch_keys(Config& config);
 
 } // namespace cxxime

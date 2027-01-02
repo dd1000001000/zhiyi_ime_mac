@@ -76,11 +76,11 @@ struct FakeModel {
     bool answer(const std::string& text) { return answer(written(text)); }
 };
 
-WorldOptions mixed_options(const std::string& more = "") {
+WorldOptions mixed_options(const std::string& more, const std::string& languages) {
     WorldOptions options;
-    options.tweak = [more](cxxime::Config& config) {
+    options.tweak = [more, languages](cxxime::Config& config) {
         CHECK(config.load_user_json(R"({"playground": {"uni": {"enable": true, "device": "cpu"}},)"
-                                    R"("languages": {"cycle": ["zh_hans", "en", "mixed"]})" + more + "}"));
+                                    + languages + more + "}"));
     };
     return options;
 }
@@ -91,8 +91,9 @@ struct Desk {
     std::atomic<int> told{0};
     Typist typist;
 
-    explicit Desk(const std::string& more = "", std::uint64_t capabilities = kClient)
-        : world(mixed_options(more)), typist(world.mgr(), capabilities, false) {
+    explicit Desk(const std::string& more = "",
+                  const std::string& languages = R"("languages": {"cycle": ["zh_hans", "en", "mixed"]})")
+        : world(mixed_options(more, languages)), typist(world.mgr(), kClient, false) {
         world.mgr().set_mixed_model(fake.model());
         CHECK(world.mgr().apply_config(world.config()));
         world.mgr().wait_for_resource_warm_up();
@@ -178,6 +179,30 @@ void test_the_caret_after_a_sentence() {
     desk.typist.key(VK_END);
     desk.typist.key('M');
     CHECK(at_the_end("我爱你m") && desk.typist.last().composing);
+}
+
+// Zhuyin in a mixed line: its words are the translators' (the candidate search has no keys to read there), for several
+// syllables too, with their tones.
+void test_words_of_zhuyin() {
+    Desk desk(R"(, "methods": {"mixed": {"hant": "zhuyin"}})", R"("languages": {"cycle": ["zh_hant", "en", "mixed"],
+              "zh_hant": {"methods": ["full", "zhuyin"], "variant": "tw"}, "mixed": {"input_style": "zh_hant"}})");
+    desk.mixed();
+    for (const char key : std::string("rup wu0 ")) desk.typist.key(world_support::vk_for(key));  // ㄐㄧㄣ ㄊㄧㄢ
+    CHECK(desk.typist.last().composing);
+    desk.typist.key(VK_TAB);
+    if (const FakeModel::Request* request = desk.fake.open()) CHECK(request->prompt.tag == uni::kTagZhuyin);
+    CHECK(desk.fake.answer("今天"));
+    desk.typist.refresh();
+    desk.typist.key(VK_HOME);
+    desk.typist.key(VK_DOWN);
+    std::vector<std::string> listed;
+    for (int page = 0; page < 3; ++page) {
+        for (const auto& item : desk.typist.last().presentation.candidates.items) listed.push_back(item.text);
+        desk.typist.key(VK_NEXT);
+    }
+    const auto at = [&](const char* text) { return std::find(listed.begin(), listed.end(), text); };
+    CHECK(at("今天") == listed.begin() && at("今") != listed.end());
+    CHECK(at("今") < at("緊") && at("今") < at("近"));  // Space is the first tone: the other tones come after
 }
 
 // Space pressed before the sentence is there: the commit comes with the refresh, or in front of the next letter.
@@ -343,12 +368,74 @@ void test_words_of_a_table() {
 
 }  // namespace
 
+// The key of 混输 (issue #150): the shell sends it like any other, with the system's repeat.
+void test_the_key_of_mixed() {
+    Desk desk;
+    SessionManager& mgr = desk.world.mgr();
+    zhiyi::mac::KeyDispatchInput input;
+    input.session_id = desk.typist.id();
+    input.event.keycode = 'M';
+    input.event.modifiers = cxxime::kKeyModifierControl | cxxime::kKeyModifierAlt;
+    const auto press = [&](bool repeat = false) {
+        input.is_repeat = repeat;
+        return zhiyi::mac::dispatch_process_key(mgr, input);
+    };
+    KeyDispatchOutput out = press();
+    CHECK(out.eaten && out.key_handled && out.ime_status.mixed_typing());
+    for (int i = 0; i < 3; ++i) {  // held
+        out = press(true);
+        CHECK(out.eaten && out.ime_status.mixed_typing());
+    }
+    // What was typed goes in, and the language of before comes back: English here.
+    desk.typist.text("nihao");
+    out = press();
+    CHECK(out.eaten && !out.composing && out.commit_text == "nihao" && !out.ime_status.mixed_typing());
+    CHECK(out.ime_status.chinese_mode());
+    zhiyi::mac::dispatch_set_language(mgr, desk.typist.id(), LanguageCommand::kEnglish);
+    CHECK(press().ime_status.mixed_typing());
+    out = press();
+    CHECK(!out.ime_status.mixed_typing() && !out.ime_status.chinese_mode());
+    // The menu's way.
+    out = zhiyi::mac::dispatch_set_language(mgr, desk.typist.id(), LanguageCommand::kToggleMixed);
+    CHECK(out.key_handled && out.ime_status.mixed_typing());
+    out = zhiyi::mac::dispatch_set_language(mgr, desk.typist.id(), LanguageCommand::kToggleMixed);
+    CHECK(out.key_handled && !out.ime_status.mixed_typing());
+    // The key up says nothing.
+    input.event.is_key_up = true;
+    CHECK(!press().ime_status.mixed_typing());
+    input.event.is_key_up = false;
+    // Without the model the key is the application's.
+    desk.fake.installed = false;
+    CHECK(mgr.apply_config(desk.world.config()));
+    mgr.wait_for_resource_warm_up();
+    out = press();
+    CHECK(!out.eaten && out.commit_text.empty() && !out.ime_status.mixed_typing());
+}
+
+// Another key chosen for it, none, and one that something else has.
+void test_which_key_is_mixed() {
+    const auto switches = [](const std::string& shortcuts, std::uint32_t key, std::uint32_t modifiers) {
+        Desk desk(R"(, "shortcuts": )" + shortcuts);
+        zhiyi::mac::KeyDispatchInput input;
+        input.session_id = desk.typist.id();
+        input.event.keycode = key;
+        input.event.modifiers = modifiers;
+        return zhiyi::mac::dispatch_process_key(desk.world.mgr(), input).ime_status.mixed_typing();
+    };
+    constexpr std::uint32_t both = cxxime::kKeyModifierControl | cxxime::kKeyModifierAlt;
+    CHECK(switches(R"({"mixed": "Ctrl+Alt+K"})", 'K', both));
+    CHECK(!switches(R"({"mixed": "Ctrl+Alt+K"})", 'M', both));
+    CHECK(!switches(R"({"mixed": "disabled"})", 'M', both));
+    CHECK(!switches(R"({"mixed": "Ctrl+Alt+K", "correct": "Ctrl+Alt+K"})", 'K', both));
+}
+
 int main(int argc, char** argv) {
     if (const int skipped = world_support::init_world_tests("zhiyi-mixed-session-test")) return skipped;
     test_support::start_watchdog(280, "mixed_session_test");
     const uni_functions::Case cases[] = {
         {"a_sentence", test_a_sentence},
         {"the_caret_after_a_sentence", test_the_caret_after_a_sentence},
+        {"words_of_zhuyin", test_words_of_zhuyin},
         {"a_commit_that_waits", test_a_commit_that_waits},
         {"offsets_of_the_view", test_offsets_of_the_view},
         {"who_may_use_the_model", test_who_may_use_the_model},
@@ -357,6 +444,8 @@ int main(int argc, char** argv) {
         {"the_first_key", test_the_first_key},
         {"installed_later", test_installed_later},
         {"words_of_a_table", test_words_of_a_table},
+        {"the_key_of_mixed", test_the_key_of_mixed},
+        {"which_key_is_mixed", test_which_key_is_mixed},
     };
     const int result = uni_functions::run_cases(cases, argc, argv);
     test_support::remove_tree(world_support::root());

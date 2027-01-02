@@ -69,15 +69,23 @@ std::string paging_identity(const CandidateEntry& entry) {
            replace.input + "\x1f" + entry.candidate.text;
 }
 
+// For these candidates a label can be a shortened preview, or consume only a
+// prefix. paging_identity already includes both the actual text and the span.
+static bool use_display_dedup(const CandidateEntry& entry) {
+    return entry.candidate.source != CandidateSource::kWubi &&
+           entry.candidate.source != CandidateSource::kPhrase &&
+           std::holds_alternative<TextSelectionAction>(entry.selection);
+}
+
 void PagingAdmission::see(const CandidateEntry& entry) {
     if (!state_.seen_ids.insert(paging_identity(entry)).second) return;
-    if (std::holds_alternative<TextSelectionAction>(entry.selection)) state_.seen_texts.insert(entry.candidate.text);
+    if (use_display_dedup(entry)) state_.seen_texts.insert(entry.candidate.text);
     if (is_extension_word(entry, input_bytes_)) ++state_.extension_words;
 }
 
 bool PagingAdmission::admit(const CandidateEntry& entry) {
     if (state_.seen_ids.count(paging_identity(entry)) != 0) return false;
-    if (std::holds_alternative<TextSelectionAction>(entry.selection) &&
+    if (use_display_dedup(entry) &&
         state_.seen_texts.count(entry.candidate.text) != 0) {
         return false;
     }
@@ -87,13 +95,13 @@ bool PagingAdmission::admit(const CandidateEntry& entry) {
 
 bool PagingAdmission::seen(const CandidateEntry& entry) const {
     if (state_.seen_ids.count(paging_identity(entry)) != 0) return true;
-    return std::holds_alternative<TextSelectionAction>(entry.selection) &&
+    return use_display_dedup(entry) &&
            state_.seen_texts.count(entry.candidate.text) != 0;
 }
 
-void order_later_pages(std::vector<PagingSource> sources, PagingAdmission& admission, bool aux,
+void order_later_pages(std::vector<PagingSource> sources, PagingAdmission& admission,
                        std::vector<CandidateEntry>& seq, std::vector<std::uint8_t>& in_block) {
-    // E (F1: the block), P, L (F1: the tail), T (the extension words past the first few), R (rare characters:
+    // E, P, L, T (the extension words past the first few), R (rare characters:
     // the whole input's, the parts').
     std::vector<CandidateEntry> groups[6];
     const auto is_part = [&](const CandidateEntry& entry) {
@@ -102,7 +110,7 @@ void order_later_pages(std::vector<PagingSource> sources, PagingAdmission& admis
     };
     // The pool's L: its whole-input entries after its first part (for a wholes_by_pool source).
     std::unordered_set<std::string> pool_late;
-    if (!aux && !sources.empty()) {
+    if (!sources.empty()) {
         bool part_seen = false;
         for (const CandidateEntry& entry : sources.back().entries) {
             if (entry.candidate.source != CandidateSource::kPinyin) continue;
@@ -115,11 +123,8 @@ void order_later_pages(std::vector<PagingSource> sources, PagingAdmission& admis
     for (PagingSource& source : sources) {
         int group = 0;
         bool part_seen = false;
-        for (std::size_t i = 0; i < source.entries.size(); ++i) {
-            CandidateEntry& entry = source.entries[i];
-            if (aux) {
-                group = static_cast<int>(i) < source.aux_block ? 0 : 2;
-            } else if (entry.candidate.source == CandidateSource::kPinyin) {
+        for (CandidateEntry& entry : source.entries) {
+            if (entry.candidate.source == CandidateSource::kPinyin) {
                 const bool part = is_part(entry);
                 part_seen = part_seen || part;
                 if (part) {
@@ -132,18 +137,15 @@ void order_later_pages(std::vector<PagingSource> sources, PagingAdmission& admis
             }  // else (an emoji, an entry at a fixed place): the group of the entry before it
             int put = group;
             if (entry.candidate.source == CandidateSource::kPinyin) {
-                if (!(aux && group == 0)) {
-                    // Counted before it is admitted: the first few extension words keep their places.
-                    if (is_extension_word(entry, admission.input_bytes())) {
-                        if (admission.extension_words() >= kLeadingExtensionWords) put = 3;
-                    } else if (is_rare_entry(entry)) {
-                        put = is_part(entry) ? 5 : 4;
-                    }
+                // Counted before it is admitted: the first few extension words keep their places.
+                if (is_extension_word(entry, admission.input_bytes())) {
+                    if (admission.extension_words() >= kLeadingExtensionWords) put = 3;
+                } else if (is_rare_entry(entry)) {
+                    put = is_part(entry) ? 5 : 4;
                 }
                 previous_put = put;
-            } else if (!aux || group != 0) {
-                // An emoji or an entry at a fixed place goes with the entry before it (F1: in the tail).
-                put = aux && previous_put == 0 ? group : previous_put;
+            } else {
+                put = previous_put;  // an emoji or an entry at a fixed place goes with the entry before it
             }
             if (admission.admit(entry)) groups[put].push_back(std::move(entry));
         }
@@ -155,7 +157,7 @@ void order_later_pages(std::vector<PagingSource> sources, PagingAdmission& admis
     for (int group = 0; group < 6; ++group) {
         for (CandidateEntry& entry : groups[group]) {
             seq.push_back(std::move(entry));
-            in_block.push_back(aux && group == 0 ? 1 : 0);
+            in_block.push_back(0);
         }
     }
 }
@@ -165,7 +167,8 @@ int max_followers_per_page(int page_size) {
 }
 
 bool is_follower(const CandidateEntry& entry) {
-    return entry.candidate.source == CandidateSource::kSymbol;
+    return entry.candidate.source == CandidateSource::kSymbol ||
+           (entry.candidate.word_follower && !entry.fixed_follower);
 }
 
 std::vector<CandidateEntry> lay_out_followers(std::vector<CandidateEntry> entries, FollowerLayout& layout,
@@ -190,20 +193,26 @@ std::vector<CandidateEntry> lay_out_followers(std::vector<CandidateEntry> entrie
         }
     };
     const auto flush = [&](bool whole_pages) {
-        while (!layout.pending.empty() && (whole_pages || layout.followers < cap)) {
+        while (!layout.pending.empty() &&
+               (whole_pages || layout.followers < cap || layout.pending.front().candidate.word_follower)) {
             CandidateEntry follower = std::move(layout.pending.front());
             layout.pending.pop_front();
-            put(std::move(follower), true, layout.block_takes_followers ? last_block : 0);
+            const bool capped = !follower.candidate.word_follower;
+            put(std::move(follower), capped, layout.block_takes_followers ? last_block : 0);
         }
     };
     for (std::size_t i = 0; i < entries.size(); ++i) {
         const std::uint8_t block = in_block && i < in_block->size() ? (*in_block)[i] : 0;
-        if (!block || layout.block_takes_followers) flush(false);
+        if (!entries[i].raw_input && (!block || layout.block_takes_followers)) flush(false);
         if (mark && *mark == i) marked = out.size();
         std::vector<CandidateEntry> followers;
         if (followers_of) followers = followers_of(entries[i]);
         put(std::move(entries[i]), false, block);
-        for (CandidateEntry& follower : followers) layout.pending.push_back(std::move(follower));
+        for (CandidateEntry& follower : followers) {
+            // The emoji quota for an earlier word must not hold back a user's own table.
+            if (follower.candidate.word_follower) put(std::move(follower), false, 0);
+            else layout.pending.push_back(std::move(follower));
+        }
     }
     flush(fill);
     if (mark && *mark >= entries.size()) marked = out.size();
@@ -317,9 +326,11 @@ std::vector<CandidateEntry> arrange_later_pages(std::vector<CandidateEntry> list
     }
 
     // The first sentence of the first page: its first character's reading leads C, and without its
-    // last word it is the first entry of the second page.
+    // last word it is the first entry of the second page. Not an aux reading when one was put first: that has more
+    // keys than its syllables.
+    const bool aux_first = !first_page.empty() && first_page.front().aux_reading;
     const auto first_sentence = std::find_if(first_page.begin(), first_page.end(), [&](const CandidateEntry& entry) {
-        return entry.candidate.source == CandidateSource::kPinyin &&
+        return entry.candidate.source == CandidateSource::kPinyin && !(aux_first && entry.aux_reading) &&
                entry.candidate.origin == CandidateOrigin::kComposed && consumed_of(entry, whole) >= whole;
     });
     std::optional<CandidateEntry> prefix;

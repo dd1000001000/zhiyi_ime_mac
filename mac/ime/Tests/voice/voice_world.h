@@ -20,6 +20,7 @@ NS_SWIFT_UI_ACTOR
 // One step of a case (names are lower case):
 //   speak                 waits for the "microphone" to open (5 s), then gives it 1 s of speech
 //   quiet:MS              silence for MS milliseconds in real time, while it is open
+//   hears:TEXT            what the recognizer hears from now on, also while speaking (Qwen3-ASR)
 //   open                  waits for the "microphone" to open
 //   permission:granted | permission:ask | permission:denied
 //   secure:on | secure:off
@@ -27,6 +28,8 @@ NS_SWIFT_UI_ACTOR
 //   mic-fail              the microphone goes away
 // NO: unknown, or it did not happen.
 + (BOOL)command:(NSString *)name;
+// Returns when no made-up model is about to answer: an answer must not reach an engine that is gone.
++ (void)waitForAnswers;
 // recordings (microphones opened), mic_open, bar, messages (shown on the bar, in order).
 + (NSDictionary<NSString *, id> *)report;
 @end

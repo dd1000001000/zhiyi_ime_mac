@@ -44,6 +44,7 @@
 #include "memory_store.h"
 #include "memory_worker.h"
 #include "uni_queue.h"
+#include "word_list_service.h"
 
 // laya_rerank.h only declares; laya_needs lives in model_provider.cc, which every build compiles.
 #include <cxxime/laya_rerank.h>
@@ -67,10 +68,16 @@ std::string with_slash(std::string path) {
 }
 
 // What the shell cannot have (ZhiyiBridge.h, ZYBClientCapabilities): voice without voice input;
-// the two that need the refresh notifier unless the service runs the continuation workers.
+// the two that need the refresh notifier unless the service runs the continuation workers. With voice input the
+// bridge takes the long text for every shell (-takeVoiceStatusWithTextInBox: gives it as one string).
 std::uint64_t usable_capabilities(std::uint64_t requested, bool background_refresh, bool voice) {
     std::uint64_t dropped = 0;
-    if (!voice) dropped |= cxxime::kClientCapabilityVoiceInput | cxxime::kClientCapabilityVoiceKey;
+    if (voice) {
+        requested |= cxxime::kClientCapabilityLongVoiceText;
+    } else {
+        dropped |= cxxime::kClientCapabilityVoiceInput | cxxime::kClientCapabilityVoiceKey |
+                   cxxime::kClientCapabilityLongVoiceText;
+    }
     if (!background_refresh) {
         dropped |= cxxime::kClientCapabilityCandidateRefresh | cxxime::kClientCapabilityNextWords;
     }
@@ -240,7 +247,7 @@ bool Core::start(const StartParams& params, StartFailure* failure) {
     // Called on the translator's thread. It must not wait for the main thread: the exit sequence
     // joins that thread from there.
     MachineTranslator::instance().set_callback(
-        [this](const std::vector<std::pair<std::string, std::string>>&) { notify_sessions(); });
+        [this](const MachineTranslator::Glosses&, const MachineTranslator::Shown&) { notify_sessions(); });
     background_refresh_ = params.background_refresh;
     logged_laya_not_built_ = false;
     // Issue #95: the built-in model is needed by any of laya.rank, laya.compose and laya.next_words whose
@@ -259,9 +266,12 @@ bool Core::start(const StartParams& params, StartFailure* failure) {
 
     // ServerApp: the model plugins. Before voice input, which asks the host for a voice plugin.
     plugins_ = std::make_unique<cxxime::plugin::Host>(cxxime::plugin::HostOptions::for_user());
-    plugins_->set_context_caps(initial_config->context);  // before the settings, for the first request
+    plugins_->set_context_caps(initial_config->context, initial_config->uni.own_model);  // before the settings, for the first request
     plugins_->configure(initial_config->plugins);
+    own_model_ = std::make_unique<OwnModel>(*plugins_);
     mgr_.set_plugin_host(plugins_.get());
+    mgr_.set_own_model(own_model_.get());  // 混输 with a plugin in the place of 高级模型
+    MemoryWorker::instance().set_own_model(own_model_.get());
     MachineTranslator::instance().set_plugin_host(plugins_.get());  // a translate plugin
 
     // 高级选词 and 高级联想.
@@ -279,6 +289,10 @@ bool Core::start(const StartParams& params, StartFailure* failure) {
 
     start_correction(params, initial_config);
     uni_trial_ = std::make_unique<UniTrial>(params.uni_measure_for_testing);
+    list_tools_ = std::make_unique<zhiyi::mac::ListTools>(
+        [this](const std::string& payload, std::string* response) {
+            return WordListService(&mgr_).handle_request(payload, response);
+        });
 
     // The settings writer (ServerApp's config_writer_.start, with the handlers of
     // mac/core/tests/session_test.cc: prepare, write, apply or cancel).
@@ -299,7 +313,7 @@ bool Core::start(const StartParams& params, StartFailure* failure) {
             UniQueue::instance().update_config(*config);
             // New plugin settings: a composition kept across the change asks the newly chosen
             // plugin now, not at the next key.
-            plugins_->set_context_caps(config->context);
+            plugins_->set_context_caps(config->context, config->uni.own_model);
             if (plugins_->configure(config->plugins)) mgr_.plugins_reconfigured();
             // The aux codes of the methods ticked now, a table for each scheme (server_app.cc).
             aux_codes_.update_config(aux_schemes_in_use(*config));
@@ -386,7 +400,12 @@ bool Core::start(const StartParams& params, StartFailure* failure) {
         // The reload is the monitor's thread's work: never the main thread's.
         monitor_started_ = monitor_.start({manifest_path}, [this]() {
             const bool reloaded = mgr_.reload_dictionaries() == cxxime::IPCStatus::OK;
-            if (reloaded) notify_sessions();
+            if (reloaded) {
+                notify_sessions();
+                // server_app.cc: what the settings program shows as installed is read again.
+                control_.republish_snapshot();
+                post_input_state_notification();
+            }
             return reloaded;
         });
         if (!monitor_started_) log_error("dictionary monitor did not start");
@@ -406,6 +425,7 @@ bool Core::start(const StartParams& params, StartFailure* failure) {
             ensure_user_dir();
             if (!mgr_.save_input_state()) log_error("input_state save failed");
             if (!cxxime::ProfileStats::instance().flush(force)) log_error("profile_stats save failed");
+            list_tools_->drop_idle();
             return mgr_.save_candidate_preferences(force);
         });
         if (!saver_started_) {
@@ -452,6 +472,7 @@ void Core::exit_sequence() {
     // (a backup import or a mutation waits for the writer, which is stopped last).
     exit_step("control", [&] {
         if (mcp_) mcp_->stop();  // a request that reads a plugin's folder gives up
+        if (voice_started_) voice_->end_requests();  // one that waits for this thread
         stop_control_server();
     });
     // Model plugins next: every request waiting for one ends at once, so neither voice input, the
@@ -460,6 +481,7 @@ void Core::exit_sequence() {
         // A question on screen is withdrawn, an import under way ends. The writer still runs.
         if (admin_) admin_->stop();
         if (plugins_) plugins_->stop();
+        if (own_model_) own_model_->stop();  // 混输, 改错 and 自动记忆 have heard of it then
     });
     // Voice input: what is being recorded or recognized is dropped, the recognizer processes
     // (which read the models in the user data folder) end, and its threads are joined. Not
@@ -477,6 +499,7 @@ void Core::exit_sequence() {
     });
     exit_step("memory", [] {
         MemoryWorker::instance().stop();
+        MemoryWorker::instance().set_own_model(nullptr);  // it outlives this core
         MemoryStore::instance().stop();
     });
     // The model server and the thread that asks it: it reads the model in the user data folder
@@ -592,10 +615,11 @@ void Core::exit_step(const char* name, const std::function<void()>& step) {
     step();
 }
 
-std::uint32_t Core::create_session(std::uint64_t capabilities) {
+std::uint32_t Core::create_session(std::uint64_t capabilities, const std::string& application) {
     if (!running()) return 0;
     const zhiyi::mac::SessionStart start = zhiyi::mac::start_session(
-        mgr_, usable_capabilities(capabilities, background_refresh_, voice() != nullptr));
+        mgr_, usable_capabilities(capabilities, background_refresh_, voice() != nullptr),
+        zhiyi::mac::application_key(application));
     if (start.session_id == 0 || start.status != cxxime::IPCStatus::OK) {
         if (start.session_id != 0) zhiyi::mac::end_session(mgr_, start.session_id, voice());
         return 0;
@@ -688,6 +712,7 @@ bool Core::save_tick() {
     ensure_user_dir();
     const bool state = mgr_.save_input_state();
     const bool profile = cxxime::ProfileStats::instance().flush(false);
+    list_tools_->drop_idle();
     const bool preferences = mgr_.save_candidate_preferences(false);
     return state && profile && preferences;
 }

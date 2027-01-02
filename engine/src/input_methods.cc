@@ -91,6 +91,7 @@ void read_pinyin(const nlohmann::json& j, PinyinMethodSettings& p) {
     read_bool(j, "aux_direct", p.aux_direct);
     read_string(j, "aux_gather_key", p.aux_gather_key);
     read_bool(j, "aux_direct_sentence", p.aux_direct_sentence);
+    read_bool(j, "aux_direct_first", p.aux_direct_first);
     normalize_aux_code_values(p.aux_code_scheme, p.aux_code_key, p.aux_code_match);
     normalize_aux_gather_key(p.aux_code_key, p.aux_gather_key);
     read_bool(j, "mixed_in_chinese", p.mixed_in_chinese);
@@ -124,6 +125,7 @@ nlohmann::json pinyin_json(const PinyinMethodSettings& p, bool shuangpin) {
         j["aux_direct"] = p.aux_direct;  // issue #93: shuangpin only
         j["aux_gather_key"] = p.aux_gather_key;
         j["aux_direct_sentence"] = p.aux_direct_sentence;
+        j["aux_direct_first"] = p.aux_direct_first;
     }
     return j;
 }
@@ -285,6 +287,7 @@ void copy_from_flat(Config& config) {
     p.aux_direct = config.advanced.aux_direct;
     p.aux_gather_key = config.advanced.aux_gather_key;
     p.aux_direct_sentence = config.advanced.aux_direct_sentence;
+    p.aux_direct_first = config.advanced.aux_direct_first;
     p.mixed_in_chinese = config.english.mixed_in_chinese;
     p.mixed_in_sentence = config.english.mixed_in_sentence;
     p.mixed_space = config.auto_space;  // engine.auto_space did both before 1.9
@@ -314,6 +317,7 @@ void apply_pinyin(Config& c, const PinyinMethodSettings& p) {
     c.advanced.aux_direct = p.aux_direct;
     c.advanced.aux_gather_key = p.aux_gather_key;
     c.advanced.aux_direct_sentence = p.aux_direct_sentence;
+    c.advanced.aux_direct_first = p.aux_direct_first;
     c.english.mixed_in_chinese = p.mixed_in_chinese;
     c.english.mixed_in_sentence = p.mixed_in_sentence;
     c.mixed_space = p.mixed_space;
@@ -437,6 +441,9 @@ void load_input_methods(const nlohmann::json& layer, Config& config) {
     if (languages) {
         read_languages(*languages, "order", m.language_order);
         read_languages(*languages, "cycle", m.language_cycle);
+        if (languages->contains("memory_scope")) {
+            m.memory_scope = (*languages)["memory_scope"] == "app" ? "app" : "global";
+        }
         read_list(*languages, Language::kHans, m.hans);
         read_list(*languages, Language::kEnglish, m.en);
         read_list(*languages, Language::kHant, m.hant);
@@ -452,7 +459,10 @@ void load_input_methods(const nlohmann::json& layer, Config& config) {
     if (methods) {
         if (const nlohmann::json* hans = object_at(*methods, "zh_hans")) {
             read_pinyin_methods(*hans, m.hans_pinyin);
-            if (const nlohmann::json* wubi = object_at(*hans, "wubi")) read_table(*wubi, m.hans_wubi);
+            if (const nlohmann::json* wubi = object_at(*hans, "wubi")) {
+                read_table(*wubi, m.hans_wubi);
+                read_bool(*wubi, "sentence_input", m.hans_wubi.sentence_input);
+            }
             read_table_methods(*hans, m.hans_tables, false);
         }
         if (const nlohmann::json* en = object_at(*methods, "en")) {
@@ -481,6 +491,7 @@ void load_input_methods(const nlohmann::json& layer, Config& config) {
     } else if (!m.hant_methods_loaded) {
         m.hant_pinyin = m.hans_pinyin;
         m.hant_tables["wubi"] = m.hans_wubi;
+        m.hant_tables["wubi"].sentence_input = false;
     }
     if (languages || methods || has_shape_tables) m.in_user_file = true;
     ++m.layers_read;
@@ -504,6 +515,7 @@ void write_input_methods(const Config& config, nlohmann::json& j) {
     j["languages"] = {
         {"order", language_ids(m.language_order)},
         {"cycle", language_ids(m.language_cycle)},
+        {"memory_scope", m.memory_scope},
         {"zh_hans", list_json(m.hans)},
         {"en", list_json(m.en)},
         {"zh_hant", hant_list},
@@ -517,6 +529,7 @@ void write_input_methods(const Config& config, nlohmann::json& j) {
     nlohmann::json hans = {{"full", pinyin(m.hans_pinyin, "full")},
                            {"shuangpin", pinyin(m.hans_pinyin, "shuangpin")},
                            {"wubi", table_json(m.hans_wubi)}};
+    hans["wubi"]["sentence_input"] = m.hans_wubi.sentence_input;
     for (const auto& [method, options] : m.hans_tables) hans[method] = table_json(options);
     nlohmann::json hant = {{"full", pinyin(m.hant_pinyin, "full")},
                            {"shuangpin", pinyin(m.hant_pinyin, "shuangpin")},
@@ -542,7 +555,7 @@ void normalize_languages(InputMethodsConfig& m) {
     for (Language language : all) {
         if (std::find(order.begin(), order.end(), language) == order.end()) order.push_back(language);
     }
-    // 混输 is always the last: no list shows it to be moved.
+    // Keep the old storage order. 混输 is enabled here but no longer part of the switch key's round.
     order.erase(std::remove(order.begin(), order.end(), Language::kMixed), order.end());
     order.push_back(Language::kMixed);
     std::vector<Language> cycle;
@@ -552,6 +565,8 @@ void normalize_languages(InputMethodsConfig& m) {
         }
     }
     if (cycle.empty()) cycle.push_back(Language::kHans);
+    // Older settings could select 混输 alone. Its shortcut must still have a language to return to.
+    if (cycle.size() == 1 && cycle.front() == Language::kMixed) cycle.insert(cycle.begin(), Language::kHans);
     m.language_order = std::move(order);
     m.language_cycle = std::move(cycle);
 
@@ -623,11 +638,11 @@ std::string hant_variant_for(const InputMethodsConfig& m, std::string_view metho
     return m.hant_auto_variant;
 }
 
-std::vector<Language> usable_cycle(const Config& config, bool hant_ready, bool mixed_ready) {
+std::vector<Language> usable_cycle(const Config& config, bool hant_ready) {
     std::vector<Language> usable;
     for (Language language : config.input_methods.language_cycle) {
         if (language == Language::kHant && !hant_ready) continue;
-        if (language == Language::kMixed && !mixed_ready) continue;
+        if (language == Language::kMixed) continue;
         usable.push_back(language);
     }
     if (usable.empty()) usable.push_back(Language::kHans);
@@ -661,11 +676,13 @@ bool ticked(const Config& config, Language language) {
 
 bool hant_wanted(const Config& config) { return ticked(config, Language::kHant); }
 
+bool mixed_wanted(const Config& config) { return ticked(config, Language::kMixed); }
+
 bool hant_method_wanted(const Config& config, std::string_view method) {
     const InputMethodsConfig& m = config.input_methods;
     return hant_wanted(config) &&
            (std::find(m.hant.methods.begin(), m.hant.methods.end(), method) != m.hant.methods.end() ||
-            (ticked(config, Language::kMixed) && m.mixed_settings.hant == method));
+            (mixed_wanted(config) && m.mixed_settings.hant == method));
 }
 
 Language next_language(const std::vector<Language>& cycle, Language now) {
@@ -815,6 +832,8 @@ bool roles_listed(const DictionaryManifest& manifest, std::initializer_list<std:
 }  // namespace
 
 bool hant_data_installed(const DictionaryManifest& manifest) {
+    // A split pack was checked as a unit when the manifest was loaded.
+    if (manifest.hant_pack != HantPackStatus::kBundled) return manifest.hant_pack == HantPackStatus::kReady;
     for (const char* role : {"pinyin_hant_dict", "pinyin_hant_idx", "pinyin_hant_topn"}) {
         const DictionaryManifestFile* file = manifest.find_role(role);
         std::error_code error;

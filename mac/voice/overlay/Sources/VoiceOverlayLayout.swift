@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
 // Where everything on the voice bar is, and where the bar is on the screens. The numbers are those
-// of server/src/voice_overlay.cc, one Windows DIP being one point. No AppKit.
+// of server/src/voice_overlay.cc (Windows 1.9.4), one Windows DIP being one point. No AppKit.
 //
 // The bar's own coordinates have the origin at its top left, y down (the view is flipped). The
 // window is exactly the bar: the shadow is the system's, so there is no margin around it.
@@ -22,6 +22,8 @@ enum VoiceOverlayMetrics {
     static let messageMinWidth: CGFloat = 200
     // Wider than Windows's 560: the longest plugin message of the system font would be cut there.
     static let messageMaxWidth: CGFloat = 700
+    /// The widest text given in the place of a message's words: a bar of Windows's 560.
+    static var troubleRoom: CGFloat { partialBarWidth - (sideGap + button + 12 + 22) }
     /// The widest "Recognizing ..." of a plugin: a bar of partialBarWidth less what is around it.
     static var recognizingLabelRoom: CGFloat { partialBarWidth - (sideGap + button + 14 + 50) }
     static let frameInterval: TimeInterval = 0.033
@@ -64,16 +66,16 @@ enum VoiceOverlayMetrics {
         (microphoneCenter.x + button / 2 + 12, width - 16)
     }
 
-    /// The waveform: newest on the right. With text, a short one.
-    static func waveform(width: CGFloat, hasPartial: Bool) -> (from: CGFloat, to: CGFloat, bars: Int) {
+    /// The waveform: newest on the right. `short`: with text or the seconds left.
+    static func waveform(width: CGFloat, short: Bool) -> (from: CGFloat, to: CGFloat, bars: Int) {
         let from = microphoneCenter.x + button / 2 + 14
-        if hasPartial { return (from, from + 7 * CGFloat(partialWaveBars), partialWaveBars) }
+        if short { return (from, from + 7 * CGFloat(partialWaveBars), partialWaveBars) }
         return (from, stopCenter(width: width).x - button / 2 - 14, waveBars)
     }
 
     /// The rectangles of the waveform's bars for `levels` (voiceOverlayLevelCount of them).
-    static func waveBarRects(width: CGFloat, hasPartial: Bool, levels: [Float]) -> [CGRect] {
-        let wave = waveform(width: width, hasPartial: hasPartial)
+    static func waveBarRects(width: CGFloat, short: Bool, levels: [Float]) -> [CGRect] {
+        let wave = waveform(width: width, short: short)
         let step = (wave.to - wave.from) / CGFloat(wave.bars)
         return (0..<wave.bars).map { i in
             let x = wave.from + step * (CGFloat(i) + 0.5)
@@ -83,9 +85,17 @@ enum VoiceOverlayMetrics {
         }
     }
 
-    /// Where the text while speaking starts and ends: between the waveform and the stop button.
-    static func partialText(width: CGFloat) -> (from: CGFloat, to: CGFloat) {
-        (waveform(width: width, hasPartial: true).to + 10, stopCenter(width: width).x - button / 2 - 12)
+    /// Where the seconds left start and end: before the stop button. `timeWidth`: their room.
+    static func timeText(width: CGFloat, timeWidth: CGFloat) -> (from: CGFloat, to: CGFloat) {
+        let to = stopCenter(width: width).x - button / 2 - 12
+        return (to - timeWidth, to)
+    }
+
+    /// Where the text while speaking starts and ends: between the waveform and the stop button, or
+    /// the seconds left when they are shown (`timeWidth` over 0).
+    static func partialText(width: CGFloat, timeWidth: CGFloat = 0) -> (from: CGFloat, to: CGFloat) {
+        (waveform(width: width, short: true).to + 10,
+         timeText(width: width, timeWidth: timeWidth).from - (timeWidth > 0 ? 12 : 0))
     }
 }
 

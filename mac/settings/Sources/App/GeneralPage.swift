@@ -82,6 +82,14 @@ struct GeneralPage: View {
                     ForEach(text.languages, id: \.code) { Text($0.name).tag($0.code) }
                 }
                 .searchAnchor("language")
+                HintedToggle(title: text.tr("general.language_notice"), hint: text.tr("general.language_notice_hint"),
+                             isOn: model.boolBinding("style.language_notice"))
+                    .searchAnchor("language-notice")
+            }
+            Section(text.tr("general.card_plugins")) {
+                HintedToggle(title: text.tr("general.private_plugins"), hint: text.tr("general.private_plugins_hint"),
+                             isOn: model.boolBinding("plugins.in_private_boxes"))
+                    .searchAnchor("private-plugins")
             }
             DataFolderCard()
         }

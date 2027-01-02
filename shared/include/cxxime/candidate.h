@@ -65,15 +65,13 @@ struct Candidate {
     // candidate, so never learned, but unlike a custom phrase it IS the model's context
     // (next-word prediction goes on after it; designer's decision 2026-12-08).
     bool literal_letters = false;
+    // User dictionary result after a word (#135). A private kPhrase, laid out with the
+    // word's other followers. Engine/server only, never sent over IPC.
+    bool word_follower = false;
     // F2 中英混输: an English-lane sentence with Chinese in it (你觉得我的English好吗). Its source is
     // kEnglish (never learned), but learning mode reads it as Chinese (candidate_reads_as_english).
     // Engine and server only: never sent over IPC.
     bool mixed_sentence = false;
-    // Shuangpin: read by the full-pinyin bridge (keys typed alone as initials, PinyinTranslator::
-    // set_shuangpin_bridge), not by the scheme. Its input_code is the full pinyin typed ("tigongbaow"),
-    // what the model reads; its learning key (the variants') is its syllables. The shuangpin reading
-    // gate (shuangpin_source.cc) does not check it. Engine and server only: never sent over IPC.
-    bool shuangpin_bridge = false;
     // Issue #62: a word of the Traditional dictionary (HantForms::apply): its rare characters are
     // the ones outside the Traditional common list (candidate_tiers.h). Engine and server only:
     // never sent over IPC.
@@ -81,8 +79,8 @@ struct Candidate {
     // Issue #62 zhuyin: its characters do not take the first tone a Space typed (filter_zhuyin_tones);
     // the model's word choice takes zhuyin.space_tone_penalty off it. Engine only: never sent over IPC.
     bool off_space_tone = false;
-    // Issue #96, set only while aux codes stand inside the input: the byte of the input each character's
-    // syllable ends at. Engine only: never sent over IPC.
+    // The byte of the input each character's syllable ends at: set by the candidate search (lattice_page.h). Engine
+    // only: never sent over IPC.
     std::vector<uint16_t> typed_ends;
     // Learning mode: the translation shown after the candidate (encoded senses,
     // candidate_presentation.h); set for the candidate window only.
@@ -169,7 +167,8 @@ struct ExpandedCellPlace {
 // the page shown is row0_offset .. grid_offset - 1 (CandidatePage, page_offset + i), the
 // candidates after it follow. The rows flow (user 12-17): from row0_offset on, each row takes the
 // candidates that fit in `columns` cells, a long one taking several. The engine makes it, the
-// server passes it to the window next to the page; it never goes to the client.
+// server passes it to the window next to the page; a client that draws the window itself gets it with
+// the answer (view_wire.h).
 struct ExpandedCandidateView {
     std::uint64_t revision = 0;  // the engine's panel revision: equal revisions, equal views
     // The session's candidate revision when the view was made (the server sets it): the window

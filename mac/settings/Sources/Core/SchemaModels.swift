@@ -10,7 +10,8 @@
 import Foundation
 
 extension ConfigSchema {
-    static let contextRange = 0...ModelRules.mostContext
+    /// What an older file may have; the menus write ModelRules.contextSteps.
+    static let contextRange = 0...1024
 
     static let contextSpecs: [ConfigKeySpec] = [
         .init("context.rank", .int(contextRange), default: .int(128), from: .engineCode(structName: "ContextConfig", member: "rank")),
@@ -30,6 +31,17 @@ extension ConfigSchema {
         .init("plugins.translate", .pluginID, default: .string(""),
               from: .engineCode(structName: "PluginsConfig", member: "translate")),
         .init("plugins.voice", .pluginID, default: .string(""), from: .engineCode(structName: "PluginsConfig", member: "voice")),
+        // The functions of 高级模型 served by a plugin (their rows are on its page).
+        .init("plugins.convert", .pluginID, default: .string(""),
+              from: .engineCode(structName: "PluginsConfig", member: "convert")),
+        .init("plugins.correct", .pluginID, default: .string(""),
+              from: .engineCode(structName: "PluginsConfig", member: "correct")),
+        .init("plugins.remember", .pluginID, default: .string(""),
+              from: .engineCode(structName: "PluginsConfig", member: "remember")),
+        .init("plugins.advanced_rank", .pluginID, default: .string(""),
+              from: .engineCode(structName: "PluginsConfig", member: "advanced_rank")),
+        .init("plugins.advanced_next", .pluginID, default: .string(""),
+              from: .engineCode(structName: "PluginsConfig", member: "advanced_next")),
         // The plugin kept while translation or voice input is off: the engine never reads it, the
         // switch puts it back (ModelRules.setFeatureEnabled, settings/models_util.h).
         .init("plugins.translate_paused", .pluginID, default: .string(""),

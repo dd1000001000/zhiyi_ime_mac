@@ -157,10 +157,16 @@ struct CorrectionLayout: Equatable, Sendable {
     var seen: CGFloat
     var textHeight: CGFloat
 
+    /// The height of the bottom row when its notice is too long for one line and wraps to
+    /// `noticeHeight`: it then stands above the keys, if there are any.
+    static func rowHeight(wrappedNotice noticeHeight: CGFloat, keys: Bool) -> CGFloat {
+        keys ? noticeHeight + rowGap + rowHeight : max(rowHeight, noticeHeight)
+    }
+
     /// `text`: the size of the laid out text, nil for a notice alone.
-    init(text: CGSize?, textSize: CGFloat, rowWidth: CGFloat, screen: CGSize) {
+    init(text: CGSize?, textSize: CGFloat, rowWidth: CGFloat, rowHeight: CGFloat = Self.rowHeight, screen: CGSize) {
         let most = min(Self.maxWidth, screen.width)
-        let around = 2 * Self.padding.height + Self.rowHeight + (text == nil ? 0 : Self.rowGap)
+        let around = 2 * Self.padding.height + rowHeight + (text == nil ? 0 : Self.rowGap)
         textHeight = text?.height ?? 0
         seen = min(textHeight, max(screen.height * Self.maxHeightShare - around, textSize * 2))
         size = CGSize(width: min(most, (max(text?.width ?? 0, rowWidth) + 2 * Self.padding.width).rounded(.up)),

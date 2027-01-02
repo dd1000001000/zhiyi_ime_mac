@@ -1,13 +1,14 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
-// 混输: what the candidate window is told of the line being typed (MixedView,
+// 混输, and a sentence whose words are being edited (issue #103, in every method): what the
+// candidate window is told of the line being typed (MixedView,
 // shared/include/cxxime/mixed_view.h), the words of its hint row, and how long the changed words
 // stay marked. The window shows the line above the page of candidates, which are then the words of
 // one group.
 
 import Foundation
 
-/// The line of 混输. Every position counts UTF-16 units of the text it is in.
+/// The line of 混输, or the sentence whose words are edited. Every position counts UTF-16 units of the text it is in.
 struct CandidateMixedView: Equatable {
     struct Span: Equatable {
         var begin = 0
@@ -22,7 +23,7 @@ struct CandidateMixedView: Equatable {
         func contains(_ position: Int) -> Bool { begin <= position && position < end }
     }
     enum Hint: Equatable { case none, convert, converted, correcting }
-    enum Notice: Equatable { case none, loading, notUsed }
+    enum Notice: Equatable { case none, loading, notUsed, starting }
 
     /// There is a line. The window ignores a view that is not open.
     var open = false
@@ -51,6 +52,9 @@ struct CandidateMixedView: Equatable {
     /// `.none` while the words of a group are listed.
     var hint = Hint.none
     var notice = Notice.none
+    /// The user's own model (a plugin) does not work, "⚠ name：why"; "" when it does. In the place of
+    /// the notice, unless that is `.loading` or `.starting` (it is of the run before).
+    var trouble = ""
 
     init() {}
 }
@@ -65,8 +69,9 @@ struct CandidateMixedTexts: Equatable {
     var letters = "Back to letters"
     var done = "Done"
     var cancel = "Cancel"
-    var loading = "Advanced model loading"
+    var loading = "Waiting for the advanced model"
     var notUsed = "Advanced model not used this time"
+    var starting = "The plugin is still starting"
 
     init() {}
 
@@ -84,6 +89,7 @@ struct CandidateMixedTexts: Equatable {
         take("hint_cancel", &cancel)
         take("notice_loading", &loading)
         take("notice_not_used", &notUsed)
+        take("notice_starting", &starting)
     }
 }
 

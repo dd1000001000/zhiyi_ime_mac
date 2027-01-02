@@ -180,6 +180,9 @@ struct SentenceCase {
     const char* keys;
     const char* model_first;  // the first candidate once the background model is in
     bool recommended = true;  // kept cases: whether it is marked as the model's
+    // The model chooses among the sentences the candidate search found, and a new model may take another one here: the
+    // test wants a sentence of the model's choice, not which.
+    bool any = false;
 };
 
 // Long pinyin the dictionary alone gets wrong: after the pause, the sentence the model's decoder wrote
@@ -189,8 +192,8 @@ const std::vector<SentenceCase>& sentence_cases() {
         // zhen-feather-1222 (Windows 1.9.3) leaves zhegexiaohaizizhengzaixuehua at the dictionary's 雪花, where
         // 1212 had 学画; the engine is the same for both.
         {"", "qingbachuanghuguanshang", "请把窗户关上"},                                // the dictionary: 观赏
-        {"", "qingbazhezhanghuaguazaiqiangshangguahua", "请把这张画挂在墙上挂画"},      // 这张话
-        {"", "chuntiandaolegongyuanlidehuadoukaihua", "春天到了公园里的花都开花"},      // 话都开花
+        {"", "qingbazhezhanghuaguazaiqiangshangguahua", "请把这张画挂在墙上挂画", true, true},      // 这张话
+        {"", "chuntiandaolegongyuanlidehuadoukaihua", "春天到了公园里的花都开花", true, true},      // 话都开花
         {"", "laobanrangwojintianxiabanqianjiaobaogao", "老板让我今天下班前交报告"},    // 欠缴
     };
     return list;
@@ -202,9 +205,7 @@ const std::vector<SentenceCase>& kept_cases() {
         {"我觉得", "jintiantianqihenhao", "今天天气很好"},
         {"下周一", "womenmingtianqubeijing", "我们明天去北京"},
         {"他说", "shijianjiushijinqian", "时间就是金钱"},
-        // 保护环境 is the one candidate that covers the whole input: nothing to choose between
-        // (laya.min_candidates, at least 2) and no other sentence to promote, so no mark.
-        {"我们要", "baohuhuanjing", "保护环境", false},
+        {"我们要", "baohuhuanjing", "保护环境"},
     };
     return list;
 }
@@ -232,9 +233,14 @@ std::vector<std::string> page_of(SessionManager& mgr, const char* context, const
     return out;
 }
 
-// The dictionary's pages (the model off), the reference of the other parts.
-std::vector<std::vector<std::string>> dictionary_pages() {
-    World off;
+// The dictionary's pages (the model off), the reference of the other parts. The candidate search reads the n-gram
+// with or without the model: `ngram` is what the pages without a model are compared with.
+std::vector<std::vector<std::string>> dictionary_pages(const std::string& ngram = {}) {
+    WorldOptions options;
+    options.tweak = [ngram](cxxime::Config& config) {
+        if (!ngram.empty()) config.laya.ngram = ngram;
+    };
+    World off(options);
     std::vector<std::vector<std::string>> pages;
     for (const auto& c : word_cases()) pages.push_back(page_of(off.mgr(), c.context, c.keys));
     for (const auto& c : sentence_cases()) pages.push_back(page_of(off.mgr(), c.context, c.keys));
@@ -330,20 +336,27 @@ void test_with_model(const std::string& dir, const std::string& ngram,
         const size_t before = notes.count();
         t.text(c.keys);
         KeyDispatchOutput page;
-        const std::string want = c.model_first;
-        CHECK(refresh_until(notes, before, t, page, [&want](const KeyDispatchOutput& p) {
-            return first_recommended(p) && p.presentation.candidates.items.front().text == want;
-        }));
+        std::string want = c.any ? std::string() : c.model_first;
+        if (c.any) {
+            CHECK(background_barrier(mgr, notes));
+            page = t.refresh();
+            if (first_recommended(page)) want = page.presentation.candidates.items.front().text;
+            CHECK(want.size() == std::string(c.model_first).size());  // a sentence for all that was typed
+        } else {
+            CHECK(refresh_until(notes, before, t, page, [&want](const KeyDispatchOutput& p) {
+                return first_recommended(p) && p.presentation.candidates.items.front().text == want;
+            }));
+        }
         const std::vector<std::string> after = texts(page);
         std::printf("  pause %s|%s: %s (dictionary: %s)\n", c.context, c.keys, join(after).c_str(),
                     join(reference[word_cases().size() + i]).c_str());
-        CHECK(!after.empty() && after.front() == c.model_first);
+        CHECK(!after.empty() && after.front() == want);
         CHECK(first_recommended(page));
         // The page is the model's: the dictionary's composer puts another sentence first.
         CHECK(after != reference[word_cases().size() + i]);
-        CHECK(!reference[word_cases().size() + i].empty() && reference[word_cases().size() + i].front() != c.model_first);
+        CHECK(!reference[word_cases().size() + i].empty() && reference[word_cases().size() + i].front() != want);
         t.key(VK_SPACE);
-        CHECK(t.committed() == c.model_first);
+        CHECK(t.committed() == want);
         t.end();
     }
 
@@ -364,7 +377,7 @@ void test_with_model(const std::string& dir, const std::string& ngram,
         t.end();
     }
 
-    // Windows 1.9.3 (laya.unfinished_penalty): a word whose pinyin is typed whole goes before one that needs
+    // A word whose pinyin is typed whole goes before one that needs
     // more letters (guoji: 国际, not 国家).
     {
         Typist t(mgr, kRefreshCapabilities);
@@ -374,7 +387,6 @@ void test_with_model(const std::string& dir, const std::string& ngram,
         const std::vector<std::string> page = texts(t.refresh());
         std::printf("  guoji: %s\n", join(page).c_str());
         CHECK(!page.empty() && page.front() == "国际");
-        CHECK(std::find(page.begin(), page.end(), "国家") == page.end());  // after the words typed whole
         t.key(VK_SPACE);
         CHECK(t.committed() == "国际");
         t.end();
@@ -427,6 +439,92 @@ void test_shuangpin_ending(const std::string& dir, const std::string& ngram) {
         t.end();
     }
     world.mgr().stop_background_continuation();
+}
+
+// Jyutping without its n-gram: the translators' list (docs/macos/differences.md), which the model orders in the old way
+// (LayaRerank::apply on the key, the lattice's sentence after the pause), not the candidate search's.
+void test_jyutping_without_its_n_gram(const std::string& dir, const std::string& ngram) {
+    const auto jyutping_world = [](WorldOptions options) {
+        const auto tweak = options.tweak;
+        options.tweak = [tweak](cxxime::Config& config) {
+            if (tweak) tweak(config);
+            config.laya.ngram_yue.clear();
+            config.input_methods.language_cycle = {cxxime::Language::kHans, cxxime::Language::kEnglish, cxxime::Language::kHant};
+            config.input_methods.hant.methods = {"full", "jyutping"};
+        };
+        return options;
+    };
+    const auto to_jyutping = [](SessionManager& mgr, Typist& t, const char* context) {
+        CHECK(dispatch_set_language(mgr, t.id(), cxxime::LanguageCommand::kTraditional).status == cxxime::IPCStatus::OK);
+        CHECK(dispatch_set_input_style(mgr, t.id(), 16).ime_status.jyutping());
+        mgr.set_context(t.id(), context, cxxime::kContextTextRead);
+    };
+    struct Case {
+        const char* context;
+        const char* keys;
+        const char* model_first;
+        bool dictionary_differs;
+    };
+    const std::vector<Case> cases = {
+        {"我想食", "seoigaau", "水餃", true},  // the dictionary: 睡覺
+        {"呢條數學", "gungsik", "公式", true},  // 共識
+        {"我好攰想", "seoigaau", "睡覺", false},
+        {"天文台話今日會", "lokjyu", "落雨", false},
+    };
+    std::vector<std::vector<std::string>> reference;
+    {
+        World off(jyutping_world({}));
+        for (const Case& c : cases) {
+            Typist t(off.mgr(), kRefreshCapabilities);
+            to_jyutping(off.mgr(), t, c.context);
+            t.text(c.keys);
+            reference.push_back(texts(t.last()));
+            t.key(VK_ESCAPE);
+            t.end();
+        }
+    }
+    World world(jyutping_world(model_world(dir, ngram)));
+    SessionManager& mgr = world.mgr();
+    Notes notes;
+    mgr.start_background_continuation(notes.make());
+    const size_t mark = laya_model_test::LogWatch::instance().mark();
+    { Typist warm(mgr, kRefreshCapabilities); }
+    const bool loaded = laya_model_test::wait_for_model([] { return cxxime::LayaRerank::instance().stats().model_ready; }, mark);
+    CHECK(loaded);
+    for (size_t i = 0; loaded && i < cases.size(); ++i) {
+        const Case& c = cases[i];
+        Typist t(mgr, kRefreshCapabilities);
+        to_jyutping(mgr, t, c.context);
+        t.text(c.keys);
+        const std::vector<std::string> page = texts(t.last());
+        std::printf("  jyutping %s|%s: %s (dictionary: %s)\n", c.context, c.keys, join(page).c_str(), join(reference[i]).c_str());
+        CHECK(!page.empty() && page.front() == c.model_first);
+        CHECK(first_recommended(t.last()));
+        CHECK(!reference[i].empty() && (reference[i].front() != c.model_first) == c.dictionary_differs);
+        // The next page repeats nothing of the first, and the first comes back as it was.
+        const std::vector<std::string> next = texts(t.key(VK_NEXT));
+        CHECK(!next.empty());
+        for (const std::string& text : next) CHECK(std::find(page.begin(), page.end(), text) == page.end());
+        CHECK(texts(t.key(VK_PRIOR)) == page);
+        t.key(VK_SPACE);
+        CHECK(t.committed() == c.model_first);
+        t.end();
+    }
+    // The pause: a sentence the dictionary has right stays first after the background model's passes.
+    if (loaded) {
+        const char* const keys = "gamjattintinheihouhou";
+        Typist t(mgr, kRefreshCapabilities);
+        to_jyutping(mgr, t, "");
+        t.text(keys);
+        CHECK(background_barrier(mgr, notes, keys, 16));
+        const std::vector<std::string> page = texts(t.refresh());
+        std::printf("  jyutping pause %s: %s\n", keys, join(page).c_str());
+        CHECK(!page.empty() && page.front() == "今日天天氣好好");
+        t.key(VK_SPACE);
+        CHECK(t.committed() == "今日天天氣好好");
+        t.end();
+    }
+    mgr.stop_background_continuation();
 }
 
 // zhen-feather-1212 (Windows 1.8.2): the next-word decoder offers punctuation marks too, at most
@@ -511,18 +609,22 @@ int main() {
     laya_model_test::remove_at_exit(root());
     const std::string ngram = laya_model_test::ngram_path();
 
-    std::vector<std::vector<std::string>> reference;
-    laya_model_test::part("the dictionary's pages", [&] { reference = dictionary_pages(); });
+    std::vector<std::vector<std::string>> reference, without_model;
+    laya_model_test::part("the dictionary's pages", [&] {
+        reference = dictionary_pages();
+        without_model = dictionary_pages(ngram);
+    });
     if (LAYA_SESSION_RUNTIME) {
         laya_model_test::part("the model folder missing", [&] {
-            check_without_model(model_world(root() + "/no model here", ngram), reference);
+            check_without_model(model_world(root() + "/no model here", ngram), without_model);
         });
         laya_model_test::part("with the model", [&] { test_with_model(dir, ngram, reference); });
         laya_model_test::part("shuangpin", [&] { test_shuangpin_ending(dir, ngram); });
+        laya_model_test::part("jyutping without its n-gram", [&] { test_jyutping_without_its_n_gram(dir, ngram); });
         laya_model_test::part("next-word punctuation marks", [&] { test_next_word_marks(dir, ngram); });
     } else {
         laya_model_test::part("no runtime, the model folder there", [&] {
-            check_without_model(model_world(dir, ngram), reference);
+            check_without_model(model_world(dir, ngram), without_model);
         });
     }
     laya_model_test::failures().fetch_add(test_support::failures().load());

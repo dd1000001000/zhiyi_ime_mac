@@ -19,6 +19,10 @@ enum VoiceKeyCode {
 /// `VoiceKeyCode` to the engine and answers where voice input is afterwards.
 @MainActor
 protocol VoiceKeys: AnyObject {
+    /// Issue #98: Chinese is composed (not a line of 混输), there are candidates and nothing is
+    /// recorded: a Shift or Control that picks the second or third one is then no voice key. Set
+    /// before every call below but `focusLost`.
+    var candidatesToPick: Bool { get set }
     /// A key that is no modifier went down. True: it is the voice shortcut, to be consumed.
     func keyDown(_ virtualKey: UInt32, modifiers: EngineModifiers, isRepeat: Bool,
                  time: TimeInterval, send: (UInt32) -> VoiceState) -> Bool

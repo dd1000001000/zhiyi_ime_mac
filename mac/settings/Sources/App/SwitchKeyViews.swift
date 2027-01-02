@@ -28,7 +28,8 @@ struct SwitchKeysCard<VoiceMode: View>: View {
     }
 
     var body: some View {
-        ForEach(SwitchSlot.allCases.filter { $0.page == page }) { slot in
+        // 混输's is under its switch, with buttons of its own (MixedKeyRows).
+        ForEach(SwitchSlot.allCases.filter { $0.page == page && $0 != .mixed }) { slot in
             SwitchKeyRow(slot: slot, editor: editor, recorder: recorder) {
                 if slot == .voice { voiceMode }
             }
@@ -45,6 +46,10 @@ struct SwitchKeysCard<VoiceMode: View>: View {
             Label(text.tr("mac.keys.not_kept"), systemImage: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+        if let blocked = editor.blocked {
+            Label(SwitchKeyText.blockedNote(blocked, text.strings), systemImage: "exclamationmark.triangle.fill")
+                .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
         }
         if let note = SwitchKeyText.clearedNote(editor.cleared, restoredOn: page, text.strings) {
             Label(note, systemImage: "info.circle")
@@ -104,7 +109,7 @@ struct SwitchKeyRow<Accessory: View>: View {
                         .frame(minWidth: 230)
                 }
                 .contextMenu {
-                    Button(text.tr("mac.keys.clear")) { clear() }
+                    if slot != .mixed { Button(text.tr("mac.keys.clear")) { clear() } }
                 }
                 .accessibilityLabel([text.tr(slot.labelKey), boxText(choice), rejected].compactMap { $0 }.joined(separator: " "))
                 if case let .tap(family, side) = choice {
@@ -116,11 +121,13 @@ struct SwitchKeyRow<Accessory: View>: View {
                     .labelsHidden()
                     .fixedSize()
                 }
-                Button { clear() } label: { Image(systemName: "xmark.circle.fill") }
-                    .buttonStyle(.borderless)
-                    .disabled(choice == .none)
-                    .help(text.tr("mac.keys.clear"))
-                    .accessibilityLabel(text.tr("mac.keys.clear"))
+                if slot != .mixed {
+                    Button { clear() } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.borderless)
+                        .disabled(choice == .none)
+                        .help(text.tr("mac.keys.clear"))
+                        .accessibilityLabel(text.tr("mac.keys.clear"))
+                }
                 accessory()
             }
             if let rejected {
@@ -129,6 +136,9 @@ struct SwitchKeyRow<Accessory: View>: View {
             } else if let refused = editor.refused, refused.slot == slot {
                 Text(SwitchKeyText.refusal(refused.reason, for: slot, text.strings))
                     .font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            } else if slot == .mixed, let issue = SwitchKeys(document: model.document).mixedIssue {
+                Label(text.tr(issue), systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             } else if case let .combo(shortcut) = choice, let advice = SystemShortcutAdvice.textKey(for: shortcut) {
                 Label(text.tr(advice), systemImage: "info.circle")
                     .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
@@ -171,6 +181,51 @@ struct SwitchKeyRow<Accessory: View>: View {
                     }
                 })
     }
+}
+
+/// 混输's key (Windows 1.9.6): the same key gets in and out of it, so it can be changed or restored
+/// but not cleared (settings/web/playground/advanced.js).
+struct MixedKeyRows: View {
+    @EnvironmentObject var model: ConfigModel
+    @EnvironmentObject var text: Localizer
+    @StateObject private var editor: SwitchKeysEditor
+    @StateObject private var recorder: KeyRecorder
+
+    /// `editor`, `recorder`: the row's own; alert-tests passes ones it can drive.
+    init(editor: @autoclosure @escaping () -> SwitchKeysEditor = SwitchKeysEditor(),
+         recorder: @autoclosure @escaping () -> KeyRecorder = KeyRecorder()) {
+        _editor = StateObject(wrappedValue: editor())
+        _recorder = StateObject(wrappedValue: recorder())
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SwitchKeyRow(slot: .mixed, editor: editor, recorder: recorder) {}
+            HStack {
+                Button(text.tr("keys.change")) { recorder.record(.mixed, into: editor, in: model) }
+                Button(text.tr("keys.restore")) {
+                    recorder.stop()
+                    editor.askRestore()
+                }
+            }
+            if let blocked = editor.blocked {
+                Text(SwitchKeyText.blockedNote(blocked, text.strings))
+                    .font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            }
+            if editor.notKept {
+                Label(text.tr("mac.keys.not_kept"), systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .alert(question.title, isPresented: $editor.confirmingRestore) {
+            Button(text.tr("keys.restore"), role: .destructive) { editor.restoreMixed(in: model) }
+            Button(text.tr("button.cancel"), role: .cancel) {}
+        } message: {
+            Text(question.message)
+        }
+    }
+
+    private var question: PromptText { PromptText(text.tr("keys.mixed_restore")) }
 }
 
 /// "When a key is tapped alone" (keys.js of Windows 1.9.0): what the language switch's tapped key does

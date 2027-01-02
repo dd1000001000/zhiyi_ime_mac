@@ -85,6 +85,7 @@ final class FuzzRun {
         self.seed = seed
         var rng = SplitMix64(seed: seed)
         let world = World()
+        world.settings.languageNotice = true
         let usesRanges = !rng.chance(12)
         let a = Rig(world: world, label: "A", text: "abc", model: true)
         let b = Rig(world: world, label: "B", text: "xyz", model: true)
@@ -368,7 +369,7 @@ final class FuzzRun {
             case .insert(let text, _):
                 if text == MarkedText.placeholder || text.isEmpty { fail("inserted \(text.debugDescription)") }
             case .indicatorShow(let text, _, _):
-                if !["中", "英", "大写"].contains(text) { fail("indicator text \(text)") }
+                if !["中", "英"].contains(text) { fail("indicator text \(text)") }
             default:
                 break
             }

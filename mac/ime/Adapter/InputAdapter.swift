@@ -28,6 +28,9 @@ struct AdapterSettings: Equatable, Sendable {
     /// A voice plugin is chosen (`ZYBService.voicePluginChosen`): a voice key press that may start
     /// a recording reads the text before the caret for it.
     var voicePluginChosen = false
+    /// voice.text_in_box (issue #117): the text while speaking is shown in the input box, not on the
+    /// voice bar.
+    var voiceTextInBox = false
     /// The engine may answer a commit with a page of next words (laya.next_words, the switch of the
     /// built-in model and a next-words plugin alike, issue #95; `ZYBService.nextWordsWanted`):
     /// after a commit that leaves no composition the adapter waits for the engine's
@@ -35,7 +38,7 @@ struct AdapterSettings: Equatable, Sendable {
     var showsNextWords = false
     /// Tell the engine the program the input goes to (privacy.collect_input; off by default).
     var reportsInputTarget = false
-    /// Interface language of the indicator text.
+    /// Interface language of the text by the caret (a failed start).
     var uiLanguageIsChinese = true
     /// style.pinyin_in_candidates: the window shows the preedit line above the candidates in
     /// Chinese mode too (MarkedTextBuilder.present).
@@ -57,6 +60,17 @@ struct AdapterSettings: Equatable, Sendable {
     /// 改错: its shortcut (`shortcuts.correct`; nil: none) and how much text it reads.
     var correctionShortcut: KeyShortcut?
     var correction = CorrectionLimits()
+    /// The Shift or Control keys that pick the second and the third candidate
+    /// (`shortcuts.select_second_third`), and how long one is held at most to be a tap
+    /// (`shortcuts.hold_ms`, seconds).
+    var selectKeys: [UInt32] = []
+    var holdLimit: TimeInterval = 0.4
+    /// style.language_notice (issue #128): the language just switched to is shown by the caret, for
+    /// `languageNoticeTime` seconds (style.language_notice_ms).
+    var languageNotice = false
+    var languageNoticeTime: TimeInterval = 0.8
+    /// languages.memory_scope "app" (issue #134): every application has an input state of its own.
+    var remembersPerApplication = false
 
     init() {}
 }
@@ -72,6 +86,8 @@ final class InputAdapter {
          voiceKeys: VoiceKeys? = nil,
          voiceTimers: @escaping VoiceTimerFactory = { RunLoopVoiceTimer(interval: $0, action: $1) },
          modifierState: (@MainActor () -> ModifierFlags)? = nil,
+         mouseClicks: (@MainActor () -> UInt32)? = nil,
+         pointer: (@MainActor () -> CGPoint?)? = nil,
          watchTimers: @escaping VoiceTimerFactory = { RunLoopVoiceTimer(interval: $0, action: $1) }) {
         self.sessionFactory = sessionFactory
         self.window = window
@@ -82,6 +98,8 @@ final class InputAdapter {
         self.voiceKeys = voiceKeys
         self.voiceTimers = voiceTimers
         self.modifierState = modifierState
+        self.mouseClicks = mouseClicks
+        self.pointer = pointer
         self.watchTimers = watchTimers
     }
 
@@ -109,11 +127,18 @@ final class InputAdapter {
     /// A commit left no composition and the next words may still come (the engine computes them
     /// on a worker and says so with `candidatesDidChange`): the refresh is taken then. Ends with
     /// the next key, a close of the next words, and the deactivation.
-    private(set) var isAwaitingNextWords = false
+    private(set) var isAwaitingNextWords = false {
+        didSet { if !isAwaitingNextWords { awaitedAt = nil } }
+    }
+    /// The words of the open sentence are being edited (issue #103, `KeyOutput.sentence`).
+    private(set) var editsSentence = false
     /// Voice input records or recognizes for this adapter, and it asks every 100 ms.
     var isVoiceActive: Bool { voicePoll != nil }
     /// The recognized text shown as marked text, not yet kept or deleted.
-    private(set) var shownVoiceText: String?
+    private(set) var shownVoiceText: String? { didSet { shownVoiceSerial &+= 1 } }
+    /// The text so far, shown as marked text while the user speaks (`voice.text_in_box`). It is not
+    /// final: nothing keeps it.
+    var liveVoiceText: String? { liveVoice?.text }
     /// The session, once made.
     var session: BridgeSession? { currentSession }
     /// The switch states of the last answer this adapter saw (nil before the first one). The menu
@@ -161,7 +186,8 @@ final class InputAdapter {
         lastCaretRect = nil
         window.resetPlacement()
         if let session = ensureSession(client: client) {
-            session.setPluginsAllowed(Self.allowsPlugins(client))  // a session kept from before too
+            tellApplication(session, client)  // a session kept from before too
+            session.setPluginsAllowed(Self.allowsPlugins(client))
             if client.isSecureInputActive { reportPrivateBox() } else { leavePrivateBox() }
             let answer = session.focusIn()
             if answer.status == .ok { lastImeStatus = answer.imeStatus }
@@ -194,6 +220,7 @@ final class InputAdapter {
         cancelPendingTap(settledTo: [])
         tracker.reset()
         if let session = currentSession { _ = session.focusOut() }
+        endLanguageNotice()
         if ownsWindow {
             indicator.hide()
             window.hide()
@@ -216,6 +243,8 @@ final class InputAdapter {
         // 1. Rebind. A key: the user is here, a window held back may show again.
         isWindowHeldBack = false
         bind(client)
+        // Typing ends it. The auto-repeat of a held switch key is no typing.
+        if !key.isRepeat { endLanguageNotice() }
         // A key that leaves the composition as it was (the engine rejects it) shows it too.
         defer { restoreWindow(client: client) }
         noteCapsLock(key.flags)
@@ -293,6 +322,7 @@ final class InputAdapter {
             endCompositionWithCommit(client: client, hideWindow: true, checkStale: false)
             keyPassedEngine = true  // after the commit: the key came after what it committed
             cancelPendingTap(settledTo: key.flags)
+            dropLiveText()  // the application would take it for typed text
             return false
         }
         // 5. A key the engine has no code for (keypad =, Eisu / Kana, the context menu key): like
@@ -304,12 +334,14 @@ final class InputAdapter {
             endCompositionWithCommit(client: client, hideWindow: true, checkStale: false)
             keyPassedEngine = true
             cancelPendingTap(settledTo: key.flags)
+            dropLiveText()
             return false
         }
         var modifiers = KeyMap.engineModifiers(for: key.flags)
         // The voice shortcut is read here, as the Windows text service reads it; any other key
         // makes a combination of a voice modifier that is held.
         if let voiceKeys {
+            voiceKeys.candidatesToPick = hasCandidatesToPick
             let isVoiceKey = voiceKeys.keyDown(
                 virtualKey, modifiers: modifiers, isRepeat: key.isRepeat, time: clock(),
                 send: { self.sendVoiceKey($0) })
@@ -366,13 +398,13 @@ final class InputAdapter {
         // 7. The key down, with what was read around the caret.
         var downKey = engineKey(virtualKey, modifiers, isKeyUp: false)
         downKey.caret = caret
+        downKey.isRepeat = key.isRepeat
         guard let down = send(downKey, client: client)
         else { return false }
         // A digit that picked no next word went on to the engine and the application: the engine
         // has seen a key since the shortcut (`tellEngineAKeyPassed`).
-        // The same for an arrow key or Space the next words left to the application (issue #87).
-        if !down.eaten, (0x30...0x39).contains(virtualKey)
-            || [VK.left, VK.up, VK.right, VK.down, VK.space].contains(virtualKey) {
+        // The same for an arrow key, Tab or Space the next words left to the application (issue #87).
+        if !down.eaten, (0x30...0x39).contains(virtualKey) || Self.nextWordKeys.contains(virtualKey) {
             keyPassedEngine = false
         }
         // The engine could not use the key, or there is no engine. The engine's own "rejected
@@ -383,15 +415,22 @@ final class InputAdapter {
         // key that always fails cannot trap the user.
         guard down.status == .ok || down.status == .staleCandidate else {
             if down.eaten { return true }
-            guard isComposing else { return false }
+            guard isComposing else {
+                dropLiveText()
+                return false
+            }
             if virtualKey == VK.escape { abandonComposition(client: client, hideWindow: true) }
             return true
         }
         // 9. Apply the answer.
         apply(down, client: client, lenient: false)
+        takeVoiceIfEnded(down)
         // The engine switched the shape / punctuation already; the key must not reach the
         // application whatever `eaten` says.
-        return down.eaten || down.result == .toggleShape || down.result == .togglePunct
+        if down.eaten || down.result == .toggleShape || down.result == .togglePunct { return true }
+        // No key keeps the text shown while speaking: one the application gets finds none.
+        dropLiveText()
+        return false
     }
 
     /// handle(_:client:) for a flagsChanged event: feeds the modifier keys to the engine (a Shift
@@ -430,8 +469,9 @@ final class InputAdapter {
         if change.isDown || change.kind == .capsLock { commitVoiceText(client: client) }
         // Next words shown where the selection no longer is are closed before the engine sees the
         // modifier: its answer carries the page (a modifier alone keeps it), which would show it
-        // again at the new caret for the next digit.
+        // again at the new caret for the next digit. So are words still awaited, which it may bring.
         closeNextWordsIfSelectionMoved(client: client)
+        dropLateNextWords(client: client)
         // The engine has no Command bit, so it cannot tell Cmd+Shift+<shortcut> (the application's
         // menu or the system takes the shortcut and no keyDown reaches IMK) from a lone Shift. A
         // Command change, and any other modifier change while Command is down, therefore cancels
@@ -439,13 +479,15 @@ final class InputAdapter {
         if change.kind == .command || (event.flags.contains(.command) && change.kind != .capsLock) {
             // A shortcut of the application's menu reaches no keyDown here: the press of Command
             // is all that shows it, so it counts as a key that passed.
-            if change.kind == .command, change.isDown { keyPassedEngine = true }
+            let pressed = change.kind == .command && change.isDown
+            if pressed { keyPassedEngine = true }
             if change.kind != .command {
                 if change.isDown { tracker.withheldDowns.insert(change.virtualKey) }
                 else { tracker.withheldDowns.remove(change.virtualKey) }
             }
             voiceOtherKey()
             cancelPendingTap(settledTo: event.flags)
+            if pressed { dropLiveText() }  // the shortcut must not find it: Cmd+S would save it
             return false
         }
         if !change.isDown, change.kind != .capsLock,
@@ -464,6 +506,7 @@ final class InputAdapter {
             let spoiled = trackTap(change, previous: previous, client: client)
             // The voice key first, as the Windows text service.
             if let voiceKeys {
+                voiceKeys.candidatesToPick = hasCandidatesToPick
                 voiceKeys.modifierKey(
                     change.virtualKey, isDown: change.isDown, modifiers: modifiers,
                     spoiled: spoiled, time: clock(), send: { self.sendVoiceKey($0) })
@@ -477,6 +520,7 @@ final class InputAdapter {
         // "clear" ends a composition without committing anything, and an
         // answer that were skipped for that would leave marked text the engine no longer has.
         apply(answer, client: client, lenient: false)
+        takeVoiceIfEnded(answer)
         return false
     }
 
@@ -536,6 +580,7 @@ final class InputAdapter {
         // A click on a next word asks for the next page (SessionManager::commit_next_word); a
         // click on a candidate of a composition brings none (SessionManager::select_candidate).
         let picksNextWord = isPredicting
+        noteShortcutIfHeld(session)
         let answer = session.selectCandidate(index: index, revision: shownRevision)
         switch answer.status {
         case .ok, .staleCandidate:
@@ -559,6 +604,7 @@ final class InputAdapter {
         guard let client, !client.isSecureInputActive, let session = currentSession else { return }
         if endIfStale(client: client, hideWindow: true) { return }
         guard isComposing, !isPredicting else { return }
+        noteShortcutIfHeld(session)
         let answer = session.selectGlobalCandidate(index: index, revision: shownRevision)
         switch answer.status {
         case .ok, .staleCandidate:
@@ -580,6 +626,7 @@ final class InputAdapter {
         guard let client, !client.isSecureInputActive, isComposing,
               let session = currentSession else { return }
         if endIfStale(client: client, hideWindow: true) { return }
+        noteShortcutIfHeld(session)
         let answer = session.expandedPanel(action, candidateWindowVisible: window.isVisible,
                                            visibleCandidateCount: window.displayedCandidateCount,
                                            expandSupported: window.supportsExpandedPanel)
@@ -634,6 +681,7 @@ final class InputAdapter {
         guard isComposing || isPredicting || isAwaitingNextWords else { return }
         if endIfStale(client: client, hideWindow: true) || callSerial != serial { return }
         if closeNextWordsIfSelectionMoved(client: client) || callSerial != serial { return }
+        if dropLateNextWords(client: client) || callSerial != serial { return }
         let answer = session.refreshCandidates()
         if answer.status == .processFailed, isComposing {
             // The engine has no composition (a dictionary reload could not keep it: English words,
@@ -653,6 +701,15 @@ final class InputAdapter {
     func settingsDidChange() {
         enterCall()
         defer { leaveCall() }
+        if !settings().languageNotice { endLanguageNotice() }
+        if registry.active === self, remembersPerApplication != settings().remembersPerApplication {
+            remembersPerApplication.toggle()
+            // One state for all or this application's own: maybe another than before.
+            if let client, let session = currentSession {
+                settlePrivateBox(client)
+                readStatus(of: session)
+            }
+        }
         guard registry.active === self, isPredicting, !isComposing, let client,
               !client.isSecureInputActive, let session = currentSession else { return }
         if closeNextWordsIfSelectionMoved(client: client) { return }
@@ -682,6 +739,7 @@ final class InputAdapter {
         closeCorrection()
         checkBoxForMenu()
         guard let session = ensureSession(client: client ?? self.client) else { return }
+        noteShortcutIfHeld(session)
         // A mode chosen in the menu ends a recording; recognized text that is shown stays.
         endVoice(keepingTextIn: client ?? self.client)
         if let target = client ?? self.client { endIfStale(client: target, hideWindow: true) }
@@ -697,27 +755,45 @@ final class InputAdapter {
             status = fetched.imeStatus
             lastImeStatus = status
         }
+        // What is typed goes on when its own method is chosen again: the engine would leave the words
+        // being edited (issue #103) with nothing said to the application.
+        // With a state for each application the engine is asked all the same: what is shown may stand in
+        // for a choice that cannot be used now, and only the engine can tell (issue #134).
+        let perApplication = settings().remembersPerApplication
+        if isComposing, command.isChecked(in: status), !perApplication { return }
         let target = client ?? self.client
 
         func observe(_ answer: StatusOutput) -> Bool {
             guard answer.status == .ok else { return false }
-            if let target { noteStatus(answer.imeStatus, client: target) } else {
+            guard let target else {
                 lastImeStatus = answer.imeStatus
+                return true
             }
+            // Issue #115: another method puts in what is being typed, as it is typed. The engine
+            // computes no next words after it.
+            if let committed = answer.committed {
+                apply(committed, client: target, lenient: false, commitMayBringNextWords: false)
+            }
+            noteStatus(answer.imeStatus, client: target)
             return true
         }
         func endForSettingsChange() {
             if let target { endCompositionWithCommit(client: target, hideWindow: true, checkStale: false) }
         }
         func switchMode(_ mode: InputMode) -> Bool {
-            if status.inputMode == mode { return true }
+            if status.inputMode == mode, mode != .wubi || !perApplication { return true }
             return observe(session.switchInputMode(mode))
+        }
+        // The method did not change after all (not ticked in the settings): what the engine still
+        // holds is shown again, or taken away when it holds nothing.
+        func showWhatIsLeft() {
+            if isComposing { refresh() }
         }
 
         switch command {
         case .chinese, .english, .traditional, .mixedTyping:
             // The language (SET_LANGUAGE): Windows' _handle_ime_menu_command since 1.9.0.
-            if command.isChecked(in: status) { break }
+            if command.isChecked(in: status), !perApplication { break }
             let language: Language
             switch command {
             case .english: language = .english
@@ -736,32 +812,29 @@ final class InputAdapter {
             }
         case .pinyin, .shuangpin:
             let style: PinyinStyle = command == .pinyin ? .full : .shuangpin
-            // The input mode and the pinyin style are not a settings change that keeps a
-            // composition (a mode switch drops the engine's, a style reads it again as letters
-            // and flattens the words picked): what is typed is committed first, or the marked text
-            // would stay on screen with an engine that holds something else. In Traditional the
+            // Two calls from Wubi: either answer may have what was typed. In Traditional the
             // engine takes them as Traditional's methods (zhuyin and 粵拼 included).
-            if !command.isChecked(in: status) { endForSettingsChange() }
             if switchMode(.pinyin) {
                 _ = observe(session.setPinyinStyle(style))
             }
+            showWhatIsLeft()
         case .wubi, .cangjie5, .cangjie3, .quick3, .array30:
             // Simplified's Wubi is its mode; Traditional's tables are its methods (issue #76 S11).
-            if !command.isChecked(in: status) { endForSettingsChange() }
             if command == .wubi && !status.traditional {
                 _ = switchMode(.wubi)
             } else if let table = command.tableNumber {
                 _ = observe(session.setTraditionalTable(table))
             }
+            showWhatIsLeft()
         case .zhuyin, .jyutping:
             // Traditional's methods (issue #62 Z7 / J4): the engine sets the mode with the method.
-            if !command.isChecked(in: status) { endForSettingsChange() }
             _ = observe(session.setTraditionalMethod(command == .zhuyin ? .zhuyin : .jyutping))
+            showWhatIsLeft()
         case .englishWords, .englishLetters:
             // A choice of one, as the punctuation below.
             let words = command == .englishWords
-            if words != status.englishWords {
-                endForSettingsChange()
+            if words != status.englishWords || perApplication {
+                if words != status.englishWords { endForSettingsChange() }
                 _ = observe(session.setEnglishWords(words))
             }
         case .chinesePunct, .englishPunct:
@@ -780,7 +853,8 @@ final class InputAdapter {
 
     /// A left click of the menu bar button: the next ticked language, as a tapped Shift
     /// (SET_LANGUAGE; what the Windows language bar button does). What is typed is committed as it
-    /// is, a line of 混输 too, and next words are closed, as at every switch of the language.
+    /// is, and next words are closed, as at every switch of the language. In 混输 nothing changes:
+    /// only its own key and the menu lead out of it.
     func toggleChineseFromMenuBar() {
         enterCall()
         defer { leaveCall() }
@@ -791,6 +865,7 @@ final class InputAdapter {
         if let client { endIfStale(client: client, hideWindow: true) }
         guard let session = ensureSession(client: client) else { return }
         closeNextWords(hideWindow: true)
+        noteShortcutIfHeld(session)
         var answer = session.setLanguage(.next)
         if answer.status == .invalidSession, let client,
            let fresh = renewSession(client: client) {
@@ -813,7 +888,7 @@ final class InputAdapter {
     /// nothing of a composition is put into a password field, and the engine is told of one.
     private func checkBoxForMenu() {
         guard let client else { return }
-        guard client.isSecureInputActive else { return leavePrivateBox() }
+        guard client.isSecureInputActive else { return leavePrivateBox() }  // before any switch
         dropVoice(client: client)
         closeNextWords(hideWindow: true)
         abandonComposition(client: client, hideWindow: true)
@@ -837,13 +912,50 @@ final class InputAdapter {
         guard !reportedPrivateBox, let session = currentSession else { return }
         reportedPrivateBox = session.setPrivateInput(true)
         contextClientIdentifier = nil
+        if settings().remembersPerApplication { readStatus(of: session) }
     }
 
     /// The first key or activation outside secure input after a private box, also where no context
     /// is read (a terminal, nothing that wants it).
     private func leavePrivateBox() {
         guard reportedPrivateBox, let session = currentSession else { return }
-        if session.setPrivateInput(false) { reportedPrivateBox = false }
+        guard session.setPrivateInput(false) else { return }
+        reportedPrivateBox = false
+        // Nothing of a private box is remembered: the application's own state is back.
+        if settings().remembersPerApplication { readStatus(of: session) }
+    }
+
+    private func settlePrivateBox(_ client: TextClient) {
+        if client.isSecureInputActive { reportPrivateBox() } else { leavePrivateBox() }
+    }
+
+    // MARK: An input state for each application (issue #134)
+
+    /// The states now, only stored: the user switched nothing.
+    private func readStatus(of session: BridgeSession) {
+        let answer = session.status()
+        guard answer.status == .ok else { return }
+        statusSerial &+= 1
+        lastImeStatus = answer.imeStatus
+    }
+
+    /// Whose input state it is. A web application has a bundle identifier of its own.
+    private func tellApplication(_ session: BridgeSession, _ client: TextClient?) {
+        let bundle = client?.bundleIdentifier
+        guard toldApplication != bundle else { return }
+        toldApplication = bundle
+        session.setApplicationIdentifier(bundle)
+    }
+
+    /// The client changed under this adapter, which `bind` has cleared up after.
+    private func enterInputBox(_ client: TextClient) {
+        guard let session = currentSession else { return }
+        guard settings().remembersPerApplication else { return tellApplication(session, client) }
+        // A language only switched to in a private box must not go along to another one.
+        _ = session.focusOut()
+        tellApplication(session, client)
+        settlePrivateBox(client)
+        readStatus(of: session)
     }
 
     /// The controller goes away (inputControllerWillClose, deinit): ends the composition if it
@@ -869,6 +981,7 @@ final class InputAdapter {
         }
         reportedPrivateBox = false
         sentTextAfterCaret = false
+        endLanguageNotice()
         indicator.hide()
         if ownsWindow { hideWindow() }
         stopWatch()
@@ -906,6 +1019,9 @@ final class InputAdapter {
         stopVoiceTick()
         stopVoicePoll(cancel: true)
         closeNextWords(hideWindow: true)
+        // Control+arrow: the system took the arrow, and only this tells that Control is no tap.
+        cancelPendingTap(settledTo: tracker.flags)
+        endLanguageNotice()
         indicator.hide()
         holdWindowBack()
     }
@@ -926,6 +1042,7 @@ final class InputAdapter {
         cancelPendingTap(settledTo: [])
         tracker.reset()
         if let session = currentSession { _ = session.focusOut() }
+        endLanguageNotice()
         indicator.hide()
         hideWindow()
         releaseWindow()
@@ -982,12 +1099,35 @@ final class InputAdapter {
     private let voiceTimers: VoiceTimerFactory
     /// The state of the modifier keys now (not of an event), to find a release that never came.
     private let modifierState: (@MainActor () -> ModifierFlags)?
+    /// How many mouse buttons were pressed until now: a click while Shift or Control is held, which
+    /// InputMethodKit does not tell.
+    private let mouseClicks: (@MainActor () -> UInt32)?
+    /// Where the pointer is (screen coordinates, y up): for the language notice only.
+    private let pointer: (@MainActor () -> CGPoint?)?
     private var voicePoll: VoiceTimer?
     private var voiceTick: VoiceTimer?
     /// The client voice input was started in.
     private var voiceClient: TextClient?
     /// The selection right after the recognized text was marked.
     private var voiceTextSelection: NSRange?
+    /// The client the recognized text is shown in.
+    private var voiceTextClient: TextClient?
+    /// Moves whenever `shownVoiceText` is set.
+    private var shownVoiceSerial: UInt64 = 0
+    /// This recording's text may be shown in the input box while speaking; false: on the voice bar.
+    private var voiceLive = false
+    private struct LiveVoiceText {
+        var text: String
+        /// The marked range and the selection the application told right after it was marked.
+        var range: NSRange
+        var selection: NSRange
+        /// The length of the whole text then: with the marking gone and the same length, the
+        /// application kept the text.
+        var documentLength: Int?
+    }
+    private var liveVoice: LiveVoiceText?
+    /// Moves with every change of `liveVoice`.
+    private var liveSerial: UInt64 = 0
     private var capsLockOn = false
 
     private var tracker = ModifierTracker()
@@ -1002,6 +1142,7 @@ final class InputAdapter {
         var virtualKey: UInt32
         var startedAt: TimeInterval
         var selection: NSRange
+        var clicks: UInt32
     }
     private var pendingTap: PendingTap?
     /// The selection the client reported right after the last marked text update of the
@@ -1055,12 +1196,43 @@ final class InputAdapter {
     private var keptVoiceText = ""
     /// The session has been told that the input box is private (`reportPrivateBox`).
     private var reportedPrivateBox = false
+    /// What the session was told by `tellApplication`; a new one knows of none.
+    private var toldApplication: String?
+    /// `AdapterSettings.remembersPerApplication` when last looked at.
+    private var remembersPerApplication = false
     /// This word's input box was asked and is not private (`askWhetherPrivate`).
     private var typedMayBeLogged = false
     /// The selection when the next words were shown: a selection that differs at the next key, a
     /// click or a refresh (the user clicked or moved the caret) closes them. macOS has no edit
     /// sink to say so as it happens (Windows: text_service_edit.cpp OnEndEdit).
     private var nextWordsSelection: NSRange?
+    /// Where the commit whose next words are awaited left the caret, when the application told it right
+    /// (`noteAwaitedPlace`): the words are for this place only. nil: unknown, they are shown.
+    private var awaitedAt: AwaitedPlace?
+    /// Where the open composition began, as the application said; nil: not told.
+    private var markedStart: Int?
+
+    private struct AwaitedPlace {
+        var client: String?
+        var selection: NSRange
+    }
+
+    private struct LanguageNoticeState {
+        var language: Language
+        /// When it was switched to.
+        var since: TimeInterval
+        var shown = false
+        var looksLeft = 4
+        /// Where the pointer was when the caret was first not found.
+        var pointer: CGRect?
+    }
+
+    /// Issue #128: the language just switched to, until it is typed on (`noteStatus`).
+    private var languageNotice: LanguageNoticeState?
+    private var languageNoticeTimer: VoiceTimer?
+    static let languageNoticeRetryInterval: TimeInterval = 0.045
+    /// The looks end this long before the notice's time is over: also a short one is seen.
+    static let languageNoticeReserve: TimeInterval = 0.09
 
     private let watchTimers: VoiceTimerFactory
     /// Looks at the application while a window is on screen (`watchTick`).
@@ -1104,16 +1276,21 @@ final class InputAdapter {
             voiceUndoKey = nil
             typedMayBeLogged = false
         }
-        // Next words belong to the client they were committed in.
-        if changed { closeNextWords(hideWindow: true) }
+        // Next words belong to the client they were committed in, the language shown to its caret.
+        if changed {
+            closeNextWords(hideWindow: true)
+            endLanguageNotice()
+        }
         self.client = client
         let wasActive = registry.active === self
         registry.claim(self)
         if !wasActive {
             lastCaretRect = nil
             window.resetPlacement()
+            remembersPerApplication = settings().remembersPerApplication
         }
         if !wasActive || !handlersRegistered { registerWindowHandlers() }
+        if changed { enterInputBox(client) }
         if changed, let session = currentSession, settings().reportsInputTarget,
            let app = client.bundleIdentifier {
             session.setInputTarget(app: app, windowTitle: "")
@@ -1318,6 +1495,7 @@ final class InputAdapter {
         key.expandSupported = false  // a voice key opens no panel
         guard let answer = send(key, client: client), answer.status == .ok else { return .idle }
         apply(answer, client: client, lenient: false)  // a composition is committed as typed
+        takeVoiceIfEnded(answer)
         if answer.voiceState != .idle { closeNextWords(hideWindow: true) }
         return answer.voiceState
     }
@@ -1340,6 +1518,7 @@ final class InputAdapter {
 
     private func voiceOtherKey() {
         guard let voiceKeys else { return }
+        voiceKeys.candidatesToPick = hasCandidatesToPick
         voiceKeys.otherKey(time: clock(), send: { self.sendVoiceKey($0) })
         updateVoiceTick()
     }
@@ -1374,6 +1553,7 @@ final class InputAdapter {
             return
         }
         let flags = modifierState?() ?? tracker.flags
+        voiceKeys.candidatesToPick = hasCandidatesToPick
         voiceKeys.tick(time: clock(), held: { KeyMap.isModifierDown($0, in: flags) },
                        send: { self.sendVoiceKey($0) })
         updateVoiceTick()
@@ -1383,20 +1563,35 @@ final class InputAdapter {
         guard voicePoll == nil else { return }
         keptVoiceText = ""
         voiceClient = client
+        voiceLive = settings().voiceTextInBox && !reportedPrivateBox && !client.isSecureInputActive
         voicePoll = voiceTimers(Self.voicePollInterval) { [weak self] in self?.pollVoice() }
     }
 
-    /// `cancel`: the recording or its untaken text is dropped.
+    /// `cancel`: the recording or its untaken text is dropped. The text shown while speaking goes.
     private func stopVoicePoll(cancel: Bool) {
         guard voicePoll != nil else { return }
         voicePoll?.cancel()
         voicePoll = nil
+        voiceLive = false
+        dropLiveText()
         voiceClient = nil
         if cancel { currentSession?.cancelVoice() }
     }
 
     private func pollVoice() {
         guard voicePoll != nil, callDepth == 0 else { return }
+        takeVoice()
+    }
+
+    /// The recording ended with this key (Esc): its text goes now, not at the next poll.
+    private func takeVoiceIfEnded(_ answer: KeyOutput) {
+        if liveVoice != nil, answer.voiceState == .idle { takeVoice() }
+    }
+
+    /// Asks where the recording is and shows what there is. `showingLive` false: the text while
+    /// speaking is about to go.
+    private func takeVoice(showingLive: Bool = true) {
+        guard voicePoll != nil else { return }
         // Another input box (or none): the recording is dropped.
         guard registry.active === self, let client, let started = voiceClient,
               isSameClient(started, client), let session = currentSession else {
@@ -1405,23 +1600,167 @@ final class InputAdapter {
         }
         if client.isSecureInputActive {
             // The voice service sees it too, drops the recording and says why.
-            _ = session.takeVoiceStatus()
+            _ = session.takeVoiceStatus(textInBox: false)
             stopVoicePoll(cancel: true)
             reportPrivateBox()
             return
         }
-        let status = session.takeVoiceStatus()
+        let serial = callSerial
+        settleLiveText()
+        guard callSerial == serial, voicePoll != nil else { return }  // a key came meanwhile: the next poll
+        let status = session.takeVoiceStatus(textInBox: voiceLive)
         switch status.state {
         case .listening, .recognizing:
-            return
+            // Not while Command is held: a shortcut of the application's menu may come any moment.
+            let command = (modifierState?() ?? tracker.flags).contains(.command)
+            if voiceLive, showingLive, !command { showLiveText(status.text, client: started) }
         case .idle:
             stopVoicePoll(cancel: false)
         case .done, .doneCommit:
+            // The final text takes the place of the one shown while speaking, with nothing between.
+            if !status.text.isEmpty { forgetLiveText() }
             stopVoicePoll(cancel: false)
             if !status.text.isEmpty {
-                showVoiceText(status.text, commit: status.state == .doneCommit, client: client)
+                showVoiceText(status.text, commit: status.state == .doneCommit, client: started)
             }
         }
+    }
+
+    // The text while speaking (`voice.text_in_box`; Windows `_show_live_text`, `_drop_live_text`).
+    // It goes to the client the recording began in, and is no composition to anyone who asks
+    // `isComposing`.
+
+    private func forgetLiveText() {
+        liveVoice = nil
+        liveSerial &+= 1
+    }
+
+    private func showLiveText(_ text: String, client: TextClient) {
+        if text == liveVoice?.text { return }
+        if text.isEmpty { return dropLiveText() }  // taken back; the next words show again
+        let calls = callSerial
+        var last = liveVoice
+        if last == nil {
+            // Text that is selected stays until the final text replaces it: Esc could not bring it
+            // back.
+            let marked = client.markedRange()
+            let hasMarked = marked.location != NSNotFound && marked.length != NSNotFound && marked.length > 0
+            let selection = client.selectedRange()
+            guard callSerial == calls else { return }
+            guard !isComposing, shownVoiceText == nil, !hasMarked, selection.location != NSNotFound,
+                  selection.length == 0 else {
+                voiceLive = false  // on the voice bar, for the rest of this recording
+                return
+            }
+            closeNextWords(hideWindow: true)
+            endLanguageNotice()
+            hideWindow()
+            last = LiveVoiceText(text: "", range: selection, selection: selection)
+        }
+        guard var live = last else { return }
+        let before = live.selection
+        live.text = text
+        liveVoice = live
+        liveSerial &+= 1
+        let serial = liveSerial
+        client.setMarkedText(Self.voiceMarkedText(text), replacementRange: textRangeNotFound)
+        guard liveSerial == serial else { return }
+        let range = client.markedRange()
+        let selection = client.selectedRange()
+        let documentLength = client.documentLength
+        guard liveSerial == serial else { return }
+        guard range.location != NSNotFound, range.length != NSNotFound, range.length > 0 else {
+            // A client that keeps no marked text.
+            voiceLive = false
+            forgetLiveText()
+            client.clearMarkedText()
+            return
+        }
+        liveVoice = LiveVoiceText(text: text, range: range, selection: selection, documentLength: documentLength)
+        followTapSelection(from: before, to: selection)
+    }
+
+    /// The selection moved because this adapter wrote, not by a click: a modifier that is held may
+    /// still become a tap (the one that stops the recording).
+    private func followTapSelection(from before: NSRange, to after: NSRange) {
+        if pendingTap?.selection == before { pendingTap?.selection = after }
+    }
+
+    /// The application ended the marking, or the caret was moved out of the text: it goes, and the
+    /// recording goes on with its text on the voice bar.
+    private func settleLiveText() {
+        guard let live = liveVoice, let client = voiceClient else { return }
+        let serial = liveSerial
+        let marked = client.markedRange()
+        if marked.length == NSNotFound { return }  // the application does not tell
+        var left = marked.location == NSNotFound || marked.length == 0
+        if !left {
+            let selection = client.selectedRange()
+            left = selection.location != NSNotFound && selection != live.selection
+                && !Self.isInside(selection, marked)
+        }
+        guard left, liveSerial == serial else { return }
+        voiceLive = false
+        dropLiveText()
+    }
+
+    private static func isInside(_ selection: NSRange, _ range: NSRange) -> Bool {
+        selection.location >= range.location && NSMaxRange(selection) <= NSMaxRange(range)
+    }
+
+    /// Takes the text shown while speaking out of the box it was put in: never inserted, and only
+    /// while it is this adapter's. The caret stays where the user put it.
+    private func dropLiveText() {
+        guard let live = liveVoice else { return }
+        forgetLiveText()
+        guard let client = voiceClient else { return }
+        let serial = liveSerial
+        let marked = client.markedRange()
+        let selection = client.selectedRange()
+        guard liveSerial == serial else { return }
+        let removed: NSRange
+        if marked.length == NSNotFound {
+            client.clearMarkedText()  // the application does not tell (any more)
+            return
+        } else if marked.location != NSNotFound, marked.length > 0 {
+            guard marked.location == live.range.location || marked.length == live.range.length else { return }
+            removed = marked
+            client.clearMarkedText()
+        } else {
+            // The application ended the marking and may have kept the text as typed. It is taken out
+            // where it stands, unless that would change something else. Only the length of the
+            // document tells it from the same words of the user's after the caret.
+            let takes = takesRanges(client.bundleIdentifier)
+            guard mayReadText(client), takes != false, selection.length == 0 || takes == true,
+                  live.documentLength != nil, client.documentLength == live.documentLength,
+                  client.text(in: live.range) == live.text, liveSerial == serial else { return }
+            removed = live.range
+            client.insertText("", replacementRange: removed)
+        }
+        guard liveSerial == serial else { return }
+        if selection.location != NSNotFound, selection != live.selection, !Self.isInside(selection, removed) {
+            let before = selection.location < removed.location
+            putCaretBack(selection, at: before ? selection.location : selection.location - removed.length,
+                         client: client)
+        } else if pendingTap != nil {
+            followTapSelection(from: live.selection, to: client.selectedRange())
+        }
+    }
+
+    /// The user put the caret (`selection`) elsewhere before this adapter wrote: back there. A
+    /// selection of text cannot be restored (TextClient.moveCaret).
+    private func putCaretBack(_ selection: NSRange, at location: Int, client: TextClient) {
+        guard selection.location != NSNotFound, selection.length == 0, location >= 0,
+              client.bundleIdentifier.map({ registry.caretMoves[$0] != false }) ?? false,
+              client.selectedRange().location != location else { return }
+        _ = client.moveCaret(to: location)
+    }
+
+    private static func voiceMarkedText(_ text: String) -> MarkedText {
+        let length = text.utf16.count
+        return MarkedText(text: text,
+                          segments: [MarkedText.Segment(range: NSRange(location: 0, length: length), style: .plain)],
+                          cursor: length)
     }
 
     /// The recognized text: shown underlined as marked text of its own; inserted at once when a
@@ -1437,33 +1776,47 @@ final class InputAdapter {
             client.insertText(text, replacementRange: textRangeNotFound)
             return
         }
-        let length = text.utf16.count
-        let marked = MarkedText(
-            text: text,
-            segments: [MarkedText.Segment(range: NSRange(location: 0, length: length),
-                                          style: .plain)],
-            cursor: length)
-        client.setMarkedText(marked, replacementRange: textRangeNotFound)
+        // Noted first: a call that comes while the application is told or asked keeps or deletes it
+        // as at any other time, and nothing is left to do here.
+        shownVoiceText = text
+        voiceTextClient = client
+        voiceTextSelection = nil
+        let serial = shownVoiceSerial
+        client.setMarkedText(Self.voiceMarkedText(text), replacementRange: textRangeNotFound)
+        guard shownVoiceSerial == serial else { return }
         let range = client.markedRange()
+        let selection = client.selectedRange()
+        guard shownVoiceSerial == serial else { return }
         guard range.location != NSNotFound, range.length != NSNotFound, range.length > 0 else {
+            shownVoiceText = nil
+            voiceTextClient = nil
             client.clearMarkedText()
             keptVoiceText = text
             client.insertText(text, replacementRange: textRangeNotFound)
             return
         }
-        shownVoiceText = text
-        voiceTextSelection = client.selectedRange()
+        voiceTextSelection = selection
+    }
+
+    /// The box the recognized text is in, whichever one is asked about now.
+    private func voiceTextBox(_ client: TextClient) -> TextClient {
+        guard let shown = voiceTextClient, !isSameClient(shown, client) else { return client }
+        return shown
     }
 
     /// The application may have taken the shown text over (no marked text any more: nothing is
-    /// inserted, it has it or dropped it), or the caret was moved out of it (kept as it is).
+    /// inserted, it has it or dropped it), or the caret was moved out of it (kept as it is, the
+    /// caret where the user put it). The text while speaking: `settleLiveText`.
     private func settleVoiceText(client: TextClient) {
+        settleLiveText()
         guard shownVoiceText != nil else { return }
+        let client = voiceTextBox(client)
         let marked = client.markedRange()
         if marked.length == NSNotFound { return }
         if marked.location == NSNotFound || marked.length == 0 {
             keptVoiceText = shownVoiceText ?? ""  // counts only where it stands before the caret
             shownVoiceText = nil
+            voiceTextClient = nil
             return
         }
         let selection = client.selectedRange()
@@ -1471,13 +1824,16 @@ final class InputAdapter {
            selection.location < marked.location
             || selection.location > marked.location + marked.length {
             commitVoiceText(client: client)
+            putCaretBack(selection, at: selection.location, client: client)
         }
     }
 
     /// Keeps the shown text. Not in secure input: it is removed there.
     private func commitVoiceText(client: TextClient) {
         guard let text = shownVoiceText else { return }
+        let client = voiceTextBox(client)
         shownVoiceText = nil
+        voiceTextClient = nil
         if client.isSecureInputActive {
             client.clearMarkedText()
         } else {
@@ -1488,7 +1844,9 @@ final class InputAdapter {
 
     private func deleteVoiceText(client: TextClient) {
         guard shownVoiceText != nil else { return }
+        let client = voiceTextBox(client)
         shownVoiceText = nil
+        voiceTextClient = nil
         client.clearMarkedText()
     }
 
@@ -1504,6 +1862,7 @@ final class InputAdapter {
             commitVoiceText(client: client)
         }
         shownVoiceText = nil
+        voiceTextClient = nil
     }
 
     /// Everything of voice input goes, shown text included (secure input, cancelComposition).
@@ -1511,7 +1870,7 @@ final class InputAdapter {
         voiceKeys?.focusLost()
         stopVoiceTick()
         // A recording in a password field is dropped by the voice service, which says why.
-        if voicePoll != nil, client.isSecureInputActive { _ = currentSession?.takeVoiceStatus() }
+        if voicePoll != nil, client.isSecureInputActive { _ = currentSession?.takeVoiceStatus(textInBox: false) }
         stopVoicePoll(cancel: true)
         deleteVoiceText(client: client)
     }
@@ -1522,6 +1881,8 @@ final class InputAdapter {
 
     /// The window of 改错 is open for this adapter's session.
     var isCorrecting: Bool { currentSession?.correctionOpen ?? false }
+    /// The changes are written and the application is still being asked whether it took them.
+    var isCheckingCorrection: Bool { correctionCheck != nil }
 
     private func isCorrectionShortcut(_ key: KeyInput) -> Bool {
         let current = settings()
@@ -1719,7 +2080,7 @@ final class InputAdapter {
     static let correctionLookInterval: TimeInterval = 0.05
     static let correctionLooks = 20
 
-    /// Looks again for a second before it says that the application did not take the changes.
+    /// Looks again for about a second (longer on a busy Mac) before it says that the application did not take the changes.
     private func awaitCorrection() {
         var looksLeft = Self.correctionLooks
         correctionCheckTimer?.cancel()
@@ -1814,6 +2175,39 @@ final class InputAdapter {
         }
     }
 
+    /// The caret right after a commit whose next words are still to come. It counts only when it is
+    /// where the commit must have left it: some applications tell their selection late, and judged by
+    /// an old one the words would never show. `start`: where the committed text went in. False: a key
+    /// came in the middle of the question and shows something newer.
+    private func noteAwaitedPlace(start: Int?, output: KeyOutput, client: TextClient) -> Bool {
+        guard isAwaitingNextWords, let start, settings().showsNextWords else { return true }
+        let serial = callSerial, marked = markedSerial
+        let selection = client.selectedRange()
+        guard markedSerial == marked else { return false }
+        let end = start + output.commitText.utf16.count
+        if callSerial == serial, isAwaitingNextWords, selection.length == 0,
+           selection.location == end || selection.location == end + output.caretShift {
+            awaitedAt = AwaitedPlace(client: client.clientIdentifier, selection: selection)
+        }
+        return true
+    }
+
+    /// Next words that come late (`candidatesDidChange`) are for the place of their commit: when the
+    /// caret or the input box is another one by now, they are not shown and the engine forgets them.
+    /// Returns whether they were dropped.
+    @discardableResult
+    private func dropLateNextWords(client: TextClient) -> Bool {
+        guard isAwaitingNextWords, !isPredicting, !isComposing, let place = awaitedAt else { return false }
+        let serial = callSerial
+        let now = client.selectedRange()
+        guard callSerial == serial else { return false }
+        let moved = now.location != NSNotFound && now != place.selection
+        let otherBox = place.client != nil && client.clientIdentifier != nil && place.client != client.clientIdentifier
+        guard moved || otherBox else { return false }
+        closeNextWords(hideWindow: true)
+        return true
+    }
+
     /// The selection is not where it was when the next words were shown (a click, the arrows the
     /// application took, a script): they are closed. An application that does not tell its
     /// selection is not judged. Returns whether they were closed.
@@ -1843,6 +2237,7 @@ final class InputAdapter {
             closeNextWords(hideWindow: true)
             return
         }
+        endLanguageNotice()
         isPredicting = true
         isAwaitingNextWords = false
         shownRevision = revision
@@ -1861,14 +2256,25 @@ final class InputAdapter {
     /// The open composition's last answer showed no window (PR #88: composition only;
     /// or all of it locked with Tab).
     private var compositionHasNoWindow = false
+    /// It had candidates.
+    private var compositionHasCandidates = false
+
+    /// `VoiceKeys.candidatesToPick`.
+    private var hasCandidatesToPick: Bool {
+        guard isComposing, compositionHasCandidates, !isVoiceActive, let status = lastImeStatus else { return false }
+        return status.chineseMode && !status.mixedTyping
+    }
 
     private func forgetMarkedText() {
         markedSerial &+= 1
         isMarking = false
         isComposing = false
         compositionHasNoWindow = false
+        compositionHasCandidates = false
         isWindowHeldBack = false
+        editsSentence = false
         markedLength = 0
+        markedStart = nil
         lastMarked = nil
         selectionAtStart = nil
         reportsMarkedRange = true
@@ -1886,6 +2292,8 @@ final class InputAdapter {
         }
         fresh.candidatesDidChange = { [weak self] in self?.candidatesDidChange() }
         fresh.correctionApplyRequested = { [weak self] in self?.correctionApplyClicked() }
+        toldApplication = nil
+        tellApplication(fresh, client ?? self.client)
         // Without a client the session stays as it starts: no plugin.
         if let asking = client ?? self.client { fresh.setPluginsAllowed(Self.allowsPlugins(asking)) }
         currentSession = fresh
@@ -1963,6 +2371,10 @@ final class InputAdapter {
         return key
     }
 
+    /// The keys next words that are shown may take, besides the digits and Esc: the arrow keys move the
+    /// highlight, Tab types the first or the highlighted word, Space the highlighted one.
+    private static let nextWordKeys: Set<UInt32> = [VK.left, VK.up, VK.right, VK.down, VK.tab, VK.space]
+
     // MARK: Keys the engine did not see
 
     /// The engine decides what a commit taught by the key after it: Backspace takes it back (the
@@ -1978,9 +2390,9 @@ final class InputAdapter {
         // engine seeing it (SessionManager::process_key): the shortcut is still to be told,
         // before the key after. Words that are only awaited were already dropped above.
         if isPredicting, virtualKey == VK.escape || (0x30...0x39).contains(virtualKey) { return }
-        // Issue #87: nor before an arrow key or Space, which move the highlight over the shown
-        // words or type the highlighted one (the engine closes them itself for those it leaves).
-        if isPredicting, [VK.left, VK.up, VK.right, VK.down, VK.space].contains(virtualKey) { return }
+        // Issue #87: nor before an arrow key, Tab or Space, which move the highlight over the shown
+        // words or type one (the engine closes them itself for those it leaves).
+        if isPredicting, Self.nextWordKeys.contains(virtualKey) { return }
         keyPassedEngine = false
         guard !isComposing, let session = currentSession else { return }
         // The lock as it is: the engine takes the state of the Caps Lock from every key down.
@@ -2000,24 +2412,36 @@ final class InputAdapter {
         tracker.settle(to: current)
     }
 
+    /// Something the engine does not see was done while a modifier may be held (a menu command, a
+    /// click on the candidate window): it is no tap when it comes up.
+    private func noteShortcutIfHeld(_ session: BridgeSession) {
+        if tracker.hasModifierDown { session.noteShortcut() }
+    }
+
     /// Follows a Shift / Ctrl / Option change: a first modifier going down may start a tap; its
-    /// up ends it. A press held longer than `tapTimeLimit`, or with the selection moved meanwhile
-    /// (Shift+click and Shift+drag extend a selection), is not a tap: the engine is told so by
-    /// the key up it ignores (`VK.noKey`) before the modifier's own key up. Returns whether this
-    /// release is no tap (for the voice key, which the shell reads itself).
+    /// up ends it. A press held longer than `tapTimeLimit` (a key that picks a candidate:
+    /// `shortcuts.hold_ms` when that is longer), or with the selection moved meanwhile
+    /// (Shift+click and Shift+drag extend a selection) or a mouse button pressed, is not a tap: the
+    /// engine is told so by the key up it ignores (`VK.noKey`) before the modifier's own key up.
+    /// Returns whether this release is no tap (for the voice key, which the shell reads itself).
     private func trackTap(_ change: ModifierKeyChange, previous: ModifierFlags,
                           client: TextClient) -> Bool {
         if change.isDown {
             let first = previous.isDisjoint(with: [.shift, .control, .option])
             pendingTap = first
                 ? PendingTap(virtualKey: change.virtualKey, startedAt: clock(),
-                             selection: client.selectedRange())
+                             selection: client.selectedRange(), clicks: mouseClicks?() ?? 0)
                 : nil
             return false
         }
         guard let tap = pendingTap, tap.virtualKey == change.virtualKey else { return false }
         pendingTap = nil
-        var expired = clock() - tap.startedAt > Self.tapTimeLimit
+        // The engine judges a key that picks by `shortcuts.hold_ms`: not cut short here.
+        let current = settings()
+        let picks = hasCandidatesToPick && current.selectKeys.contains(change.virtualKey)
+        let limit = picks ? max(Self.tapTimeLimit, current.holdLimit) : Self.tapTimeLimit
+        var expired = clock() - tap.startedAt > limit
+            || tap.clicks != (mouseClicks?() ?? 0)
         if !expired, tap.selection.location != NSNotFound {
             let now = client.selectedRange()
             expired = now.location != NSNotFound && now != tap.selection
@@ -2202,7 +2626,7 @@ final class InputAdapter {
     // MARK: Applying an answer
 
     /// One answer, in this order: the commit, the marked text, the removal of the marked text,
-    /// the window, the indicator. A commit and the new preedit of one answer are therefore always
+    /// the window, the language notice. A commit and the new preedit of one answer are therefore always
     /// inserted and marked in this order and never in two answers.
     ///
     /// `lenient` is for the answers to the key ups sent before a key down, which only change the
@@ -2221,12 +2645,22 @@ final class InputAdapter {
                        commitMayBringNextWords: Bool = true) {
         let hasCommit = !output.commitText.isEmpty
         let statusAtStart = statusSerial
-        // Recognized text that is shown stays in the input box, whatever comes next.
-        if hasCommit || output.composing { commitVoiceText(client: client) }
+        // Recognized text that is shown stays in the input box, whatever comes next. Typing goes on
+        // while speaking: the recording may have ended just now, then its text comes first.
+        if hasCommit || output.composing {
+            if liveVoice != nil {
+                takeVoice(showingLive: false)
+                dropLiveText()
+            }
+            commitVoiceText(client: client)
+        }
         if lenient && !hasCommit && !output.composing {
             noteStatus(output.imeStatus, client: client)
             return
         }
+
+        // Where the commit goes in: over the marked text, or where a next word was picked.
+        let start = isComposing ? markedStart : isPredicting ? nextWordsSelection?.location : nil
 
         // a. The commit replaces the marked text and ends the marking. With nothing left open the
         // engine may send next words later (`candidatesDidChange`). Awaited whatever this
@@ -2253,6 +2687,7 @@ final class InputAdapter {
         if output.caretShift != 0, !output.composing {
             shiftCaret(output, client: client)
         }
+        if hasCommit, !noteAwaitedPlace(start: start, output: output, client: client) { return }
         // A switch between Chinese and English closes the next words (docs/next-words.md). The
         // engine drops them itself, those still being computed too (the answer has no page, so
         // the window goes below); the close ends this adapter's wait for them. Not for a switch that
@@ -2271,6 +2706,7 @@ final class InputAdapter {
         let current = settings()
         if output.composing {
             // b. The marked text, unless it is what is open already.
+            editsSentence = output.sentence
             var shown = MarkedTextBuilder.present(output, preeditType: current.preeditType,
                                                   pinyinInCandidates: current.pinyinInCandidates,
                                                   drawsMarkedText: reportsMarkedRange)
@@ -2298,10 +2734,12 @@ final class InputAdapter {
                 guard markedSerial == serial else { return }
                 selectionAtStart = selection
                 if starting {
-                    let reports = client.markedRange().location != NSNotFound
+                    let range = client.markedRange()
+                    let reports = range.location != NSNotFound
                     let follows = markedTextIsReadBack(shown.marked, client: client)
                     guard markedSerial == serial else { return }
                     reportsMarkedRange = reports
+                    markedStart = reports ? range.location : nil
                     textFollowsMarked = follows
                     // An application that shows no marked text (it gives no marked range back):
                     // the window shows what is typed (Windows composition_only_hides_window,
@@ -2323,6 +2761,7 @@ final class InputAdapter {
             lastMarked = shown.marked
             content = shown.window
             compositionHasNoWindow = shown.window == nil
+            compositionHasCandidates = !output.page.input.items.isEmpty
             cursorInMarked = shown.marked.cursor
         } else if isComposing {
             // c. Composing ended without a commit.
@@ -2344,7 +2783,7 @@ final class InputAdapter {
             hideWindow()
         }
 
-        // e. The indicator.
+        // e. The language, when it was switched.
         if statusSerial == statusAtStart { noteStatus(output.imeStatus, client: client) }
     }
 
@@ -2366,6 +2805,7 @@ final class InputAdapter {
 
     /// Shows the window by the caret, or moves it there, and watches it.
     private func placeWindow(client: TextClient, cursorInMarked: Int, markedRange: NSRange? = nil) {
+        endLanguageNotice()  // the candidates take its place
         // A composition with no window (composition only, PR #88; all of it locked with Tab) has
         // none to bring back.
         if isComposing && compositionHasNoWindow { return }
@@ -2393,24 +2833,71 @@ final class InputAdapter {
         startWatch()
     }
 
-    // MARK: The state indicator
+    // MARK: The language switched to
+    // Issue #128, style.language_notice (tsf/src/text_service_language_notice.cpp): the menu bar
+    // button always says the language; this says it once more where the user looks.
 
-    /// Stores the switch states; when the language (Simplified, Traditional, English, 混输 and its
-    /// script) or the Caps Lock differs from the last state this adapter saw, shows "中" / "繁" /
-    /// "英" / "混" ("混·英", "混·繁") / "大写" by the caret. The first state seen after activation is only stored.
+    /// Stores the switch states. When the user switched the language, shows it by the caret. The first
+    /// state seen after activation is only stored. Caps Lock shows as English: it is no switch,
+    /// nor is a switch under it.
     private func noteStatus(_ status: ImeStatus, client: TextClient) {
         let previous = lastImeStatus
         statusSerial &+= 1
         lastImeStatus = status
-        guard let previous,
-              MenuBarIndicator.stateText(previous) != MenuBarIndicator.stateText(status)
-                || previous.capsLock != status.capsLock
-        else { return }
-        let chinese = settings().uiLanguageIsChinese
-        let text = status.capsLock ? (chinese ? "大写" : "Caps")
-                                   : MenuBarIndicator.stateText(status)
-        guard let rect = CaretLocator.rectAtSelection(client: client) ?? lastCaretRect else { return }
-        indicator.show(text, caretRect: rect, clientWindowLevel: client.windowLevel)
+        guard settings().languageNotice, let previous, previous.language != status.language,
+              !previous.capsLock, !status.capsLock else { return }
+        endLanguageNotice()
+        languageNotice = LanguageNoticeState(language: status.language, since: clock())
+        if placeLanguageNotice(client: client) || languageNotice == nil { return }
+        // Some applications know the caret only a moment later.
+        languageNoticeTimer = watchTimers(Self.languageNoticeRetryInterval) { [weak self] in
+            self?.languageNoticeTick()
+        }
+    }
+
+    private func languageNoticeTick() {
+        guard let notice = languageNotice, !notice.shown, let client, registry.active === self,
+              notice.looksLeft > 0 else { return stopLanguageNoticeTimer() }
+        guard callDepth == 0 else { return }
+        languageNotice?.looksLeft -= 1
+        if placeLanguageNotice(client: client) { stopLanguageNoticeTimer() }
+    }
+
+    /// Whether there is nothing more to look for. Where the caret stays unknown it is shown by the
+    /// pointer, as it was at the first look, and stays there. That is a place for this notice only,
+    /// never for the candidate window or a composition.
+    private func placeLanguageNotice(client: TextClient) -> Bool {
+        guard let language = languageNotice?.language, !client.isSecureInputActive else { return true }
+        guard !isComposing, !isPredicting, liveVoice == nil, !isWindowHeldBack else { return false }
+        let rect = CaretLocator.rectAtSelection(client: client)
+        // While the application was asked, a key may have ended it.
+        guard languageNotice?.language == language, !isComposing else { return true }
+        var place = rect.flatMap { $0.height > 0 ? $0 : nil }
+        if place == nil, let notice = languageNotice {
+            if notice.pointer == nil, let point = pointer?() {
+                languageNotice?.pointer = CGRect(x: point.x, y: point.y - 16, width: 1, height: 16)
+            }
+            let late = clock() - notice.since + Self.languageNoticeReserve >= settings().languageNoticeTime
+            guard notice.looksLeft == 0 || late else { return false }
+            place = languageNotice?.pointer
+        }
+        guard let place else { return true }
+        languageNotice?.shown = true
+        indicator.showLanguage(language, caretRect: place, clientWindowLevel: client.windowLevel,
+                               duration: settings().languageNoticeTime)
+        return true
+    }
+
+    private func endLanguageNotice() {
+        stopLanguageNoticeTimer()
+        guard let notice = languageNotice else { return }
+        languageNotice = nil
+        if notice.shown { indicator.hide() }
+    }
+
+    private func stopLanguageNoticeTimer() {
+        languageNoticeTimer?.cancel()
+        languageNoticeTimer = nil
     }
 
     // MARK: Context
@@ -2567,13 +3054,15 @@ final class InputAdapter {
         }
         let end = range.location + range.length
         var after: UInt32 = 0
-        let length = client.documentLength
+        let length = ContextReader.toldLength(of: client, holding: end)
         if length.map({ end < $0 }) ?? true {
             let count = length.map { min(2, $0 - end) } ?? 2
-            guard let text = client.text(in: NSRange(location: end, length: count)) else {
-                return CaretText()
-            }
-            after = text.utf16.first.map { Self.knownUnit($0) } ?? 0
+            var text = client.text(in: NSRange(location: end, length: count))
+            // The last character alone, where a range past the end is not answered.
+            if text == nil, length == nil { text = client.text(in: NSRange(location: end, length: 1)) }
+            // With a length that cannot be right, nothing to read is the end of the text.
+            guard text != nil || (length == nil && client.documentLength != nil) else { return CaretText() }
+            after = text?.utf16.first.map { Self.knownUnit($0) } ?? 0
         }
         return CaretText(readable: true, before: before, after: after)
     }
@@ -2600,51 +3089,14 @@ final class InputAdapter {
         knownCharacter(UInt32(unit))
     }
 
-    /// Whether the caret can be moved back between a pair in this application. Windows sends the
-    /// neighbours only where it can move the caret (TSF can everywhere it can read); IMKTextInput has
-    /// no call for it (TextClient.moveCaret), so the adapter finds it out once per application: on
-    /// the first symbol key with nothing composed and nothing selected, it moves the caret one
-    /// character and back and checks where the application says it is. In an empty input box
-    /// there is nothing to move over: the pair is let through, and its own move is the check
-    /// (shiftCaret keeps the result). Until then, and where it did not work, nothing is read and
-    /// symbols are not paired.
+    /// Whether symbols are paired in this application. Windows sends the neighbours only where it can
+    /// move the caret (TSF can everywhere it can read); IMKTextInput has no call for it
+    /// (TextClient.retype), so the first pair in an application is the try: `shiftCaret` keeps how
+    /// it went and takes back what the failed one typed. The user's own text is never used to try it.
+    /// Where it did not work nothing is read and symbols are not paired.
     private func caretMovesBack(client: TextClient) -> Bool {
         guard let bundle = client.bundleIdentifier else { return false }
-        if let known = registry.caretMoves[bundle] { return known }
-        guard !isComposing else { return false }
-        if Self.isEmpty(client) { return true }
-        guard let moves = probeCaretMove(client: client) else { return false }
-        registry.caretMoves[bundle] = moves
-        return moves
-    }
-
-    /// The application says that its text is empty, with the caret in it.
-    private static func isEmpty(_ client: TextClient) -> Bool {
-        let selection = client.selectedRange()
-        return selection.location == 0 && selection.length == 0 && client.documentLength == 0
-    }
-
-    /// One character back and forth (forth and back at the start of the text); nil when it cannot
-    /// be tried here (no caret, text selected, nothing on either side, half of a pair).
-    private func probeCaretMove(client: TextClient) -> Bool? {
-        let selection = client.selectedRange()
-        guard selection.location != NSNotFound, selection.length == 0 else { return nil }
-        let at = selection.location
-        let target: Int
-        if at > 0 {
-            target = at - 1
-        } else if let length = client.documentLength, length > 0 {
-            target = 1
-        } else {
-            return nil
-        }
-        // Not into the middle of a pair.
-        let between = NSRange(location: min(at, target), length: 1)
-        guard let unit = client.text(in: between)?.utf16.first, !(0xD800...0xDFFF).contains(unit),
-              unit != 0xFFFD else { return nil }
-        let moved = client.moveCaret(to: target)
-        let back = client.moveCaret(to: at)
-        return moved && back
+        return registry.caretMoves[bundle] ?? true
     }
 
     /// Moves the caret by the answer's `caretShift` after its commit is inserted: back between the
@@ -2666,18 +3118,56 @@ final class InputAdapter {
             }
             return
         }
-        let moved = client.moveCaret(to: selection.location + shift)
-        // A pair typed in an empty box before the application was tried is the try
-        // (caretMovesBack); a failure marks the application at any time.
+        let target = selection.location + shift
+        // What the caret goes behind: the opening symbol just typed, or the closing one there is.
+        let crossed = shift == 1 ? client.text(in: NSRange(location: selection.location, length: 1))
+            : String(decoding: committed.dropLast(-shift).suffix(1), as: UTF16.self)
+        let moved = crossed.map { $0.utf16.count == 1 && client.retype($0, endingAt: target) } ?? false
+        // The first pair in an application is the try (caretMovesBack); a failure marks the
+        // application at any time.
         if let bundle = client.bundleIdentifier, registry.caretMoves[bundle] != false {
             registry.caretMoves[bundle] = moved
         }
-        guard moved else { return }
+        guard moved else {
+            if shift == 1 {
+                typeClosing(crossed, caret: selection.location, client: client)
+            } else {
+                takeBackClosing(committed, shift: shift, caret: selection.location, client: client)
+            }
+            return
+        }
         if shift == -1, committed.count >= 2 {
             autoPair = AutoPairMark(client: client.clientIdentifier ?? client.bundleIdentifier,
                                     open: committed[committed.count - 2],
                                     close: committed[committed.count - 1])
         }
+    }
+
+    /// Brackets, whose halves have a key each. Not the quotes: one key types both in turn, and the engine
+    /// counts a pair as closed.
+    private static let bracketPairs: Set<String> = [
+        "（）", "《》", "〈〉", "【】", "〔〕", "〖〗", "｛｝", "［］", "()", "[]", "{}",
+    ]
+
+    /// The caret could not be moved over the closing symbol: it is typed, as where nothing is paired.
+    private func typeClosing(_ closing: String?, caret: Int, client: TextClient) {
+        guard let closing, client.selectedRange() == NSRange(location: caret, length: 0) else { return }
+        client.insertText(closing, replacementRange: textRangeNotFound)
+    }
+
+    /// The first pair in an application turned out to leave the caret behind it: the closing bracket
+    /// goes, as if nothing had been paired. Only what was just typed, and only where the
+    /// application shows it before the caret.
+    private func takeBackClosing(_ committed: [UInt16], shift: Int, caret: Int, client: TextClient) {
+        guard shift == -1, committed.count >= 2, caret >= 2 else { return }
+        let pair = Array(committed.suffix(2))
+        guard Self.bracketPairs.contains(String(decoding: pair, as: UTF16.self)),
+              client.selectedRange() == NSRange(location: caret, length: 0),
+              let text = client.text(in: NSRange(location: caret - 2, length: 2)), Array(text.utf16) == pair
+        else { return }
+        // Not an empty insertion over the closing one: TextEdit leaves the text as it is (macOS 27.3).
+        client.insertText(String(decoding: pair.prefix(1), as: UTF16.self),
+                          replacementRange: NSRange(location: caret - 2, length: 2))
     }
 
     /// Backspace alone (Shift allowed) right after a pair was typed, nothing composed or recorded,

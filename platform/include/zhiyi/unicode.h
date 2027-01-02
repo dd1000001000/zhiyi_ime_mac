@@ -51,6 +51,8 @@ std::string compatibility_form(const std::string& utf8);
 
 // One character's own lower case, whatever the user's language (LCMAP_LOWERCASE of the invariant locale).
 char32_t lower_character(char32_t c);
+// The same for its upper case (LCMAP_UPPERCASE): one character for one, so U+00DF stays.
+char32_t upper_character(char32_t c);
 // A letter or a digit of any script (iswalnum of the Windows C library).
 bool is_letter_or_digit(char32_t c);
 

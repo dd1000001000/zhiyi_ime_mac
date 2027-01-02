@@ -142,12 +142,6 @@ bool is_normal_composition_path(const std::string& input, const SegmentedPath& p
     return true;
 }
 
-bool is_complete_normal_path(const std::string& input, const SegmentedPath& path) {
-    return path_consumes_entire_input(input, path) && path.syllables.size() >= 2 &&
-           std::all_of(path.spelling_types.begin(), path.spelling_types.end(),
-                       [](uint8_t type) { return type == kNormalSpelling; });
-}
-
 std::string without_separators(const std::string& input) {
     std::string letters = input;
     letters.erase(std::remove(letters.begin(), letters.end(), '\''), letters.end());

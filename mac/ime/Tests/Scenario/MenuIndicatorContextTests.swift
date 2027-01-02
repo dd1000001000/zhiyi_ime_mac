@@ -94,6 +94,24 @@ func registerMenuTests() {
         T.expectEqual(rig.client.markedRange().location, NSNotFound)
     }
 
+    T.test("menu: a method the settings do not tick leaves what is typed open") {
+        let rig = ScenarioRig()
+        rig.session.methodsRefused = true
+        rig.startComposition("ni")
+        let result = menu(.wubi, rig: rig)
+        T.expectEqual(result.calls, [.switchInputMode(.wubi), .refresh])
+        T.expect(rig.adapter.isComposing)
+        T.expectEqual(rig.client.markedString, "ni")
+    }
+
+    T.test("menu: a held modifier is no tap after a choice of the menu") {
+        let rig = ScenarioRig()
+        rig.modifier(KC.leftShift, FL.leftShiftDown)
+        T.expectEqual(menu(.fullShape, rig: rig).calls, [.noteShortcut, .toggleFullShape])
+        rig.modifier(KC.leftShift, [])
+        T.expectEqual(menu(.halfShape, rig: rig).calls, [.toggleFullShape], "nothing is held")
+    }
+
     T.test("menu: punctuation and shape are a choice of one: only a different choice toggles") {
         T.expectEqual(menu(.chinesePunct).calls, [], "already Chinese punctuation")
         T.expectEqual(menu(.englishPunct).calls, [.togglePunctuation])
@@ -139,6 +157,7 @@ func registerIndicatorTests() {
     T.test("indicator: the first status after activation is stored without showing") {
         // The engine is in English mode from the start: every answer says so, and it is no change.
         let rig = ScenarioRig(activate: false)
+        rig.settings.languageNotice = true
         rig.sessions.configure = { $0.imeStatus = english }
         rig.adapter.activate(client: rig.client)
         rig.type(KC.a, answer: Reply.passThrough(status: english))
@@ -146,8 +165,9 @@ func registerIndicatorTests() {
         T.expectEqual(rig.indicator.texts, [])
     }
 
-    T.test("indicator: 中 / 英 / 大写 when the mode or the lock changes, nothing when it does not") {
+    T.test("indicator: 中 / 英 when the mode changes, nothing when it does not or for Caps Lock") {
         let rig = ScenarioRig()
+        rig.settings.languageNotice = true
         rig.type(KC.a, answer: Reply.passThrough())
         rig.type(KC.a, answer: Reply.passThrough())
         T.expectEqual(rig.indicator.texts, [], "no change")
@@ -158,15 +178,16 @@ func registerIndicatorTests() {
         rig.type(KC.a, answer: Reply.passThrough())
         T.expectEqual(rig.indicator.texts, ["英", "中"])
         rig.type(KC.a, answer: Reply.passThrough(status: caps))
-        T.expectEqual(rig.indicator.texts, ["英", "中", "大写"])
+        T.expectEqual(rig.indicator.texts, ["英", "中"])
         rig.type(KC.a, answer: Reply.passThrough())
-        T.expectEqual(rig.indicator.texts, ["英", "中", "大写", "中"])
+        T.expectEqual(rig.indicator.texts, ["英", "中"], "Caps Lock is no switch of the language")
     }
 
     T.test("indicator: 繁 when the language changes to Traditional (issue #62)") {
         var traditional = ImeStatus()
         traditional.traditional = true
         let rig = ScenarioRig()
+        rig.settings.languageNotice = true
         rig.type(KC.a, answer: Reply.passThrough())
         rig.type(KC.a, answer: Reply.passThrough(status: traditional))
         T.expectEqual(rig.indicator.texts, ["繁"])
@@ -177,6 +198,7 @@ func registerIndicatorTests() {
 
     T.test("indicator: the level is the client's window level") {
         let rig = ScenarioRig()
+        rig.settings.languageNotice = true
         rig.client.windowLevelValue = 77
         rig.type(KC.a, answer: Reply.passThrough())
         rig.type(KC.a, answer: Reply.passThrough(status: english))
@@ -186,6 +208,7 @@ func registerIndicatorTests() {
 
     T.test("indicator: any answer counts, a modifier event included") {
         let rig = ScenarioRig()
+        rig.settings.languageNotice = true
         rig.type(KC.a, answer: Reply.passThrough())
         rig.modifier(KC.leftShift, FL.leftShiftDown)
         rig.session.keyUpScript = [Reply.passThrough(status: english)]
@@ -195,6 +218,7 @@ func registerIndicatorTests() {
 
     T.test("indicator: a new activation starts again without showing") {
         let rig = ScenarioRig()
+        rig.settings.languageNotice = true
         rig.type(KC.a, answer: Reply.passThrough())
         rig.adapter.deactivate(client: rig.client)
         // Meanwhile another application switched to English.

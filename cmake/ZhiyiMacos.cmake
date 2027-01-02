@@ -178,6 +178,8 @@ add_library(cxxime-session STATIC
     server/src/plugin_program_mac.cc
     server/src/plugin_ranking.cc
     server/src/plugin_text.cc
+    server/src/plugin_trouble.cc
+    server/src/own_model.cc
     # what the settings program asks about model plugins (the consent is asked for here)
     server/src/plugin_admin.cc
     # 高级模型 (engine/include/cxxime/uni_model.h): its queue, 混输, 高级选词 and 高级联想, 改错 and 记忆
@@ -186,16 +188,23 @@ add_library(cxxime-session STATIC
     server/src/steady_notes.cc
     server/src/next_words_scored.cc
     server/src/mixed_session.cc
-    server/src/correction_layout.cc
     server/src/correction_panel_text.cc
+    server/src/ui_table.cc
     server/src/correction_service.cc
     server/src/memory_store.cc
     server/src/memory_worker.cc
+    # the lines of 改错's panel: the one part of ui/ carried here (nothing in it paints)
+    ui/src/popups/correction_layout.cc
+    # the voice sample's file, which a backup carries (the model's half: mac/voice)
+    engine/src/own_voice.cc
 )
+set_source_files_properties(engine/src/own_voice.cc PROPERTIES COMPILE_DEFINITIONS ZHIYI_OWN_VOICE_SAMPLE)
 # settings/models_util.h: the parts of the Windows models page that need no window.
 target_include_directories(cxxime-session PRIVATE ${CMAKE_SOURCE_DIR}/settings)
 # Sources are included as "session_manager.h".
 target_include_directories(cxxime-session PUBLIC ${CMAKE_SOURCE_DIR}/server/src)
+# <cxxime/popups/correction_layout.h>
+target_include_directories(cxxime-session PUBLIC ${CMAKE_SOURCE_DIR}/ui/include)
 # cxxime/version.h: the version a model plugin is told.
 target_include_directories(cxxime-session PRIVATE ${CXXIME_GENERATED_INCLUDE_DIR})
 target_link_libraries(cxxime-session PUBLIC cxxime-engine cxxime-shared cxxime-ipc-protocol
@@ -261,6 +270,16 @@ endif()
 # time, mac/core/tests/laya_model/README.md). After mac/core: one of them uses its dictionary fixture.
 if(ZHIYI_LAYA AND CXXIME_BUILD_TESTS AND EXISTS "${CMAKE_SOURCE_DIR}/mac/core/tests/laya_model/CMakeLists.txt")
     add_subdirectory(mac/core/tests/laya_model)
+endif()
+
+# What Windows 1.9.5 brought to the engine: these need the engine and voice libraries, not the session code.
+if(CXXIME_BUILD_TESTS AND EXISTS "${CMAKE_SOURCE_DIR}/mac/core/tests/engine_195/CMakeLists.txt")
+    add_subdirectory(mac/core/tests/engine_195)
+endif()
+
+# And what 1.9.6 brought to it.
+if(CXXIME_BUILD_TESTS AND EXISTS "${CMAKE_SOURCE_DIR}/mac/core/tests/engine_196/CMakeLists.txt")
+    add_subdirectory(mac/core/tests/engine_196)
 endif()
 
 # The debug output that prints typed text (ZHIYI_LAYA_TRACE above) is in none of what the product

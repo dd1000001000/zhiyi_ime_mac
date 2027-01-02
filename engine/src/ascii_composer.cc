@@ -179,6 +179,8 @@ bool AsciiComposer::process_key(uint32_t key_code, bool is_key_up, Context& ctx,
                 if (is_alt)   alt_pressed_ = true;
                 if (is_win)   win_pressed_ = true;
                 tap_key_ = key_code;
+                tap_start_ = std::chrono::steady_clock::now();
+                shortcut_since_tap_ = false;
             } else if (key_code != tap_key_) {
                 // A second modifier while the first is held (Ctrl held and Shift pressed, or left
                 // Ctrl held and right Ctrl pressed): a combination, neither key is a tap.
@@ -197,6 +199,20 @@ bool AsciiComposer::process_key(uint32_t key_code, bool is_key_up, Context& ctx,
     alt_pressed_ = false;
     win_pressed_ = false;
     return false;
+}
+
+ModifierRelease AsciiComposer::release_of(uint32_t key_code, int hold_ms) const {
+    const bool alone = shift_pressed_ || ctrl_pressed_ || alt_pressed_ || win_pressed_;
+    if (!alone || key_code != tap_key_) return ModifierRelease::kNone;
+    const bool held = std::chrono::steady_clock::now() - tap_start_ >= std::chrono::milliseconds(hold_ms);
+    return held || shortcut_since_tap_ ? ModifierRelease::kOther : ModifierRelease::kTap;
+}
+
+void AsciiComposer::end_tap() {
+    shift_pressed_ = false;
+    ctrl_pressed_ = false;
+    alt_pressed_ = false;
+    win_pressed_ = false;
 }
 
 InlineAsciiResult AsciiComposer::process_inline_ascii_composition(const KeyEvent& event,
@@ -290,6 +306,11 @@ AsciiModeSwitchStyle AsciiComposer::get_binding(uint32_t key_code) const {
 
 void AsciiComposer::toggle_mode(uint32_t key_code, Context& ctx) {
     auto style = get_binding(key_code);
+    // Zhuyin has no letters to go on with as English: what it shows goes in, as with CODE.
+    if (ctx.composing_zhuyin() &&
+        (style == AsciiModeSwitchStyle::INLINE_ASCII || style == AsciiModeSwitchStyle::SET_ASCII_MODE)) {
+        commit_raw_composition(ctx);
+    }
     bool composing = ctx.is_composing();
 
     CXXIME_LOG(L"AsciiComposer::toggle_mode: vk=%u, style=%d, composing=%d, input='%S'",

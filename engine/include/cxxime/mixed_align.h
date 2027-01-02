@@ -38,6 +38,7 @@ struct MixedGroup {
     bool symbol = false;               // punctuation: no stop for ← →, no mark
     bool fixed = false;                // all of it was picked by the user
     bool unsure = false, changed = false;
+    bool english = false;              // word editing: an English word, not Chinese nor keys nothing reads
     std::vector<MixedPiece> pieces;    // empty: English, a number, a mark
 };
 
@@ -73,11 +74,13 @@ struct MixedMarks {  // playground.uni.mixed (Config::MixedConfig)
 struct MixedWords {
     std::shared_ptr<const WordCounts> list;  // of the script of the text; nullptr: the dictionary's words
     bool learned = true;                   // the words the program learned are the user's own too (candidate_learning)
+    bool typed_borders = true;             // no word goes over a space or a ' typed
 };
 
 // The model's text cut into groups. nullopt: it lost or added a number or too much else (then the caller takes the engine's
 // sentence). A symbol, a number, a link or an English word that looks different is put back as typed.
-// `line`: the typed line the units of `reading` are places of.
+// `line`: the typed line the units of `reading` are places of. The sentence's own reading may be cut finer: Chinese typed
+// right beside an address was read as part of it.
 std::optional<MixedSentence> align_mixed(const MixedReading& reading, const std::string& line, const MixedWritten& written,
                                          MixedScheme scheme, Dict& dict, const CharReadings& readings,
                                          const MixedWords& words, const MixedMarks& marks);

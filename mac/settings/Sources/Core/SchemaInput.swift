@@ -23,6 +23,8 @@ extension ConfigSchema {
         .init("advanced.aux_gather_key", .choice(auxGatherKeys), default: .string("/"), from: .defaultsFile),
         // Issue #96 (Windows 1.9.3): the same inside a sentence.
         .init("advanced.aux_direct_sentence", .bool, default: .bool(false), from: .defaultsFile),
+        // Issue #116 (Windows 1.9.4): the word it gives before the usual first candidate.
+        .init("advanced.aux_direct_first", .bool, default: .bool(false), from: .defaultsFile),
         .init("english.word_mode", .bool, default: .bool(true), from: .engineCode(structName: "EnglishConfig", member: "word_mode")),
         .init("english.correction", .bool, default: .bool(true), from: .engineCode(structName: "EnglishConfig", member: "correction")),
         .init("english.mixed_in_sentence", .bool, default: .bool(false),

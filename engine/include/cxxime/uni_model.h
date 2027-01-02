@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
-// 高级模型: one 0.5B base with a LoRA for each function (uni_files.h), run by our llama-server
+// 高级模型: one base, of 0.5B or 1.7B, with a LoRA for each function (uni_files.h), run by our llama-server
 // (llama_process.h). It writes (/completion) and gives candidates a score (/score). zhiyi-server asks it through
 // uni_queue.h only; Settings starts its own for the speed line.
 #ifndef CXXIME_UNI_MODEL_H_
@@ -35,21 +35,30 @@ struct InstalledModel {
     std::vector<InstalledLora> loras;  // in the order of Lora
     bool has(Lora lora) const;
     std::vector<std::string> can(Lora lora) const;  // InstalledLora::can; none when it is not installed
+    bool can(Lora lora, const std::string& what) const;
 };
 bool operator==(const InstalledModel& a, const InstalledModel& b);
 inline bool operator!=(const InstalledModel& a, const InstalledModel& b) { return !(a == b); }
-// False without a base and a runtime. A LoRA whose file is missing or that names another base is left out.
-bool find_installed(InstalledModel* installed);
+// The 1.7B (`large`, playground.uni.model) or the 0.5B. False without a base and a runtime. A LoRA whose file is missing or
+// that names another base is left out.
+bool find_installed(bool large, InstalledModel* installed);
+const char* model_dir(bool large);  // its folder in local_data_dir()
 #ifndef _WIN32
-// Where the settings program puts it: <user data folder>/uni/ (as mt::translator_directory()). The server is the
+// Where the settings program puts it: <user data folder>/uni/ or uni-1.7b/ (as mt::translator_directory()). The server is the
 // application's own (mt::bundled_server_program), so nothing of `runtime` in uni_files.h exists here.
-std::string uni_directory();
-// Tests: another folder (ends in '/') and another server; empty ones are the product's again.
-void set_places_for_testing(const std::string& directory, const std::string& server_program);
+std::string uni_directory(bool large);
+// Tests: other folders (they end in '/'; without `large_directory` the 1.7B is not installed) and another server;
+// empty ones are the product's again.
+void set_places_for_testing(const std::string& directory, const std::string& server_program,
+                            const std::string& large_directory = {});
 #endif
-// 混输 can be used: 高级模型 is on and its compose LoRA is installed. Reads files, so it is asked when a config is
+// 混输 can be used: 高级模型 is on, and its compose LoRA is installed or the user's own model is chosen for it. Reads files, so it is asked when a config is
 // applied and when a session gets the focus, never on a key.
 bool mixed_ready(const Config& config);
+// The model 混输 has reads the marks of code (MixedOptions::code): the user's own, or a LoRA that learned them. Asked as mixed_ready.
+bool mixed_reads_code(const Config& config);
+// 改错 can be used: it is on, and its LoRA is installed or the user's own model is chosen for it. Reads files, as mixed_ready.
+bool correct_ready(const Config& config);
 
 // What the prompt starts with: the way of typing or the task, as the model was trained (TAGS of
 // bench/unimodel/fourlora.py).
@@ -81,6 +90,10 @@ struct Prompt {                                       // UTF-8, as typed; build_
 };
 std::string build_prompt(const Prompt& prompt);
 std::string prompt_start(const Prompt& prompt);       // build_prompt up to the end of `before`
+// A note as the LoRAs were trained with it: one line, in the script of the tag. Traditional (always the Taiwan forms, as
+// OpenCC's s2tw) only when it holds a character that is Simplified and nothing else (issue #107): 朴元淳 and 幸福里 stay.
+// Any other tag (记忆总结) gets it as it is.
+std::string note_line(const std::string& note, const std::string& tag);
 
 // kLoading: the time limit passed while the model was still being loaded (混输 says so in the candidate window).
 // kUnavailable: not installed, or it does not run on this device.
@@ -108,6 +121,7 @@ public:
         std::string device;  // "cpu", or a card key (gpu_adapters.h)
         int threads = 4;     // on the processor
         const std::atomic<bool>* cancel = nullptr;  // looked at while it starts
+        int context_tokens = 0;  // for all slots together; 0: by their number
     };
     Model();
     ~Model();

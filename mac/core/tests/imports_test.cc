@@ -137,6 +137,7 @@ void test_word_lists_in_other_encodings() {
         const cxxime::WordListControlResult answer = import_list(world, dir + "/" + c.file);
         if (!answer.succeeded) std::printf("  %s: error %u\n", c.file, static_cast<unsigned>(answer.error_code));
         CHECK(answer.succeeded);
+        world.mgr().wait_for_word_lists();  // since 1.9.5 they are applied by a thread of their own
         Typist typist(world.mgr());
         typist.text(c.keys);
         if (typist.first_candidate() != c.word) std::printf("  %s: %s\n", c.file, typist.first_candidate().c_str());

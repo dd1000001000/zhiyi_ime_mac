@@ -96,6 +96,10 @@ enum SceneMixed: String, CaseIterable {
     case letters
     /// Tab was pressed and the model is loading.
     case waiting
+    /// The user's own model does not work.
+    case trouble
+    /// The user's own model is still starting; the trouble of the run before is not shown.
+    case starting
     /// A sentence with all its marks and a focused group.
     case converted
     /// The words of the focused group under the sentence.
@@ -226,9 +230,9 @@ enum SceneFactory {
                 input.preedit = PreeditInput(text: "nihao", cursor: 2, convertedPrefix: 0, focusedStart: 0,
                                              focusedEnd: 5)
             case .corrected:
-                // "zhogn" typed, read as "zhong": the two swapped keys are marked.
+                // Made-up input for the drawing: two keys of a syllable are marked.
                 input.preedit = PreeditInput(text: "zhogn'guo", cursor: 9, focusedStart: 0, focusedEnd: 5,
-                                             hasSyllableBoundaries: true, correctedStart: 3, correctedEnd: 5)
+                                             hasSyllableBoundaries: true, correctedKeys: [KeyRange(3, 5)])
             case .scrolled:
                 let text = Array(repeating: "zhong'hua'ren'min", count: 12).joined(separator: "'")
                 input.preedit = PreeditInput(text: text, cursor: text.utf8.count, hasSyllableBoundaries: true)
@@ -273,11 +277,13 @@ enum SceneFactory {
             return CandidateMixedView.Span(range.lowerBound.utf16Offset(in: text), range.upperBound.utf16Offset(in: text))
         }
         switch state {
-        case .letters, .waiting:
+        case .letters, .waiting, .trouble, .starting:
             view.text = "mingtian de lihui gaidao 3 dian"
-            view.caret = state == .letters ? view.text.utf16.count : 14
+            view.caret = state == .waiting ? 14 : view.text.utf16.count
             view.hint = .convert
             if state == .waiting { view.notice = .loading }
+            if state == .starting { view.notice = .starting }
+            if state == .trouble || state == .starting { view.trouble = "⚠ 我的模型：连不上服务器" }
         case .converted, .words, .correcting:
             view.keys = "mingtian de lihui gaidao 3 dian, fa wo slides"
             view.text = "明天的例会改到 3 点，发我 slides"

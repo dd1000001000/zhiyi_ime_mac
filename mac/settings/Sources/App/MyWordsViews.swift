@@ -3,7 +3,7 @@
 // The two My words dialogs of the Word lists page (settings/editor_my_words.cc), as sheets: Add words
 // (the box, the preview, Add and Cancel; Command-Return adds) and Edit My words (search, the page of
 // words, previous and next, the reading of one selected word, Remove selected, Close). What the
-// controls do is Core/MyWordsLogic.swift. As in BackupViews.swift every question is an `.alert(`
+// controls do is Core/MyWordsLogic.swift. The dialogs about alternatives are in FollowerViews.swift. As in BackupViews.swift every question is an `.alert(`
 // with `isPresented: shows(.<case>)` whose buttons each move the prompt on before they return,
 // Tests/MyWordsViewTests.swift reads this file to check what each button calls, and Tests/alerts/
 // clicks them.
@@ -18,19 +18,28 @@ struct MyWordsDialogs: ViewModifier {
     @EnvironmentObject var lists: WordListsController
 
     func body(content: Content) -> some View {
-        content.sheet(item: open) { dialog in
-            switch dialog {
-            case let .add(add):
-                AddWordsSheet(add: add, text: text, close: close)
-            case let .edit(edit):
-                EditWordsSheet(edit: edit, text: text, close: close)
+        // One sheet: a dialog that opens another gives its place to it. A question that follows a dialog
+        // waits until the sheet is gone.
+        content.sheet(isPresented: open, onDismiss: { lists.dialogIsGone() }) {
+            Group {
+                switch lists.myWordsDialog {
+                case let .add(add)?: AddWordsSheet(add: add, text: text, close: close)
+                case let .edit(edit)?: EditWordsSheet(edit: edit, text: text, close: close)
+                case let .groups(groups)?: GroupsSheet(groups: groups, text: text, close: close)
+                case let .group(edit, _)?: EditGroupSheet(edit: edit, text: text, close: close)
+                case let .mixed(mixed)?: MixedImportSheet(mixed: mixed, text: text, close: close)
+                case nil: EmptyView()
+                }
             }
+            .id(lists.myWordsDialog?.id)
+            .environmentObject(text)
+            .environmentObject(lists)
         }
     }
 
-    private var open: Binding<MyWordsDialog?> {
-        Binding(get: { MainActor.assumeIsolated { lists.myWordsDialog } },
-                set: { dialog in MainActor.assumeIsolated { if dialog == nil { close() } } })
+    private var open: Binding<Bool> {
+        Binding(get: { MainActor.assumeIsolated { lists.myWordsDialog != nil } },
+                set: { shown in MainActor.assumeIsolated { if !shown { close() } } })
     }
 
     private func close() {
@@ -52,22 +61,14 @@ struct AddWordsSheet: View {
             PlainTextBox(text: add.text, editable: !add.adding && !add.added, label: text.tr("words.dialog_add")) {
                 add.setText($0)
             }
-            .frame(height: 130)
+            .frame(height: add.showsGroup ? 76 : 130)
             .border(.separator)
-            Text(text.tr("words.preview_label"))
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 2) {
-                    ForEach(Array(add.rows.enumerated()), id: \.offset) { _, row in
-                        Text(row.resolve(text.strings)).textSelection(.enabled)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(6)
+            if add.showsGroup { groupPart }
+            if add.keepsGroupOnly {
+                HintText(text.tr("wlgroup.just_group"))
+            } else {
+                wordsPart
             }
-            .frame(height: 150)
-            .border(.separator)
-            Text(add.summary.resolve(text.strings))
-                .fixedSize(horizontal: false, vertical: true)
             HStack {
                 if add.adding {
                     ProgressView().controlSize(.small)
@@ -99,6 +100,55 @@ struct AddWordsSheet: View {
         }, message: { Text(prompt.message) })
     }
 
+    /// What the input method makes of the lines.
+    private var wordsPart: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(text.tr("words.preview_label"))
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach(Array(add.rows.enumerated()), id: \.offset) { _, row in
+                        Text(row.resolve(text.strings)).textSelection(.enabled)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(6)
+            }
+            .frame(height: add.showsGroup ? 84 : 150)
+            .border(.separator)
+            Text(add.summary.resolve(text.strings))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// The alternatives and the place of the one word.
+    private var groupPart: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(text.tr("wlgroup.values"))
+            PlainTextBox(text: add.items, editable: !add.adding && !add.added, label: text.tr("wlgroup.values"),
+                         placeholder: text.tr("wlgroup.example"), takesFocus: !add.existingWord.isEmpty) {
+                add.items = $0
+            }
+            .frame(height: 76)
+            .border(.separator)
+            HStack {
+                Text(text.tr("wlgroup.position"))
+                GroupPlacePicker(text: text, positions: WordGroup.positions(add.position, pageSize: add.pageSize),
+                                 label: text.tr("wlgroup.position"), position: $add.position)
+                    .disabled(add.adding || add.added)
+            }
+            HintText(text.tr("wlgroup.order"))
+            if add.asksForWord {
+                Toggle(text.strings.format("wlgroup.add_base", [add.word]), isOn: $add.addsWord)
+                    .disabled(!add.canAddWord || add.adding || add.added)
+            }
+            if let note = add.groupNote {
+                Text(text.tr(note)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+            if let sample = add.sample { GroupSample(text: text, group: sample, pageSize: add.pageSize) }
+            HintText(text.tr("wlgroup.local"))
+        }
+    }
+
     private enum Kind { case addedPartly, failed }
 
     private func kind(of prompt: AddWordsController.Prompt) -> Kind {
@@ -128,7 +178,27 @@ struct PlainTextBox: NSViewRepresentable {
     let text: String
     let editable: Bool
     let label: String
+    /// Shown while the box is empty.
+    var placeholder = ""
+    /// Expressions, not words.
+    var isCode = false
+    /// Has the keyboard when it appears.
+    var takesFocus = true
     let changed: @MainActor (String) -> Void
+
+    /// Draws the example of an empty box.
+    final class Box: NSTextView {
+        var placeholder = ""
+
+        override func draw(_ dirtyRect: NSRect) {
+            super.draw(dirtyRect)
+            guard string.isEmpty, !hasMarkedText(), !placeholder.isEmpty else { return }
+            let origin = NSPoint(x: textContainerInset.width + (textContainer?.lineFragmentPadding ?? 0), y: textContainerInset.height)
+            (placeholder as NSString).draw(at: origin, withAttributes: [
+                .font: font ?? .systemFont(ofSize: NSFont.systemFontSize), .foregroundColor: NSColor.placeholderTextColor,
+            ])
+        }
+    }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var changed: @MainActor (String) -> Void
@@ -146,8 +216,9 @@ struct PlainTextBox: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(changed) }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSTextView.scrollableTextView()
+        let scroll = Box.scrollableTextView()
         guard let view = scroll.documentView as? NSTextView else { return scroll }
+        (view as? Box)?.placeholder = placeholder
         view.isRichText = false
         view.importsGraphics = false
         view.allowsUndo = true
@@ -161,11 +232,11 @@ struct PlainTextBox: NSViewRepresentable {
         view.isAutomaticDataDetectionEnabled = false
         view.isAutomaticTextCompletionEnabled = false
         view.smartInsertDeleteEnabled = false
-        view.font = .preferredFont(forTextStyle: .body)
+        view.font = isCode ? .monospacedSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular) : .preferredFont(forTextStyle: .body)
         view.setAccessibilityLabel(label)
         view.string = text
         view.delegate = context.coordinator
-        DispatchQueue.main.async { view.window?.makeFirstResponder(view) }
+        if takesFocus { DispatchQueue.main.async { view.window?.makeFirstResponder(view) } }
         return scroll
     }
 
@@ -180,13 +251,21 @@ struct PlainTextBox: NSViewRepresentable {
 // MARK: - Edit
 
 struct EditWordsSheet: View {
+    @EnvironmentObject var lists: WordListsController
     @ObservedObject var edit: EditWordsController
     @ObservedObject var text: Localizer
     let close: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(text.tr("words.dialog_edit")).font(.title2.bold())
+            Text(edit.source?.name ?? text.tr("words.dialog_edit")).font(.title2.bold()).lineLimit(2)
+            HStack {
+                ListTabs(groups: false).disabled(edit.busy)
+                Spacer()
+                if edit.hasReadings {
+                    Button(text.tr("wordlists.view")) { Task { await edit.showReadings() } }
+                }
+            }
             Text(text.tr("words.search"))
             TextField("", text: query)
                 .textFieldStyle(.roundedBorder)
@@ -214,20 +293,25 @@ struct EditWordsSheet: View {
                     Text(text.tr("mac.working")).foregroundStyle(.secondary)
                 }
             }
-            HStack {
-                Text(text.tr("words.reading"))
-                TextField("", text: $edit.reading)
-                    .textFieldStyle(.roundedBorder)
-                    .autocorrectionDisabled()
-                    .accessibilityLabel(text.tr("words.reading"))
-                    .disabled(!edit.canSetReading)
-                    .onSubmit { Task { await edit.changeReading() } }
-                Button(text.tr("words.set_reading")) { Task { await edit.changeReading() } }
-                    .disabled(!edit.canSetReading)
-                Button(text.tr("words.remove_selected")) { edit.askRemove() }
-                    .disabled(!edit.canRemove)
+            // The words of an imported list are its file's.
+            if edit.source == nil {
+                HStack {
+                    Text(text.tr("words.reading"))
+                    TextField("", text: $edit.reading)
+                        .textFieldStyle(.roundedBorder)
+                        .autocorrectionDisabled()
+                        .accessibilityLabel(text.tr("words.reading"))
+                        .disabled(!edit.canSetReading)
+                        .onSubmit { Task { await edit.changeReading() } }
+                    Button(text.tr("words.set_reading")) { Task { await edit.changeReading() } }
+                        .disabled(!edit.canSetReading)
+                    Button(text.tr("words.remove_selected")) { edit.askRemove() }
+                        .disabled(!edit.canRemove)
+                }
             }
             HStack {
+                Button(text.tr("wlgroup.join")) { lists.openAddAlternatives(from: edit) }
+                    .disabled(!edit.canJoin)
                 Spacer()
                 Button(text.tr("mac.words.close")) { close() }
                     .keyboardShortcut(.cancelAction)
@@ -242,6 +326,9 @@ struct EditWordsSheet: View {
         .alert(prompt.title, isPresented: shows(.confirmRemove), actions: {
             Button(text.tr("words.remove_selected"), role: .destructive) { removeAsked() }
             Button(text.tr("words.cancel"), role: .cancel) { edit.prompt = nil }
+        }, message: { Text(prompt.message) })
+        .alert(prompt.title, isPresented: shows(.readings), actions: {
+            Button(text.tr("button.ok"), role: .cancel) { edit.prompt = nil }
         }, message: { Text(prompt.message) })
         .alert(prompt.title, isPresented: shows(.failed), actions: {
             Button(text.tr("button.ok"), role: .cancel) { edit.prompt = nil }
@@ -258,11 +345,12 @@ struct EditWordsSheet: View {
                 set: { new in MainActor.assumeIsolated { edit.select(new) } })
     }
 
-    private enum Kind { case confirmRemove, failed }
+    private enum Kind { case confirmRemove, readings, failed }
 
     private func kind(of prompt: EditWordsController.Prompt) -> Kind {
         switch prompt {
         case .confirmRemove: return .confirmRemove
+        case .readings: return .readings
         case .failed: return .failed
         }
     }
@@ -281,7 +369,7 @@ struct EditWordsSheet: View {
 
     private var prompt: PromptText {
         switch edit.prompt {
-        case let .confirmRemove(_, question)?, let .failed(question)?: return PromptText(question.resolve(text.strings))
+        case let .confirmRemove(_, question)?, let .readings(question)?, let .failed(question)?: return PromptText(question.resolve(text.strings))
         case nil: return PromptText("")
         }
     }

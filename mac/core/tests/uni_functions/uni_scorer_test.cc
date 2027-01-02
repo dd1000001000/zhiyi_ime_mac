@@ -19,6 +19,7 @@
 #include <cxxime/engine.h>
 #include <cxxime/plugin_rank.h>
 #include <cxxime/spellings_index.h>
+#include <cxxime/steady_text.h>
 #include <zhiyi/plugin.h>
 #include <zhiyi/vk_codes.h>
 
@@ -122,11 +123,11 @@ void test_prompts() {
     CHECK(uni::build_prompt(next_prompt(next, {"家裏", {}})) ==
           "<|file_sep|>繁體注音<|fim_suffix|>家裡<|quad_start|>為什麼<|fim_prefix|><|fim_middle|>");
     // Whole characters, an emoji one of them.
-    CHECK(last_characters("一二😀三", 2) == "😀三");
-    CHECK(last_characters("一", 5) == "一");
-    CHECK(last_characters("一", 0).empty());
+    CHECK(cxxime::last_characters("一二😀三", 2) == "😀三");
+    CHECK(cxxime::last_characters("一", 5) == "一");
+    CHECK(cxxime::last_characters("一", 0).empty());
     std::string start;
-    CHECK(steady_text("😀一二三", 3, &start) == "一二三");
+    CHECK(cxxime::steady_text("😀一二三", 3, &start) == "一二三");
 }
 
 void test_asks_once_and_keeps_the_answer() {
@@ -249,6 +250,7 @@ struct Typing {
         engine.set_query_deadline_ms(0);
         engine.set_plugin_ranker(&plugin);
         engine.set_choice_scorer(&choice);
+        engine.set_text_before_caret("我们去");  // 1.9.5: 高级选词 is asked nothing without a text before
     }
     ~Typing() { engine.finalize(); }
     const cxxime::Candidate& first() {

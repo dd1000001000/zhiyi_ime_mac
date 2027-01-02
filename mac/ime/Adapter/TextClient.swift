@@ -68,8 +68,8 @@ struct MarkedText: Equatable, Sendable {
 protocol TextClient: AnyObject {
     /// The application's bundle identifier ("com.apple.TextEdit"), nil when unknown.
     var bundleIdentifier: String? { get }
-    /// A string that tells this client from another one (IMKTextInput's
-    /// uniqueClientIdentifierString), nil when unknown.
+    /// A string that tells this client from another one, nil when unknown. The same client gives the
+    /// same string every time (IMKTextInput's uniqueClientIdentifierString does not: IMKTextClient).
     var clientIdentifier: String? { get }
     /// The level of the application's window (IMKTextInput.windowLevel): the candidate window
     /// goes one above it.
@@ -107,6 +107,10 @@ protocol TextClient: AnyObject {
     /// asks the selection again: true only when the application then reports the caret there.
     /// IMKTextInput has no call that only sets the selection; see IMKTextClient for how it is done.
     func moveCaret(to location: Int) -> Bool
+    /// Puts the caret at `location`, right behind `text`, which stands there and is typed again in
+    /// its place, with no marked text open. True only when the application then reports the
+    /// caret there; either way the text is as it was. See IMKTextClient for why it takes this.
+    func retype(_ text: String, endingAt location: Int) -> Bool
     /// Where the text of `range` is, all its lines, in screen coordinates (y up); nil when the
     /// application does not tell.
     func textRect(of range: NSRange) -> CGRect?

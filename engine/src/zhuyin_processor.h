@@ -10,6 +10,8 @@
 // and Delete take the syllable before / after it; the window (Down, the second Space) lists the words
 // before or after the caret (zhuyin.select_from; the engine lists them, Engine::refresh_zhuyin) and the
 // one picked stays fixed; Tab (zhuyin.tab_break) cuts the sentence at the caret.
+// Issue #103 (整句式): Up marks a word: then ← → Home End go by word and the window lists the marked one's words;
+// any other key ends that and does what it always does at the caret.
 // Z6 (逐字式, zhuyin.mode = char): a syllable ends only with a tone key or Space, then its window opens
 // with its characters; a pick commits it, and so does typing the next syllable (Engine::process_key_event
 // commits the highlighted one first).
@@ -40,26 +42,36 @@ public:
     bool accepts_code_key(const KeyEvent& event, const Context& context) const override;
     ProcessResult process_key(const KeyEvent& event, Context& context) override;
 
+    // The syllables [first, caret) and the one being typed are these instead; the last, when it has no tone, is still
+    // being typed. False (nothing changes) when their pinyin does not fit.
+    bool replace_syllables(Context& context, std::size_t first, std::vector<ZhuyinComposition::Syllable> syllables);
+
 private:
+    // The symbols of the keys of a syllable being typed.
+    ZhuyinSyllable symbols_of(const std::string& keys) const;
+    // The syllable being typed is made of these keys.
+    void set_typing(ZhuyinComposition& zhuyin, std::string keys);
     // The finished syllable `syllable` (tone typed or not), or nothing when it reads as no syllable.
     std::optional<ZhuyinComposition::Syllable> finish(const ZhuyinSyllable& syllable) const;
     // The pinyin layout: letters spelling several syllables, split into them (the tone goes on the last).
     bool finish_letters(const ZhuyinSyllable& syllable, std::vector<ZhuyinComposition::Syllable>* out) const;
     // Ends the syllable being typed into `zhuyin` (a key that does not fit it); false when it cannot.
     bool end_typing(ZhuyinComposition& zhuyin);
+    // The pinyin layout, letters that are no syllables to their end (zhejiangon): ends those before the rest.
+    bool end_first_letters(ZhuyinComposition& zhuyin);
     ProcessResult type_key(char key, Context& context);
     ProcessResult erase(Context& context);
     // The syllables into the composition's keys; false (nothing changes) when they do not fit.
     bool write_keys(Context& context) const;
-    // Enter, or the second Space set to commit: the sentence as shown (the highlighted candidate when it
-    // reads everything, so it is learned) followed by `suffix`.
+    // Enter, or the second Space set to commit: what the composition shows (Context::commit_zhuyin; a candidate that is
+    // all of it as a pick), followed by `suffix`.
     ProcessResult commit_sentence(Context& context, const std::string& suffix) const;
     // Down or the second Space: the candidate window opens (the syllable being typed ends first).
     void open_window(Context& context);
     // Z5: the keys of the open window while it lists the words at the caret (ZhuyinComposition::picks);
     // nothing when the key is not one of them (the window closes and the key goes on).
     std::optional<ProcessResult> pick_key(const KeyEvent& event, Context& context);
-    // Z5: ← → Home End Delete Tab, with nothing in the window.
+    // Z5: ← → Home End Delete Tab, with nothing in the window; Up marks the word before the caret.
     ProcessResult edit_key(uint32_t vk, Context& context);
 
     ZhuyinLayout layout_;
@@ -69,7 +81,7 @@ private:
     bool esc_closes_only_ = false;
     bool tab_breaks_ = false;
     bool by_char_ = false;  // 逐字式
-    ZhuyinSyllable now_;  // the syllable being typed (Context::zhuyin.typing shows it)
+    ZhuyinSyllable now_;  // the syllable being typed (the symbols of Context::zhuyin.typing_keys)
 };
 
 }  // namespace cxxime

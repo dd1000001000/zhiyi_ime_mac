@@ -236,8 +236,7 @@ func registerPanelTests() {
 
     func corrected(_ preedit: String, _ start: Int, _ end: Int, prefix: Int = 0) -> KeyOutput {
         var out = Out.composing(preedit, prefix: prefix, candidates: ["你好"])
-        out.displayPreedit.correctedStart = start
-        out.displayPreedit.correctedEnd = end
+        out.displayPreedit.correctedKeys = [KeyRange(start, end)]
         out.logicalPreedit = out.displayPreedit
         return out
     }
@@ -267,8 +266,22 @@ func registerPanelTests() {
         var out = corrected("你hoa", 2, 4, prefix: 1)
         out.page.input.items = []
         let shown = MarkedTextBuilder.present(out, preeditType: "composition")
-        T.expectEqual(shown.window?.preedit?.correctedStart, 4)
-        T.expectEqual(shown.window?.preedit?.correctedEnd, 6)
+        T.expectEqual(shown.window?.preedit?.correctedKeys, [KeyRange(4, 6)])
+    }
+
+    T.test("corrected keys: several of them, in the marked text and in the window; a bad one goes alone") {
+        var out = corrected("你wieshnme", 2, 4, prefix: 1)
+        out.displayPreedit.correctedKeys = [KeyRange(2, 4), KeyRange(0, 2), KeyRange(5, 7), KeyRange(8, 12)]
+        let shown = MarkedTextBuilder.present(out, preeditType: "composition")
+        T.expectEqual(styleString(shown.marked), "cfxxfxxff")
+        out.page.input.items = []
+        T.expectEqual(MarkedTextBuilder.present(out, preeditType: "composition").window?.preedit?.correctedKeys,
+                      [KeyRange(4, 6), KeyRange(7, 9)])
+        // One in the focused word, one after it.
+        var word = corrected("nihoashiej", 3, 5)
+        word.displayPreedit.focusedEnd = 5
+        word.displayPreedit.correctedKeys.append(KeyRange(8, 10))
+        T.expectEqual(styleString(MarkedTextBuilder.present(word, preeditType: "composition").marked), "fffxxpppxx")
     }
 
     // MARK: K8, style.pinyin_in_candidates

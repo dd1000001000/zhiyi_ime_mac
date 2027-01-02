@@ -70,6 +70,13 @@ enum ContextReader {
         return .text(text)
     }
 
+    /// The length of the whole text; nil: not known. Web pages tell 0 whatever they hold (WKWebView,
+    /// macOS 27.3): 0, or a length that ends before `end`, is no length.
+    @MainActor
+    static func toldLength(of client: TextClient, holding end: Int) -> Int? {
+        client.documentLength.flatMap { $0 > 0 && $0 >= end ? $0 : nil }
+    }
+
     /// At most `maximum` units after the caret, or after the selection. "" when there is none, the
     /// application does not give it, and where the text before the caret is not read either.
     @MainActor
@@ -83,7 +90,7 @@ enum ContextReader {
               selection.location >= 0, selection.length >= 0 else { return "" }
         let start = selection.location + selection.length
         var count = maximum
-        if let length = client.documentLength { count = min(count, length - start) }
+        if let length = toldLength(of: client, holding: start) { count = min(count, length - start) }
         guard count > 0,
               let text = client.text(in: NSRange(location: start, length: count)) else { return "" }
         // No half of a pair at either end, no object and no NUL.

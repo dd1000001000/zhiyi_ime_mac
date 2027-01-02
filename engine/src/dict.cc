@@ -272,6 +272,7 @@ bool Dict::open_dict_with_aux(const std::string& bin_path,
             unload_dict();
             return false;
         }
+        total_frequency_ += (std::max)(0, dict_entries_[i].frequency);
     }
     dict_fingerprint_ = candidate_store_fingerprint(store);
 
@@ -340,6 +341,7 @@ void Dict::unload_dict() {
     dict_entry_count_ = 0;
     dict_string_size_ = 0;
     dict_fingerprint_ = 0;
+    total_frequency_ = 0.0;
     dict_data_size_ = 0;
 }
 

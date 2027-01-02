@@ -1,9 +1,17 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
 // 高级模型 on the Playground page (settings/web_api_uni.cc): the model's files, where it runs, and its
-// functions. Turning the model, or a function whose LoRA is missing, on downloads what it needs; what
-// has no files counts as off. The files are UniStore's; ending the server and the speed test are the
-// input method's (UniService). The views: App/AdvancedViews.swift.
+// functions. A function works with the downloaded model or, since Windows 1.9.4, with a plugin the user
+// chose for it (ModelRole.advanced, ModelsController); turning one on downloads what it needs unless a
+// plugin serves it. The main switch downloads and tests nothing.
+//
+// Since Windows 1.9.5 there are two models, 0.5B and 1.7B (playground.uni.model, for all functions). Each
+// is downloaded, updated and removed by itself; the page shows the chosen one, and what it does is done to
+// that one. The switches stay when another is chosen, and a function that is on without its LoRA stays on
+// too: its row says so, and the next download brings the LoRA. Removing the last model switches off what
+// needs it, and so does a device the model does not run on; choosing the other model takes that back.
+// The files are UniStore's; ending the server and the speed test are the input method's (UniService).
+// The views: App/AdvancedViews.swift.
 
 import Foundation
 
@@ -23,6 +31,18 @@ enum AdvancedFunction: String, CaseIterable, Sendable {
         case .modelAccess: return "memory"
         case .choice: return "choice"
         case .predict: return "predict"
+        }
+    }
+
+    /// Where a plugin is chosen for it (plugins.<role>); nil: nowhere.
+    var role: ModelRole? {
+        switch self {
+        case .mixed: return .convert
+        case .correct: return .correct
+        case .memory: return nil
+        case .modelAccess: return .remember
+        case .choice: return .advancedRank
+        case .predict: return .advancedNext
         }
     }
 
@@ -88,19 +108,25 @@ final class AdvancedController: ObservableObject {
         var warns = false
     }
 
-    /// The base (with the licenses) and the first LoRA, and one LoRA, in MB.
-    static let firstDownloadMB = 681
-    static let loraMB = 37
-    static let withTheBase = ["compose"]
+    /// One model's files.
+    private struct Files {
+        var installed: InstalledUni?
+        /// Files are left although the model is not installed.
+        var hasLeftovers = false
+        /// What the last check found.
+        var checked: UniManifest?
+        var remoteVersion: UInt32?
+    }
+
+    /// 混输's: what the button brings with the base, and what the speed is measured with.
+    static let withTheBase = "compose"
 
     /// The sub-page that is open; nil: the page's list.
     @Published var place: AdvancedPlace?
-    @Published private(set) var installed: InstalledUni?
+    @Published private var files: [UniModelKind: Files] = [:]
     /// The data folder was read: before that nothing is said about the files.
     @Published private(set) var ready = false
     @Published private(set) var busy = Busy.none
-    /// What the last check found.
-    @Published private(set) var remoteVersion: UInt32?
     /// Why the last check, download or removal did not work.
     @Published private(set) var note: LocalText?
     /// The last test's result.
@@ -109,8 +135,6 @@ final class AdvancedController: ObservableObject {
     @Published private(set) var speedMs = 0
     @Published private(set) var question: PackQuestion?
     @Published var notice: PackNotice?
-    /// Files are left although the model is not installed.
-    @Published private(set) var hasLeftovers = false
     /// A package the user chose is being opened.
     @Published private(set) var opening = false
 
@@ -122,18 +146,19 @@ final class AdvancedController: ObservableObject {
     private let service: UniService
     private let appVersion: String
     private let trust: PackTrust
+    private weak var models: ModelsController?
     let processors: Int
 
     /// The running download, import, check, test or removal (the tests wait for it).
     private(set) var job: Task<Void, Never>?
     private var importing = false
     private var token = 0
-    /// The switch started the download: switched off again, it is cancelled. The same for a function's.
-    private var forSwitch = false
+    /// Whose switch started the download: switched off again, it is cancelled. nil: the button did.
     private(set) var forFunction: AdvancedFunction?
-    /// The device before the switch chose one.
-    private var deviceBefore: String?
-    private var checked: UniManifest?
+    /// The page's Cancel was pressed.
+    private var stopped = false
+    /// Functions that are off since the model did not run, with 自动记忆's choice: on again with the other model.
+    private var failedFunctions: [(function: AdvancedFunction, access: String)] = []
     private var pendingPackage: (package: OfflinePackage, questionID: UUID)?
 
     init(model: ConfigModel, packs: PackController, input: InputController, service: UniService, available: Bool = true,
@@ -148,14 +173,37 @@ final class AdvancedController: ObservableObject {
         self.processors = processors
     }
 
+    /// Which model serves a function is chosen through `models`; what follows from it is done here.
+    func follow(_ models: ModelsController) {
+        self.models = models
+        input.isGone = { [weak models] in models?.isGone($0) ?? false }
+        models.ownModelChosen = { [weak self] role in self?.ownModelChosen(role) }
+        models.ownModelGone = { [weak self] in await self?.ownModelGone($0) }
+    }
+
     // MARK: Values
 
     private func on(_ key: ConfigKey) -> Bool { model.value(key).boolValue ?? false }
 
-    /// The main switch: what has no files counts as off.
-    var switchedOn: Bool { on(AdvancedKeys.enable) && (installed != nil || busy.isDownloading) }
-    /// On and there: without it no function can be switched.
-    var usable: Bool { on(AdvancedKeys.enable) && installed != nil }
+    /// The main switch, whatever is there: the functions say what they lack.
+    var switchedOn: Bool { on(AdvancedKeys.enable) }
+
+    /// The chosen model, which the page shows.
+    var kind: UniModelKind { UniModelKind.named(model.value(AdvancedKeys.model).stringValue) }
+    var installed: InstalledUni? { files[kind]?.installed }
+    var hasLeftovers: Bool { files[kind]?.hasLeftovers ?? false }
+    var remoteVersion: UInt32? { files[kind]?.remoteVersion }
+
+    /// A plugin is chosen for the function.
+    func isOwn(_ function: AdvancedFunction) -> Bool {
+        function.role.map { ModelRules.plugin($0, in: model.document) != nil } ?? false
+    }
+
+    /// That plugin serves it. While it is not on this Mac, the downloaded model does.
+    private func ownServes(_ function: AdvancedFunction) -> Bool {
+        guard let id = function.role.flatMap({ ModelRules.plugin($0, in: model.document) }) else { return false }
+        return models?.isGone(id) != true
+    }
 
     /// The switch in the file, whether or not its files are there.
     private func stored(_ function: AdvancedFunction) -> Bool {
@@ -166,13 +214,24 @@ final class AdvancedController: ObservableObject {
         }
     }
 
-    func hasLora(_ function: AdvancedFunction) -> Bool { function.lora.map { installed?.has($0) == true } ?? true }
+    private func hasLora(_ function: AdvancedFunction, in kind: UniModelKind) -> Bool {
+        function.lora.map { files[kind]?.installed?.has($0) == true } ?? true
+    }
+    /// In the chosen model.
+    func hasLora(_ function: AdvancedFunction) -> Bool { hasLora(function, in: kind) }
+    private func hasLoraInAny(_ function: AdvancedFunction) -> Bool {
+        UniModelKind.allCases.contains { hasLora(function, in: $0) }
+    }
 
     private func isDownloading(_ function: AdvancedFunction) -> Bool { busy.isDownloading && forFunction == function }
 
-    func isOn(_ function: AdvancedFunction) -> Bool {
-        usable && stored(function) && (hasLora(function) || isDownloading(function))
+    /// What the function works with is there, or on its way.
+    private func supplied(_ function: AdvancedFunction) -> Bool {
+        isOwn(function) || hasLoraInAny(function) || isDownloading(function)
     }
+
+    /// Also without its files: the row says what is missing.
+    func isOn(_ function: AdvancedFunction) -> Bool { switchedOn && stored(function) }
 
     /// What 自动记忆 may do, as the page shows it.
     var modelAccess: String { isOn(.modelAccess) ? model.value(AdvancedKeys.modelAccess).stringValue ?? "read" : "read" }
@@ -200,14 +259,20 @@ final class AdvancedController: ObservableObject {
 
     private var loaded: Bool { ready && model.loadState == .ready }
 
-    var canSwitch: Bool {
-        loaded && busy != .checking && busy != .removing && !opening && (available || switchedOn)
-    }
+    var canSwitch: Bool { loaded }
 
     func canSwitch(_ function: AdvancedFunction) -> Bool {
-        loaded && usable && blocking(function) == nil && (hasLora(function) || isDownloading(function) || (busy == .none && !opening))
+        guard loaded, switchedOn, blocking(function) == nil else { return false }
+        if ownServes(function) || function.lora == nil || isOn(function) { return true }
+        return available && (supplied(function) || (busy == .none && !opening))
     }
 
+    /// Whether another model can be chosen for the function now.
+    func canChooseModel(_ function: AdvancedFunction) -> Bool {
+        loaded && switchedOn && !isDownloading(function) && models.map { !$0.busy && $0.question == nil } ?? false
+    }
+
+    var canChooseKind: Bool { loaded && busy == .none && !opening }
     var canChooseDevice: Bool { loaded && busy == .none && installed != nil && available }
     var canImport: Bool { loaded && busy == .none && !opening && available }
     var showsRemove: Bool { (installed != nil || hasLeftovers) && (busy == .none || busy == .testing) }
@@ -236,7 +301,8 @@ final class AdvancedController: ObservableObject {
         case .checking: return .checking
         case .none, .testing, .removing:
             if installed == nil { return .download }
-            return hasUpdate ? .update(version: String(remoteVersion ?? 0)) : .check
+            if hasUpdate { return .update(version: String(remoteVersion ?? 0)) }
+            return switchedOn && !missingLoras(kind).isEmpty ? .download : .check
         }
     }
 
@@ -268,7 +334,7 @@ final class AdvancedController: ObservableObject {
                     parts.append(.key("learning.latest"))
                 }
             } else {
-                parts = [Self.absent(Self.firstDownloadMB)]
+                parts = [Self.absent(downloadMB(nil))]
                 if hasLeftovers && note == nil { parts.append(.key("mac.packs.partial")) }
             }
         }
@@ -276,23 +342,53 @@ final class AdvancedController: ObservableObject {
         return .joined(parts, separator: " · ")
     }
 
-    /// What the card on the page adds to its line: how much its switch would download.
-    var absentNote: LocalText? { ready && installed == nil && busy == .none ? Self.absent(Self.firstDownloadMB) : nil }
+    /// The line under the title: what is typed stays on this Mac, unless a plugin serves a function.
+    var descriptionKey: String {
+        AdvancedFunction.allCases.contains(where: ownServes) ? "playground.uni.desc_own" : "playground.uni.desc"
+    }
 
     /// Under the device: the test, or its result.
     var deviceHint: Hint? { busy == .testing ? Hint(text: .key("playground.uni.testing")) : hint }
 
-    /// After a function's description: why it cannot be switched on, or how large it is.
+    /// After a function's description: why it cannot be switched on, how large its files are, or what is
+    /// wrong with its plugin.
     func hint(_ function: AdvancedFunction) -> Hint? {
         if let other = blocking(function) {
             return Hint(text: .filled("playground.uni.needs_switch", [.key(other)]))
         }
         if isDownloading(function), case let .downloading(done, total) = busy { return Hint(text: progressText(done, total)) }
-        if installed != nil && !hasLora(function) { return Hint(text: Self.absent(Self.loraMB)) }
+        let problem = isOwn(function) ? function.role.flatMap { models?.ownProblem($0) } : nil
+        if ownServes(function) {  // neither a download nor this computer's speed
+            return problem.map { Hint(text: $0, warns: true) }
+        }
+        if ready && !hasLora(function) {
+            let size = Self.absent(downloadMB(function))
+            // On, and it does nothing.
+            return Hint(text: problem.map { .joined([$0, size], separator: " · ") } ?? size,
+                        warns: problem != nil || isOn(function))
+        }
+        if let problem { return Hint(text: problem, warns: true) }
         if let slow = function.slowKey.flatMap({ model.value($0).intValue }), slow > 0, speedMs > slow {
             return Hint(text: .key("playground.uni.slow"), warns: true)
         }
         return nil
+    }
+
+    /// The LoRAs `kind` lacks of the functions that are on.
+    private func missingLoras(_ kind: UniModelKind) -> [String] {
+        AdvancedFunction.allCases.filter { stored($0) && !ownServes($0) && !hasLora($0, in: kind) }.compactMap(\.lora)
+    }
+
+    /// What a download brings: the LoRA of `function` (nil: the speed line's) and the missing ones.
+    private func lorasToGet(_ kind: UniModelKind, _ function: AdvancedFunction?) -> [String] {
+        let first = function?.lora ?? Self.withTheBase
+        return [first] + missingLoras(kind).filter { $0 != first }
+    }
+
+    /// About how much a download of the chosen model brings now, for `function` or by the button.
+    private func downloadMB(_ function: AdvancedFunction?) -> Int {
+        let loras = lorasToGet(kind, function).count
+        return installed == nil ? kind.firstDownloadMB + (loras - 1) * kind.loraMB : loras * kind.loraMB
     }
 
     static func text(for error: Error, importing: Bool) -> LocalText {
@@ -308,18 +404,26 @@ final class AdvancedController: ObservableObject {
     private func read() async {
         do {
             let data = try await packs.folder()
-            let found = await packOffMainUnthrown { () -> (InstalledUni?, Bool) in
-                let store = UniStore(dataFolder: data)
-                return (store.installed(), store.hasLeftovers)
+            let found = await packOffMainUnthrown {
+                UniModelKind.allCases.map { kind in
+                    let store = UniStore(dataFolder: data, kind: kind)
+                    return (kind, store.installed(), store.hasLeftovers)
+                }
             }
-            (installed, hasLeftovers) = found
+            for (kind, installed, hasLeftovers) in found {
+                files[kind, default: Files()].installed = installed
+                files[kind, default: Files()].hasLeftovers = hasLeftovers
+            }
             ready = true
         } catch {
-            installed = nil
+            for kind in UniModelKind.allCases {
+                files[kind]?.installed = nil
+                files[kind]?.hasLeftovers = false
+            }
             ready = false
             note = Self.text(for: error, importing: false)
         }
-        input.mixedReady = usable && hasLora(.mixed)
+        input.hasMixedModel = hasLora(.mixed)
     }
 
     /// When the window opens, the page is entered and the app comes to the front: another program may
@@ -328,20 +432,17 @@ final class AdvancedController: ObservableObject {
         if !ready { note = nil }
         await Task { await self.read() }.value
         // The input method takes the name in the file as it is: one from another computer would not start.
-        if model.loadState == .ready, usable, !ConfigSchema.uniDevices.contains(model.value(AdvancedKeys.device).stringValue ?? "") {
+        if model.loadState == .ready, switchedOn, !ConfigSchema.uniDevices.contains(model.value(AdvancedKeys.device).stringValue ?? "") {
             model.set(AdvancedKeys.device, .string(device))
         }
     }
 
-    /// A backup was imported, maybe from a computer with more of the model than this one: what has no
-    /// files is switched off in the file too, which is what other programs see.
+    /// A backup was imported, maybe from a computer with more of the models than this one, and with a device
+    /// this Mac does not have: `refresh` replaces that one. The functions stay as they are in the backup.
     func imported() async {
+        failedFunctions = []
         await refresh()
-        guard ready, model.loadState == .ready, !busy.isDownloading else { return }
-        switchOffEverywhere(model: installed == nil, withoutLora)
     }
-
-    private func update() { input.mixedReady = usable && hasLora(.mixed) }
 
     // MARK: The switches
 
@@ -353,7 +454,7 @@ final class AdvancedController: ObservableObject {
             InputRules.tickMixed(&state, isOn)
             model.writeInput(state, before: before)
         case .modelAccess:
-            if !isOn { model.set(AdvancedKeys.modelAccess, .string("read")) }
+            model.set(AdvancedKeys.modelAccess, .string(isOn ? "add" : "read"))
         default:
             if let key = function.key { model.set(key, .bool(isOn)) }
         }
@@ -362,26 +463,12 @@ final class AdvancedController: ObservableObject {
     /// 改错's key gives way to one that has the same meanwhile.
     private func giveWay() { model.setSwitchKeys(SwitchKeys(document: model.document).givingWay()) }
 
-    /// The main switch.
+    /// The main switch: the model is downloaded and tested by its functions and its button.
     func turn(_ isOn: Bool) {
         guard canSwitch, isOn != switchedOn else { return }
-        guard isOn else {
-            model.set(AdvancedKeys.enable, .bool(false))
-            update()
-            if forSwitch { job?.cancel() }
-            return
-        }
-        deviceBefore = installed == nil ? model.value(AdvancedKeys.device).stringValue : nil
-        model.set(AdvancedKeys.device, .string(device))
-        model.set(AdvancedKeys.enable, .bool(true))
-        giveWay()
-        update()
-        if installed != nil {
-            startTest()
-        } else if busy == .none {
-            forSwitch = true
-            startJob()
-        }
+        if isOn { model.set(AdvancedKeys.device, .string(device)) }
+        model.set(AdvancedKeys.enable, .bool(isOn))
+        if isOn { giveWay() } else if forFunction != nil { job?.cancel() }
     }
 
     func turn(_ function: AdvancedFunction, _ isOn: Bool) {
@@ -398,19 +485,68 @@ final class AdvancedController: ObservableObject {
     }
 
     private func turned(_ function: AdvancedFunction) {
+        failedFunctions.removeAll { $0.function == function }  // the user's word counts now
+        if isDownloading(function) { stopped = false }
         if !stored(function) {
             if isDownloading(function) { job?.cancel() }
+        } else if ownServes(function) {
+            // nothing to download
         } else if !hasLora(function) && busy == .none {
             forFunction = function
             startJob()
+        } else if function.lora != nil && hint == Self.deviceFailed {
+            startTest()  // the user tries again
         }
         giveWay()
+    }
+
+    /// Chooses the model of a function ("" the downloaded one), after the consent for a plugin.
+    func chooseModel(_ function: AdvancedFunction, _ value: String) {
+        guard let role = function.role, canChooseModel(function) else { return }
+        models?.choose(role, value)
+    }
+
+    /// The function of `role` has got another model. With a plugin it is switched on at once, unless
+    /// another switch must be on first; back on the downloaded one, it stays on only with its files.
+    private func ownModelChosen(_ role: ModelRole) {
+        guard let function = AdvancedFunction.allCases.first(where: { $0.role == role }) else { return }
+        if !isOwn(function) {
+            if ready && !supplied(function) && stored(function) { store(function, false) }
+        } else if blocking(function) == nil && !stored(function) {
+            store(function, true)
+            giveWay()
+        }
+    }
+
+    /// The plugin that served `roles` is gone: they go on only with files.
+    private func ownModelGone(_ roles: [ModelRole]) async {
+        if !ready { await read() }
+        guard ready, model.loadState == .ready else { return }
+        switchOffEverywhere(withoutLora.filter { $0.role.map(roles.contains) ?? false })
+    }
+
+    /// Chooses the 0.5B or the 1.7B for all functions; it is tried when it is there.
+    func choose(_ chosen: UniModelKind) {
+        guard canChooseKind, chosen != kind, model.set(AdvancedKeys.model, .string(chosen.rawValue)) else { return }
+        note = nil
+        hint = nil
+        speedMs = 0
+        input.hasMixedModel = hasLora(.mixed)
+        let again = failedFunctions
+        failedFunctions = []
+        for (function, access) in again where !stored(function) {
+            if function == .modelAccess { model.set(AdvancedKeys.modelAccess, .string(access)) } else { store(function, true) }
+        }
+        if !again.isEmpty { giveWay() }
+        startTest()
     }
 
     func setDevice(_ device: String) {
         guard canChooseDevice, ConfigSchema.uniDevices.contains(device),
               model.set(AdvancedKeys.device, .string(device)) else { return }
-        startTest()
+        hint = nil
+        speedMs = 0
+        startTest()  // it must run there
     }
 
     func setThreads(_ count: Int) {
@@ -420,13 +556,13 @@ final class AdvancedController: ObservableObject {
 
     func setIdleSeconds(_ seconds: Int) { model.set(AdvancedKeys.idleSeconds, .int(seconds)) }
 
-    private var withoutLora: [AdvancedFunction] { AdvancedFunction.allCases.filter { !hasLora($0) } }
+    /// The functions neither model has the LoRA of.
+    private var withoutLora: [AdvancedFunction] { AdvancedFunction.allCases.filter { !hasLoraInAny($0) && !isDownloading($0) } }
 
-    /// The page switches the model or functions off by itself. Nothing is written that is off already.
-    private func switchOffEverywhere(model whole: Bool, _ functions: [AdvancedFunction] = []) {
-        if whole && on(AdvancedKeys.enable) { model.set(AdvancedKeys.enable, .bool(false)) }
-        for function in functions where stored(function) { store(function, false) }
-        update()
+    /// The page switches functions off by itself, but for those a plugin serves. Nothing is written that
+    /// is off already.
+    private func switchOffEverywhere(_ functions: [AdvancedFunction]) {
+        for function in functions where stored(function) && !isOwn(function) { store(function, false) }
     }
 
     // MARK: Check, download, import
@@ -442,28 +578,29 @@ final class AdvancedController: ObservableObject {
         }
     }
 
-    /// The page's Cancel: what asked for the download is off again.
+    /// The page's Cancel: the function that asked for the download is off again, unless the other model has it.
     func cancel() {
         guard busy.isDownloading else { return }
-        if forSwitch { model.set(AdvancedKeys.enable, .bool(false)) }
-        if let forFunction { store(forFunction, false) }
+        stopped = true
+        if let forFunction, !hasLoraInAny(forFunction) { switchOffEverywhere([forFunction]) }
         job?.cancel()
     }
 
     private func check() {
         setBusy(.checking)
         note = nil
-        checked = nil
+        let kind = self.kind
+        files[kind]?.checked = nil
         let downloader = packs.downloader
         job = Task { [weak self] in
             let result: Result<UniManifest, Error>
-            do { result = .success(try await packOffMain { try await downloader.checkUni() }) } catch { result = .failure(error) }
+            do { result = .success(try await packOffMain { try await downloader.checkUni(kind) }) } catch { result = .failure(error) }
             guard let self else { return }
             self.setBusy(.none)
             switch result {
             case let .success(manifest):
-                self.checked = manifest
-                self.remoteVersion = manifest.version
+                self.files[kind, default: Files()].checked = manifest
+                self.files[kind, default: Files()].remoteVersion = manifest.version
             case let .failure(error):
                 self.note = .key((error as? PackError) == .invalid ? "learning.failed_invalid" : "learning.failed_network")
             }
@@ -475,20 +612,21 @@ final class AdvancedController: ObservableObject {
         packs.otherBusy = now.isDownloading || now == .removing
     }
 
+    /// Of the chosen model, or what `package` has.
     private func startJob(from package: OfflinePackage? = nil) {
-        // What comes switches nothing on by itself: a function that is on in the file without its LoRA
-        // counted as off until now; the same for the model, unless its switch asked.
-        switchOffEverywhere(model: installed == nil && !forSwitch, withoutLora.filter { $0 != forFunction })
+        var kind = self.kind
+        if case let .uni(packed)? = package?.kind { kind = packed }
         importing = package != nil
+        stopped = false
         note = nil
         token += 1
         let mine = token
         setBusy(.downloading(done: 0, total: 0))
-        let wanted = forFunction?.lora.map { [$0] } ?? Self.withTheBase
+        let wanted = lorasToGet(kind, forFunction)
         // Update installs what the check found, whichever source answers first later.
-        let known = package?.uni ?? (hasUpdate ? checked : nil)
-        // One more function never brings an older version: a source may be behind.
-        let oldest = installed?.version ?? 0
+        let here = files[kind] ?? Files()
+        let oldest = here.installed?.version ?? 0  // one more function never brings an older one: a source may be behind
+        let known = package?.uni ?? here.checked.flatMap { here.installed != nil && $0.version > oldest ? $0 : nil }
         let downloader = packs.downloader
         let appVersion = self.appVersion
         let service = self.service
@@ -498,7 +636,7 @@ final class AdvancedController: ObservableObject {
                 self.busy = .downloading(done: done, total: total)
             }
         }
-        job = Task { [weak self] in
+        job = Task { [weak self, kind] in
             var failure: Error?
             do {
                 guard let self else { return }
@@ -506,17 +644,18 @@ final class AdvancedController: ObservableObject {
                 let unchanged = self.packs.sameFolder(data)
                 try await packOffMain {
                     var plan = known
-                    if plan == nil { plan = try await downloader.checkUni(atLeast: oldest) }
+                    if plan == nil { plan = try await downloader.checkUni(kind, atLeast: oldest) }
                     guard let plan else { throw PackError.invalid }
                     if let refusal = plan.refusal(appVersion: appVersion) { throw refusal }
                     // An offline package brings every function it holds.
-                    let loras = package == nil ? wanted : plan.loras.map(\.id)
-                    try await UniStore(dataFolder: data).install(plan, loras: loras, progress: report, fetch: { file, destination, progress in
+                    let packed = plan.loras.map(\.id)
+                    let loras = package == nil ? wanted.filter { $0 == wanted.first || packed.contains($0) } : packed
+                    try await UniStore(dataFolder: data, kind: kind).install(plan, loras: loras, progress: report, fetch: { file, destination, progress in
                         if let package {
                             try package.extract(file, to: destination, progress: progress, freeBytes: downloader.freeBytes)
                         } else {
                             try await downloader.download("advanced/" + file.file, file, to: destination,
-                                                          mirror: "advanced-mac/v\(plan.version)/" + file.file,
+                                                          mirror: "\(kind.mirrorFolder)/v\(plan.version)/" + file.file,
                                                           checkedFrom: plan.checkedFrom, progress: progress)
                         }
                     }, beforeCommit: unchanged, endServers: service.endServers)
@@ -525,42 +664,44 @@ final class AdvancedController: ObservableObject {
                 failure = error
             }
             let cancelled = Task.isCancelled
-            await self?.finished(mine, failure, cancelled: cancelled)
+            await self?.finished(mine, kind, failure, cancelled: cancelled)
         }
     }
 
-    private func finished(_ mine: Int, _ failure: Error?, cancelled: Bool) async {
+    private func finished(_ mine: Int, _ kind: UniModelKind, _ failure: Error?, cancelled: Bool) async {
         guard token == mine else { return }
-        let wanted = forFunction.map(stored) ?? (forSwitch && on(AdvancedKeys.enable))
+        let wanted = !stopped && forFunction.map { switchedOn && stored($0) && !ownServes($0) } ?? false
         if failure != nil && cancelled && wanted {
             // Off, and on again before the download had ended: it goes on with what has come.
             return startJob()
         }
         token += 1
-        // Read before the row says something else: the switch is on only with files.
+        let tested = files[kind]?.installed?.loras.isEmpty == false
         await Task { await self.read() }.value
+        if failure == nil { await filesChanged() }
         let byImport = importing
-        forSwitch = false
         let function = forFunction
         forFunction = nil
         setBusy(.none)
-        checked = nil
+        files[kind]?.checked = nil
         if let failure {
             note = Self.text(for: cancelled ? PackError.cancelled : failure, importing: byImport)
-            if ready && installed == nil {
-                switchOffEverywhere(model: true)
-                if let deviceBefore { model.set(AdvancedKeys.device, .string(deviceBefore)) }
-            }
-            if let function { switchOffEverywhere(model: false, [function]) }
+            // One that the other model has stays as it is.
+            if let function, !hasLoraInAny(function) { switchOffEverywhere([function]) }
         } else {
-            remoteVersion = nil
-            update()
-            if function == nil { startTest() }  // also shows that it runs
+            files[kind]?.remoteVersion = nil
+            if byImport { choose(kind) }
+            // Also shows that it runs.
+            if function == nil || !tested || function == .mixed { startTest() }
         }
-        deviceBefore = nil
     }
 
-    /// The package the user chose with "Import from file…".
+    /// The input method looks at the files again.
+    private func filesChanged() async {
+        if model.loadState == .ready { await model.reloadFiles() }
+    }
+
+    /// The package the user chose with "Import from file…". It brings its own model and chooses it.
     @discardableResult
     func importPackage(_ url: URL) -> Task<Void, Never>? {
         guard canImport else { return nil }
@@ -588,14 +729,18 @@ final class AdvancedController: ObservableObject {
 
     private func opened(_ package: OfflinePackage) async {
         defer { opening = false }
-        guard let manifest = package.uni else { return say(PackController.wrongKind(package.kind.place)) }
+        guard let manifest = package.uni, case let .uni(packed) = package.kind else { return say(PackController.wrongKind(package.kind.place)) }
         if let refusal = manifest.refusal(appVersion: appVersion) { return say(Self.text(for: refusal, importing: true)) }
         await refresh()
         guard ready else { return say(note ?? .key("mac.packs.busy")) }
         guard busy == .none else { return say(.key("mac.packs.busy")) }
-        if let installed {
+        if let installed = files[packed]?.installed {
             // The same version again brings what is missing or damaged.
             if installed.version == manifest.version && installed.isWhole(manifest) {
+                if packed != kind {  // nothing to install: only chosen
+                    opening = false
+                    return choose(packed)
+                }
                 return say(.key("offline.same", args: [String(manifest.version)]))
             }
             if installed.version > manifest.version {
@@ -614,8 +759,9 @@ final class AdvancedController: ObservableObject {
     func askRemove() {
         guard showsRemove, canRemove else { return }
         pendingPackage = nil
-        question = PackQuestion(kind: installed == nil ? .removeLeftovers(.translator) : .remove(.translator),
-                                text: .key(installed == nil ? "mac.packs.remove_partial_confirm" : "playground.uni.remove_confirm"))
+        question = installed == nil
+            ? PackQuestion(kind: .removeLeftovers(.translator), text: .key("mac.packs.remove_partial_confirm"))
+            : PackQuestion(kind: .remove(.translator), text: .filled("playground.uni.remove_confirm", [.key(kind.titleKey)]))
     }
 
     /// The answer to `question`.
@@ -637,59 +783,70 @@ final class AdvancedController: ObservableObject {
         note = nil
         hint = nil
         let service = self.service
+        let kind = self.kind
         job = Task { [weak self] in
             guard let self else { return }
             var left: LocalText?
             do {
                 let data = try await self.packs.folder()
-                let gone = try await packOffMain { try await UniStore(dataFolder: data).remove(endServers: service.endServers) }
+                let gone = try await packOffMain { try await UniStore(dataFolder: data, kind: kind).remove(endServers: service.endServers) }
                 if !gone { left = .key("playground.uni.remove_left") }
             } catch {
                 left = Self.text(for: error, importing: false)
             }
             await Task { await self.read() }.value
+            if self.ready && self.files[kind]?.installed == nil { self.switchOffEverywhere(self.withoutLora) }
+            await self.filesChanged()
             self.setBusy(.none)
             self.note = left
-            self.remoteVersion = nil
-            self.checked = nil
+            self.files[kind]?.remoteVersion = nil
+            self.files[kind]?.checked = nil
             self.speedMs = 0
-            if self.ready && self.installed == nil { self.switchOffEverywhere(model: true, self.withoutLora) }
         }
     }
 
     // MARK: The speed line
 
+    private static let deviceFailed = Hint(text: .key("playground.uni.device_failed"), warns: true)
+
     private func startTest() {
-        guard busy == .none, installed != nil, available else { return }
+        guard busy == .none, installed?.loras.isEmpty == false, available else { return }
         setBusy(.testing)
         hint = nil
         speedMs = 0
-        let device = self.device
-        let threads = self.threads
+        let asked = UniTestRequest(kind: kind, device: device, threads: threads,
+                                   contextTokens: model.value(AdvancedKeys.contextTokens).intValue ?? 6144)
         let service = self.service
         job = Task { [weak self] in
             let result: Result<UniTrial, Error>
-            do { result = .success(try await service.test(device, threads)) } catch { result = .failure(error) }
-            self?.tested(result, on: device)
+            do { result = .success(try await service.test(asked)) } catch { result = .failure(error) }
+            self?.tested(result, asked)
         }
     }
 
-    private func tested(_ result: Result<UniTrial, Error>, on device: String) {
+    private func tested(_ result: Result<UniTrial, Error>, _ asked: UniTestRequest) {
         setBusy(.none)
         guard case let .success(trial) = result else {
-            // Not tried: the input method does not answer. The switch stays.
+            // Not tried: the input method does not answer. The switches stay.
             if case let .failure(error) = result, !(error is CancellationError) {
                 hint = Hint(text: .key("mac.uni.not_tested"), warns: true)
             }
             return
         }
         guard trial.works else {
-            // Never to the processor by itself: the page says why, and the user chooses. Another device
-            // chosen elsewhere meanwhile was not the one that failed.
-            if self.device == device { switchOffEverywhere(model: true) }
-            hint = Hint(text: .key("playground.uni.device_failed"), warns: true)
+            // Never to the processor by itself: the page says why, and the user chooses. Another device or
+            // model chosen elsewhere meanwhile was not the one that failed.
+            if device == asked.device && kind == asked.kind {
+                let failed = AdvancedFunction.allCases.filter { $0.lora != nil && stored($0) && !isOwn($0) }
+                let access = model.value(AdvancedKeys.modelAccess).stringValue ?? "read"
+                failedFunctions += failed.map { ($0, access) }
+                switchOffEverywhere(failed)
+            }
+            hint = Self.deviceFailed
             return
         }
+        // Without 混输's LoRA the test only shows that the model starts (ZYBUni.mm measure_model).
+        guard hasLora(.mixed) else { return }
         speedMs = trial.deviceMs > 0 ? trial.deviceMs : trial.cpuMs
         let times = [String(trial.deviceMs), String(trial.cpuMs)]
         if trial.deviceMs == 0 {

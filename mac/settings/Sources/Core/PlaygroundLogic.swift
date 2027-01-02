@@ -1,9 +1,9 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
-// The Playground page's MCP card (settings/web/playground/mcp.js of Windows 1.9.3): how an AI app
+// The Advanced page's MCP card (settings/web/playground/mcp.js; on the Playground page until 1.9.6): how an AI app
 // connects to zhiyi-mcp, and the changes AI made, which the input method keeps (kMcpRequest
 // "history", ControlRequests.swift; the page sends nothing else over it). The switches are ordinary
-// settings (SchemaPlayground.swift). The views: App/PlaygroundPage.swift and PlaygroundViews.swift.
+// settings (SchemaPlayground.swift). The views: App/AdvancedPage.swift and PlaygroundViews.swift.
 
 import Foundation
 

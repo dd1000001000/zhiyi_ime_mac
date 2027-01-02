@@ -41,9 +41,18 @@ struct PluginRankQuery {
     std::string input;    // the typed code (english: the typed letters, as typed)
     std::string pinyin;   // the reading of the first candidate for the whole input ("ni'hao"); empty for english
     std::string context;  // the text before the caret, cut to the role's number (context.rank / compose)
-    std::string after;    // the text after the caret, already cut: for 高级模型 only, a plugin is never told it
+    std::string after;    // the text after the caret, already cut: for 高级模型 only
     std::vector<PluginRankCandidate> candidates;  // english: the completions, all words
-    std::vector<std::string> user_words;  // the user's own words the model is told, as `after`
+    std::vector<std::string> user_words;  // the user's own words the 0.5B is told, a plugin never
+    // 高级选词 only, whose `scheme`, `input` and `pinyin` are written as the 0.5B learned them: the same as every plugin
+    // gets it, the typed code and the reading ("ni'hao"). For the user's own model in the 0.5B's place.
+    std::string keys;
+    std::string syllables;
+    bool profile = true;  // the plugin's time counts for the Profile page (not in a private box)
+#ifndef _WIN32
+    // 高级选词 only: whom the session was allowed to ask when the question was made (Engine::set_choice_scorer).
+    const class PluginRanker* asked_of = nullptr;
+#endif
 };
 
 constexpr std::size_t kPluginMaxSentences = 16;        // sentences compared / proposed per page
@@ -75,6 +84,10 @@ public:
     virtual bool generates() const { return false; }
     // 高级选词: whether its model learned this scheme (PluginRankQuery::scheme).
     virtual bool reads(const std::string& /*scheme*/) const { return true; }
+    // 高级选词: full pinyin is cut for it where the dictionary's words are, and playground.uni.choice.weight is its share
+    // beside the built-in model (uni_files.h kUniCanWordUnits). False: an older LoRA, or a plugin, which gets the keys
+    // anyway: choice.other_weight.
+    virtual bool word_units() const { return false; }
     // The answer already in for exactly this query (under the current plugin settings); never
     // waits.
     virtual std::optional<PluginRankAnswer> cached(const PluginRankQuery& query) = 0;

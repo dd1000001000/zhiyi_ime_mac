@@ -17,8 +17,9 @@
 #   CACHE_DIR/tables/<repository>/   the sources of the built-in Traditional shape tables (Cangjie 5,
 #                                    Cangjie 3, Quick 3, Array 30), laid out as
 #                                    data/tools/build_builtin_tables.py names them: ZHIYI_TABLE_SOURCES
-#   <repository>/models/laya, ngram  the recommendation model and the n-grams (zh.ngram and the
-#                                    Traditional zh-Hant-free.ngram), put there by
+#   <repository>/models/laya, ngram  the recommendation model and the n-grams (zh.ngram, the
+#                                    Traditional zh-Hant-free.ngram and the Cantonese
+#                                    zh-yue.ngram), put there by
 #                                    scripts/fetch_model.py, which pins and checks them
 # The llama.cpp source stays an archive: build_release.sh unpacks a fresh copy to patch.
 #
@@ -261,6 +262,7 @@ real = {"DEST": model.DEST, "NGRAM_DEST": model.NGRAM_DEST}
 pinned = [("DEST", name, sha) for name, sha in model.FILES.items()]
 pinned.append(("NGRAM_DEST", model.NGRAM_FILE, model.NGRAM_SHA256))
 pinned.append(("NGRAM_DEST", model.HANT_NGRAM_FILE, model.HANT_NGRAM_SHA256))
+pinned.append(("NGRAM_DEST", model.YUE_NGRAM_FILE, model.YUE_NGRAM_SHA256))
 
 
 def matches(path, sha):

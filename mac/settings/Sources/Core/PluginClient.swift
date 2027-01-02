@@ -20,10 +20,12 @@ struct PluginRow: Identifiable, Equatable, Sendable {
     var name: String
     var version: String
     var summary: String
-    /// "next", "rank", "compose", "translate", "voice".
+    /// "next", "rank", "compose", "translate", "voice", "convert", "correct", "remember".
     var declares: Set<String>
     /// A consent is on record for it ("inspect" tells whether it still covers the files).
     var recorded: Bool
+    /// That consent also says that 高级选词 and 高级联想 send the text after the caret (Windows 1.9.4).
+    var afterRecorded: Bool
     var voiceRecorded: Bool
     /// Of a voice plugin: it recognizes while the person speaks, and the longest recording it
     /// takes in seconds (nil: not said).
@@ -46,6 +48,7 @@ struct PluginRow: Identifiable, Equatable, Sendable {
         summary = text("description")
         declares = Set((value.value(at: ["declares"])?.arrayValue ?? []).compactMap(\.stringValue))
         recorded = value.value(at: ["recorded"])?.boolValue ?? false
+        afterRecorded = value.value(at: ["after_recorded"])?.boolValue ?? false
         voiceRecorded = value.value(at: ["voice_recorded"])?.boolValue ?? false
         voiceStream = value.value(at: ["voice_stream"])?.boolValue ?? false
         voiceMaxSeconds = value.value(at: ["voice_max_seconds"])?.intValue
@@ -61,7 +64,8 @@ struct PluginService: Equatable, Sendable {
     var available: Bool
     /// Why not ("disclaim_unavailable", "not_hardened", "guard_missing").
     var reason: String
-    /// {id: {"state", "calls", "p50_ms", "last_error", "consent_withdrawn"?, "needs_voice_ack"?}}
+    /// {id: {"state", "calls", "p50_ms", "last_error", "consent_withdrawn"?, "needs_voice_ack"?,
+    /// "trouble"?: {role: reason}, "unused"?: {capability: {"count", "reason"}}}}
     var plugins: JSONValue
 
     static let unknown = PluginService(available: true, reason: "", plugins: .object([:]))

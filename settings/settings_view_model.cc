@@ -63,6 +63,7 @@ void flat_from_input_methods(Config& config) {
     config.advanced.aux_code_show = p.aux_code_show;
     config.advanced.aux_direct = p.aux_direct;
     config.advanced.aux_direct_sentence = p.aux_direct_sentence;
+    config.advanced.aux_direct_first = p.aux_direct_first;
     config.advanced.aux_gather_key = p.aux_gather_key;
     config.english.mixed_in_chinese = p.mixed_in_chinese;
     config.english.mixed_in_sentence = p.mixed_in_sentence;
@@ -97,10 +98,12 @@ Config merge_page_edits(const Config& disk, const Config& page, const Config& be
     KEEP_PAGE_EDIT(layout);
     KEEP_PAGE_EDIT(pinyin_in_candidates);  // the Skin page's candidate box card (#61)
     KEEP_PAGE_EDIT(expand_on_down);  // the same card: Down opens more candidates (#69)
+    KEEP_PAGE_EDIT(language_notice);  // the General page (#128)
     KEEP_PAGE_EDIT(chinese_gloss_target);
     KEEP_PAGE_EDIT(english_gloss_target);
     KEEP_PAGE_EDIT(digits_type_translation);
     KEEP_PAGE_EDIT(mt_enable);
+    KEEP_PAGE_EDIT(mt_only);
     KEEP_PAGE_EDIT(mt_device);
     KEEP_PAGE_EDIT(page_size);
     KEEP_PAGE_EDIT(ui_language);
@@ -115,9 +118,10 @@ Config merge_page_edits(const Config& disk, const Config& page, const Config& be
     KEEP_PAGE_EDIT(collect_input);
     KEEP_PAGE_EDIT(profile.enabled);
     KEEP_PAGE_EDIT(diagnostics.trace_mode);
-    KEEP_PAGE_EDIT(mcp.enable);  // the Playground page
+    KEEP_PAGE_EDIT(mcp.enable);  // the Advanced page
     KEEP_PAGE_EDIT(mcp.methods);
     KEEP_PAGE_EDIT(uni.enable);
+    KEEP_PAGE_EDIT(uni.model);
     KEEP_PAGE_EDIT(uni.device);
     KEEP_PAGE_EDIT(uni.correct.enable);
     KEEP_PAGE_EDIT(uni.memory.enable);
@@ -136,11 +140,14 @@ Config merge_page_edits(const Config& disk, const Config& page, const Config& be
     KEEP_PAGE_EDIT(fuzzy_presets);
     KEEP_PAGE_EDIT(page_up_key);
     KEEP_PAGE_EDIT(page_down_key);
+    KEEP_PAGE_EDIT(select_second_third);
     KEEP_PAGE_EDIT(voice_enable);
     KEEP_PAGE_EDIT(voice_device);
     KEEP_PAGE_EDIT(voice_model);
     KEEP_PAGE_EDIT(voice_language);
     KEEP_PAGE_EDIT(voice_itn);
+    KEEP_PAGE_EDIT(voice_text_in_box);
+    KEEP_PAGE_EDIT(voice_own_voice);
     KEEP_PAGE_EDIT(voice_key_mode);
     KEEP_PAGE_EDIT(phrases.enable);
     KEEP_PAGE_EDIT(phrases.builtin_date);
@@ -155,6 +162,7 @@ Config merge_page_edits(const Config& disk, const Config& page, const Config& be
     KEEP_PAGE_EDIT(advanced.aux_code_show);
     KEEP_PAGE_EDIT(advanced.aux_direct);
     KEEP_PAGE_EDIT(advanced.aux_direct_sentence);
+    KEEP_PAGE_EDIT(advanced.aux_direct_first);
     KEEP_PAGE_EDIT(advanced.aux_gather_key);
     KEEP_PAGE_EDIT(punctuation);
     KEEP_PAGE_EDIT(punctuation_hant);  // #62: each language its own table
@@ -166,19 +174,33 @@ Config merge_page_edits(const Config& disk, const Config& page, const Config& be
     KEEP_PAGE_EDIT(plugins.compose);
     KEEP_PAGE_EDIT(plugins.translate);  // the Models page's translation and voice rows (F3)
     KEEP_PAGE_EDIT(plugins.voice);
+    KEEP_PAGE_EDIT(plugins.convert);  // 高级模型's functions
+    KEEP_PAGE_EDIT(plugins.correct);
+    KEEP_PAGE_EDIT(plugins.remember);
+    KEEP_PAGE_EDIT(plugins.advanced_rank);
+    KEEP_PAGE_EDIT(plugins.advanced_next);
     KEEP_PAGE_EDIT(plugins.translate_paused);  // the choice kept while translation / voice is off (2026-12-10)
     KEEP_PAGE_EDIT(plugins.voice_paused);
+    KEEP_PAGE_EDIT(plugins.in_private_boxes);  // the General page
     // F4: the four context numbers (the file's old plugins.context_chars is only their downgrade mirror).
     KEEP_PAGE_EDIT(context.rank);
     KEEP_PAGE_EDIT(context.compose);
     KEEP_PAGE_EDIT(context.next);
     KEEP_PAGE_EDIT(context.translate);
+    KEEP_PAGE_EDIT(uni.own_model.rank_chars);
+    KEEP_PAGE_EDIT(uni.own_model.next_chars);
+    KEEP_PAGE_EDIT(uni.own_model.convert_chars);
 #undef KEEP_PAGE_EDIT
     normalize_context(merged);  // the derived members follow the merged numbers
     // Issue #62: the languages and methods as one (a list's rules span its members); the flat
     // fields follow them, as after a read.
-    if (!same_input_methods(ui.input_methods, before.input_methods) ||
-        ui.input_methods.in_user_file != before.input_methods.in_user_file) {
+    // The memory scope is independent of the lists. Editing just the scope must not overwrite
+    // a newer language order or the selection restored by importing settings elsewhere.
+    const bool scope_changed = ui.input_methods.memory_scope != before.input_methods.memory_scope;
+    auto original_methods = before.input_methods;
+    original_methods.memory_scope = ui.input_methods.memory_scope;
+    if (!same_input_methods(ui.input_methods, original_methods) ||
+        (!scope_changed && ui.input_methods.in_user_file != before.input_methods.in_user_file)) {
         merged.input_methods = ui.input_methods;
         // Traditional's method in use is the switch key's, as engine.input_style beside it.
         if (ui.input_methods.hant_input_style == before.input_methods.hant_input_style) {
@@ -190,6 +212,8 @@ Config merge_page_edits(const Config& disk, const Config& page, const Config& be
         }
         flat_from_input_methods(merged);
     }
+    merged.input_methods.memory_scope = scope_changed ? ui.input_methods.memory_scope : disk.input_methods.memory_scope;
+    if (scope_changed) merged.input_methods.in_user_file = true;
     // The switch keys move together, so a merge never repeats a key.
     if (!(ui.ascii_switch_key == before.ascii_switch_key) ||
         ui.ascii_toggle_shortcut != before.ascii_toggle_shortcut ||
@@ -197,7 +221,8 @@ Config merge_page_edits(const Config& disk, const Config& page, const Config& be
         ui.punct_toggle_shortcut != before.punct_toggle_shortcut ||
         ui.shape_toggle_shortcut != before.shape_toggle_shortcut ||
         ui.voice_input_shortcut != before.voice_input_shortcut ||
-        ui.correct_shortcut != before.correct_shortcut) {
+        ui.correct_shortcut != before.correct_shortcut ||
+        ui.mixed_shortcut != before.mixed_shortcut) {
         merged.ascii_switch_key = ui.ascii_switch_key;
         merged.ascii_toggle_shortcut = ui.ascii_toggle_shortcut;
         merged.english_style_shortcut = ui.english_style_shortcut;
@@ -205,6 +230,7 @@ Config merge_page_edits(const Config& disk, const Config& page, const Config& be
         merged.shape_toggle_shortcut = ui.shape_toggle_shortcut;
         merged.voice_input_shortcut = ui.voice_input_shortcut;
         merged.correct_shortcut = ui.correct_shortcut;
+        merged.mixed_shortcut = ui.mixed_shortcut;
     }
     return merged;
 }

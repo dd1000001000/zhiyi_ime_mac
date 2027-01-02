@@ -304,8 +304,8 @@ void test_wire() {
         }
     }
     installation.forget_log();
-    server.translate(page, "水果");  // the same context again: one each
-    CHECK(installation.requests().size() == 3);
+    server.translate(page, "水果");  // the same context again: the first slot kept it (issue #125)
+    CHECK(installation.requests().size() == 1);
 
     // Chunked answers (split inside characters) are read whole.
     installation.behave("chunked=1\n");
@@ -638,7 +638,7 @@ struct Pages {
     std::vector<std::pair<std::string, std::string>> done;
     std::atomic<int> calls{0};
     MachineTranslator::Callback callback() {
-        return [this](const std::vector<std::pair<std::string, std::string>>& glosses) {
+        return [this](const MachineTranslator::Glosses& glosses, const MachineTranslator::Shown&) {
             std::lock_guard<std::mutex> lock(mutex);
             done.insert(done.end(), glosses.begin(), glosses.end());
             ++calls;
@@ -852,8 +852,8 @@ void test_translator_slow_candidate() {
             CHECK(no_children());
         }
     }
-    // The processor's first page of a context is one request for all: the slow candidate takes
-    // the others with it that once, and they are not left aside.
+    // The processor's page is one request for all: the slow candidate takes the others with it, and
+    // then each is asked alone, so that only the slow one is left aside.
     const Installation installation = new_installation();
     installation.behave("hang_on=榴莲\n");
     mt::Runtime runtime = runtime_for(installation);

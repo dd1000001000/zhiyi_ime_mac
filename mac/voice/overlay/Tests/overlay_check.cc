@@ -6,12 +6,14 @@
 #include <thread>
 #include <vector>
 
-// VoiceOverlay::Message has nine values; the macOS one follows them.
+// VoiceOverlay::Message has eighteen values; the two of macOS follow them.
 static_assert(ZY_VOICE_MESSAGE_FAILED == 8, "kFailed");
 static_assert(ZY_VOICE_MESSAGE_PLUGIN_NOT_READY == 9, "the first plugin message");
-static_assert(ZY_VOICE_MESSAGE_PLUGIN_LANGUAGE == 15, "the last of VoiceOverlay::Message");
-static_assert(ZY_VOICE_MESSAGE_MICROPHONE_ASK == 16, "the first macOS addition");
-static_assert(ZY_VOICE_MESSAGE_SECURE_INPUT == 17, "the second");
+static_assert(ZY_VOICE_MESSAGE_PLUGIN_LANGUAGE == 15, "the last plugin message");
+static_assert(ZY_VOICE_MESSAGE_OWN_VOICE_NOT_FOUND == 16, "kOwnVoiceNotFound");
+static_assert(ZY_VOICE_MESSAGE_SHORTENED == 17, "the last of VoiceOverlay::Message");
+static_assert(ZY_VOICE_MESSAGE_MICROPHONE_ASK == 18, "the first macOS addition");
+static_assert(ZY_VOICE_MESSAGE_SECURE_INPUT == 19, "the second");
 
 extern "C" long zy_overlay_check_hammer(zy_voice_overlay* overlay, int threads, int rounds) {
     std::atomic<long> calls{0};
@@ -27,11 +29,14 @@ extern "C" long zy_overlay_check_hammer(zy_voice_overlay* overlay, int threads, 
                 zy_voice_overlay_show_listening(overlay);
                 zy_voice_overlay_add_level(overlay, (i % 10) / 10.0f, i % 2 == 0);
                 zy_voice_overlay_show_partial(overlay, text, std::strlen(text));
+                zy_voice_overlay_show_time_left(overlay, i % 12 - 1);
+                zy_voice_overlay_show_partial(overlay, nullptr, 0);
                 zy_voice_overlay_show_recognizing(overlay);
                 zy_voice_overlay_show_recognizing_plugin(overlay, text, std::strlen(text), i % 90, i % 2 == 0);
-                zy_voice_overlay_show_message(overlay, i % 18);
+                zy_voice_overlay_show_message(overlay, i % 20);
+                zy_voice_overlay_show_trouble(overlay, i % 20, text, i % 3 ? std::strlen(text) : 0);
                 zy_voice_overlay_hide(overlay);
-                calls += 9;
+                calls += 12;
             }
         });
     }

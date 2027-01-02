@@ -17,6 +17,7 @@ VoiceService::Sessions voice_sessions(SessionManager& sessions) {
     out.set_capture = [manager](uint32_t id, bool capturing) { return manager->set_voice_capture(id, capturing); };
     out.capabilities = [manager](uint32_t id) { return manager->client_capabilities(id); };
     out.external_allowed = [manager](uint32_t id) { return manager->voice_plugin_allowed(id); };
+    out.ordinary_box = [manager](uint32_t id) { return manager->ordinary_box(id); };
     out.punctuation = [manager](uint32_t id) {
         const auto [status, ime_status] = manager->get_ime_status(id);
         VoiceService::Sessions::Punctuation punctuation;
@@ -24,7 +25,7 @@ VoiceService::Sessions voice_sessions(SessionManager& sessions) {
             punctuation.chinese = ime_status.chinese_punct();
             punctuation.full_shape = ime_status.full_shape();
         }
-        punctuation.english = manager->typing_english();  // English's own table (issue #62)
+        punctuation.english = manager->typing_english(id);  // English's own table (issue #62)
         punctuation.table = manager->punctuation_table(id);
         return punctuation;
     };
@@ -36,9 +37,9 @@ VoiceHooksMac::VoiceHooksMac(std::shared_ptr<VoiceEnvironment> environment, std:
 
 VoiceHooksMac::~VoiceHooksMac() { stop(); }
 
-bool VoiceHooksMac::start(VoiceService::Sessions sessions,
+void VoiceHooksMac::start(VoiceService::Sessions sessions,
                           const std::shared_ptr<const cxxime::Config>& config) {
-    if (running_) return true;
+    if (running_) return;
     cxxime::voice::remote::resume();  // a stop() before, of these hooks or of earlier ones
     sessions_ = std::move(sessions);
     link_->hooks = this;
@@ -56,9 +57,17 @@ bool VoiceHooksMac::start(VoiceService::Sessions sessions,
         });
         return true;
     };
-    // Called by toggle() and take_status() only, both on the main thread.
-    given.capabilities = sessions_.capabilities;
+    // The text goes to the client as a string of any length, in this process: every client takes the long
+    // one (kClientCapabilityLongVoiceText), which is all the worker asks for. The rest is asked by toggle()
+    // and take_status(), on the main thread.
+    given.capabilities = [this, environment = environment_](uint32_t id) {
+        const uint64_t client =
+            environment->on_main_thread() && sessions_.capabilities ? sessions_.capabilities(id) : 0;
+        return client | cxxime::kClientCapabilityLongVoiceText;
+    };
+    // Called by toggle() only, on the main thread.
     given.external_allowed = sessions_.external_allowed;
+    given.ordinary_box = sessions_.ordinary_box;
     given.punctuation = [this](uint32_t id) {
         std::lock_guard<std::mutex> lock(punctuation_mutex_);
         const auto found = punctuation_.find(id);
@@ -66,12 +75,11 @@ bool VoiceHooksMac::start(VoiceService::Sessions sessions,
     };
     given.admit = [this](uint32_t id) { return admit(id); };
 
-    const bool overlay = service_.start(std::move(given), config);
+    service_.start(std::move(given), config);
     running_ = true;
     poll_quit_ = false;
     poll_wanted_ = false;
     poller_ = std::thread(&VoiceHooksMac::poll_loop, this);
-    return overlay;
 }
 
 void VoiceHooksMac::stop() {
@@ -152,11 +160,11 @@ void VoiceHooksMac::session_ended(uint32_t session_id) {
 }
 
 uint32_t VoiceHooksMac::take_status(uint32_t session_id, std::string* text,
-                                    VoiceService::Recognizer* recognizer) {
+                                    VoiceService::Recognizer* recognizer, bool text_in_box) {
     text->clear();
     if (!running_) return cxxime::kVoiceIdle;
     check_secure_input();  // never hand text to a field that has become a password field
-    return service_.take_status(session_id, text, recognizer);
+    return service_.take_status(session_id, text, recognizer, text_in_box);
 }
 
 void VoiceHooksMac::set_anchor(double x, double y, double width, double height, int32_t window_level) {

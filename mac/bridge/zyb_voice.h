@@ -32,6 +32,7 @@ public:
     using Send = std::function<std::uint32_t(std::uint32_t key_code)>;
     virtual ~VoiceKeys() = default;
     virtual void configure(const cxxime::Config& config) = 0;
+    virtual void set_candidates_to_pick(bool to_pick) = 0;
     virtual bool key_down(std::uint32_t virtual_key, std::uint32_t modifiers, bool repeat,
                           std::uint64_t now_ms, const Send& send) = 0;
     virtual void modifier(std::uint32_t virtual_key, bool down, std::uint32_t modifiers,
@@ -62,11 +63,16 @@ public:
     // Drops what is going on and ends every thread and process; `sessions` is not used afterwards.
     virtual void stop() = 0;
     virtual void update_config(const std::shared_ptr<const cxxime::Config>& config) = 0;  // any thread
-    // kVoice*, and when done the text (UTF-8), once, and who recognized it.
+    // kVoice*, and when done the text (UTF-8), once, and who recognized it. `text_in_box`: the shell shows the
+    // text while speaking, which is then given too (VoiceService::take_status).
     virtual std::uint32_t take_status(std::uint32_t session_id, std::string* text,
-                                      VoiceRecognizer* recognizer) = 0;
+                                      VoiceRecognizer* recognizer, bool text_in_box) = 0;
     virtual void set_anchor(double x, double y, double width, double height, std::int32_t window_level) = 0;
     virtual std::unique_ptr<VoiceKeys> make_keys() = 0;
+    // kOwnVoiceRequest (the voice sample, zy_voice_sample.h): the answer. Not on the main thread, which it
+    // asks and waits for. After end_requests() (main thread) every answer comes at once: "unavailable".
+    virtual std::string own_voice(const std::string& request) = 0;
+    virtual void end_requests() = 0;
 };
 
 // Makes the voice input of a run (again after a data folder move). Main thread.

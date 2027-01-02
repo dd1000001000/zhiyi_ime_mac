@@ -120,7 +120,9 @@ the button, so its width does not change when the button appears.
 ### The line of 混输
 
 `CandidatePanel.update(mixed:mixedTexts:)` draws the line above the page, in place of the preedit: the typed
-letters, the sentence, a hint row, and the words of a group while they are listed. The positions of
+letters, the sentence, a hint row, and the words of a group while they are listed. It comes in every method while
+the words of a sentence are edited, in Zhuyin as text alone. In the hint row `trouble` (a plugin that does not
+work) takes the place of the notice, except `.loading` and `.starting`; one wider than the window loses its middle. The positions of
 `CandidateMixedView` count UTF-16 units; one inside a character is taken to its edge.
 
 * A long line wraps between two groups where it can. The room beside the focused group is always kept, so
@@ -138,7 +140,7 @@ trackpad's step, 20 points, is a first guess. Turning the page with the wheel is
 
 ### Glass
 
-The window and the mode indicator (`mac/ime/App/PanelStatusIndicator.swift`) are a material under a
+The window and the notice of a failed start (`mac/ime/App/PanelStatusIndicator.swift`) are a material under a
 translucent layer of the theme's background colour. There is no setting for it.
 
 * From macOS 26 the material is `NSGlassEffectView`, before that `NSVisualEffectView` (`.menu`). Both hosts

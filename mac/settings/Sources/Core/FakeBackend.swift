@@ -35,12 +35,18 @@ actor FakeBackend: SettingsBackend {
     var wordListStore: [WordListInfo] = []
     /// My words, oldest first (FakeMyWords.swift).
     var myWordStore: [MyWord] = []
-    private var guessedStore: [String: [(String, String)]] = [:]
-    private var nextListNumber = 0
+    var guessedStore: [String: [(String, String)]] = [:]
+    var nextListNumber = 0
+    /// The alternatives of each list, and the mixed file that is open (FakeFollowers.swift).
+    var groupStore: [String: [WordGroup]] = [:]
+    var mixedStore: FakeMixedFile?
+    var listRevision = 1
     /// Model plugins (FakePlugins.swift).
     var pluginStore = FakePluginStore()
     /// The notes of 高级模型 (FakeMemory.swift).
     var memoryStore = FakeMemoryStore()
+    /// The voice sample (FakeOwnVoice.swift).
+    var ownVoiceStore = FakeOwnVoiceStore()
 
     init(config: JSONValue = ConfigSchema.defaultDocument()) {
         self.config = config
@@ -164,6 +170,9 @@ extension FakeBackend: ControlRequester {
         case .mcp: return mcpAnswer(operation, request: value)
         case .memory: return memoryStore.answer(value)
         case .uni: return uniAnswer(value)
+        case .ownVoice: return ownVoiceAnswer(value)
+        case .listTools: return listToolsAnswer(value)
+        case .clearAppLanguages: return .object([:])
         }
     }
 
@@ -251,7 +260,7 @@ extension FakeBackend: ControlRequester {
         }
     }
 
-    private func readList(path: String) -> (WordListInfo, [(String, String)])? {
+    func readList(path: String) -> (WordListInfo, [(String, String)])? {
         guard let data = FileManager.default.contents(atPath: path) else { return nil }
         let name = (path as NSString).lastPathComponent
         let words = String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline).map(String.init).filter { !$0.isEmpty }
@@ -271,9 +280,15 @@ extension FakeBackend: ControlRequester {
         return (info, guessed)
     }
 
-    private func wordListAnswer(_ operation: String, request: JSONValue) -> JSONValue {
+    private func wordListAnswer(_ name: String, request: JSONValue) -> JSONValue {
+        let operation = name.hasPrefix("source_") ? String(name.dropFirst("source_".count)) : name
+        if let revision = request.value(at: ["revision"])?.stringValue, revision != String(listRevision) {
+            return failed(operation, Int(ESTALE))
+        }
         func done(_ extra: [String: JSONValue] = [:]) -> JSONValue {
+            if !["list", "preview", "guessed", "query_words", "query_followers"].contains(operation) { listRevision += 1 }
             var object: [String: JSONValue] = ["operation": .string(operation), "succeeded": .bool(true), "error_code": .int(0),
+                                               "revision": .string(String(listRevision)),
                                                "lists": .array(wordListStore.map { $0.fakeJSON(withFileName: false) })]
             for (key, value) in extra { object[key] = value }
             return .object(object)
@@ -291,17 +306,34 @@ extension FakeBackend: ControlRequester {
             guard let (read, guessed) = readList(path: path) else { return failed(operation, Int(ENOENT)) }
             var info = read
             if info.read == 0 { return failed(operation, WordListOps.errorNoWords, extra: ["list": info.fakeJSON(withFileName: true)]) }
-            if let same = wordListStore.first(where: { $0.fileName == info.fileName }) {
+            if index == nil, !id.isEmpty { return failed(operation, Int(ENODATA)) }
+            if index == nil, let same = wordListStore.first(where: { $0.fileName == info.fileName }) {
                 return failed(operation, WordListOps.errorDuplicate, extra: ["existing_name": .string(same.name)])
             }
-            if operation == "import" {
+            if let index { (info.id, info.name, info.enabled) = (id, wordListStore[index].name, wordListStore[index].enabled) }
+            if operation == "import", let index {
+                info.importedAt = "2026-12-07 14:30"
+                wordListStore[index] = info
+                guessedStore[id] = guessed
+                groupStore[id] = nil
+            } else if operation == "import" {
                 nextListNumber += 1
                 info.id = "list-\(nextListNumber)"
                 info.importedAt = "2026-12-07 14:30"
                 wordListStore.append(info)
                 guessedStore[info.id] = guessed
             }
-            return done(["list": info.fakeJSON(withFileName: true)])
+            return done(["list": info.fakeJSON(withFileName: true), "fingerprint": .string("f\(info.read)")])
+        case "set_enabled" where id == FollowerOps.allMyWords:
+            for index in wordListStore.indices where wordListStore[index].isMyWords {
+                wordListStore[index].enabled = request.value(at: ["enabled"])?.boolValue ?? true
+            }
+            return done()
+        case "remove" where id == FollowerOps.allMyWords:
+            wordListStore.removeAll(where: \.isMyWords)
+            myWordStore = []
+            for mine in WordListOps.myWordsIDs { groupStore[mine] = nil }
+            return done()
         case "set_enabled":
             guard let index else { return failed(operation, Int(ENODATA)) }
             wordListStore[index].enabled = request.value(at: ["enabled"])?.boolValue ?? true
@@ -310,7 +342,12 @@ extension FakeBackend: ControlRequester {
             guard let index else { return failed(operation, Int(ENODATA)) }
             if wordListStore[index].isMyWords { myWordStore.removeAll { "my-\($0.language)" == id } }
             wordListStore.remove(at: index)
+            groupStore[id] = nil
             return done()
+        case "query_followers", "set_followers":
+            guard index != nil || id == FollowerOps.myList else { return failed(operation, Int(ENODATA)) }
+            guard let extra = followersAnswer(operation, id: id, request: request) else { return failed(operation, Int(ENODATA)) }
+            return done(extra)
         case "guessed":
             guard index != nil else { return failed(operation, Int(ENODATA)) }
             return done(["words": .array((guessedStore[id] ?? []).map { .array([.string($0.0), .string($0.1)]) })])
@@ -330,6 +367,10 @@ extension WordListInfo {
             "imported_at": .string(importedAt), "enabled": .bool(enabled), "read": .int(read), "added": .int(added),
             "existing": .int(existing), "invalid": .int(invalid), "pinyin": .int(pinyin), "wubi": .int(wubi), "guessed": .int(guessed),
         ]
+        for (key, count) in [("groups", groups), ("followers", followers), ("positions", positions)] where count > 0 {
+            object[key] = .int(count)
+        }
+        if followersUnavailable { object["followers_unavailable"] = .bool(true) }
         if withFileName {
             object["file_name"] = .string(fileName)
             object["skips"] = .array(skips.map { .array([.string($0.reason), .int($0.count), .string($0.example)]) })

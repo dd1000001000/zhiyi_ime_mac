@@ -96,6 +96,8 @@ enum SwitchKeyText {
         case .activateShortcut: return strings("keys.conflict")
         case .notASwitchKey: return strings("keys.invalid")
         case .needsCombination: return strings("keys.need_combo")
+        case .mixedNeedsKey: return strings("keys.mixed_required")
+        case .reservedForTranslations: return strings("keys.mixed_reserved")
         }
     }
 
@@ -111,6 +113,12 @@ enum SwitchKeyText {
     static func restoreQuestion(_ page: SettingsPage, _ strings: UIStrings) -> String {
         page == .playground ? strings("mac.keys.correct_restore_confirm")
             : strings(page == .voice ? "voice.key_restore_confirm" : "keys.restore_confirm")
+    }
+
+    /// Why a restore changed nothing: the switch that has the key, as in `refusal`.
+    static func blockedNote(_ blocked: SwitchKeys.Blocked, _ strings: UIStrings) -> String {
+        guard let other = blocked.other else { return strings("keys.conflict") }
+        return refusal(.takenBy(other), for: blocked.slot, strings)
     }
 
     /// What a restore cleared on the other page (keys.voice_cleared on the Keys page,
@@ -138,6 +146,8 @@ final class SwitchKeysEditor: ObservableObject {
     @Published var confirmingRestore = false
     /// What the last restore cleared on the other page (SwitchKeyText.clearedNote), until the next change.
     @Published private(set) var cleared: [SwitchSlot] = []
+    /// The restore that was asked for changed nothing: 混输 has, or needs, a key of another switch.
+    @Published private(set) var blocked: SwitchKeys.Blocked?
     /// The input method saved, but reports other keys than the ones chosen.
     @Published private(set) var notKept = false
     private var generation = 0
@@ -150,6 +160,7 @@ final class SwitchKeysEditor: ObservableObject {
         let keys = SwitchKeys(document: model.document)
         refused = nil
         cleared = []
+        blocked = nil
         if let reason = keys.refusal(slot, choice) {
             refused = Refused(slot: slot, reason: reason)
             return false
@@ -160,6 +171,7 @@ final class SwitchKeysEditor: ObservableObject {
     /// Restore defaults: asks first.
     func askRestore() {
         refused = nil
+        blocked = nil
         confirmingRestore = true
     }
 
@@ -167,9 +179,20 @@ final class SwitchKeysEditor: ObservableObject {
     /// also voice.key_mode), a box of the other page with the same key cleared (`cleared`).
     @discardableResult
     func restoreDefaults(on page: SettingsPage, in model: ConfigModel) -> Bool {
+        restoreDefaults(SwitchSlot.boxes(on: page), on: page, in: model)
+    }
+
+    /// The same for 混输's key alone.
+    @discardableResult
+    func restoreMixed(in model: ConfigModel) -> Bool { restoreDefaults([.mixed], on: .playground, in: model) }
+
+    private func restoreDefaults(_ slots: [SwitchSlot], on page: SettingsPage, in model: ConfigModel) -> Bool {
         let keys = SwitchKeys(document: model.document)
         refused = nil
-        let restored = keys.restoringDefaults(slots: SwitchSlot.boxes(on: page))
+        let restored = keys.restoringDefaults(slots: slots)
+        blocked = restored.blocked
+        cleared = []
+        guard restored.blocked == nil else { return false }
         guard write(restored.keys, over: keys, in: model) else { return false }
         cleared = restored.cleared
         if page == .voice { model.reset(VoiceKeys.keyMode) }

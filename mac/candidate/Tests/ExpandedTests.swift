@@ -175,6 +175,28 @@ func registerExpandedTests() {
         T.expect(layout.rows[10...].allSatisfy(\.labelHidden))
     }
 
+    // Windows 1.9.6 (#145): the letters as typed may be one item more than the first row holds. The bar
+    // shows it at the end of the page, the open panel at the start of the second row.
+    T.test("expanded: an item of the page that the first row has no room for begins the second") {
+        let view = panelView(ones(5) + [("nihaoma", 1)] + ones(4), highlighted: 5)
+        T.expectEqual(view.row0Count, 5)
+        var request = ExpandedLayoutRequest(row0: ones(5).map { CandidateItem(text: $0.0) } + [CandidateItem(text: "nihaoma")],
+                                            view: view)
+        request.fontName = "Test"
+        request.gridRows = ExpandedPanelLimits.visibleGridRows
+        let layout = calculateExpandedLayout(request, measurer: measurer)
+        T.expectEqual(layout.row0Count, 5)
+        T.expectEqual(layout.rows.count, 10, "once, not in both rows")
+        let keys = layout.rows[5]
+        T.expectEqual(keys.text, "nihaoma")
+        T.expectEqual(keys.globalIndex, 5, "a click on it goes by its global index")
+        T.expectEqual(keys.highlightRect.left, 8)
+        T.expect(keys.highlightRect.top > layout.rows[4].highlightRect.top)
+        T.expectEqual(keys.label, "1.")
+        T.expect(!keys.labelHidden && layout.rows[4].labelHidden)
+        T.expectEqual(layout.highlighted, 5)
+    }
+
     T.test("expanded: a candidate wider than its cells is cut in the middle, its last character kept") {
         let long = String(repeating: "中", count: 59) + "尾"
         let layout = expanded(panelView(ones(5) + [(long, 5), ("中文字", 1), ("中文字中文字", 1)]))
@@ -252,6 +274,10 @@ func registerExpandedTests() {
         // The lines kept by the window hold the band where the highlight's row has none.
         let plain = expanded(panelView(ones(20)), minGlossLines: 1)
         T.expectEqual(plain.height, top.height)
+        // That band is only spare height: the boxes reach over the translations shown.
+        T.expectEqual(plain.rows[0].highlightRect.bottom, 37)
+        T.expectEqual(plain.rows[5].textRect.top - plain.rows[0].textRect.top, 31 + 19)
+        T.expectEqual(expanded(view, minGlossLines: 3).rows[0].highlightRect.bottom, 37 + 19)
     }
 
     T.test("expanded: a short list shows its rows only; a long one scrolls with the highlight and has a bar") {

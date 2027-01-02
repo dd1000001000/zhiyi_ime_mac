@@ -26,8 +26,9 @@ using cxxime::kKeyModifierShift;
 // The defaults the macOS port documents.
 void check_mac_defaults(const Config& c) {
     CHECK(c.english_style_shortcut == (KeyboardShortcut{kKeyModifierControl, VK_OEM_1}));
-    CHECK(c.punct_toggle_shortcut == (KeyboardShortcut{kKeyModifierControl, VK_OEM_PERIOD}));
-    CHECK(c.shape_toggle_shortcut == (KeyboardShortcut{kKeyModifierShift, VK_SPACE}));
+    // From 1.9.5 nothing for the punctuation and the width (Ctrl+. and Shift+Space before).
+    CHECK(!c.punct_toggle_shortcut.enabled());
+    CHECK(!c.shape_toggle_shortcut.enabled());
     CHECK(!c.ascii_toggle_shortcut.enabled());
     CHECK(!c.voice_input_shortcut.enabled());
     CHECK(!c.activate_ime_shortcut.enabled());
@@ -56,15 +57,13 @@ void test_default_values() {
     CHECK(cxxime::switch_keys_valid(c));
     for (const KeyboardShortcut* s :
          {&c.english_style_shortcut, &c.punct_toggle_shortcut, &c.shape_toggle_shortcut}) {
+        if (!s->enabled()) continue;
         CHECK(cxxime::is_valid_input_mode_shortcut(*s));
         // Option is typed symbols; Command cannot be a shortcut at all (the mask has no Command).
         CHECK((s->modifiers & kKeyModifierAlt) == 0);
         CHECK((s->modifiers & ~cxxime::kShortcutModifierMask) == 0);
         CHECK(!(s->modifiers == kKeyModifierControl && s->virtual_key == VK_SPACE));
     }
-    CHECK(c.english_style_shortcut != c.punct_toggle_shortcut);
-    CHECK(c.english_style_shortcut != c.shape_toggle_shortcut);
-    CHECK(c.punct_toggle_shortcut != c.shape_toggle_shortcut);
     // No Ctrl+Shift combination is a default of anything.
     for (const KeyboardShortcut* s : {&c.english_style_shortcut, &c.punct_toggle_shortcut,
                                       &c.shape_toggle_shortcut, &c.ascii_toggle_shortcut,
@@ -138,7 +137,14 @@ void test_user_choices_are_kept() {
         Config c;
         CHECK(c.load_json("{\"shortcuts\":{\"english_style\":\"Ctrl+Space\"}}"));
         CHECK(c.english_style_shortcut == (KeyboardShortcut{kKeyModifierControl, VK_SPACE}));
+        CHECK(!c.punct_toggle_shortcut.enabled());
+    }
+    // The two that have no key any more can still be given one.
+    {
+        Config c;
+        CHECK(c.load_json("{\"shortcuts\":{\"punct_toggle\":\"Ctrl+.\",\"shape_toggle\":\"Shift+Space\"}}"));
         CHECK(c.punct_toggle_shortcut == (KeyboardShortcut{kKeyModifierControl, VK_OEM_PERIOD}));
+        CHECK(c.shape_toggle_shortcut == (KeyboardShortcut{kKeyModifierShift, VK_SPACE}));
     }
     // The style key off, a Chinese/English combination and a voice key on.
     {
@@ -148,7 +154,7 @@ void test_user_choices_are_kept() {
         CHECK(!c.english_style_shortcut.enabled());
         CHECK(c.ascii_toggle_shortcut == (KeyboardShortcut{kKeyModifierControl, 'E'}));
         CHECK(c.voice_input_shortcut.enabled());
-        CHECK(c.punct_toggle_shortcut == (KeyboardShortcut{kKeyModifierControl, VK_OEM_PERIOD}));
+        CHECK(!c.punct_toggle_shortcut.enabled());
     }
 }
 

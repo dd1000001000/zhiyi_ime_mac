@@ -19,6 +19,7 @@ add_library(cxxime-engine STATIC
     src/extension_lexicon.cc
     src/listed_words.cc
     src/import_text.cc
+    src/mixed_word_list.cc
     src/word_list_read.cc
     src/word_list_resolve.cc
     src/table_source.cc
@@ -46,18 +47,16 @@ add_library(cxxime-engine STATIC
     src/reading_match.cc
     src/pinyin_composer.cc
     src/pinyin_path_filter.cc
+    src/composition_aux.cc
     src/slot_aux.cc
     src/direct_aux.cc
     src/pinyin_partial_candidates.cc
     src/pinyin_translator.cc
-    src/pinyin_aux.cc
-    src/shuangpin_bridge.cc
-    src/shuangpin_source.cc
-    src/pinyin_typo.cc
     src/page_key.cc
     src/pinyin_processor.cc
     src/wubi_translator.cc
     src/wubi_processor.cc
+    src/wubi_edit.cc
     src/wubi_input_policy.cc
     src/table_keys.cc
     src/table_reverse.cc
@@ -73,15 +72,19 @@ add_library(cxxime-engine STATIC
     src/expanded_panel.cc  # issue #69
     src/key_segments.cc
     src/engine_mixed.cc
+    src/word_editing.cc
     src/config_skin.cc
     src/glossary.cc
     src/candidate_placement.cc
     src/method_traits.cc
+    src/table_choice.cc
     src/zhuyin_layout.cc  # issue #62 Z1 (data line)
     src/zhuyin_input.cc
     src/zhuyin_processor.cc
     src/yue_colloquial.cc  # issue #62 J2
     src/custom_phrases.cc
+    src/phrase_template.cc
+    src/word_followers.cc
     src/script_convert.cc
     src/hant_forms.cc
     src/aux_code.cc
@@ -97,6 +100,7 @@ add_library(cxxime-engine STATIC
     src/plugin_sentences.cc
     src/model_provider.cc
     src/context_budget.cc
+    src/steady_text.cc
     src/u_mode.cc
     src/uv_mode_processor.cc
     src/v_mode.cc
@@ -129,8 +133,26 @@ target_link_libraries(cxxime-engine PUBLIC
 # Runtime after checking that the model files exist and the library can be loaded.
 target_sources(cxxime-engine PRIVATE src/english_lexicon.cc src/english_candidates.cc src/english_learning.cc
     src/english_sentence_lane.cc
-    src/experience_log.cc)
-target_include_directories(cxxime-engine PRIVATE ${CXXIME_GENERATED_INCLUDE_DIR})
+    src/experience_log.cc
+    # The candidate search (lattice/lattice.h); with the n-gram, which is in zhiyi-laya-core (below), so in every build.
+    src/lattice/syllables.cc
+    src/lattice/word_index.cc
+    src/lattice/keyboard.cc
+    src/lattice/spelling_table.cc
+    src/lattice/spelling_rules.cc
+    src/lattice/zhuyin_spellings.cc
+    src/lattice/word_chart.cc
+    src/lattice/sentence_search.cc
+    src/lattice/readings.cc
+    src/lattice/page_order.cc
+    src/lattice/lattice.cc
+    # ... and the candidate pages made from it.
+    src/lattice_source.cc
+    src/lattice_page.cc
+    src/engine_lattice.cc
+    src/engine_lattice_models.cc
+    src/engine_lattice_zhuyin.cc)
+target_include_directories(cxxime-engine PRIVATE ${CXXIME_GENERATED_INCLUDE_DIR} src)
 # Voice input's sources (ZHIYI_VOICE) are built by mac/voice, twice: the proxy for the input
 # method, the real recognizers for zhiyi-asr-worker.
 target_link_libraries(cxxime-engine PUBLIC zhiyi-platform)

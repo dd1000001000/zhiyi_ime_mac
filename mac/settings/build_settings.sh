@@ -211,26 +211,6 @@ sanitizer=""
 # shellcheck disable=SC2086
 xcrun --sdk macosx swiftc $common $sanitizer -D ZHIYI_PACK_TEST_TRUST -Onone -o "$out/settings-tests" $core "$here/Sources/App/Bindings.swift" \
     "$here"/Tests/*.swift -framework SwiftUI
-# The C++ side of the control channel for the interop tests (Tests/interop/): the ipc sources and the
-# file writer of the input method's export (platform/macos/file.cc) as they are, with /usr/bin/c++
-# and the SDK of xcrun. Optional: when it does not build, the interop
-# tests are skipped and the run says so.
-interop_server=""
-if [ "$interop" -eq 1 ]; then
-    if /usr/bin/c++ -std=c++17 -isysroot "$sdk" -mmacosx-version-min="$min_macos" -O1 -Wall -Wextra -Werror \
-        -I"$root/ipc/include" -I"$root/ipc/src" -I"$root/third_party/nlohmann" -I"$root/shared/include" -I"$root/platform/include" \
-        "$root/platform/macos/file.cc" \
-        "$root/ipc/src/control_protocol.cc" "$root/ipc/src/control_socket_posix.cc" \
-        "$root/ipc/src/control_server_posix.cc" "$here/Tests/interop/control_interop_server.cc" \
-        -o "$out/control-interop-server" > "$out/interop-build.log" 2>&1; then
-        interop_server="$out/control-interop-server"
-        echo "interop server: $interop_server"
-    else
-        echo "interop: SKIPPED (the C++ test server did not build; see $out/interop-build.log)"
-    fi
-else
-    echo "interop: SKIPPED (--no-interop)"
-fi
 # The engine's own lookup of installed language packs and models, as it is (Tests/PackOracleTests.swift).
 # Optional, as the interop server.
 pack_oracle=""
@@ -299,7 +279,9 @@ fi
 # method's Contents/Helpers, for Tests/TableToolTests.swift: the engine, the shared code and the
 # platform layer compiled into an archive here (the linker takes what the tool uses; a source that
 # does not build alone, such as one that needs the generated version header, is left out and only
-# matters when the link needs it). When tools/zhiyi_table is here it must build.
+# matters when the link needs it). It is the engine without the word model (ZHIYI_LAYA off in
+# engine/CMakeLists.txt): the no-op LayaRerank and the units of src/laya that need no ONNX Runtime.
+# When tools/zhiyi_table is here it must build.
 table_tool=""
 if [ "$interop" -eq 1 ] && [ ! -f "$root/tools/zhiyi_table/table_tool.cc" ]; then
     oracle_absent "table tool" "tools/zhiyi_table is not in this tree"
@@ -308,11 +290,13 @@ elif [ "$interop" -eq 1 ]; then
     rm -rf "$lib"
     mkdir -p "$lib/obj"
     {
-        for name in $(grep -oE 'src/[a-z_0-9]+\.(cc|mm)' "$root/engine/CMakeLists.txt" | sort -u); do echo "engine/$name"; done
+        for name in $(grep -oE 'src/[a-z_0-9/]+\.(cc|cpp|mm)' "$root/engine/CMakeLists.txt" | sort -u \
+            | grep -vxE 'src/(laya_rerank\.cc|laya/(reranker|reranker_compose|decoder_composer)\.cpp)'); do echo "engine/$name"; done
+        for name in $(grep -oE '[a-z_]+\.cpp' "$root/cmake/ZhiyiLayaCore.cmake" | sort -u); do echo "engine/src/laya/$name"; done
         for name in $(grep -oE 'src/[a-z_0-9]+\.(cc|mm)' "$root/shared/CMakeLists.txt" | sort -u); do echo "shared/$name"; done
         for name in $(grep -oE 'macos/[a-z_0-9]+\.(cc|mm)' "$root/platform/CMakeLists.txt" | sort -u); do echo "platform/$name"; done
     } > "$lib/sources"
-    ZHIYI_CXX_FLAGS="-std=c++17 -isysroot $sdk -mmacosx-version-min=$min_macos -O1 -w -DMINIZ_NO_ZLIB_COMPATIBLE_NAMES -I$root/engine/include -I$root/engine/src -I$root/shared/include -I$root/shared/src -I$root/platform/include -isystem $root/third_party/nlohmann -I$root/third_party/darts-clone/include -I$root/third_party/darts-clone -I$root/third_party/miniz -I$out/miniz -I$root/third_party/sqlite3" \
+    ZHIYI_CXX_FLAGS="-std=c++17 -isysroot $sdk -mmacosx-version-min=$min_macos -O1 -w -ffp-contract=off -DMINIZ_NO_ZLIB_COMPATIBLE_NAMES -DZHIYI_LAYA_MARKS_ONLY -I$root/engine/include -I$root/engine/src -I$root/shared/include -I$root/shared/src -I$root/platform/include -isystem $root/third_party/nlohmann -I$root/third_party/darts-clone/include -I$root/third_party/darts-clone -I$root/third_party/miniz -I$out/miniz -I$root/third_party/sqlite3" \
         xargs -P "$(sysctl -n hw.ncpu 2>/dev/null || echo 4)" -n 1 sh -c '
             object="$2/$(echo "$3" | tr / _).o"
             case "$3" in *.mm) objc=-fobjc-arc ;; *) objc="" ;; esac
@@ -332,6 +316,30 @@ elif [ "$interop" -eq 1 ]; then
     fi
 fi
 
+# The C++ side of the control channel for the interop tests (Tests/interop/): the ipc sources and the
+# file writer of the input method's export (platform/macos/file.cc) as they are, with /usr/bin/c++
+# and the SDK of xcrun. Optional: when it does not build, the interop
+# tests are skipped and the run says so.
+# With zhiyi-table's archive also the input method's list tools (mac/core/list_tools.cc) as they are.
+interop_server=""
+if [ "$interop" -eq 1 ]; then
+    tools="-DZHIYI_INTEROP_TOOLS=0"
+    [ -z "$table_tool" ] || tools="-DZHIYI_INTEROP_TOOLS=1 -I$root/engine/include -I$root/engine/src -I$root/mac/core $root/mac/core/list_tools.cc $out/table-tool/libtable-engine.a -framework CoreFoundation -framework Foundation"
+    # shellcheck disable=SC2086
+    if /usr/bin/c++ -std=c++17 -isysroot "$sdk" -mmacosx-version-min="$min_macos" -O1 -Wall -Wextra -Werror \
+        -I"$root/ipc/include" -I"$root/ipc/src" -isystem "$root/third_party/nlohmann" -I"$root/shared/include" -I"$root/platform/include" \
+        "$root/platform/macos/file.cc" \
+        "$root/ipc/src/control_protocol.cc" "$root/ipc/src/control_socket_posix.cc" \
+        "$root/ipc/src/control_server_posix.cc" "$here/Tests/interop/control_interop_server.cc" $tools \
+        -o "$out/control-interop-server" > "$out/interop-build.log" 2>&1; then
+        interop_server="$out/control-interop-server"
+        echo "interop server: $interop_server"
+    else
+        echo "interop: SKIPPED (the C++ test server did not build; see $out/interop-build.log)"
+    fi
+else
+    echo "interop: SKIPPED (--no-interop)"
+fi
 # The engine's phrase parser and its reader of other programs' text files as they are, for the
 # differential tests of the Swift port (Tests/PhraseOracleTests.swift), linked from the archive made
 # for zhiyi-table (import_text.cc and table_source.cc need much of the engine). When its sources are
@@ -436,9 +444,9 @@ if [ "$interop" -eq 1 ]; then
     fi
 fi
 # A test that hangs must fail the run, not wait for ever: the tests get ZHIYI_TEST_TIMEOUT seconds.
-# 480 by default: the input oracle's comparison of more than a thousand edits with the C++ alone takes
+# 900 by default: the input oracle's comparison of more than a thousand edits with the C++ alone takes
 # about two and a half minutes in this -Onone build.
-limit="${ZHIYI_TEST_TIMEOUT:-480}"
+limit="${ZHIYI_TEST_TIMEOUT:-900}"
 run_tests() {
     rm -f "$out/tests.timeout"
     if [ -n "$filter" ]; then
@@ -499,8 +507,8 @@ if [ "$selftest" -eq 1 ]; then
     HOME="$out/home" TMPDIR="$out/tmp" "$out/alert-tests" "$ui" > "$out/alert-tests.log" 2>&1 &
     pid=$!
     # They click through every question under three ways of closing a sheet, with real pauses: about
-    # four minutes on an idle machine.
-    ( sleep "${ZHIYI_TEST_TIMEOUT:-600}"; kill "$pid" 2>/dev/null ) >/dev/null 2>&1 &
+    # ten minutes.
+    ( sleep "${ZHIYI_TEST_TIMEOUT:-1200}"; kill "$pid" 2>/dev/null ) >/dev/null 2>&1 &
     watchdog=$!
     status=0
     wait "$pid" || status=$?

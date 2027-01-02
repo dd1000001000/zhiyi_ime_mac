@@ -576,9 +576,11 @@ expect "uninstall.sh takes the same names for Zhiyi's as is_data_entry does (${#
     test "$(/usr/bin/grep -c . "$scratch/probe.script")" -eq "${#probes[@]}" -a -z "$(/usr/bin/diff "$scratch/probe.header" "$scratch/probe.script" 2>&1)"
 
 own_of() { printf '%s\n' "$1/default.json" "$1/User_Pinyin.tsv" "$1/user_pinyin.tsv.tmp.12.3" "$1/.zhiyi-write-test-77" "$1/skins/blue/skin.json" \
-    "$1/plugins/.incoming/a.zip" "$1/translator/model.gguf" "$1/local/voice/model.int8.onnx" "$1/local/voice-qwen3-asr/tokens.json" "$1/local/plugin_consent.json"; }
+    "$1/plugins/.incoming/a.zip" "$1/translator/model.gguf" "$1/local/voice/model.int8.onnx" "$1/local/voice-qwen3-asr/tokens.json" "$1/local/plugin_consent.json" \
+    "$1/uni/uni.json" "$1/uni-1.7b/v1/base.gguf" "$1/local/uni-1.7b/uni.json" "$1/voice-own/voice.json" "$1/local/voice-own/v1/model_quantized.onnx_data" \
+    "$1/own-voice-sample.wav" "$1/local/own-voice-sample.wav"; }
 users_of() { printf '%s\n' "$1/notes.txt" "$1/default.json.bak" "$1/.hidden" "$1/..odd" "$1/照片 1/a b.jpg" "$1/translator.json" "$1/backup-state.json/deep" \
-    "$1/local/other.db" "$1/local/voice-notes/keep" "$1/local/local/voice/keep"; }
+    "$1/local/other.db" "$1/local/voice-notes/keep" "$1/local/local/voice/keep" "$1/local/uni-1.7b-mine/keep" "$1/local/my-own-voice-sample.wav"; }
 fill() { # function that prints paths, data folder
     local f
     "$1" "$2" | while IFS= read -r f; do /bin/mkdir -p "$(/usr/bin/dirname "$f")"; : >"$f"; done
@@ -616,8 +618,8 @@ set_pointer "$moved/"
 DESTDIR="$scratch/root" uninstall --purge --dry-run >"$scratch/mv0.txt" 2>&1
 expect "moved data, dry run: the banner names both data folders, and that only Zhiyi's own goes" \
     test "$(/usr/bin/grep -c -F "only what is Zhiyi's in it)" "$scratch/mv0.txt")" = 2 -a -n "$(/usr/bin/grep -F "                 $moved (" "$scratch/mv0.txt")"
-expect "moved data, dry run: the banner lists what stays, in both (7 entries, and 3 in local)" \
-    test "$(/usr/bin/grep -c "(kept, not Zhiyi's" "$scratch/mv0.txt")" = 20
+expect "moved data, dry run: the banner lists what stays, in both (7 entries, and 5 in local)" \
+    test "$(/usr/bin/grep -c "(kept, not Zhiyi's" "$scratch/mv0.txt")" = 24
 expect "moved data, dry run: nothing is deleted" all_of own_of "$moved"
 expect "... in the default folder either" all_of own_of "$default_data"
 DESTDIR="$scratch/root" uninstall >/dev/null 2>&1
@@ -900,13 +902,13 @@ readme_says() {
     shift
     for said; do /usr/bin/grep -q -F -- "$said" "$page" || return 1; done
 }
-expect "the page says what plugins get and where they get nothing, and links the notes (zh)" readme_says zh-Hans '默认关闭' '不在沙盒里' '光标前的文字' '收到的是录音' '“不允许”' '密码框' '终端类程序' '浏览器的隐私（无痕）窗口' 'https://github.com/dd1000001000/zhiyi_ime_mac/blob/main/docs/privacy.md"'
-expect "the page says what plugins get and where they get nothing, and links the notes (zh-Hant)" readme_says zh-Hant '預設關閉' '不在沙盒裡' '游標前的文字' '收到的是錄音' '「不允許」' '密碼框' '終端機類程式' '瀏覽器的隱私（無痕）視窗' 'https://github.com/dd1000001000/zhiyi_ime_mac/blob/main/docs/privacy.md"'
+expect "the page says what plugins get and where they get nothing, and links the notes (zh)" readme_says zh-Hans '默认关闭' '不在沙盒里' '光标前的文字' '收到的是录音' '光标后的文字、要改错的文字和你的记忆' '“不允许”' '密码框' '终端类程序' '浏览器的隐私（无痕）窗口' 'https://github.com/dd1000001000/zhiyi_ime_mac/blob/main/docs/privacy.md"'
+expect "the page says what plugins get and where they get nothing, and links the notes (zh-Hant)" readme_says zh-Hant '預設關閉' '不在沙盒裡' '游標前的文字' '收到的是錄音' '游標後的文字、要改錯的文字和你的記憶' '「不允許」' '密碼框' '終端機類程式' '瀏覽器的隱私（無痕）視窗' 'https://github.com/dd1000001000/zhiyi_ime_mac/blob/main/docs/privacy.md"'
 # The Profile statistics, on by default (engine ProfileConfig): what they are and where they are turned off (Windows L_176/L_177).
 expect "the page says what the Profile statistics count and where they are turned off (zh)" readme_says zh-Hans '用于设置里的“个人主页”。只有数字，不含输入内容' '关闭“记录个人主页统计”'
 expect "the page says what the Profile statistics count and where they are turned off (zh-Hant)" readme_says zh-Hant '用於設定裡的「個人主頁」。只有數字，不含輸入內容' '關閉「記錄個人主頁統計」'
 expect "the page says what the Profile statistics count and where they are turned off (en)" readme_says en 'for the Profile page in Settings. Numbers only, nothing you type' 'turn off "Keep Profile statistics"'
-expect "the page says what plugins get and where they get nothing, and links the notes (en)" readme_says en 'off by default' 'not sandboxed' 'text before the caret' 'gets the recording' '"Don'"'"'t Allow"' 'password fields' 'terminal programs' "browser's private window" 'https://github.com/dd1000001000/zhiyi_ime_mac/blob/main/docs/privacy.en.md"'
+expect "the page says what plugins get and where they get nothing, and links the notes (en)" readme_says en 'off by default' 'not sandboxed' 'text before the caret' 'gets the recording' 'the text after the caret, the text to correct and your memory notes' '"Don'"'"'t Allow"' 'password fields' 'terminal programs' "browser's private window" 'https://github.com/dd1000001000/zhiyi_ime_mac/blob/main/docs/privacy.en.md"'
 expect "the notes the page links are in the repository" test -f "$src_root/docs/privacy.md" -a -f "$src_root/docs/privacy.en.md"
 /bin/cp "$pkg/product.env" "$pkg/product.env.orig"
 src_url=https://example.invalid/zhiyi/source/
@@ -980,6 +982,35 @@ expect "mutant (the release channel not asking for the Traditional data): a pack
 /bin/mv "$scratch/cangjie5.away" "$rel_data/tables/cangjie5.dict.bin"
 seal "$scratch/relapp/$rel_name.app" "$(ZHIYI_CHANNEL=release "$pkg/product_env.sh" get BUNDLE_ID)"
 /bin/rm -f "$pkg/make_pkg.nohant.sh"
+# With the recommendation model: the n-grams of Traditional Chinese and Cantonese must be with it.
+rel_id=$(ZHIYI_CHANNEL=release "$pkg/product_env.sh" get BUNDLE_ID)
+rel_res="$scratch/relapp/$rel_name.app/Contents/Resources"
+/bin/mkdir -p "$rel_res/laya" "$rel_res/ngram"
+echo stand-in >"$rel_res/laya/laya.feather.onnx"
+echo stand-in >"$rel_res/ngram/zh.ngram"
+echo stand-in >"$rel_res/ngram/zh-Hant.ngram"
+echo stand-in >"$rel_res/ngram/zh-yue.ngram"
+/bin/cp "$pkg/ngram/ngram-hant-NOTICE.txt" "$rel_res/licenses/ngram-hant-NOTICE.txt"
+seal "$scratch/relapp/$rel_name.app" "$rel_id"
+rel_pkg make_pkg.sh
+expect "release channel, an app with the model and both n-grams: a package, which says so" test "$rel_status" -eq 0 -a -f "$scratch/outrel/$rel_name-v1.0.0.pkg" -a -n "$(/usr/bin/grep -F 'Traditional and Cantonese n-grams: there' "$scratch/prel.txt")"
+make_mutant make_pkg.sh make_pkg.noyue.sh -e 's#^        \[ "\$CHANNEL" != release \] ||$#        true ||#'
+for ng in zh-yue.ngram zh-Hant.ngram; do
+    /bin/mv "$rel_res/ngram/$ng" "$scratch/$ng.away"
+    seal "$scratch/relapp/$rel_name.app" "$rel_id"
+    rel_pkg make_pkg.sh
+    expect "release channel, an app with the model but without $ng: no package, the file named" test "$rel_status" -ne 0 -a -n "$(/usr/bin/grep -F "lacks in Contents/Resources/ngram: $ng: no package is made" "$scratch/prel.txt")" -a ! -e "$scratch/outrel/$rel_name-v1.0.0.pkg"
+    rel_pkg make_pkg.noyue.sh
+    expect "mutant (the release channel not asking for $ng): a package is made, so the refusal above can fail" test "$rel_status" -eq 0 -a -f "$scratch/outrel/$rel_name-v1.0.0.pkg" -a -n "$(/usr/bin/grep -F "this developer package lacks word n-grams in Contents/Resources/ngram: $ng" "$scratch/prel.txt")"
+    /bin/mv "$scratch/$ng.away" "$rel_res/ngram/$ng"
+done
+: >"$rel_res/ngram/zh-yue.ngram"
+seal "$scratch/relapp/$rel_name.app" "$rel_id"
+rel_pkg make_pkg.sh
+expect "... an empty zh-yue.ngram counts as missing" test "$rel_status" -ne 0 -a -n "$(/usr/bin/grep -F 'lacks in Contents/Resources/ngram: zh-yue.ngram' "$scratch/prel.txt")"
+/bin/rm -rf "$rel_res/laya" "$rel_res/ngram" "$rel_res/licenses/ngram-hant-NOTICE.txt"
+seal "$scratch/relapp/$rel_name.app" "$rel_id"
+/bin/rm -f "$pkg/make_pkg.noyue.sh"
 /bin/cp "$pkg/product.env.orig" "$pkg/product.env"
 /bin/rm -f "$pkg/make_pkg.nosource.sh"
 
@@ -2385,6 +2416,7 @@ model="$lf/model"
 for f in laya.feather.onnx next_rows.json tokenizer.json unified_vocab.json; do printf 'fake %s %s\n' "$f" "$$" >"$model/$f"; done
 printf 'fake n-gram\n' >"$lf/zh.ngram"
 printf 'fake Traditional n-gram\n' >"$lf/zh-Hant.ngram"
+printf 'fake Cantonese n-gram\n' >"$lf/zh-yue.ngram"
 # laya_app FOLDER EXE: a fake app of the channel with that executable and a default.json; sets la_app.
 laya_app() {
     /bin/rm -rf "$1" "$1.txt"
@@ -2400,7 +2432,7 @@ embed() {
     local script=$1 folder=$2 exe=$3
     shift 3
     laya_app "$folder" "$exe"
-    env -u LAYA_ORT_DIR -u ZHIYI_LAYA_MODEL_DIR -u ZHIYI_NGRAM_PATH -u ZHIYI_NGRAM_HANT_PATH "$@" "$pkg/$script" --embed-laya "$la_app" >"$folder.txt" 2>&1
+    env -u LAYA_ORT_DIR -u ZHIYI_LAYA_MODEL_DIR -u ZHIYI_NGRAM_PATH -u ZHIYI_NGRAM_HANT_PATH -u ZHIYI_NGRAM_YUE_PATH "$@" "$pkg/$script" --embed-laya "$la_app" >"$folder.txt" 2>&1
     la_status=$?
 }
 with_model=(LAYA_ORT_DIR="$lf/ort" ZHIYI_LAYA_MODEL_DIR="$model" ZHIYI_NGRAM_PATH="$lf/zh.ngram")
@@ -2462,6 +2494,17 @@ expect "again without it: exits 0, the file goes, laya.ngram_hant ''" test $? -e
 expect "... and so does its notice" test ! -e "$la_app/Contents/Resources/licenses/ngram-hant-NOTICE.txt"
 embed build_app.sh "$st/lh2" exe-laya LAYA_ORT_DIR="$lf/ort" ZHIYI_LAYA_MODEL_DIR="$model" ZHIYI_NGRAM_HANT_PATH="$lf/zh-Hant.ngram"
 expect "the Traditional n-gram without zh.ngram: exits 0, laya.ngram '' and laya.ngram_hant set" test "$la_status" -eq 0 -a "$(laya_json "$la_app")" = "True 'laya' '' $font_kept" -a "$(ngram_hant_of "$la_app")" = "'ngram/zh-Hant.ngram'" -a ! -e "$la_app/Contents/Resources/ngram/zh.ngram"
+# Cantonese's (ZHIYI_NGRAM_YUE_PATH), the same way: laya.ngram_yue names it.
+ngram_yue_of() { /usr/bin/python3 -I -c 'import json,sys; print(repr(json.load(open(sys.argv[1])).get("laya",{}).get("ngram_yue","-")))' "$1/Contents/Resources/$data_subdir/default.json" 2>/dev/null; }
+with_all_ngrams=("${with_model[@]}" ZHIYI_NGRAM_HANT_PATH="$lf/zh-Hant.ngram" ZHIYI_NGRAM_YUE_PATH="$lf/zh-yue.ngram")
+expect "without ZHIYI_NGRAM_YUE_PATH: laya.ngram_yue '' and no zh-yue.ngram ($(ngram_yue_of "$st/lh2/$name.app"))" test "$(ngram_yue_of "$st/lh2/$name.app")" = "''" -a ! -e "$st/lh2/$name.app/Contents/Resources/ngram/zh-yue.ngram"
+embed build_app.sh "$st/ly1" exe-laya "${with_all_ngrams[@]}"
+expect "with ZHIYI_NGRAM_YUE_PATH: exits 0 ($(/usr/bin/tail -n 1 "$st/ly1.txt"))" test "$la_status" -eq 0
+expect "... Resources/ngram/zh-yue.ngram is its bytes, next to the other two" test "$(/usr/bin/cmp -s "$lf/zh-yue.ngram" "$la_app/Contents/Resources/ngram/zh-yue.ngram" && /usr/bin/cmp -s "$lf/zh-Hant.ngram" "$la_app/Contents/Resources/ngram/zh-Hant.ngram" && same_files "$la_app" && echo same)" = same
+expect "... laya.ngram_yue 'ngram/zh-yue.ngram', the other two kept ($(ngram_yue_of "$la_app"); $(ngram_hant_of "$la_app"); $(laya_json "$la_app"))" test "$(ngram_yue_of "$la_app")" = "'ngram/zh-yue.ngram'" -a "$(ngram_hant_of "$la_app")" = "'ngram/zh-Hant.ngram'" -a "$(laya_json "$la_app")" = "True 'laya' 'ngram/zh.ngram' $font_kept"
+expect "... and its size is printed" /usr/bin/grep -q -F "embedded   Resources/ngram/zh-yue.ngram  $(/usr/bin/stat -f %z "$lf/zh-yue.ngram") bytes" "$st/ly1.txt"
+env -u LAYA_ORT_DIR -u ZHIYI_LAYA_MODEL_DIR -u ZHIYI_NGRAM_PATH -u ZHIYI_NGRAM_HANT_PATH -u ZHIYI_NGRAM_YUE_PATH "${with_model[@]}" "$pkg/build_app.sh" --embed-laya "$la_app" >"$scratch/ly1b.txt" 2>&1
+expect "again without it: exits 0, the file goes, laya.ngram_yue ''" test $? -eq 0 -a ! -e "$la_app/Contents/Resources/ngram/zh-yue.ngram" -a "$(ngram_yue_of "$la_app")" = "''"
 embed build_app.sh "$st/la3" exe-laya LAYA_ORT_DIR="$lf/ort" ZHIYI_LAYA_MODEL_DIR="$model"
 expect "without ZHIYI_NGRAM_PATH: exits 0, laya.ngram '' and no ngram folder ($(laya_json "$la_app"))" test "$la_status" -eq 0 -a "$(laya_json "$la_app")" = "True 'laya' '' $font_kept" -a ! -e "$la_app/Contents/Resources/ngram"
 embed build_app.sh "$st/la4" exe-laya LAYA_ORT_DIR="$lf/ort-fat" ZHIYI_LAYA_MODEL_DIR="$model"
@@ -2498,6 +2541,10 @@ expect "... and the app was not changed" unchanged
 : >"$lf/empty.ngram"
 refused "an empty Traditional n-gram: refused" "ZHIYI_NGRAM_HANT_PATH is an empty file" build_app.sh "$st/lr10e" exe-laya "${with_model[@]}" ZHIYI_NGRAM_HANT_PATH="$lf/empty.ngram"
 refused "a relative Traditional n-gram: refused" "ZHIYI_NGRAM_HANT_PATH must be an absolute path" build_app.sh "$st/lr10r" exe-laya "${with_model[@]}" ZHIYI_NGRAM_HANT_PATH=zh-Hant.ngram
+refused "ZHIYI_NGRAM_YUE_PATH alone: refused" "ZHIYI_NGRAM_YUE_PATH is set without" build_app.sh "$st/lr10y" exe-plain ZHIYI_NGRAM_YUE_PATH="$lf/zh-yue.ngram"
+refused "an empty Cantonese n-gram: refused" "ZHIYI_NGRAM_YUE_PATH is an empty file" build_app.sh "$st/lr10ye" exe-laya "${with_model[@]}" ZHIYI_NGRAM_YUE_PATH="$lf/empty.ngram"
+refused "a relative Cantonese n-gram: refused" "ZHIYI_NGRAM_YUE_PATH must be an absolute path" build_app.sh "$st/lr10yr" exe-laya "${with_model[@]}" ZHIYI_NGRAM_YUE_PATH=zh-yue.ngram
+refused "a Cantonese n-gram that is not there: refused" "ZHIYI_NGRAM_YUE_PATH is not a file" build_app.sh "$st/lr10yn" exe-laya "${with_model[@]}" ZHIYI_NGRAM_YUE_PATH="$lf/none.ngram"
 refused "a relative model folder: refused" "must be an absolute path" build_app.sh "$st/lr11" exe-laya LAYA_ORT_DIR="$lf/ort" ZHIYI_LAYA_MODEL_DIR=model
 refused "an executable that links libonnxruntime: refused (dlopen only)" "the executable links ONNX Runtime" build_app.sh "$st/lr12" exe-linked "${with_model[@]}"
 refused "an executable without the rpath $ort_rpath: refused" "has no LC_RPATH $ort_rpath" build_app.sh "$st/lr13" exe-norpath "${with_model[@]}"
@@ -2611,7 +2658,7 @@ expect "mutant (missing model files not checked): it fails without the message t
 make_mutant build_app.sh build_app.noarchcheck.sh -e '/^        \*) die "\$ORT_NAME of LAYA_ORT_DIR is for/d'
 embed build_app.noarchcheck.sh "$st/lm10" exe-laya LAYA_ORT_DIR="$lf/ort-x86" ZHIYI_LAYA_MODEL_DIR="$model"
 expect "mutant (the architecture not checked): the x86_64 dylib is not refused with the message naming its architecture, so the refusal above can fail" test -z "$(/usr/bin/grep -F "is for 'x86_64', not arm64" "$st/lm10.txt")"
-laya_mutant nocleanup -e 's#^    rm -rf "\$contents/Resources/\$LAYA_DIR_REL" "\$contents/Resources/\$NGRAM_REL" "\$contents/Resources/\$NGRAM_HANT_REL"$#    :#'
+laya_mutant nocleanup -e 's#^    rm -rf "\$contents/Resources/\$LAYA_DIR_REL" "\$contents/Resources/\$NGRAM_REL" "\$contents/Resources/\$NGRAM_HANT_REL" \\$#    : \\#'
 nocleanup_run() { # script: the la2 scenario (an app with an old model, no variables)
     /bin/rm -rf "$st/lm11"; /usr/bin/ditto "$st/la2" "$st/lm11"
     /usr/bin/ditto "$st/la1/$name.app/Contents/Frameworks" "$st/lm11/$name.app/Contents/Frameworks"
@@ -2644,6 +2691,16 @@ embed build_app.nohantkey.sh "$st/lm12k" exe-laya "${with_model[@]}" ZHIYI_NGRAM
 expect "mutant (laya.ngram_hant not written): the script's own verification refuses it" test "$la_status" -ne 0
 embed build_app.nohantkey-nv.sh "$st/lm12kv" exe-laya "${with_model[@]}" ZHIYI_NGRAM_HANT_PATH="$lf/zh-Hant.ngram"
 expect "mutant (laya.ngram_hant not written, own verification off): the laya.ngram_hant check above fails ($(ngram_hant_of "$la_app"))" test "$la_status" -eq 0 -a "$(ngram_hant_of "$la_app")" != "'ngram/zh-Hant.ngram'"
+laya_mutant noyue -e 's#^            cp "\$laya_ngram_yue" "\$contents/Resources/\$NGRAM_YUE_REL"$#            :#'
+embed build_app.noyue.sh "$st/lm12y" exe-laya "${with_all_ngrams[@]}"
+expect "mutant (the Cantonese n-gram not copied): the script's own verification refuses it" test "$la_status" -ne 0
+embed build_app.noyue-nv.sh "$st/lm12yv" exe-laya "${with_all_ngrams[@]}"
+expect "mutant (the Cantonese n-gram not copied, own verification off): the same-bytes check above fails" test "$la_status" -eq 0 -a ! -e "$la_app/Contents/Resources/ngram/zh-yue.ngram"
+laya_mutant noyuekey -e 's#^    laya\["ngram_yue"\] = ngram_yue$#    pass#'
+embed build_app.noyuekey.sh "$st/lm12yk" exe-laya "${with_all_ngrams[@]}"
+expect "mutant (laya.ngram_yue not written): the script's own verification refuses it" test "$la_status" -ne 0
+embed build_app.noyuekey-nv.sh "$st/lm12ykv" exe-laya "${with_all_ngrams[@]}"
+expect "mutant (laya.ngram_yue not written, own verification off): the laya.ngram_yue check above fails ($(ngram_yue_of "$la_app"))" test "$la_status" -eq 0 -a "$(ngram_yue_of "$la_app")" != "'ngram/zh-yue.ngram'"
 laya_mutant nolicence -e 's#^            cp "\$laya_ort_dir/\${pair%%:\*}" "\$contents/Resources/licenses/\${pair\#\*:}"$#            :#'
 embed build_app.nolicence.sh "$st/lm13" exe-laya "${with_model[@]}"
 expect "mutant (ONNX Runtime's licences not copied): the script's own verification refuses it" test "$la_status" -ne 0

@@ -57,6 +57,7 @@ struct PagingState {
     PagingKey key;
     std::size_t caret = 0;     // C: seq is arranged for this caret (the caret moves without a new revision)
     int seq_base = 0;          // the page offset of seq[0]
+    int follower_window = 0;   // nonzero if more user alternatives remain beyond this prefix
     std::vector<CandidateEntry> seq;
     std::vector<std::uint8_t> in_block;  // F1: per entry of seq, in the matching block
     std::size_t late_begin = 0;          // C: the sentences past the first few start here (in seq)
@@ -70,12 +71,19 @@ struct PagingState {
     // choice's: a text comes once, whatever its reading), the extension words among them.
     std::unordered_set<std::string> seen_ids;
     std::unordered_set<std::string> seen_texts;
+    // Whole words the pool would have added but a shortcut already showed.
+    // Their private alternatives are still available on subsequent pages.
+    std::unordered_set<std::string> shortcut_anchors;
     int extension_words = 0;
 };
 
 class Context {
 public:
     std::string committed_text;
+    // A commit can go through a selection, punctuation or finishing the composition.
+    // Preserve its privacy across all three until the engine takes committed_text.
+    bool committed_phrase = false;
+    bool committed_follower = false;
     int visible_candidate_count = 0;
     AsciiModeSwitchStyle caps_lock_style{};
     // Config::page_up_key / page_down_key, copied by the engine for the processors.
@@ -110,11 +118,11 @@ public:
     // as an aux code: shiVQ -> 是VQ at the end of page 1) is still a choice, by its number and by click. Its index
     // on the page, or -1 (not the error state, or no such entry).
     int aux_error_literal_index() const;
-    // Issue #96, with Tab locking: every key typed is converted and nothing follows. Such a composition commits
-    // as the candidates it was made of, not as letters.
+    // Issue #96, with Tab locking, and issue #103, after word editing: every key typed is converted and nothing
+    // follows. Such a composition commits as the candidates it was made of, not as letters.
     bool only_converted() const {
-        return tab_locks && composition_.has_converted_segments() && active_input().empty() &&
-               composition_scheme() == CompositionScheme::kPinyin;
+        return (tab_locks || composition_.from_word_editing()) && composition_.has_converted_segments() &&
+               active_input().empty() && composition_scheme() == CompositionScheme::kPinyin;
     }
     bool release_last_character() { return composition_.release_last_character(); }
     const CompositionState& composition() const { return composition_; }
@@ -135,7 +143,7 @@ public:
     bool restore_composition_origin();
     bool restore_active(ActiveSegment active) { return composition_.restore_active(std::move(active)); }
     void clear_preedit();
-    bool insert_preedit(char ch);
+    bool insert_preedit(char ch, bool upper = false);
     bool erase_preedit_before_cursor();
     bool erase_preedit_at_cursor();
     bool move_preedit_cursor_left();
@@ -152,10 +160,10 @@ public:
     void note_corrected(std::vector<KeptCharacter> shown) { composition_.note_corrected(std::move(shown)); }
     bool gather_aux(char key, std::size_t letters) { return composition_.gather_aux(key, letters); }
     bool aux_gathered() const { return composition_.active().aux_gathered; }
-    bool append_aux(char letter, std::size_t max_letters) {
-        return composition_.append_aux(letter, max_letters);
+    bool append_aux(char letter, std::size_t max_letters, bool upper = false) {
+        return composition_.append_aux(letter, max_letters, upper);
     }
-    bool close_aux(bool by_key) { return composition_.close_aux(by_key); }
+    bool close_aux(bool by_key, char closing_key = 0) { return composition_.close_aux(by_key, closing_key); }
     bool erase_aux() { return composition_.erase_aux(); }
     // No aux code, or the codes' keys still fit as text (always, given the checks on the way
     // in; Shift's inline styles check it before turning the composition into inline ASCII).
@@ -164,6 +172,14 @@ public:
     bool commit_candidate(int index);
     bool commit_entry(const CandidateEntry& entry);
     bool finalize_raw(CommitSource source);
+    // A zhuyin composition is open. Its keys are pinyin nobody typed: finalize_raw and commit_with_source
+    // commit what it shows instead (commit_zhuyin).
+    bool composing_zhuyin() const {
+        return is_composing() && composition_scheme() == CompositionScheme::kPinyin && !zhuyin.empty();
+    }
+    // Commits what the zhuyin composition shows (zhuyin_shown_text), the word highlighted in the open window
+    // with it; teaches the candidate when it is one, else the words picked. False when none is open.
+    bool commit_zhuyin();
     // `lock` (issue #96): to stay in the composition, not to commit.
     bool request_candidate_selection(int index, bool lock = false);
     bool lock_requested() const { return lock_requested_; }  // of the request taken last
@@ -256,6 +272,8 @@ private:
     // learning's, and the typo suppression when the last page shown for these letters had a
     // correction.
     CommitLearningPlan raw_learning_plan() const;
+    // `entry` for the whole input.
+    CommitLearningPlan entry_learning_plan(const CandidateEntry& entry, const TextSelectionAction& action) const;
 
     CompositionState composition_;
     CompositionScheme ime_scheme_ = CompositionScheme::kPinyin;

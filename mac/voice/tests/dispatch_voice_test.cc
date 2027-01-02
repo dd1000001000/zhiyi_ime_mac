@@ -74,7 +74,7 @@ void run() {
     fake::Microphone mic;
     cxxime::voice::set_audio_source_factory(mic.factory());
     VoiceHooksMac hooks(env);
-    CHECK(hooks.start(zhiyi::mac::voice_sessions(world.mgr()), world.config()));
+    hooks.start(zhiyi::mac::voice_sessions(world.mgr()), world.config());
     const std::uint64_t capabilities = world_support::kMacCapabilities | cxxime::kClientCapabilityVoiceInput;
     Client client(world.mgr(), hooks, capabilities);
 

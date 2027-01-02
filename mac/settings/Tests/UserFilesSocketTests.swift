@@ -100,7 +100,7 @@ func registerUserFilesSocketTests() {
         previewed.missingTables = ["base", "…"]
         previewed.unusedPinyin = WordListSkip(count: 4, example: "嗯")
         await FilesSocket.answer(t5, #"{"operation":"preview","succeeded":true,"error_code":0,"lists":[],"list":\#(list.dropLast()),"file_name":"词库 ①.txt","skips":[["code",2,"长安 chang"],["repeated",1,"x"]],"missing_tables":["base","…"],"unused_pinyin":[4,"嗯"]}}"#)
-        TestKit.expectEqual(try? await preview.value, previewed)
+        TestKit.expectEqual(try? await preview.value.list, previewed)
 
         let imported = Task { try await backend.importWordList(path: path) }
         guard let t6 = await FilesSocket.take(server) else { return TestKit.fail("no import") }

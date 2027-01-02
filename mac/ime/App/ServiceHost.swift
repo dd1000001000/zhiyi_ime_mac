@@ -37,12 +37,14 @@ final class ServiceHost {
     /// The two voice bits are added with voice devices (`capabilities`). The expanded panel of the
     /// horizontal layout (issue #69): the candidate window draws it and sends its clicks, button
     /// and wheel steps (PanelCandidateWindow.supportsExpandedPanel). PR #88: the composition-only
-    /// answers (Shift+letter English, Zhuyin's shut list) show no window (MarkedTextBuilder). The long
-    /// text of a line of 混输, and 改错 (InputAdapter, CorrectionPanel).
+    /// answers (Shift+letter English without words, Zhuyin's shut list) show no window (MarkedTextBuilder). The long
+    /// text of a line of 混输, and 改错 (InputAdapter, CorrectionPanel). Issue #103: a sentence whose words are
+    /// edited, with its line in the window; the adapter sends the key ups that end a held Up. Issue
+    /// #115: what is typed goes in when another method is chosen (StatusOutput.committed).
     static let clientCapabilities: ZYBClientCapabilities = [
         .segmentedSelection, .segmentedPreeditPresentation, .candidateRefresh, .nextWords,
         .auxCode, .longContext, .expandedPanel, .nextWordKeys, .compositionOnly,
-        .longText, .correction,
+        .longText, .correction, .wordEditing, .methodCommit,
     ]
 
     let identity: ProductIdentity
@@ -194,7 +196,7 @@ final class ServiceHost {
         Log.info("the engine stopped")
     }
 
-    /// A session for one controller; nil when the engine is not running.
+    /// A session for one controller, which tells it the application (issue #134); nil when the engine is not running.
     func makeSession() -> BridgeSession? {
         noticeLostEngine()
         if state == .failed, lastAttempt.map({ clock() - $0 >= retryInterval }) ?? true {

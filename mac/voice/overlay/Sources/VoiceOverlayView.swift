@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Zhiyi IME Contributors. GPL-3.0-only.
 //
 // Draws the voice bar and takes the clicks on its stop button. The drawing is that of render() and
-// draw_microphone() in server/src/voice_overlay.cc, with Core Graphics and CoreText.
+// draw_microphone() in server/src/voice_overlay.cc (Windows 1.9.4), with Core Graphics and CoreText.
 
 import AppKit
 import CoreText
@@ -11,11 +11,15 @@ import Foundation
 struct VoiceOverlayContent: Equatable {
     var mode = VoiceOverlayMode.hidden
     var message = VoiceOverlayMessage.noSpeech
+    /// In the place of the message's words, as one line ("" the words).
+    var trouble = ""
     /// The levels as shown (smoothed), newest last.
     var levels = [Float](repeating: 0, count: voiceOverlayLevelCount)
     /// The whole text while speaking, as one line ("" none). While recognizing: the plugin's text
     /// that is kept.
     var partial = ""
+    /// Listening: the seconds until the recording ends by itself (nil: not shown).
+    var timeLeft: Int?
     /// A plugin recognizing.
     var wait: VoiceOverlayWait?
     /// The animation's time in seconds.
@@ -166,15 +170,28 @@ final class VoiceOverlayView: NSView {
                                             room: VoiceOverlayMetrics.recognizingLabelRoom) { measure.width($0) }
     }
 
+    /// The message's words, or the text given in their place, cut to its room.
+    var messageText: String {
+        if content.trouble.isEmpty { return strings.text(for: content.message) }
+        let measure = type
+        return voiceOverlayFittedMiddle(content.trouble, room: VoiceOverlayMetrics.troubleRoom) { measure.width($0) }
+    }
+
     var barWidth: CGFloat {
         let textWidth: CGFloat
         switch content.mode {
-        case .message: textWidth = type.width(strings.text(for: content.message))
+        case .message: textWidth = type.width(messageText)
         case .recognizing where content.wait != nil: textWidth = type.width(recognizingLabel)
         default: textWidth = 0
         }
         return VoiceOverlayMetrics.width(mode: content.mode, hasPartial: !content.partial.isEmpty,
                                          textWidth: textWidth)
+    }
+
+    /// The room of the seconds left, the same for every number: that of "10" (0: they are not shown).
+    var timeWidth: CGFloat {
+        guard content.mode == .listening, content.timeLeft != nil else { return 0 }
+        return type.width(strings.timeLeftText(seconds: 10)) + 2
     }
 
     // Fitted once per text, font and room, not every frame.
@@ -186,7 +203,7 @@ final class VoiceOverlayView: NSView {
             return
         }
         let area = content.mode == .listening
-            ? VoiceOverlayMetrics.partialText(width: width)
+            ? VoiceOverlayMetrics.partialText(width: width, timeWidth: timeWidth)
             : VoiceOverlayMetrics.keptText(width: width, labelWidth: type.width(recognizingLabel))
         let room = max(area.to - area.from, 0)
         if room == fittedRoom && content.partial.utf8.elementsEqual(fittedFor.utf8) { return }
@@ -226,13 +243,19 @@ final class VoiceOverlayView: NSView {
         case .listening:
             drawMicrophone(context, microphone, back: voiceOverlayColor(colors.accent),
                            fore: voiceOverlayColor(colors.accentText))
-            let bars = VoiceOverlayMetrics.waveBarRects(width: width, hasPartial: !content.partial.isEmpty,
-                                                        levels: content.levels)
+            let timeWidth = self.timeWidth
+            if let seconds = content.timeLeft {
+                let area = VoiceOverlayMetrics.timeText(width: width, timeWidth: timeWidth)
+                drawText(context, strings.timeLeftText(seconds: seconds), from: area.from, to: area.to,
+                         color: voiceOverlayColor(colors.text))
+            }
+            let bars = VoiceOverlayMetrics.waveBarRects(
+                width: width, short: !content.partial.isEmpty || content.timeLeft != nil, levels: content.levels)
             for bar in bars {
                 fill(context, roundedRect: bar, radius: 1.5, voiceOverlayColor(colors.accent, alpha: 0.9))
             }
             if !content.partial.isEmpty {
-                let area = VoiceOverlayMetrics.partialText(width: width)
+                let area = VoiceOverlayMetrics.partialText(width: width, timeWidth: timeWidth)
                 drawText(context, fittedPartial, from: area.from, to: area.to, color: voiceOverlayColor(colors.text))
             }
             drawStopButton(context, VoiceOverlayMetrics.stopCenter(width: width), colors)
@@ -263,7 +286,7 @@ final class VoiceOverlayView: NSView {
                            back: voiceOverlayColor(voiceOverlayMix(colors.background, colors.text, 0.10)),
                            fore: voiceOverlayColor(colors.commentText))
             let area = VoiceOverlayMetrics.messageText(width: width)
-            drawText(context, strings.text(for: content.message), from: area.from, to: area.to,
+            drawText(context, messageText, from: area.from, to: area.to,
                      color: voiceOverlayColor(colors.text))
         }
     }

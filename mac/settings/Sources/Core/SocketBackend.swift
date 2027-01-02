@@ -67,7 +67,9 @@ struct SocketBackendOptions: Sendable {
 
 /// The one-request calls of the control channel.
 enum ControlRequestKind: Sendable, CaseIterable {
-    case lexicon, userBackup, wordList, plugin, mcp, memory, uni
+    case lexicon, userBackup, wordList, plugin, mcp, memory, uni, ownVoice, listTools
+    /// Not JSON: no payload, answered with a mutation result (`SocketBackend.perform`).
+    case clearAppLanguages
 
     var requestType: ControlMessageType {
         switch self {
@@ -78,6 +80,9 @@ enum ControlRequestKind: Sendable, CaseIterable {
         case .mcp: return .mcpRequest
         case .memory: return .memoryRequest
         case .uni: return .uniRequest
+        case .ownVoice: return .ownVoiceRequest
+        case .listTools: return .listToolsRequest
+        case .clearAppLanguages: return .clearAppLanguages
         }
     }
 
@@ -90,6 +95,9 @@ enum ControlRequestKind: Sendable, CaseIterable {
         case .mcp: return .mcpResult
         case .memory: return .memoryResult
         case .uni: return .uniResult
+        case .ownVoice: return .ownVoiceResult
+        case .listTools: return .listToolsResult
+        case .clearAppLanguages: return .mutationResult
         }
     }
 }
@@ -318,6 +326,14 @@ final class SocketBackend: SettingsBackend, @unchecked Sendable {
             let request = JSONValue.object(["operation": .string("clear_profile_stats"), "kind": .string("pinyin"),
                                             "resource": .string("user_lexicon")])
             try Self.checkSucceeded(try await requestJSON(.lexicon, request))
+        case .clearAppLanguages:
+            guard let result = ControlMutationResult.decode(try await request(.clearAppLanguages, payload: [])) else {
+                throw SettingsError.malformedReply("not a mutation result")
+            }
+            if result.succeeded == 0 {
+                throw result.errorCode == 0 ? SettingsError.rejected
+                    : SettingsError.serverError(Int32(truncatingIfNeeded: result.errorCode))
+            }
         }
     }
 

@@ -16,17 +16,20 @@ import Foundation
 enum PackageKind: Equatable, Sendable {
     case translator
     case voice(VoiceModelKind)
+    case ownVoice
     case glossary
-    case uni
+    case uni(UniModelKind)
 
-    static let all: [PackageKind] = [.translator, .voice(.senseVoice), .voice(.qwen), .glossary, .uni]
+    static let all: [PackageKind] = [.translator, .voice(.senseVoice), .voice(.qwen), .ownVoice, .glossary,
+                                     .uni(.small), .uni(.large)]
 
     var manifestName: String {
         switch self {
         case .translator: return "translator.json"
         case let .voice(kind): return kind.manifestName
         case .glossary: return "glossary.json"
-        case .uni: return UniManifest.fileName
+        case .ownVoice: return SpeakerModel.manifestName
+        case let .uni(kind): return kind.manifestName
         }
     }
 }
@@ -54,7 +57,8 @@ struct OfflinePackage: Sendable {
             let found = PackageKind.all.filter { PackFiles.exists(url.appendingPathComponent($0.manifestName)) }
             guard found.count <= 1 else { throw PackError.ambiguous }
             guard let only = found.first else {
-                throw PackFiles.exists(url.appendingPathComponent(UniManifest.windowsFileName)) ? PackError.otherSystem : .invalid
+                let windows = UniManifest.windowsFileNames.contains { PackFiles.exists(url.appendingPathComponent($0)) }
+                throw windows ? PackError.otherSystem : .invalid
             }
             kind = only
         } else {
@@ -63,7 +67,7 @@ struct OfflinePackage: Sendable {
             if url.pathExtension.lowercased() == "zip" {
                 let reader = try ZipReader(url)
                 let found = PackageKind.all.filter { reader.entry($0.manifestName) != nil }
-                if found.isEmpty, reader.entry(UniManifest.windowsFileName) != nil { throw PackError.otherSystem }
+                if found.isEmpty, UniManifest.windowsFileNames.contains(where: { reader.entry($0) != nil }) { throw PackError.otherSystem }
                 guard found.count == 1 else { throw PackError.invalid }  // one manifest a package
                 kind = found[0]
                 zip = reader
@@ -71,7 +75,7 @@ struct OfflinePackage: Sendable {
             } else {
                 let name = url.lastPathComponent.lowercased()
                 guard let named = PackageKind.all.first(where: { $0.manifestName == name }) else {
-                    throw name == UniManifest.windowsFileName ? PackError.otherSystem : .invalid
+                    throw UniManifest.windowsFileNames.contains(name) ? PackError.otherSystem : .invalid
                 }
                 kind = named
                 package.location = url.deletingLastPathComponent()
@@ -105,6 +109,9 @@ struct OfflinePackage: Sendable {
             guard let parsed = PackManifests.voice(manifest, kind: model), parsed.files.allSatisfy(has) else {
                 throw PackError.invalid
             }
+            package.voice = parsed
+        case .ownVoice:
+            guard let parsed = PackManifests.speaker(manifest), parsed.files.allSatisfy(has) else { throw PackError.invalid }
             package.voice = parsed
         case .glossary:
             guard let parsed = PackManifests.glossary(manifest) else { throw PackError.invalid }

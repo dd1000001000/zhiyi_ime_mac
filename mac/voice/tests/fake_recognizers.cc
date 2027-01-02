@@ -58,6 +58,15 @@ bool run(const std::string& what, std::string* text, std::string* error) {
     return true;
 }
 
+// Negative samples are other people's voices (fake_own_voice.cc).
+std::string transcribe_entry(const float* samples, std::size_t count) {
+    std::string entry = "transcribe " + std::to_string(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        if (samples[i] < 0) return entry + " with others";
+    }
+    return entry;
+}
+
 void note(const std::string& what) {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_state.log.push_back(what);
@@ -146,9 +155,9 @@ bool SpeechRecognizer::load(const std::wstring&, const std::wstring&, int, int, 
     return true;
 }
 
-bool SpeechRecognizer::transcribe(const float*, std::size_t count, Language, bool, std::string* text,
+bool SpeechRecognizer::transcribe(const float* samples, std::size_t count, Language, bool, std::string* text,
                                   std::string* error) {
-    return fake::run("transcribe " + std::to_string(count), text, error);
+    return fake::run(fake::transcribe_entry(samples, count), text, error);
 }
 
 struct QwenRecognizer::Impl {};
@@ -163,8 +172,9 @@ bool QwenRecognizer::load(const QwenFiles&, int, std::string* error) {
     return true;
 }
 
-bool QwenRecognizer::transcribe(const float*, std::size_t count, Language, std::string* text, std::string* error) {
-    return fake::run("transcribe " + std::to_string(count), text, error);
+bool QwenRecognizer::transcribe(const float* samples, std::size_t count, Language, std::string* text,
+                                std::string* error) {
+    return fake::run(fake::transcribe_entry(samples, count), text, error);
 }
 
 void QwenRecognizer::start(Language) { fake::note("start"); }

@@ -27,7 +27,6 @@ enum class CompositionPathKind : uint8_t {
 struct CompositionPath {
     const std::vector<uint32_t>* ids = nullptr;
     const std::vector<std::string>* syllables = nullptr;
-    const std::string* input_code = nullptr;
     // The letters each syllable takes of the typed input, separators after it included
     // (SegmentedPath::input_lengths); null or another size = unknown. A joint the typist marked
     // with an apostrophe ("ni'anzhao") is no ambiguous joint (pinyin_composer.cc).
@@ -37,8 +36,6 @@ struct CompositionPath {
     // Taken off the score of every sentence on this path (kComposedScoreScale): its fuzzy spellings'
     // cost (fuzzy_pinyin.h).
     int64_t penalty = 0;
-    // Issue #96: the aux codes typed inside the input, a list a syllable (null: none).
-    const SlotCodeList* slot_codes = nullptr;
 };
 
 struct CompositionLimits {
@@ -105,8 +102,7 @@ inline int64_t composed_word_score(int frequency) {
 
 // The composer's score (ln) of a candidate as one reading of its keys: a composed sentence's own, a
 // dictionary word's as a one-word sentence (the composer leaves those out: the word is a candidate
-// already); none for anything else (a learned or user word). LayaRerank weighs the sentences so,
-// and issue #64's typo gate compares two readings of the same keys so (pinyin_typo.cc).
+// already); none for anything else (a learned or user word). LayaRerank weighs the sentences so.
 inline std::optional<double> composed_reading_score(const Candidate& candidate) {
     if (candidate.composed_score < 0) return static_cast<double>(candidate.composed_score) / kComposedScoreScale;
     if (candidate.origin == CandidateOrigin::kSystem && candidate.source_frequency > 0) {
@@ -163,6 +159,11 @@ public:
     virtual size_t min_syllables() const { return 1; }
     // Whether the model scored anything (then the composed sentences are its).
     virtual bool scored() const = 0;
+    // The text before the caret the model reads.
+    virtual const std::string& context() const {
+        static const std::string none;
+        return none;
+    }
     // The translator composed without the model after all (nothing it scored made a sentence):
     // scored() is false from then on.
     virtual void discard() {}
@@ -230,17 +231,7 @@ public:
                                    const std::vector<CompositionPath>& paths,
                                    size_t requested_candidates, const QueryDeadline& deadline,
                                    const CompositionLimits& limits, CompositionStats& stats,
-                                   SpanScorer* scorer = nullptr,
-                                   const AuxConstraint* aux = nullptr,
-                                   const SlotAuxConstraint* slots = nullptr) const;
-
-    // Auxiliary codes (translation_result.h): `aux` with letters typed is a code of the last syllable (F1),
-    // `slots` and the paths' slot_codes are the codes typed inside the input (issue #96). A span over a
-    // syllable with a code takes only the words whose character there has it, filtered before the per-span
-    // count and the frequency ratio apply (the ratio to the most common match), so every sentence keeps to
-    // the codes; the model's beam (scorer) sees only those words. A word is looked up among
-    // kAuxSpanCandidates homophones, a single character among all of its syllable's.
-    static constexpr uint32_t kAuxSpanCandidates = 64;
+                                   SpanScorer* scorer = nullptr) const;
 
 private:
     const Dict& dict_;

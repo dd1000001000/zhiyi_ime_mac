@@ -51,6 +51,19 @@ fails until it is.
 * **Traditional Chinese** is a language inside the one input source: `-setLanguage:`,
   `-setTraditionalMethod:`, `-setTraditionalTable:`. An open composition is committed as typed. A
   language the user has not ticked changes nothing.
+* **The state of each application** (`input_methods.memory_scope` "app"). Create a session with the bundle
+  identifier of its application, or say it with `-setApplicationIdentifier:`. Only a digest is kept. Report a
+  private box before any key, menu choice or switch in it: they are remembered for the application otherwise.
+* **The key of 混输** (`shortcuts.mixed`) is read in `-processKeyCode:`. Pass `NSEvent.isARepeat` as
+  `isRepeat`, or a held key goes to and fro.
+* **Another method** (`-switchInputMode:`, `-setPinyinStyle:`, `-setTraditionalMethod:`,
+  `-setTraditionalTable:`): with `ZYBClientCapabilityMethodCommit` what was being typed goes in, and
+  `ZYBStatusResult.committed` is a whole answer to apply like a key's. A menu choice that takes two calls
+  has it in one of them: look at both.
+* **Tapped modifiers.** With `shortcuts.select_second_third` a tapped Shift or Control picks a candidate, and
+  the answer to its key-up has the `commitText`. So every modifier goes to `-processKeyCode:` down and up, by
+  its left or right key code. A shortcut the shell runs itself is told with `-noteShortcut`, or the modifier
+  held with it counts as tapped.
 * **Composition only** (`ZYBKeyResult.compositionOnly`): nothing to offer but the typed text. The
   shell then hides the candidate window. Having no candidates is not the same: the window stays and
   shows the typed line.
@@ -88,11 +101,14 @@ The settings program and `zhiyi-mcp` talk to the running engine over the Unix do
 |---|---|
 | `kPatchUserConfig`, `kReplaceUserConfig` | the settings writer (`ConfigWriteCoordinator`), the same one the menu and the style keys use. The answer carries its errno: `EILSEQ` not a JSON object, `EACCES` the file cannot be written |
 | `kLexiconRequest`, `kWordListRequest`, `kUserBackupRequest` | the user dictionary, the word lists, backups |
+| `kListToolsRequest` | reading a word list with alternatives in it, and the preview of a phrase template (`mac/core/list_tools.h`); macOS only |
+| `kClearAppLanguages` | forgets the input states kept per application. No payload; the answer is a mutation result |
 | `kMcpRequest` | `McpService` |
 | `kMemoryRequest` | the notes of 记忆 (`ipc/include/cxxime/memory_control.h`) |
-| `kDataFolderRequest`, `kPluginRequest`, `kUniRequest` | the data folder, the model plugins and the server of 高级模型; macOS only, so numbered from 100 |
+| `kDataFolderRequest`, `kPluginRequest`, `kUniRequest`, `kOwnVoiceRequest` | the data folder, the model plugins, the server of 高级模型 and the voice sample; macOS only, so numbered from 100 |
 
-Every configuration the writer applied is published to all subscribers, whoever asked for it.
+Every configuration the writer applied is published to all subscribers, whoever asked for it. After the
+dictionaries were loaded again the same settings are published once more, as a new revision.
 
 **`default.json` changed by hand.** The writer reads the file again before each write
 (`ConfigStore::read_hand_edits`), so a save keeps what was changed there and puts it in force. The empty
@@ -142,6 +158,36 @@ The split keeps test programs free of any code that could reach a device;
 `tests/no_devices_check.cmake` checks their symbols. A service started without `voiceDevices` has no
 voice input.
 
+* **The text while speaking** (`voice.text_in_box`): `-takeVoiceStatusWithTextInBox:` with YES answers the whole
+  text so far while it listens or recognizes, and the voice bar does not show it. It may become shorter or
+  empty; only a "done" state has the final text, once. The setting is read by the shell, from
+  `runtimeConfigJSON`, because only the shell knows whether the box can show marked text.
+* **The whole text in one string.** A recording gives up to 8000 bytes of UTF-8 (`kMaxVoiceTextBytes`, issue #124);
+  Windows sends it in two fields to a client with `kClientCapabilityLongVoiceText`. Here the bridge sets that bit
+  itself and `ZYBVoiceStatus.text` is all of it.
+* **The voice key gives way** to a Shift or Control that picks a candidate: set
+  `ZYBVoiceKeys.candidatesToPick` before each call but `-focusLost`, and give the key-up to the voice keys
+  before the engine, which ends the composition with it.
+
+**The voice sample** (`kOwnVoiceRequest`, `VoiceFeature::own_voice`). On Windows the settings program records it.
+Here the input method does: the microphone's permission is its own, so the user is asked once, and the settings
+program never touches a microphone. JSON both ways; neither the sound nor its place is in an answer.
+
+| Request | What |
+|---|---|
+| `{"op":"status"}` | the answer below. While recording, ask several times a second: what nobody asks about for 5 s is dropped |
+| `{"op":"record"}` | opens the microphone, for at most `voice.own_voice_sample_max_seconds` |
+| `{"op":"stop"}` | checks what was recorded (`voice.own_voice_sample_min_ms` of speech) and saves it in place of the old one |
+| `{"op":"cancel"}` | drops it; the old one stays |
+| `{"op":"delete"}` | deletes the sample |
+
+The answer is `{"ok":true,"model","model_version","sample","detector","permission","state","error","level","seconds","left"}`
+or `{"ok":false,"error"}` with `invalid`, `unavailable` (no voice input), `busy` or `not_deleted`; the values are
+in `mac/voice/include/zy_voice_sample.h`. `detector` false: no voice model is installed, and its speech detector is
+what tells whether anything was said. `microphone_ask` means that the system is asking the user: record again after it.
+The voice key drops a recording of the sample. A request may wait for the main thread, so the exit sequence ends
+these requests before it waits for the control server.
+
 ## Offline translation
 
 `SessionManager` asks `MachineTranslator` for the candidates the language pack has no translation for.
@@ -180,10 +226,11 @@ gets the focus; the files are read on a worker, so `ZYBImeStatus.mixedReady` can
 | Request | What |
 |---|---|
 | `{"op":"status"}` | the answer below |
-| `{"op":"test","device":"cpu"\|"metal","threads":N}` | starts the speed test: ends the running server, times one conversion on the device and then on the processor. One at a time |
+| `{"op":"test","device":"cpu"\|"metal","threads":N}` | starts the speed test: ends the running server, times one conversion on the device and then on the processor. One at a time. For the 1.7B also `"context_tokens":N` (`playground.uni.large.context_tokens`) |
 | `{"op":"cancel"}` | ends the test |
 | `{"op":"unload"}` | ends the server once nothing runs, before its files are changed |
 
+`status` and `test` are about the 0.5B, or with `"large":true` about the 1.7B (`playground.uni.model` "1.7b").
 The answer is `{"ok":true,"installed","version","loaded","test","device","device_ms","cpu_ms"}`, `test` being
 `none`, `running`, `done`, `failed` or `cancelled`, or `{"ok":false,"error"}` with `invalid`,
 `not_installed`, `busy` or `stopped`. `loaded` is also true while the model is being loaded.
@@ -196,17 +243,36 @@ both ways; answers are `{"ok":true,...}` or `{"ok":false,"error":CODE,"detail":T
 
 | `op` | Fields | Answer |
 |---|---|---|
-| `status` | | `available`, `reason` (why this process runs no plugins), `plugins` (status by id) |
-| `list` | `offset` | `plugins` (id, valid, name, version, description, declares, recorded, voice_recorded; for voice also voice_stream, voice_max_seconds; for translation also translate_sources, translate_targets), `next`, `more` |
+| `status` | | `available`, `reason` (why this process runs no plugins), `plugins` (status by id, see below) |
+| `list` | `offset` | `plugins` (id, valid, name, version, description, declares, slots, cloud, recorded, after_recorded, voice_recorded; for voice also voice_stream, voice_max_seconds; for translation also translate_sources, translate_targets), `next`, `more` |
 | `reload` | | the plugins are read and started again |
-| `inspect` | `id` | a job: command, env, program, signature, files, bytes, digest, `consent` `granted`/`needed`, `voice_ack` |
-| `confirm` | `id` | a job: **the input method asks on screen**; `asked`, `voice_ack_needed` |
+| `inspect` | `id` | a job: command, env, program, signature, files, bytes, digest, declares, slots, cloud, `receives`, `consent` `granted`/`needed`, `consent_after`, `voice_ack` |
+| `confirm` | `id`, `after` (optional, default false) | a job: **the input method asks on screen**; `asked`, `after`, `voice_ack_needed` |
 | `confirm_voice` | `id` | a job: the second question, for voice input |
 | `import` | `file` (a name in `<user data>/plugins/.incoming/`, put there by the settings program) | a job: `id`, `version`; state `exists` with `installed_version` and `keep_both_id` when there is one already. `__pycache__`, `.DS_Store` and `._*` are not installed, because the confirmation does not cover them |
 | `import_commit` | `job`, `mode` `replace`/`keep_both` | the same job runs on |
 | `import_cancel` | `job` | |
 | `delete` | `id` | a job: out of the settings, stopped, folder and `local/plugin-data/<id>` to the Trash, consent forgotten. A program that has not ended in time leaves everything as it was (`trash_failed`; a replacing import: `replace_failed`) |
 | `job` | `job` | `state` `running`/`waiting` (a question is on screen)/`exists`/`done`/`failed`, `result`, `error`, `done_bytes`, `total_bytes` |
+
+Since 1.9.4 a plugin can also be the user's own 高级模型 (additive; an older caller sees the same as before):
+
+* `declares` holds the names of the manifest: `next`, `rank`, `compose`, `translate`, `voice`, `convert`,
+  `correct`, `remember`, each once. `slots` holds the keys under `plugins` of the settings it can be
+  chosen for: the same names, and `advanced_rank` with `rank`, `advanced_next` with `next`.
+* `cloud` is the manifest's top-level member: the plugin says it uses the network. `receives` holds the
+  keys of `data/ui.*.json` the confirmation shows (`models.consent_convert`, `models.consent_after`, ...).
+* `after`: whether the consent on record says that 高级选词 and 高级联想 also send the text after the
+  caret. One given before 1.9.4 does not: the plugin runs on without that text. **Send `"after":true`
+  with `confirm` when the plugin is being chosen for `advanced_rank` or `advanced_next`**: it is then
+  asked for again unless `after` is on record. A plugin that is chosen for one of them already is
+  treated so without it. `after_recorded` (`list`) reads the consent file only, `consent_after`
+  (`inspect`) also checks that the consent covers the package. Every consent given now has it.
+* A plugin's `status` has, when there is something to say, `trouble`: `{"<slot>":"<reason>"}` with the
+  reasons `key`, `connect`, `model`, `quota`, `timeout`, `stopped`, `other` (the texts are
+  `plugins.error_<reason>`; the slot's next good answer removes it), and `unused`:
+  `{"<capability>":{"count":3,"reason":"did not match the keys"}}`, answers that came and could not be
+  used. `last_error` goes away with the next good answer.
 
 One job at a time (`busy`). No request can answer a question: the shell shows it
 (`ZYBService.pluginQuestionHandler`, `mac/ime/App/PluginConfirmation.swift`), "do not allow" is the
@@ -370,9 +436,9 @@ bind the user's real socket.
 | `zhiyi_bridge_control_leaks` | some of these under `leaks` (not in sanitizer builds) |
 | `zhiyi_bridge_data_move_test` | every refusal, every kind of move, the user's own files in either folder, failures and stops at each step |
 | `mac_data_files_check` | every name the sources put in the data folder is in `data_files.h`; reads the sources only. A name made at run time also needs an entry in the tables of `data_files_check.py` |
-| `zhiyi_bridge_plugin_test`, `zhiyi_bridge_skin_test` | plugins and skins through the whole process |
+| `zhiyi_bridge_plugin_test`, `zhiyi_bridge_skin_test` | plugins (混输 and 改错 with the user's own model too) and skins through the whole process |
 | `zhiyi_bridge_translation_test` | with `ZHIYI_TRANSLATION`: a fake `llama-server` |
-| `zhiyi_bridge_uni_test` | 高级模型 with a fake model: 混输, 改错 and its window, 记忆, the speed test, an installed or removed model, a second start |
+| `zhiyi_bridge_uni_test` | 高级模型 with a fake model: 混输, one word of a sentence changed, another method, the tapped Shift, 改错 and its window, 记忆, the speed test, an installed or removed model, a second start |
 | `zhiyi_bridge_voice_test` | with `ZHIYI_VOICE`: a made-up microphone, recognizer and voice bar |
 | `zhiyi_bridge_bundle_link_check`, `..._symbols_check` | the archive links alone; test programs hold no device code |
 

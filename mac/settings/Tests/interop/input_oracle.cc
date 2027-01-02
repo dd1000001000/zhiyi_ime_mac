@@ -84,6 +84,7 @@ void flat_from_input_methods(Config& config) {
     config.advanced.aux_direct = p.aux_direct;
     config.advanced.aux_gather_key = p.aux_gather_key;
     config.advanced.aux_direct_sentence = p.aux_direct_sentence;
+    config.advanced.aux_direct_first = p.aux_direct_first;
     config.english.mixed_in_chinese = p.mixed_in_chinese;
     config.english.mixed_in_sentence = p.mixed_in_sentence;
     config.mixed_space = p.mixed_space;

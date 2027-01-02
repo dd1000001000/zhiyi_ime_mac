@@ -339,7 +339,14 @@ std::string compatibility_form(const std::string& utf8) { return normalized(utf8
 
 char32_t lower_character(char32_t c) {
     if (c < 0x80) return c >= U'A' && c <= U'Z' ? c + 0x20 : c;
+    if (c == 0x130) return c;  // the Turkish dotted I: its small letter is another language's rule
     return static_cast<char32_t>(towlower_l(static_cast<wint_t>(c), unicode_locale()));
+}
+
+char32_t upper_character(char32_t c) {
+    if (c < 0x80) return c >= U'a' && c <= U'z' ? c - 0x20 : c;
+    if (c == 0x131 || c == 0x17F) return c;  // the dotless i and the long s never become ASCII letters
+    return static_cast<char32_t>(towupper_l(static_cast<wint_t>(c), unicode_locale()));
 }
 
 bool is_letter_or_digit(char32_t c) { return iswalnum_l(static_cast<wint_t>(c), unicode_locale()) != 0; }
